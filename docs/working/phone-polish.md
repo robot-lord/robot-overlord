@@ -1,4 +1,4 @@
-**Status:** in progress (rounds 0 and 1 built; round 2 waits for the round 1 review)
+**Status:** in progress (rounds 0 and 1 built and reviewed; round 2, refined after the review, is next)
 
 # Phone app visual polish
 
@@ -587,10 +587,13 @@ untouched, and the desktop page (`cargo xtask web build`, open the local
 page) looks as it did, checked by one before/after screenshot of its
 list and a session.
 
-### Round 2: structure
+### Round 2: structure, and what the round 1 review found
 
-Markup moves that round 1 avoided. Each is small, but they touch shared
-components, so they come after the foundation is reviewed.
+Markup moves that round 1 avoided, plus the fixes from "Round 1 review"
+(below, in the review log). Items are in priority order: 1 and 2 remove
+most of the chrome above the terminal and are the point of the round.
+Each move is small, but they touch shared components, so the desktop
+before/after pair is part of "done".
 
 1. **One navigation bar per screen.** Under 900 px on the phone, the
    global `.bar` shows only on the list; inner screens use their
@@ -601,39 +604,90 @@ components, so they come after the foundation is reviewed.
      the same.
    - `app.tsx` passes a trail holding (a) a connection dot: `<span
      class="conn-dot conn-…" role="img" aria-label={connWords(c)} />`,
-     which keeps `: connected` findable on inner screens, shown as text
-     as well when the connection is not live; (b) on session screens the
-     overlord pill (so the test's "link containing overlord" exists
-     wherever it does today; confirm against the test's flow and adjust
-     the test if a screen no longer needs it).
+     which keeps `: connected` findable on inner screens; (b) on session
+     screens the overlord pill (so the test's "link containing overlord"
+     exists wherever it does today; confirm against the test's flow and
+     adjust the test if a screen no longer needs it). The overlord's own
+     screen and the status screen get the dot only.
    - `phone.css`: `@media (max-width: 899px) { .phone .app:not(.at-list)
      > .bar { display: none } }`; `.view-head` takes the safe-area top
      padding there; `.nav-trail` is hidden at 900 px and up (the global
      bar is visible there).
-   - A lost connection on an inner screen also shows a slim `--bad`-tinted
-     strip under the bar with the words (the text is already
-     `connWords`), so the state is never only a dot.
-   - The list's bar becomes a large-title header: `rlord` in `--t-large`
-     on its own line, the connection pill under it in `--t-cap`, and at
-     the right the `plus` button (tinted circle, `aria-label="New
-     session"`, opening the same form; the "+ New session" row from
-     round 1 goes away on the phone via the `oneNew` path in `List.tsx`
-     taking a `hideNew` prop, or by `app.tsx` rendering the button and
-     CSS hiding `.phone .new`) and the gear.
+   - The inner bar's layout: back chevron (44×44), then a two-line title
+     block that takes the remaining width: the name in `--t-title`
+     (one line, ellipsis), under it the status chip and, on the overlord,
+     the agent and model in `--t-cap` `--dim`. Then the trail. This puts
+     everything the head shows today in one 52 pt bar and lets a long
+     session name truncate instead of wrapping.
+   - Whenever the connection is not live, an inner screen also shows a
+     slim strip under the bar with `connWords` (tone colours as in item
+     3), so the state is never only a dot.
+   - The list's bar becomes a title header: `rlord` in `--t-large` on its
+     own line under the safe area, the connection pill beside or under it
+     in `--t-cap`, and at the right the `plus` button (a 36 px
+     `--accent-soft` circle in a 44 pt target, `aria-label="New
+     session"`, opening the same form) and the gear. The overlord pill
+     leaves the list's bar: the overlord's card is the first thing under
+     it. The "+ New session" row from round 1 goes away on the phone
+     (`List.tsx` takes a `hideNew` prop from `app.tsx`; the desktop page
+     keeps its buttons).
 2. **The overlord gets a Details tab.** `Overlord.tsx` takes `compact`
    like `Session.tsx` does and hands its actions (Restart, Stop, the
    roster, `Work`) to the body as `details`; `phonePanes.tsx`
-   `OverlordBody` shows tabs Terminal / Transcript / Details. The
-   terminal gains the row the actions took. The roster in Details is a
-   card of rows: agent label, its status in `--dim`, a `check` on the
-   active one, the others tappable (same `overlord.switch` call, same
-   disabled rule).
-3. **Status screen sections.** Wrap `.facts` rows in two cards with
+   `OverlordBody` shows tabs Terminal / Transcript / Details. With item
+   1 the overlord's terminal starts under two bars (the nav bar and the
+   tabs) instead of the five it has after round 1. The roster in Details
+   is a card of rows: agent label, its status in `--dim`, a `check` on
+   the active one, the others tappable (same `overlord.switch` call,
+   same disabled rule). Restart and Stop are a two-button grid under it,
+   as a session's actions are.
+3. **Connection tone** (decided: yes, a red offline state, as a
+   display-only classification). Add `connTone(c): "ok" | "wait" |
+   "down" | "bad"` to `phone.ts`, used only to pick a class:
+   - `ok`: live. Green dot.
+   - `wait`: no event yet, `connecting`, `relay`. Amber dot with the
+     slow pulse.
+   - `down`: `offline` (no network), `host_offline`. Red dot; the words
+     stay `--dim` in the pill. Nothing works in this state, so it must
+     not look like "still trying".
+   - `bad`: what `connBad` returns true for (wrong relay, revoked,
+     update needed, suspended). Red dot and red words.
+   `ConnLine`, the inner screens' dot and the strip use it
+   (`conn-ok` / `conn-wait` / `conn-down` / `conn-bad`; the strip is
+   `--warn`-tinted for `wait`, `--bad`-tinted for `down` and `bad`).
+   `connBad` and `connWords` are not changed, and nothing that reads
+   `connBad` for behaviour changes. The dot's colour transitions over
+   300 ms so a short `host_offline` during a reconnect doesn't flash.
+   A unit test in `test/phone.test.ts` covers every `ConnKind`. The
+   desktop page's `conn-open` / `conn-closed` classes in `app.css` are
+   untouched.
+4. **List controls: two rows** (decided; replaces round 1's three).
+   - Row 1: the search field, full width.
+   - Row 2: the Sessions / Groups segmented control at the left, sized
+     to its labels, and at the right one summary button that says the
+     view in words, `last update ↓ · live` (the `sort` icon, then the
+     sort's label, the order arrow, and the live/archived choice; `--t-sub`
+     `--dim`, a `--fill` pill, truncating from the right). It opens a
+     small sheet (the phone's `.modal` sheet, titled "View") with three
+     groups of rows: Sort (the `SORTS`, a `check` on the chosen one),
+     Order (Newest first / Oldest first, or the words the sort calls
+     for), Show (Live, Archived, Both). Each tap calls the same
+     `store.setView` and the sheet stays open; Done closes it.
+   - One button instead of three pills, so nothing wraps on a narrow
+     screen or with a long sort label. When any of the three is not the
+     default the summary's text is `--accent`.
+   - The desktop page keeps its inline controls: `List.tsx`'s `Controls`
+     takes a `compact` prop from `app.tsx`, and the sheet is a phone-only
+     component beside it.
+   - With item 1 the list is: title bar, search, one control row, then
+     the overlord's card. Round 1's was: bar, New session, search,
+     control row.
+5. **Status screen sections.** Wrap `.facts` rows in two cards with
    `--t-cap` headers ("This computer": Computer, Relay, Connection;
    "This phone": name and id, Keys; then the toggles card; then a
    footer in `--t-cap` `--faint` holding the versions line, centred;
    then Unpair). Add `role="switch"` to the toggle inputs.
-4. **Terminal theme** (`term.ts`, shared with the desktop page: the
+6. **Terminal theme** (`term.ts`, shared with the desktop page: the
    desktop terminal also gets the palette, which is the intent, since
    one terminal look serves both; say so in the commit):
    - `THEME`: background `#0d0d10`, foreground `#ececf0`, cursor
@@ -649,29 +703,68 @@ components, so they come after the foundation is reviewed.
    - Check the palette against a real Claude Code, Codex and OpenCode
      pane (the by-hand pass), not only the fake overlord: dim text and
      diff colours must stay readable. Adjust values, not the approach.
-   - Light mode's sandwich: on the phone the terminal box gets
-     `border-radius: 14px 14px 0 0` at its top and the area above it
-     (bar and tabs) stays light, so the terminal reads as a screen set
-     into the page and the dock's rounded top meets it at the bottom.
-     The `.term` inset stays 4 px (the column maths in `term/layout.ts`
-     depends on `INSET`).
-5. **List controls collapse.** Sort, reverse and live/archived move
-   behind one `sort` icon button at the right of the search field that
-   opens a small sheet (the same `.modal` sheet, three rows: Sort, Order,
-   Show). State and `store.setView` calls unchanged; the desktop page
-   keeps its inline controls (a `compactControls` prop from `app.tsx`).
-   When any of the three is not the default, the button shows an accent
-   dot.
-6. **Empty and waiting states.** "Waiting for your computer", "no
+   - Light mode's sandwich (still the weakest thing in the round 1
+     shots, `voice-idle-light`): on the phone the terminal box gets
+     `border-radius: 14px 14px 0 0` at its top with the page's `--bg`
+     showing in the corners, and the tabs sit 8 px above it, so the
+     terminal reads as a screen set into the page and the dock's rounded
+     top meets it at the bottom. The `.term` inset stays 4 px (the
+     column maths in `term/layout.ts` depends on `INSET`). In dark mode
+     the radius is invisible (same colour), which is right.
+7. **Carry-over fixes from the round 1 review** (all `phone.css` unless
+   said):
+   - Segmented control, dark: the selected segment is told apart only by
+     its weight (`list-dark`, `session-details-dark`,
+     `voice-idle-dark`). Give it its own token, `--seg-on`: `#3a3a45`
+     dark, `#ffffff` light, with the small shadow in both looks.
+   - `--accent-soft` in dark reads muddy on the tinted buttons (Resume,
+     the agent chip): mix 26% in dark, keep 18% in light. Check the
+     "you" bubble and the tag chips still read as quieter than a button;
+     if not, give bubbles and chips their own 18% mix.
+   - Keys row: the last scrolling key is still cut hard (`keys-dark`,
+     `keys-hidden-light`: "Ctr"). The fade is there but too short to
+     see. Widen the right fade to 32 px, and pad the scroller's end by
+     the same so the last key can scroll clear of it.
+   - Keys row: the Voice pill is taller than the keys beside it
+     (`keys-hidden-light`). One visual height for both, 40 px, with the
+     44 pt target kept by the row's own padding (a transparent
+     `::after` inset of -2 px, or the row's height as it is today; the
+     row's heights, 72 and 52, don't change).
+   - ⋯ sheet: the echo read-out is uppercased by the label style
+     ("7 MS"). `text-transform: none` on `.echo`: "7 ms".
+   - New-session sheet: the worktree checkbox is the system's blue
+     (`new-session-light`). `accent-color: var(--accent-solid)` on
+     `.phone input[type="checkbox"]` that isn't a `.toggle` switch, 22 px.
+   - New-session sheet: the sticky button bar has no edge, so the last
+     visible field touches Send. Give the bar the sheet's `--panel`
+     background, 12 px top padding and a hairline (or a 16 px fade to
+     transparent above it).
+   - Details actions: with an odd count the last button sits alone at
+     half width (`session-details-light`, Archive). The last odd child
+     spans both columns; a destructive one gets 8 px extra space above.
+   - Toast, dark: the shadow doesn't show on a dark page
+     (`toast-dark`). Add a 1 px `--line` border in dark only.
+   - The filter's placeholder is lowercase ("filter") beside title-case
+     labels. `::placeholder { text-transform: capitalize }` on the
+     phone (the shared markup stays).
+8. **Empty and waiting states.** "Waiting for your computer", "no
    sessions", "nothing matches", "This session isn't running", "No
    messages yet", the non-app fallback ("This page runs inside the rlord
    app"): a centred block with the robot tile at 72 px (not for
    "nothing matches"), one `--t-title` line, one `--t-sub` `--dim` line,
    and the action if there is one. A small shared `Empty` component in
-   `views/Phone.tsx`, used only by phone views.
+   `views/Phone.tsx`, used only by phone views. Lowest priority of the
+   round: it can slip to round 3 without holding the review.
 
 **Not in round 2:** the bridge, the shell, the input logic, `INSET`, the
-dock's structure.
+dock's structure and row heights, `connBad`'s meaning.
+
+**Round 2 shots, beyond the checklist:** `overlord-details`; `offline`
+on the list and on an inner screen (`offline-inner`), plus `no-network`
+if `network down` can be driven from the UI test's stack (else owed);
+`list-view-sheet` (the View sheet open); `session-long-name` (fixture 5
+open, to show the bar truncating); a real agent's pane for the palette
+if one can be shot by hand.
 
 ### Round 3: feel (each item needs a go-ahead after the round 2 review)
 
@@ -758,6 +851,12 @@ directly under the tabs with no stray band.
   go-ahead.
 - No blur behind bars, no large collapsing titles, no swipe-back
   imitation.
+- The list's controls are two rows: search, then the segmented control
+  with one summary button that opens a View sheet (sort, order,
+  live/archived). New session is a `+` in the list's bar.
+- "Computer offline" and "no network" show a red dot, by a display-only
+  `connTone`; `connBad` keeps its meaning (the user and the coordinator
+  leaned yes; it changes no behaviour).
 
 ## Open questions
 
@@ -835,3 +934,58 @@ was fixed, what is owed.
   `align-items: start`), the controls' third row, the overlord row's
   gaps, icon sizes on the desktop page. Waiting for the planner's
   review.
+- 2026-11-24, round 1 review (planner). Looked at every shot in
+  `…/scratchpad/round-1/`, light and dark, and the desktop pairs.
+
+  **Verdict.** The foundation landed: the app now has one visual
+  language and the dock no longer looks like it came from another
+  design. Round 1 is accepted as built, including its deviations
+  (the `destructive` class, the arrow for reverse, the background-image
+  robot, icons added as needed). The desktop page is unchanged apart
+  from the icon swaps (`desktop-*-before/after`).
+
+  **Fixed, as planned.** Buttons have a hierarchy (one filled violet
+  action per screen: Continue, Send, Take over, Send to the overlord).
+  List rows lead with the name, then status and agent, then tags and
+  description, and truncate well (`list-*`, fixture 5). The status
+  screen is grouped cards with switches and a red Unpair (`status-*`).
+  Pairing has a primary button and a real code card (`pair-*`). The
+  new-session form fits the screen as a sheet (`new-session-*`).
+  Transcript bubbles tell "you" from the agent by fill
+  (`session-transcript-*`). Details is cards and a button grid, and the
+  confirm reads as one control (`session-confirm-*`). Glyph icons are
+  gone. The filled accent is the same in light and dark. Gutter is 16
+  on every screen; nothing is under 12 px; nothing overflows at 402 pt.
+
+  **Still off, structural (round 2 items 1, 2, 4, 6).**
+  - The overlord's screen has five bars before its terminal: the global
+    bar, the head, Restart/Stop, the agent chips, the tabs
+    (`voice-idle-*`). Round 1 made each bar nicer and the stack one row
+    taller. This is the app's main screen and the first thing to fix.
+  - Every inner screen still carries the global bar above its own head
+    (`session-*`, `status-*`).
+  - The list has three rows of controls and a full-width tinted "New
+    session" bar that outweighs the content (`list-*`).
+  - Light mode is still a light/black/light sandwich with a hard edge
+    under the tabs (`voice-idle-light`, `viewer-light`).
+
+  **Still off, small (round 2 item 7).** The dark segmented control's
+  selected segment is too faint; `--accent-soft` is muddy in dark; the
+  Keys row's last key is cut hard and the Voice pill is taller than the
+  keys; "7 MS" is uppercased; the form's checkbox is system blue; the
+  form's sticky button bar has no edge; Archive sits alone at half
+  width; the dark toast has no visible edge; the filter's placeholder is
+  lowercase.
+
+  **Decided.** (a) List controls: two rows, with sort, order and
+  live/archived behind one summary button and New session as a `+` in
+  the bar (round 2 items 1 and 4). (b) Offline: red, through a
+  display-only `connTone`; `connBad` unchanged (round 2 item 3).
+
+  **Owed, not round 2's.** The terminal shows blank under the ⋯ sheet
+  and the keyboard in the shots because the fake overlord has six lines
+  at the top and the pane keeps its bottom rows in view; it predates
+  this work. Check on the by-hand pass with a full screen from a real
+  agent that the prompt stays visible; if it does, nothing to fix.
+  `status-bottom` equals `status` at this size and can leave the
+  checklist.
