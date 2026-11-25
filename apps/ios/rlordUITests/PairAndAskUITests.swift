@@ -342,6 +342,161 @@ final class PairAndAskUITests: XCTestCase {
         }
     }
 
+    /// Screenshots of the screens round 3 added to the checklist: the
+    /// app lock, the Scan step and the scanner, the list empty, with no
+    /// match and with an archived row, a session's Edit and the fork form,
+    /// the manual form (top and bottom), the repo picker, a parked form's
+    /// banner and the overlord's proposal. Light and dark, into the folder
+    /// `TEST_RUNNER_RLORD_SHOTS` names. Skipped without it.
+    func testShowsMoreScreens() throws {
+        guard let dir = ProcessInfo.processInfo.environment["RLORD_SHOTS"] else {
+            throw XCTSkip("screenshots only when TEST_RUNNER_RLORD_SHOTS names a folder")
+        }
+        let shots = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        func shot(_ name: String) throws {
+            Thread.sleep(forTimeInterval: 0.8)
+            try XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: shots.appendingPathComponent("\(name).png"))
+        }
+        let labelled = { (label: String) in
+            self.page().descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+        func tap(_ label: String) {
+            let e = labelled(label)
+            waitFor(e, label)
+            e.tap()
+        }
+        func link(_ text: String) -> XCUIElement {
+            page().links.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+        func show(_ choice: String) {
+            let view = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'View:'")).firstMatch
+            waitFor(view, "the View button")
+            view.tap()
+            tap(choice)
+            page().buttons["Done"].tap()
+        }
+        // The camera's permission prompt, if a simulator asks.
+        addUIInterruptionMonitor(withDescription: "camera") { alert in
+            for b in ["Allow", "OK"] {
+                let button = alert.buttons.matching(NSPredicate(format: "label == %@", b)).firstMatch
+                if button.exists {
+                    button.tap()
+                    return true
+                }
+            }
+            return false
+        }
+        func launch(_ args: [String]) {
+            app.terminate()
+            app.launchArguments = args
+            app.launch()
+            // A camera prompt left from an earlier run sits over everything.
+            let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+            if prompt.waitForExistence(timeout: 2) {
+                let allow = prompt.buttons.matching(NSPredicate(format: "label == 'Allow'")).firstMatch
+                if allow.exists { allow.tap() }
+            }
+        }
+        for look in ["light", "dark"] {
+            let appearance = ["-rlordAppearance", look]
+            // The app lock's cover (a simulator has no passcode: as far as it shows).
+            launch(["-rlordReset", "YES", "-appLock", "YES"] + appearance)
+            XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 10), "no lock cover")
+            try shot("lock-\(look)")
+            // Pairing's first step, and the scanner.
+            launch(["-rlordReset", "YES", "-appLock", "NO"] + appearance)
+            let scan = page().buttons["Scan"]
+            waitFor(scan, "the Scan step")
+            try shot("pair-start-\(look)")
+            scan.tap()
+            let cancel = app.navigationBars.buttons["Cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 10), "no scanner")
+            Thread.sleep(forTimeInterval: 1.5)
+            app.tap()
+            try shot("scanner-\(look)")
+            cancel.tap()
+
+            let qr = try XCTUnwrap(try stack("pair")["qr"] as? String)
+            launch(["-rlordReset", "YES", "-rlordQR", qr, "-appLock", "NO"] + appearance)
+            let next = page().buttons["Continue"]
+            waitFor(next, "the pairing name step")
+            next.tap()
+            connected()
+            waitFor(shows("fixture session 0"), "a fixture session in the list")
+
+            show("Archived")
+            waitFor(shows("No sessions yet"), "the empty list")
+            try shot("list-empty-\(look)")
+            try stack(#"rpc session.archive {"ref":"fixture-7"}"#)
+            show("Both")
+            waitFor(shows("fixture session 7"), "the archived row")
+            try shot("list-archived-\(look)")
+            try stack(#"rpc session.unarchive {"ref":"fixture-7"}"#)
+            show("Live")
+
+            let filter = labelled("filter sessions")
+            waitFor(filter, "the filter")
+            filter.tap()
+            app.typeText("zzz")
+            waitFor(shows("Nothing matches"), "nothing matches")
+            try shot("list-nomatch-\(look)")
+            tap("Clear filter")
+
+            let row = link("fixture session 0")
+            waitFor(row, "fixture session 0's row")
+            row.tap()
+            tap("Details")
+            tap("Edit")
+            waitFor(page().buttons["Save"], "the edit form")
+            try shot("session-edit-\(look)")
+            page().buttons["Cancel"].tap()
+            tap("Fork")
+            waitFor(shows("What should the fork do first?"), "the fork form")
+            try shot("fork-\(look)")
+            tap("close")
+            tap("back to the list")
+
+            tap("New session")
+            tap("Fill in every field yourself instead (no overlord)")
+            waitFor(page().buttons["Launch"], "the manual form")
+            try shot("new-session-manual-\(look)")
+            page().buttons["Launch"].swipeUp()
+            try shot("new-session-manual-bottom-\(look)")
+            // (Close is scrolled away; the button bar's Cancel isn't.)
+            page().buttons["Cancel"].tap()
+
+            tap("New session")
+            let pick = page().buttons.matching(NSPredicate(format: "label BEGINSWITH '/'")).firstMatch
+            waitFor(pick, "the repo button")
+            pick.tap()
+            Thread.sleep(forTimeInterval: 1)
+            try shot("picker-\(look)")
+            // A form of the user's own, then the overlord's: the banner.
+            let describe = page().textViews.firstMatch
+            describe.tap()
+            app.typeText("tidy the release notes")
+            // The keyboard's first-time tip, if the simulator shows it.
+            let tip = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Speed up your typing'")).firstMatch
+            if tip.waitForExistence(timeout: 2) {
+                app.buttons.matching(NSPredicate(format: "label == 'Continue'")).firstMatch.tap()
+            }
+            try stack(#"rpc ui.confirm_new_session {"description":"Tidy the release notes for 1.4","agent":"codex","tags":["release"],"note":"Codex, as the last release sessions used it.","changed":["agent"]}"#)
+            waitFor(shows("The overlord opened"), "the parked form's banner")
+            try shot("banner-\(look)")
+            // (Open it now keeps the form already open: owed, see the plan.)
+            tap("dismiss")
+            page().buttons["Cancel"].tap()
+            // With no form of the user's open, the proposal opens by itself.
+            try stack(#"rpc ui.confirm_new_session {"description":"Tidy the release notes for 1.4","agent":"codex","tags":["release"],"note":"Codex, as the last release sessions used it.","changed":["agent"]}"#)
+            waitFor(shows("Codex, as the last release"), "the overlord's proposal")
+            try shot("new-session-proposal-\(look)")
+            tap("close")
+        }
+    }
+
     /// The input dock's switch to Keys, when it shows Voice.
     func useKeys() {
         let keys = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Keys'")).firstMatch

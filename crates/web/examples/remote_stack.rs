@@ -22,6 +22,8 @@
 //!   digits (the app's screenshots); `confirm` confirms it and lets
 //!   `--auto-confirm` go on;
 //! - `notice TEXT`: a notice (a toast) on the most recently used phone;
+//! - `rpc METHOD JSON`: one user command, as the CLI sends it (the
+//!   overlord's forms for the app's screenshots: `ui.confirm_new_session`);
 //! - `quit` (or the end of stdin).
 //!
 //! With `--auto-confirm` a pending pairing is confirmed as soon as it
@@ -303,7 +305,19 @@ fn fixtures(db: &Db, dir: &Path, n: usize) -> Result<()> {
     if n > 0 {
         let t = dir.join("fixture-0.jsonl");
         let at = |min: i64| now - LOOKS[0].ago_min * 60_000 - min * 60_000;
+        // A day earlier first (the day separator), then a run with a
+        // tool line (its output).
         let lines = [
+            transcript_line_at(
+                "user",
+                json!("Look at the phone app's screens tomorrow."),
+                at(26 * 60),
+            ),
+            transcript_line_at(
+                "assistant",
+                json!([{"type": "text", "text": "Noted: the phone app's screens, tomorrow."}]),
+                at(26 * 60 - 1),
+            ),
             transcript_line_at(
                 "user",
                 json!("Make the phone app's buttons look like iOS ones."),
@@ -315,6 +329,11 @@ fn fixtures(db: &Db, dir: &Path, n: usize) -> Result<()> {
                     {"type": "text", "text": "Looking at the phone's stylesheet first."},
                     {"type": "tool_use", "name": "Bash", "input": {"command": "rg -n 'button' crates/web/ui/src/phone.css"}}
                 ]),
+                at(11),
+            ),
+            transcript_line_at(
+                "user",
+                json!([{"type": "tool_result", "content": "80:.phone button,\n81:.phone select,\n105:.phone .modal-back {"}]),
                 at(11),
             ),
             transcript_line_at(
@@ -371,6 +390,13 @@ impl Relay {
 
 /// One command: the event it said (None: quit).
 async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<Option<Value>> {
+    if let Some(rest) = line.trim().strip_prefix("rpc ") {
+        let (method, params) = rest.split_once(' ').unwrap_or((rest, "{}"));
+        let method = method.to_string();
+        let params: Value = serde_json::from_str(params).context("rpc METHOD JSON")?;
+        let result = tokio::task::spawn_blocking(move || rpc(&method, params)).await??;
+        return Ok(Some(say(json!({"event": "rpc", "result": result}))));
+    }
     if let Some(text) = line.trim().strip_prefix("notice ") {
         let d = daemon.clone();
         let text = text.to_string();
