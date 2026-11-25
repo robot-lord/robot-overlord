@@ -1,36 +1,140 @@
 /* The phone app's page, over app.css: light and dark from the system,
    the screen's safe areas, the part of it the keyboard leaves, 16 px
    inputs (iOS zooms into smaller ones), 44 px touch targets, and nothing
-   that needs hover. Only app.tsx imports this. */
+   that needs hover. Only app.tsx imports this.
+
+   The look (docs/working/phone-polish.md): a quiet, dense iOS tool whose
+   chrome recedes behind a terminal; violet marks what you can act on,
+   colour otherwise means status. Three surfaces: the page (--bg), a card
+   or bar on it (--panel), a control on a card (--raise / --fill). */
+
+/* Tokens. Dark is the default; light below. The names app.css uses keep
+   their meaning, so shared components pick these values up. */
+:root {
+  --bg: #0d0d10;
+  --panel: #17171b;
+  --raise: #222229;
+  --fill: rgb(255 255 255 / 0.08);
+  --fill-down: rgb(255 255 255 / 0.16);
+  --line: #26262d;
+  --fg: #ececf0;
+  --dim: #9c9ca8;
+  --faint: #6c6c78;
+  --accent: #b9a2ff;
+  --accent-solid: #7c5cf0;
+  --on-accent: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  --ok: #4cc38a;
+  --warn: #f0b354;
+  --bad: #ff6b6b;
+  --info: #6aa9ff;
+  /* The terminal and what sits on it (term.ts and app.css still draw
+     #0b0b0d until the terminal's palette changes with them). */
+  --term-bg: #0d0d10;
+  --shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+  --shadow-up: 0 -8px 28px rgb(0 0 0 / 0.45);
+  /* An input on a card: --raise where the card is darker than a field. */
+  --field-card: var(--raise);
+  /* A select's chevron and the filter's magnifier, in --dim / --faint. */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239c9ca8' d='M12 16.5L5.5 10l1.4-1.4 5.1 5.1 5.1-5.1 1.4 1.4z'/%3E%3C/svg%3E");
+  --magnifier: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%236c6c78' d='M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM14.6 16l1.4-1.4 5 5-1.4 1.4z'/%3E%3C/svg%3E");
+
+  /* Type: size / line, weight. Nothing on the phone is under 12 px. */
+  --font: system-ui, -apple-system, sans-serif;
+  --mono: ui-monospace, Menlo, monospace;
+  --t-large: 700 28px / 34px var(--font);
+  --t-title: 600 17px / 22px var(--font);
+  --t-body: 400 16px / 22px var(--font);
+  --t-sub: 400 14px / 19px var(--font);
+  --t-cap: 500 12px / 16px var(--font);
+  --t-mono: 500 13px / 18px var(--mono);
+
+  /* Space (a 4 pt grid), radii, motion. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-full: 999px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: dark;
+}
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #fafafa;
+    --bg: #f2f2f6;
     --panel: #ffffff;
-    --fg: #1d1d22;
-    --dim: #6b6b75;
-    --line: #dcdce2;
-    --accent: #7a3fb8;
-    --bad: #c62828;
-    --ok: #2e7d32;
-    --warn: #a15c00;
-    --info: #1565c0;
+    --raise: #ffffff;
+    --fill: rgb(24 24 48 / 0.06);
+    --fill-down: rgb(24 24 48 / 0.12);
+    --line: #e3e3ea;
+    --fg: #17171c;
+    --dim: #62626e;
+    --faint: #9a9aa5;
+    --accent: #6541d8;
+    --accent-solid: #6d4be6;
+    --on-accent: #ffffff;
+    --ok: #1f8f4e;
+    --warn: #a8620a;
+    --bad: #d1343b;
+    --info: #1f6fd6;
+    --shadow: 0 8px 28px rgb(20 20 40 / 0.14);
+    --shadow-up: 0 -8px 28px rgb(20 20 40 / 0.14);
+    --field-card: var(--fill);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2362626e' d='M12 16.5L5.5 10l1.4-1.4 5.1 5.1 5.1-5.1 1.4 1.4z'/%3E%3C/svg%3E");
+    --magnifier: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239a9aa5' d='M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM14.6 16l1.4-1.4 5 5-1.4 1.4z'/%3E%3C/svg%3E");
     color-scheme: light;
-  }
-  .phone .banner {
-    background: #efe6f7;
   }
 }
 
+/* Base: the body, touch, selection, focus. */
 .phone {
+  font: var(--t-body);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.phone .msg-text,
+.phone .notes,
+.phone .facts dd,
+.phone .code,
+.phone input,
+.phone textarea {
+  user-select: text;
+  -webkit-user-select: text;
 }
 /* A list scrolled past its end bounces by itself, not its parents. */
 .phone * {
   overscroll-behavior: contain;
 }
+.phone :is(a, button, select, input, textarea):focus {
+  outline: none;
+}
+.phone :is(a, button, select):focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* No hover on touch: app.css's hover looks would stick after a tap. */
+@media (hover: none) {
+  .phone a.row:not(.selected):hover {
+    background: none;
+  }
+  .phone .brand:hover {
+    text-decoration: none;
+  }
+  .phone .choices button:not(.on):hover {
+    background: none;
+  }
+}
+
 /* Laid over the visual viewport (app.tsx sets --vvh and --vvtop), so the
    key row sits above the keyboard. */
 .phone .app {
@@ -41,23 +145,6 @@
   height: var(--vvh, 100dvh);
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   box-sizing: border-box;
-}
-.phone .bar {
-  padding-top: max(8px, env(safe-area-inset-top));
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-.phone .bar .conn {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.phone .menu-link {
-  font-size: 22px;
-  line-height: 1;
-  color: var(--accent);
 }
 
 /* One column at any width under a tablet's. */
@@ -71,48 +158,648 @@
   }
 }
 
-/* Inputs at 16 px; touch targets at least 44 px. */
-.phone input,
-.phone textarea,
-.phone select {
-  font-size: 16px;
-}
-.phone button,
-.phone select,
-.phone .back,
-.phone .menu-link,
-.phone .row,
-.phone .toggle {
+/* Buttons: borderless, a soft fill, 44 high. `.primary` is the one filled
+   action of a screen, `.tinted` a secondary accent one, `.dim` / `.link`
+   plain text, `.destructive` red text. (The dock's keys and microphone
+   have their own rules further down.) */
+.phone button {
+  font: 600 16px / 20px var(--font);
+  color: var(--fg);
+  background: var(--fill);
+  border: none;
+  border-radius: var(--r-md);
   min-height: 44px;
-}
-.phone button,
-.phone .back,
-.phone .menu-link {
   min-width: 44px;
+  padding: 0 var(--s4);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  touch-action: manipulation;
+  transition:
+    transform 120ms var(--ease),
+    background-color 120ms var(--ease);
 }
-.phone .back {
-  padding: 0 8px 0 0;
+.phone button:active:not(:disabled, .mic) {
+  background: var(--fill-down);
+  transform: scale(0.98);
 }
-.phone .row {
+.phone button:disabled:not(.mic, .key) {
+  opacity: 0.4;
+  color: var(--fg);
+}
+.phone button.primary {
+  background: var(--accent-solid);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.phone button.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-solid) 85%, #000);
+}
+.phone button.tinted {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.phone button.tinted:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 28%, var(--panel));
+}
+.phone button.dim,
+.phone button.link,
+.phone button.ghost {
+  background: none;
+  color: var(--accent);
+  text-decoration: none;
+}
+.phone button.dim {
+  color: var(--dim);
+}
+.phone button.destructive,
+.phone button.danger {
+  color: var(--bad);
+}
+.phone button svg {
+  display: block;
+  flex: none;
+}
+
+/* Inputs, text areas, selects: no border, a fill, a ring on focus. */
+.phone input:not([type="checkbox"]),
+.phone textarea,
+.phone select {
+  font: var(--t-body);
+  color: var(--fg);
+  background-color: var(--fill);
+  border: none;
+  border-radius: var(--r-md);
+  min-height: 44px;
+  padding: 0 var(--s3);
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.phone textarea {
+  padding: 11px var(--s3);
+}
+.phone input:not([type="checkbox"]):focus,
+.phone textarea:focus,
+.phone select:focus {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.phone input::placeholder,
+.phone textarea::placeholder {
+  color: var(--faint);
+}
+.phone select {
+  padding-right: 32px;
+  background:
+    var(--chevron) right 10px center / 14px 14px no-repeat,
+    var(--fill);
+}
+.phone input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+}
+
+/* A segmented control: the list's Sessions / Groups, a view's tabs. */
+.phone .tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--fill);
+  border-radius: var(--r-md);
+  box-sizing: border-box;
+}
+.phone .tabs button {
+  flex: 1;
+  min-height: 36px;
+  min-width: 0;
+  padding: 0 var(--s3);
+  border-radius: 10px;
+  background: none;
+  color: var(--dim);
+  font: 500 14px / 19px var(--font);
+  border: none;
+}
+.phone .tabs button.on {
+  background: var(--raise);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+}
+.phone .tabs button:active:not(:disabled) {
+  transform: none;
+}
+.phone .view-tabs {
+  margin: var(--s2) var(--s4);
+  flex: none;
+}
+
+/* The top bar (interim: one line). The title, the connection, the
+   overlord, this phone's settings. */
+.phone .bar {
+  min-height: 44px;
+  padding: env(safe-area-inset-top) var(--s4) 0;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  border-bottom: none;
+  background: var(--bg);
+  box-sizing: content-box;
+}
+.phone .brand {
+  font: var(--t-title);
+  font-weight: 700;
+  color: var(--fg);
+  min-height: 44px;
+  display: inline-flex;
   align-items: center;
+}
+/* The connection: a quiet pill, a dot coloured by its state. The words
+   stay (the UI tests read them) and truncate. */
+.phone .bar .conn {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
+  padding: 4px 10px;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  font: var(--t-cap);
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone .bar .conn::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  vertical-align: 1px;
+}
+.phone .bar .conn-open::before {
+  background: var(--ok);
+}
+.phone .bar .conn-connecting::before {
+  background: var(--warn);
+}
+.phone .bar .conn-closed::before {
+  background: var(--bad);
+}
+.phone .bar .conn-closed {
+  color: var(--bad);
+}
+.phone .bar .err {
+  flex-basis: 100%;
+  font: var(--t-sub);
+}
+/* The overlord: a pill, 32 high in its 44 pt target; tinted, with a dot,
+   when it waits for you. */
+.overlord-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border-style: solid;
+  border-color: transparent;
+  border-width: 6px 0;
+  box-sizing: border-box;
+  background: var(--fill);
+  background-clip: padding-box;
+  border-radius: var(--r-full);
+  color: var(--fg);
+  font: 500 14px / 19px var(--font);
+}
+.overlord-link:active {
+  background-color: var(--fill-down);
+}
+.overlord-link.attention {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.overlord-link.attention::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.phone .menu-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin-right: -11px;
+  color: var(--dim);
+}
+.phone .menu-link svg {
+  display: block;
+}
+
+/* The list: New session, the filter, the tabs and the sort. */
+.phone .side {
+  background: var(--bg);
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.phone .new {
+  padding: var(--s2) var(--s4) 0;
+}
+.phone .new button {
+  flex: 1;
+}
+.phone .controls {
+  gap: var(--s2) 6px;
+  padding: var(--s2) var(--s4);
+  border-bottom: none;
+}
+.phone .controls .filter {
+  order: -1;
+  flex: 1 0 100%;
+  padding-left: 36px;
+  background:
+    var(--magnifier) 10px center / 18px 18px no-repeat,
+    var(--fill);
+}
+.phone .controls .tabs {
+  flex: 1 1 0;
+  min-width: 144px;
+}
+.phone .controls .tabs button {
+  padding: 0 4px;
+}
+.phone .controls select {
+  field-sizing: content;
+  min-height: 32px;
+  height: 32px;
+  border-radius: var(--r-full);
+  padding: 0 24px 0 10px;
+  font: 500 14px / 19px var(--font);
+  background-position: right 7px center;
+  background-size: 12px 12px;
+}
+.phone .sort {
+  gap: 0;
+}
+/* The "sort" word: for screen readers only. */
+.phone .sort > .dim {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.phone .controls .reverse {
+  min-width: 32px;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--r-full);
+  margin: 6px 0;
+}
+.phone .controls .reverse svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Rows: the name and its age, then the status and the agent, then the
+   tags and the description. Hairlines inset to the text. */
+.phone .row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name name when"
+    "status agent agent"
+    "more more more";
+  gap: 2px 6px;
+  align-items: center;
+  min-height: 56px;
+  padding: var(--s3) var(--s4);
+  box-sizing: border-box;
+  border-bottom: none;
+  transition: background-color 120ms var(--ease);
+}
+.phone a.row:active {
+  background: var(--fill);
+}
+.phone .row.selected {
+  background: var(--fill);
+}
+.phone .row.archived {
+  opacity: 0.55;
+}
+.phone .rows li + li > .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--s4);
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.phone .row > .status {
+  grid-area: status;
+}
+.phone .row > .name {
+  grid-area: name;
+  font: var(--t-title);
+  min-width: 0;
+}
+.phone .row > .agent {
+  grid-area: agent;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: var(--t-sub);
+  color: var(--dim);
+}
+.phone .row > .agent::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--faint);
+}
+.phone .row > .when {
+  grid-area: when;
+  align-self: start;
+  padding-top: 3px;
+  font: var(--t-cap);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.phone .row > .dim {
+  grid-area: agent;
+  font: var(--t-sub);
 }
 /* The usage figure: no room at phone width. */
 .phone .row .usage {
   display: none;
 }
-.phone .modal-back {
-  padding: env(safe-area-inset-top) 0 0;
+.phone .row > .more {
+  grid-area: more;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  font: var(--t-sub);
 }
-.phone .modal {
-  border-radius: 0;
-  min-height: 100%;
+.phone .tag {
+  flex: none;
+  font: var(--t-cap);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--r-sm);
+  padding: 2px 6px;
+}
+.phone .row .desc {
+  flex: 1 1 auto;
+  font: var(--t-sub);
+  color: var(--dim);
+}
+.phone .pin {
+  display: inline-block;
+  vertical-align: -1px;
+  margin-right: 4px;
+  color: var(--accent);
+}
+.phone .pin svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+/* The overlord: its own card, the robot at its left. */
+.phone .row.overlord {
+  grid-template-columns: 28px auto minmax(0, 1fr);
+  grid-template-areas:
+    "icon name name"
+    "icon status agent";
+  column-gap: 6px;
+  margin: var(--s2) var(--s4);
+  background: var(--panel);
+  border-radius: var(--r-lg);
+  border-bottom: none;
+}
+.phone .row.overlord::before {
+  content: "";
+  grid-area: icon;
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  border-radius: 7px;
+  background: #000 url("./assets/robot.png") center / cover no-repeat;
+}
+.phone .row.overlord .name {
+  color: var(--fg);
+  font-weight: 600;
+}
+.phone .row.overlord > .status {
+  justify-self: start;
+}
+.phone a.row.overlord:active,
+.phone .row.overlord.selected {
+  background: color-mix(in srgb, var(--fg) 6%, var(--panel));
+}
+/* What waits in the outbox: inset rows in the overlord's card. */
+.phone .row.overlord:has(+ .waiting) {
+  margin-bottom: 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.waiting {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.phone .waiting {
+  margin: 0 var(--s4) var(--s2);
+  background: var(--panel);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+.waiting-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s2) 0 var(--s4);
+  background: linear-gradient(var(--line), var(--line)) var(--s4) 0 / 100% 1px no-repeat;
+}
+.waiting-text {
+  flex: 1;
+  min-width: 0;
+  font: var(--t-sub);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.waiting-line.failed .waiting-text {
+  color: var(--bad);
+}
+/* Groups: pill chips, 36 high in a 44 pt target. */
+.phone .groups {
+  gap: 0 var(--s2);
+  padding: 0 var(--s4) var(--s2);
+  border-bottom: none;
+}
+.phone .groups .group {
+  min-height: 44px;
+  padding: 0 14px;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 4px 0;
+  background-clip: padding-box;
+  border-radius: var(--r-full);
+  font: 500 14px / 19px var(--font);
+  gap: 6px;
+}
+.phone .groups .group.on {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+.phone .group .count {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.phone .group .fav {
+  color: var(--accent);
+}
+.phone .group .fav svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.phone .empty,
+.phone .hint {
+  padding: var(--s8) var(--s4) var(--s4);
+  text-align: center;
+  color: var(--dim);
+  font: var(--t-sub);
+}
+
+/* Statuses: the dot and the label; the label in a state colour only when
+   it needs you. Working breathes. */
+.phone .status {
+  font: var(--t-sub);
+  color: var(--dim);
+}
+.phone .status.st-waiting_input,
+.phone .status.st-limited {
+  color: var(--warn);
+}
+.phone .status.st-error {
+  color: var(--bad);
+}
+.phone .st-working .dot {
+  animation: st-pulse 1.6s ease-in-out infinite;
+}
+@keyframes st-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* A view's head: back, the title, the status; a 44 pt row. */
+.phone .view-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  min-height: 44px;
+  padding: 0 var(--s4);
+  border-bottom: none;
   box-sizing: border-box;
-  padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
-.phone .toast {
-  bottom: max(16px, env(safe-area-inset-bottom));
+.phone .view-head h1 {
+  font: var(--t-title);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone .view-head > .dim {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--t-sub);
+}
+.phone .view-head > .status {
+  flex: none;
+}
+.phone .back {
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin-left: -16px;
+  margin-right: -6px;
+  padding: 0;
+  color: var(--accent);
+}
+.phone .back svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+.phone .desc-line,
+.phone .work-line {
+  font: var(--t-sub);
+}
+/* The overlord's buttons (until they move into its Details). */
+.phone .view > .actions {
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s1);
+  border-bottom: none;
+}
+.phone .view > .actions button {
+  min-height: 36px;
+  font: 500 14px / 19px var(--font);
+  padding: 0 var(--s3);
+}
+.phone .view > .actions .roster {
+  margin-left: 0;
+}
+.phone .agent-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border: none;
+  border-radius: var(--r-full);
+  background: var(--fill);
+  color: var(--dim);
+  font: 500 14px / 19px var(--font);
+}
+.phone .agent-chip.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.phone button.agent-chip {
+  min-height: 32px;
+  border-radius: var(--r-full);
+}
+/* "Restart? Yes No": a pill holding the question and two buttons. */
+.phone .confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px var(--s3);
+  border-radius: var(--r-md);
+  background: var(--fill);
+  color: var(--fg);
+  font: var(--t-sub);
+}
+.phone .confirm > span {
+  flex: 1;
+  min-width: 0;
+}
+.phone .confirm button {
+  min-height: 36px;
+  padding: 0 var(--s3);
+  background: var(--fill);
 }
 
 /* A session's text (the Transcript tab). */
@@ -129,8 +816,8 @@
   -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4) max(var(--s4), env(safe-area-inset-bottom));
 }
 .msgs .older {
   align-self: center;
@@ -143,109 +830,402 @@
 }
 .msg-text {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 12px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-lg);
   background: var(--panel);
-  border: 1px solid var(--line);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  user-select: text;
-  -webkit-user-select: text;
 }
 .msg-you {
   align-self: flex-end;
 }
 .msg-you .msg-text {
-  border-color: var(--accent);
+  background: var(--accent-soft);
+  border-bottom-right-radius: 6px;
 }
 .msg-agent {
   align-self: flex-start;
 }
+.msg-agent .msg-text {
+  border-bottom-left-radius: 6px;
+}
 .msg-tool {
   align-self: flex-start;
-  font-size: 12px;
-  color: var(--dim);
 }
 .msg-tool .msg-text {
+  font: var(--t-mono);
+  color: var(--dim);
   background: none;
-  border-style: dashed;
+  border-radius: 0;
+  padding: 2px 0 2px var(--s2);
+  box-shadow: inset 2px 0 0 var(--line);
 }
 .msg-at {
-  font-size: 11px;
-  color: var(--dim);
+  font: var(--t-cap);
+  color: var(--faint);
   padding: 0 4px;
 }
 .msg-you .msg-at {
   align-self: flex-end;
 }
+/* "This session isn't running": a card, Resume at its right. */
 .not-running.inline {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  gap: var(--s3);
+  margin: var(--s1) var(--s4) var(--s2);
+  padding: var(--s3) var(--s3) var(--s3) var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  flex-wrap: wrap;
 }
 .not-running.inline p {
   margin: 0;
-}
-.notes {
-  margin: 0;
-  padding: 8px 12px;
-  white-space: pre-wrap;
+  flex: 1;
+  min-width: 0;
+  font: var(--t-sub);
   color: var(--dim);
-  border-bottom: 1px solid var(--line);
 }
+
+/* A session's Details: its facts, its notes, its buttons. */
 .details {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: env(safe-area-inset-bottom);
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: max(var(--s4), env(safe-area-inset-bottom));
 }
-
-/* A view's tabs (Terminal, Transcript, Details). */
-.view-tabs {
-  display: flex;
-  border-bottom: 1px solid var(--line);
+.phone .details > .view-head {
+  margin: var(--s1) var(--s4) var(--s2);
+  padding: var(--s3) var(--s4);
+  gap: 6px;
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  align-items: center;
 }
-.view-tabs button {
-  flex: 1;
-  border-radius: 0;
+.phone .details > .view-head > :not(.tag) {
+  flex-basis: 100%;
+  white-space: normal;
+  font: var(--t-sub);
 }
-
-/* The overlord in the header, marked when it waits for you. */
-.overlord-link {
+.phone .details > .view-head > .dim:first-child {
+  color: var(--fg);
+}
+.phone .branch {
   display: inline-flex;
   align-items: center;
-  min-height: 44px;
-  padding: 0 4px;
-  color: var(--accent);
+  gap: 6px;
 }
-.overlord-link.attention {
-  font-weight: 600;
+.phone .branch svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.notes {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.phone .notes {
+  margin: 0 var(--s4) var(--s2);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  color: var(--fg);
+  font: var(--t-sub);
+}
+.phone .notes::before {
+  content: "Notes";
+  display: block;
+  margin-bottom: 4px;
+  font: var(--t-cap);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.phone .details .actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4);
+  border-bottom: none;
+}
+.phone .details .actions .destructive,
+.phone .details .actions .confirm {
+  order: 1;
+}
+.phone .details .actions .confirm,
+.phone .details .actions > .dim,
+.phone .details .actions > .err {
+  grid-column: 1 / -1;
+}
+.phone .details .actions > .dim,
+.phone .details .actions > .err {
+  order: 2;
+  font: var(--t-sub);
+}
+/* Edit: one column, labels above the fields. */
+.phone .edit {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s3);
+  padding: var(--s2) var(--s4) var(--s4);
+  border-bottom: none;
+}
+.phone .edit label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.phone .edit label span {
+  padding: 0 0 0 4px;
+  font: var(--t-cap);
+  color: var(--dim);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.phone .edit-buttons {
+  display: flex;
+  gap: var(--s2);
+}
+.phone .edit-buttons button {
+  flex: 1;
+}
+.phone .edit-buttons button[type="submit"] {
+  background: var(--accent-solid);
+  color: var(--on-accent);
 }
 
-/* What waits in the outbox, under the overlord's row. */
-.waiting {
-  list-style: none;
-  margin: 0;
+/* The sheet (the phone's dialog): up from the bottom, a grabber, the
+   title centred, the form's buttons in a bar at its bottom. */
+.phone .modal-back {
+  top: var(--vvtop, 0);
+  bottom: auto;
+  height: var(--vvh, 100dvh);
+  align-items: flex-end;
   padding: 0;
-  border-bottom: 1px solid var(--line);
+  background: rgb(0 0 0 / 0.45);
+  overflow: hidden;
 }
-.waiting-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+.phone .modal {
+  width: 100%;
+  max-height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top) - 12px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 0 var(--s4);
+  background: var(--panel);
+  border: none;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  box-shadow: var(--shadow);
+  animation: sheet-up 240ms var(--ease);
 }
-.waiting-text {
-  flex: 1;
-  min-width: 0;
+.phone .modal::before {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 5px;
+  margin: 6px auto 0;
+  border-radius: 3px;
+  background: var(--faint);
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+.phone .modal-head {
+  min-height: 44px;
+  margin-bottom: var(--s1);
+}
+.phone .modal-head::before {
+  content: "";
+  width: 30px;
+  flex: none;
+}
+.phone .modal-head h2 {
+  font: var(--t-title);
+  text-align: center;
+}
+.phone .modal-head .close {
+  flex: none;
+  min-width: 30px;
+  min-height: 30px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--fill);
   color: var(--dim);
-  overflow-wrap: anywhere;
+  /* (A 44 pt target around the 30 px circle.) */
+  box-shadow: 0 0 0 7px transparent;
 }
-.waiting-line.failed .waiting-text {
-  color: var(--bad);
+.phone .modal-head .close svg {
+  width: 16px;
+  height: 16px;
+}
+/* The form: one column, labels above, every field full width. */
+.phone .form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s3);
+  margin-top: var(--s2);
+}
+.phone .form .field,
+.phone .form .hints {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.phone .form .hints {
+  gap: var(--s3);
+}
+.phone .form .field-name {
+  padding: 0 0 0 4px;
+  font: var(--t-cap);
+  color: var(--dim);
+}
+.phone .form .owner {
+  display: inline;
+  margin-left: 6px;
+  font: var(--t-cap);
+}
+.phone .form .field-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.phone .form input:not([type="checkbox"]),
+.phone .form textarea,
+.phone .form select,
+.phone .picker input {
+  width: 100%;
+  min-width: 0;
+  background-color: var(--field-card);
+}
+.phone .form select {
+  background:
+    var(--chevron) right 10px center / 14px 14px no-repeat,
+    var(--field-card);
+}
+.phone .form input:disabled {
+  opacity: 0.5;
+}
+.phone .form .pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--t-body);
+  background: var(--field-card);
+  display: block;
+  line-height: 44px;
+  text-align: left;
+}
+.phone .form .field-value input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.phone .form .field-value button.link,
+.phone .form > button.link {
+  justify-content: flex-start;
+  padding: 0 4px;
+  font: var(--t-sub);
+  color: var(--accent);
+}
+.phone .form .hints-note {
+  font: var(--t-sub);
+  margin: 0;
+}
+.phone .form .small {
+  font: var(--t-sub);
+}
+.phone .note {
+  margin: var(--s2) 0 0;
+  padding: var(--s3) var(--s4);
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  font: var(--t-sub);
+}
+.phone .form .buttons {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0 calc(-1 * var(--s4));
+  padding: var(--s2) var(--s4) max(var(--s3), env(safe-area-inset-bottom));
+  background: var(--panel);
+}
+.phone .form .buttons button {
+  width: 100%;
+}
+.phone .form .buttons button.primary {
+  min-height: 50px;
+}
+.phone .form .buttons button:not(.primary) {
+  background: none;
+  color: var(--accent);
+}
+.phone .picker .choices {
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--field-card);
+}
+.phone .choices button {
+  display: block;
+  min-height: 44px;
+  border-radius: 0;
+  background: none;
+  font: var(--t-body);
+  text-align: left;
+}
+.phone .choices button.on {
+  background: var(--fill);
+}
+
+/* A notice: a floating card above the home indicator. */
+.phone .toast {
+  left: 50%;
+  right: auto;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  padding: 4px 4px 4px var(--s4);
+  gap: var(--s2);
+  background: var(--panel);
+  border: none;
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  font: var(--t-sub);
+}
+.phone .toast button {
+  flex: none;
+  background: none;
+  color: var(--dim);
+}
+/* The banner for a form the overlord opened while you typed in another. */
+.phone .banner {
+  padding: var(--s2) var(--s4);
+  background: var(--accent-soft);
+  border-bottom: none;
+  font: var(--t-sub);
+}
+.phone .banner button {
+  min-height: 36px;
+  font: 500 14px / 19px var(--font);
 }
 
 /* The input dock under a pane (components/InputDock.tsx): Voice (the
@@ -254,17 +1234,17 @@
    switch doesn't move the terminal. The panel's rounded top sits on the
    terminal's black. */
 .pane-view.on-phone {
-  background: #0b0b0d;
+  background: var(--term-bg);
 }
 .dock-wrap {
-  --key: color-mix(in srgb, var(--fg) 9%, var(--panel));
-  --key-down: color-mix(in srgb, var(--fg) 18%, var(--panel));
+  --key: var(--fill);
+  --key-down: var(--fill-down);
   position: relative;
   background: var(--panel);
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
   box-shadow:
     0 -1px 0 var(--line),
-    0 -8px 24px rgb(0 0 0 / 0.18);
+    var(--shadow-up);
   /* The row's own space below its keys counts toward the home indicator's. */
   padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - 14px));
 }
@@ -294,28 +1274,19 @@
     transform: translateY(8px);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .dock-row,
-  .card,
-  .sheet {
-    animation: none;
-  }
-}
 
-/* Keys: soft, borderless, 44 px at least. */
+/* Keys: soft, borderless, 44 px at least. A word on a key is mono, as in
+   a terminal. */
 .dock-wrap button.key {
   flex: none;
   min-width: 44px;
   min-height: 44px;
   padding: 0 10px;
   border: none;
-  border-radius: 12px;
+  border-radius: var(--r-md);
   background: var(--key);
   color: var(--fg);
-  font:
-    500 15px / 1 system-ui,
-    -apple-system,
-    sans-serif;
+  font: var(--t-mono);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -326,11 +1297,11 @@
   background: var(--key-down);
 }
 .dock-wrap button.key.on {
-  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  background: var(--accent-soft);
   color: var(--accent);
 }
 .dock-wrap button.key:disabled {
-  color: var(--dim);
+  color: var(--faint);
 }
 .dock-wrap button.key svg {
   display: block;
@@ -347,13 +1318,9 @@
   padding: 0;
   height: 48px;
 }
+/* The switch to Keys: a key like its neighbours, its icon in the accent. */
 .dock-row.row-voice button.key.switch {
-  background: none;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, var(--panel));
   color: var(--accent);
-}
-.dock-row.row-voice button.key.switch:active {
-  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
 }
 button.mic {
   width: 60px;
@@ -363,12 +1330,12 @@ button.mic {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--accent-solid);
+  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent-solid) 40%, transparent);
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   transition:
@@ -379,7 +1346,7 @@ button.mic:active {
   transform: scale(0.94);
 }
 button.mic:disabled {
-  color: var(--bg);
+  color: var(--on-accent);
 }
 button.mic.busy {
   opacity: 0.6;
@@ -394,19 +1361,14 @@ button.mic.warming::after {
   position: absolute;
   inset: -5px;
   border-radius: 50%;
-  border: 2.5px solid color-mix(in srgb, var(--accent) 25%, transparent);
-  border-top-color: var(--accent);
+  border: 2.5px solid color-mix(in srgb, var(--accent-solid) 25%, transparent);
+  border-top-color: var(--accent-solid);
   animation: mic-ring 0.9s linear infinite;
   pointer-events: none;
 }
 @keyframes mic-ring {
   to {
     transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  button.mic.warming::after {
-    animation-duration: 3s;
   }
 }
 button.mic.rec {
@@ -435,16 +1397,16 @@ button.mic.rec {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  scroll-snap-type: x proximity;
   /* Fades at the edges: there is more to scroll to. */
-  mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 20px), transparent);
   padding: 0 4px;
 }
 .dock-row.row-keys .keys-scroll::-webkit-scrollbar {
   display: none;
 }
-.dock-row.row-keys button.key {
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 14px;
+.dock-row.row-keys .keys-scroll button.key {
+  scroll-snap-align: start;
 }
 button.voice-switch {
   flex: none;
@@ -455,12 +1417,12 @@ button.voice-switch {
   padding: 0 12px 0 10px;
   border: none;
   border-radius: 22px;
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 600;
+  font: 600 15px / 1 var(--font);
   -webkit-tap-highlight-color: transparent;
 }
-button.voice-switch:active {
+.phone button.voice-switch:active {
   background: color-mix(in srgb, var(--accent) 30%, var(--panel));
 }
 
@@ -468,7 +1430,7 @@ button.voice-switch:active {
 .card {
   margin: 10px 10px 0;
   padding: 10px 12px 8px;
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   background: var(--bg);
   border: 1px solid var(--line);
   display: flex;
@@ -486,7 +1448,7 @@ button.voice-switch:active {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font: var(--t-cap);
   font-weight: 600;
   color: var(--dim);
   text-transform: uppercase;
@@ -523,7 +1485,7 @@ button.voice-switch:active {
   color: var(--dim);
   font-style: italic;
 }
-.card textarea {
+.phone .card textarea {
   font:
     17px / 1.35 system-ui,
     -apple-system,
@@ -531,10 +1493,13 @@ button.voice-switch:active {
   color: var(--fg);
   background: none;
   border: none;
+  border-radius: 0;
+  min-height: 0;
   padding: 0;
   resize: none;
   max-height: 26vh;
   outline: none;
+  box-shadow: none;
 }
 .card-actions {
   display: flex;
@@ -547,27 +1512,26 @@ button.voice-switch:active {
 .card-actions button {
   min-height: 44px;
   padding: 0 14px;
-  border-radius: 12px;
+  border-radius: var(--r-md);
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
-.card-actions button.ghost {
+.phone .card-actions button.ghost {
   border: none;
   background: none;
   color: var(--dim);
   padding: 0 8px;
 }
-.dock-wrap button.fill,
-.dock-wrap button.primary.fill {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
+.phone .dock-wrap button.fill,
+.phone .dock-wrap button.primary.fill {
+  background: var(--accent-solid);
+  color: var(--on-accent);
   font-weight: 600;
 }
-.dock-wrap button.fill:disabled {
+.phone .dock-wrap button.fill:disabled {
   opacity: 0.45;
-  color: var(--bg);
+  color: var(--on-accent);
 }
 
 /* The ⋯ sheet. */
@@ -588,23 +1552,48 @@ button.voice-switch:active {
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
-.sheet .key.wide {
-  font-size: 14px;
+.dock-wrap .sheet button.key.wide {
+  gap: 6px;
+  padding: 0 6px;
+  font: 500 14px / 1 var(--font);
 }
+/* Text size: a label, then one pill holding A−, the size, A+; the echo
+   read-out at the far right. */
 .sheet-font {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   padding: 0 4px;
 }
+.sheet-font > .dim {
+  margin-right: var(--s3);
+  font: var(--t-cap);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dock-wrap .sheet-font button.key {
+  border-radius: 22px 0 0 22px;
+  padding: 0 12px 0 16px;
+}
+.dock-wrap .sheet-font button.key + .font-px + button.key {
+  border-radius: 0 22px 22px 0;
+  padding: 0 16px 0 12px;
+}
 .sheet-font .font-px {
-  min-width: 24px;
+  min-width: 28px;
+  height: 44px;
+  line-height: 44px;
   text-align: center;
+  background: var(--key);
+  font: var(--t-mono);
+  line-height: 44px;
   font-variant-numeric: tabular-nums;
 }
 .sheet-font .echo {
   margin-left: auto;
-  font-size: 12px;
+  font: var(--t-cap);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
 }
 .dock-note {
   margin: 8px 12px 0;
@@ -651,16 +1640,21 @@ button.voice-switch:active {
   flex: 1;
   min-width: 0;
   color: var(--dim);
+  font: var(--t-sub);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
-.control-row button {
+.phone .control-row button {
   min-height: 44px;
   padding: 0 18px;
-  border-radius: 22px;
+  border-radius: var(--r-full);
 }
 .dock-wrap.control.attention {
   box-shadow:
     0 -1.5px 0 var(--accent),
-    0 -8px 24px rgb(0 0 0 / 0.18);
+    var(--shadow-up);
 }
 /* The screen's text for UI tests (debug builds): read, never seen. */
 .term-mirror {
@@ -673,110 +1667,251 @@ button.voice-switch:active {
   white-space: pre;
 }
 
-/* Pairing and the status screen. */
+/* Pairing (and the starting screen): centred under the robot. */
 .pair {
-  padding: max(24px, env(safe-area-inset-top)) 20px 24px;
+  padding: max(24px, env(safe-area-inset-top)) var(--s4) 24px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   max-width: 480px;
   margin: 0 auto;
 }
-/* The first screens sit centred under the robot; the status screen
-   (also .pair) keeps its left-aligned list. */
 section.pair:has(.pair-robot) {
   min-height: 100dvh;
   box-sizing: border-box;
   justify-content: center;
   align-items: center;
   text-align: center;
-  gap: 16px;
+  gap: var(--s4);
 }
 .pair-robot {
-  width: 128px;
-  height: 128px;
-  border-radius: 28px;
-  box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+  width: 112px;
+  height: 112px;
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+  margin-bottom: var(--s2);
 }
 .pair h1 {
-  font-size: 24px;
+  font: var(--t-large);
   margin: 0;
-}
-section.pair:has(.pair-robot) .big {
-  align-self: center;
-  min-width: 200px;
-  margin-top: 8px;
-}
-section.pair:has(.pair-robot) .pair-form {
-  align-self: stretch;
-  text-align: left;
 }
 .pair p {
   margin: 0;
+  max-width: 300px;
+  color: var(--dim);
 }
-.pair .big {
-  font-size: 18px;
-  padding: 10px 24px;
-  align-self: flex-start;
+.pair p strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.pair code {
+  font: var(--t-mono);
+  background: var(--fill);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  color: var(--fg);
+}
+.phone .pair button {
+  width: 100%;
+  max-width: 320px;
+}
+.phone .pair .big,
+.phone .pair button.primary {
+  min-height: 50px;
+  font-size: 17px;
+}
+/* Cancel: plain, under the main button. */
+.phone .pair button:not(.primary) {
+  background: none;
+  color: var(--accent);
 }
 .pair .code {
-  font-size: 36px;
-  letter-spacing: 4px;
+  font: 600 34px / 44px var(--mono);
+  letter-spacing: 6px;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
+  color: var(--fg);
+  background: var(--panel);
+  border-radius: var(--r-lg);
+  padding: var(--s3) var(--s5) var(--s3) calc(var(--s5) + 6px);
+  max-width: none;
 }
 .pair-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--s4);
+  align-self: stretch;
+  align-items: center;
+  text-align: left;
 }
 .pair-form .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  width: 100%;
+  max-width: 320px;
+}
+.pair-form .field-name {
+  padding-left: 4px;
+  font: var(--t-cap);
+  color: var(--dim);
+}
+.pair-form input {
+  width: 100%;
+}
+.pair-form .buttons {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s1);
+  width: 100%;
+}
+.pair-form p {
+  text-align: center;
+  align-self: center;
 }
 .err-line {
   color: var(--bad);
+  font: var(--t-sub);
 }
+.phone .pair.starting .hint {
+  padding: 0;
+}
+
+/* The status screen: grouped cards. */
 .status-screen {
   overflow-y: auto;
+  padding-bottom: max(var(--s4), env(safe-area-inset-bottom));
 }
 .facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 8px 16px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: var(--s2) var(--s4);
+  padding: 0 var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+}
+.facts dt,
+.facts dd {
   margin: 0;
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
+  padding: var(--s3) 0;
+  font: var(--t-sub);
 }
 .facts dt {
   color: var(--dim);
+  padding-right: var(--s4);
 }
 .facts dd {
-  margin: 0;
+  text-align: right;
+  color: var(--fg);
   overflow-wrap: anywhere;
+}
+.facts dt:not(:first-of-type),
+.facts dt:not(:first-of-type) + dd {
+  box-shadow: inset 0 1px 0 var(--line);
+}
+.facts dd .dim {
+  font: var(--t-mono);
+  color: var(--faint);
 }
 .toggles {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--line);
+  margin: var(--s2) var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--panel);
 }
 .toggle {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: var(--s3);
+  min-height: 44px;
+  padding: var(--s3) var(--s4);
+}
+.toggle + .toggle {
+  background: linear-gradient(var(--line), var(--line)) var(--s4) 0 / 100% 1px no-repeat;
 }
 .toggle > span {
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
-.toggle input {
-  width: 24px;
-  height: 24px;
+.phone .toggle-note {
+  font: var(--t-sub);
+  color: var(--dim);
 }
-.unpair {
-  border-bottom: none;
-  padding-bottom: max(12px, env(safe-area-inset-bottom));
+/* A switch: the checkbox drawn as a track and a knob, no extra markup. */
+.phone .toggle input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 51px;
+  height: 31px;
+  margin: 0;
+  border-radius: var(--r-full);
+  background-color: var(--fill-down);
+  background-image: radial-gradient(
+    circle closest-side,
+    #fff 92%,
+    rgb(0 0 0 / 0.1) 96%,
+    transparent 100%
+  );
+  background-size: 29px 29px;
+  background-repeat: no-repeat;
+  background-position: 1px center;
+  transition:
+    background-position 180ms var(--ease),
+    background-color 180ms var(--ease);
+}
+.phone .toggle input[type="checkbox"]:checked {
+  background-color: var(--ok);
+  background-position: 21px center;
+}
+.phone .toggle input[type="checkbox"]:disabled {
+  opacity: 0.4;
+}
+.phone .toggle input[type="checkbox"]:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* Unpair: one centred red row in its own card. */
+.phone .unpair {
+  display: flex;
+  margin: var(--s4) var(--s4) 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-lg);
+  background: var(--panel);
+}
+.phone .unpair > button {
+  flex: 1;
+  background: none;
+  font-weight: 400;
+}
+.phone .unpair .confirm {
+  flex: 1;
+  background: none;
+}
+
+/* Reduced motion: what this page animates goes, or is only a fade. */
+@media (prefers-reduced-motion: reduce) {
+  .dock-row,
+  .card,
+  .sheet,
+  .phone .modal {
+    animation: none;
+  }
+  .phone button,
+  .phone .row,
+  .phone .toggle input[type="checkbox"] {
+    transition: none;
+  }
+  .phone button:active:not(:disabled, .mic) {
+    transform: none;
+  }
+  .phone .st-working .dot {
+    animation: none;
+  }
+  button.mic.warming::after {
+    animation-duration: 3s;
+  }
 }

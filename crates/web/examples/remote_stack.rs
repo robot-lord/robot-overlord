@@ -14,6 +14,8 @@
 //!   same key (a new `boot`, an empty queue);
 //! - `stop-plugin`, `start-plugin`: stop or start `rlord-web`;
 //! - `status`: `relay.status`;
+//! - `web-url`: the local page's URL, with its token (to look at the
+//!   desktop page beside the phone's);
 //! - `hold-overlord`: a page (`page:stack`) takes the fake overlord's pane,
 //!   so a device showing it is a viewer (the app's screenshots);
 //! - `hold-pairing`: `--auto-confirm` waits, so a pairing stays on its six
@@ -402,6 +404,12 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
         "status" => {
             let s = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await??;
             say(json!({"event": "status", "status": s}))
+        }
+        "web-url" => {
+            let s = tokio::task::spawn_blocking(|| rpc("web.status", json!({}))).await??;
+            let port = s["port"].as_u64().context("the plugin reported no port")?;
+            let url = rlord_core::plugin::page_url(port)?;
+            say(json!({"event": "web-url", "url": url}))
         }
         "hold-overlord" => {
             let d = daemon.clone();
