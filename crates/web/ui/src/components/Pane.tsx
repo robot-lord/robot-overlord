@@ -12,15 +12,17 @@ import type { Store } from "../store";
 import { mountTerm, type TermHandle } from "../term";
 import type { Mods } from "../term/keys";
 import { fontStep, loadFont, saveFont } from "../term/layout";
-import { KeyRow } from "./KeyRow";
+import { type Dictate, KeyRow } from "./KeyRow";
 
-/** What only the phone has: the shell's pasteboard, the key row, the font steps. */
+/** What only the phone has: the shell's pasteboard and dictation, the key row, the font steps. */
 export interface PhoneExtras {
   /** The pasteboard's text, by the shell (null: no answer). */
   paste(): Promise<string | null>;
   copy(text: string): void;
   /** A debug build: mirror the screen's text into a hidden element (UI tests read it). */
   debug: boolean;
+  /** On-device dictation (the app only, when its model is bundled). */
+  dictate: Dictate | null;
 }
 
 function safeStorage(): Storage | null {
@@ -188,6 +190,7 @@ export function Pane({
           font={font}
           changeFont={changeFont}
           echo={echo}
+          dictate={phone.dictate}
         />
       )}
       {phone?.debug && (

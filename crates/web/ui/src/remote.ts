@@ -232,6 +232,12 @@ export class RemoteTransport implements Transport, PaneBridge {
     this.send({ app: "copy", text });
   }
 
+  /** On-device dictation, by the shell (answered by `dictation` events). */
+  dictate(what: "start" | "stop" | "cancel"): void {
+    const app = { start: "dictate_start", stop: "dictate_stop", cancel: "dictate_cancel" } as const;
+    this.send({ app: app[what] });
+  }
+
   private answerPaste(text: string | null): void {
     const w = this.pasteWaiters;
     this.pasteWaiters = [];
@@ -295,6 +301,7 @@ export class RemoteTransport implements Transport, PaneBridge {
         case "outbox":
         case "status":
         case "settings":
+        case "dictation":
           this.on.app(m);
           return;
         default:

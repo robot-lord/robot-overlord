@@ -11,7 +11,7 @@ import { FormHost } from "./components/FormHost";
 import { Toast } from "./components/Toast";
 import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
-import { debugBuild, Phone, screen, viewportVars, waitingWords } from "./phone";
+import { canDictate, debugBuild, Phone, screen, viewportVars, waitingWords } from "./phone";
 import { wirePhone } from "./phoneApp";
 import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
@@ -137,6 +137,17 @@ function App({ t }: { t: RemoteTransport }) {
     paste: () => t.paste(),
     copy: (text) => t.copy(text),
     debug: debugBuild(phone.settings.value),
+    dictate: canDictate(phone.settings.value)
+      ? {
+          state: phone.dictation.value,
+          start: () => t.dictate("start"),
+          stop: () => t.dictate("stop"),
+          cancel: () => t.dictate("cancel"),
+          clear: () => {
+            phone.dictation.value = null;
+          },
+        }
+      : null,
   };
   const sc = screen(phone.conn.value, phone.pairing.value);
   if (sc === "starting") {

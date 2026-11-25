@@ -645,6 +645,8 @@ export interface SettingsEvent {
   platform: "ios" | "android" | "bridge";
   /** A debug build: the page mirrors a terminal's text into a hidden element (UI tests read it). */
   debug?: boolean;
+  /** The shell can dictate (its speech model is bundled): the key row shows a microphone. */
+  dictation?: boolean;
 }
 
 /** The shell's answer to `{"app":"paste"}`: the pasteboard's text ("" when it has none). */
@@ -653,6 +655,24 @@ export interface PasteEvent {
   text: string;
 }
 
+/**
+ * On-device dictation, from the shell: `listening` with the text so far
+ * (`loading` while the model loads the first time), `working` while the
+ * last pass runs, `done` with the text, `idle` after a cancel, `error`.
+ */
+export type DictationEvent =
+  | { event: "dictation"; state: "listening"; text: string; loading?: boolean }
+  | { event: "dictation"; state: "working"; text: string }
+  | { event: "dictation"; state: "done"; text: string }
+  | { event: "dictation"; state: "idle" }
+  | {
+      event: "dictation";
+      state: "error";
+      /** `denied`: no microphone access; `no_model`: none bundled. */
+      error: "denied" | "no_model" | "failed";
+      message: string;
+    };
+
 /** What the native side sends the page beyond the control socket's messages. */
 export type AppEvent =
   | ConnEvent
@@ -660,7 +680,8 @@ export type AppEvent =
   | OutboxEvent
   | StatusEvent
   | SettingsEvent
-  | PasteEvent;
+  | PasteEvent
+  | DictationEvent;
 
 // Panes over the bridge (docs/working/web-ui-remote.md, "Slice 5 build",
 // "Engine and page (the bridge)"). A pane is a stream of the device's
@@ -721,7 +742,11 @@ export type AppMessage =
   /** The shell's: answered `paste` with the pasteboard's text (iOS shows its paste notice). */
   | { app: "paste" }
   /** The shell's: puts `text` on the pasteboard. */
-  | { app: "copy"; text: string };
+  | { app: "copy"; text: string }
+  /** The shell's: on-device dictation, answered by `dictation` events. */
+  | { app: "dictate_start" }
+  | { app: "dictate_stop" }
+  | { app: "dictate_cancel" };
 
 /** Everything the native side sends the page. */
 export type BridgeMessage = ControlMessage | RemoteReply | AppEvent | PaneEvent;

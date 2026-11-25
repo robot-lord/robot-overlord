@@ -8,6 +8,7 @@ import type {
   AppEvent,
   ConnEvent,
   ConnKind,
+  DictationEvent,
   Hello,
   OutboxItem,
   PairingEvent,
@@ -161,6 +162,46 @@ export function waitingWords(i: OutboxItem): string {
   }
 }
 
+/** The shell can dictate on the phone (its speech model is bundled). */
+export function canDictate(s: SettingsEvent | null): boolean {
+  return s?.dictation === true;
+}
+
+/** How much of the text so far the listening strip shows: its end. */
+export const DICTATION_TAIL = 140;
+
+/** The end of `text`, cut at a word, for the two-line listening strip. */
+export function dictationTail(text: string, max = DICTATION_TAIL): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(text.length - max);
+  const space = cut.indexOf(" ");
+  return `…${space >= 0 && space < max / 4 ? cut.slice(space + 1) : cut}`;
+}
+
+/** Dictated text after what the compose line already holds. */
+export function appendDictated(have: string, said: string): string {
+  const t = said.trim();
+  if (!t) return have;
+  if (!have) return t;
+  return /\s$/.test(have) ? have + t : `${have} ${t}`;
+}
+
+/** What the listening strip says while nothing has been heard yet. */
+export function dictationWords(ev: DictationEvent): string {
+  switch (ev.state) {
+    case "listening":
+      if (ev.text) return dictationTail(ev.text);
+      return ev.loading ? "Listening (loading the speech model)…" : "Listening…";
+    case "working":
+      return ev.text ? `${dictationTail(ev.text)} …` : "Making text…";
+    case "error":
+      return ev.message;
+    case "done":
+    case "idle":
+      return "";
+  }
+}
+
 /** A debug build of the app (or the desktop bridge): panes mirror their text for UI tests. */
 export function debugBuild(s: SettingsEvent | null): boolean {
   return s?.debug === true || s?.platform === "bridge";
@@ -175,6 +216,8 @@ export class Phone {
   readonly settings = signal<SettingsEvent | null>(null);
   /** The host's last hello (its version, for the status screen). */
   readonly hello = signal<Hello | null>(null);
+  /** On-device dictation's last event (null: nothing under way or to show). */
+  readonly dictation = signal<DictationEvent | null>(null);
 
   apply(ev: AppEvent): void {
     switch (ev.event) {
@@ -206,6 +249,9 @@ export class Phone {
         return;
       case "paste":
         // (RemoteTransport answers its `paste()` with it.)
+        return;
+      case "dictation":
+        this.dictation.value = ev.state === "idle" ? null : ev;
         return;
     }
   }

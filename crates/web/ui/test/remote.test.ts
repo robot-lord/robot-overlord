@@ -233,6 +233,24 @@ describe("pane streams on the transport", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(q).resolves.toBeNull();
   });
+
+  it("starts and stops dictation by the shell and hands its events on", () => {
+    const h = harness();
+    h.t.dictate("start");
+    h.t.dictate("stop");
+    h.t.dictate("cancel");
+    expect([h.bridge.json(1), h.bridge.json(2), h.bridge.json(3)]).toEqual([
+      { app: "dictate_start" },
+      { app: "dictate_stop" },
+      { app: "dictate_cancel" },
+    ]);
+    h.bridge.push({ event: "dictation", state: "listening", text: "hello", loading: false });
+    h.bridge.push({ event: "dictation", state: "done", text: "hello there" });
+    expect(h.app).toEqual([
+      { event: "dictation", state: "listening", text: "hello", loading: false },
+      { event: "dictation", state: "done", text: "hello there" },
+    ]);
+  });
 });
 
 describe("the bridge", () => {

@@ -4,10 +4,14 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  appendDictated,
+  canDictate,
   connBad,
   connWords,
   debugBuild,
   deviceName,
+  dictationTail,
+  dictationWords,
   keysWords,
   Phone,
   relayName,
@@ -191,5 +195,47 @@ describe("the outbox's line and debug builds", () => {
     expect(debugBuild({ ...s, platform: "ios" })).toBe(false);
     expect(debugBuild({ ...s, platform: "ios", debug: true })).toBe(true);
     expect(debugBuild({ ...s, platform: "bridge" })).toBe(true);
+  });
+
+  it("shows the microphone only when the shell says it can dictate", () => {
+    const s = { event: "settings", app_lock: false, notifications: false } as const;
+    expect(canDictate(null)).toBe(false);
+    expect(canDictate({ ...s, platform: "ios" })).toBe(false);
+    expect(canDictate({ ...s, platform: "bridge" })).toBe(false);
+    expect(canDictate({ ...s, platform: "ios", dictation: true })).toBe(true);
+  });
+});
+
+describe("dictation", () => {
+  it("keeps the shell's last event, and nothing after a cancel", () => {
+    const p = run([{ event: "dictation", state: "listening", text: "", loading: true }]);
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe(
+      "Listening (loading the speech model)…",
+    );
+    p.apply({ event: "dictation", state: "listening", text: "run the tests", loading: false });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests");
+    p.apply({ event: "dictation", state: "working", text: "run the tests" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests …");
+    p.apply({ event: "dictation", state: "idle" });
+    expect(p.dictation.value).toBeNull();
+    p.apply({ event: "dictation", state: "error", error: "denied", message: "no mic" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("no mic");
+  });
+
+  it("shows the end of a long text, cut at a word", () => {
+    expect(dictationTail("short")).toBe("short");
+    const long = `${"word ".repeat(60)}the end`;
+    const t = dictationTail(long, 40);
+    expect(t.startsWith("…")).toBe(true);
+    expect(t.endsWith("the end")).toBe(true);
+    expect(t.length).toBeLessThanOrEqual(41);
+    expect(t.slice(1).startsWith("word")).toBe(true);
+  });
+
+  it("adds dictated text after what the compose line holds", () => {
+    expect(appendDictated("", " hello ")).toBe("hello");
+    expect(appendDictated("git", "status")).toBe("git status");
+    expect(appendDictated("git ", "status")).toBe("git status");
+    expect(appendDictated("keep", "  ")).toBe("keep");
   });
 });
