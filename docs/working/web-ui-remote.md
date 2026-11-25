@@ -6005,16 +6005,51 @@ the reopen time on mobile wants it (not built).
 A test build to see how it feels, on `feat/web-ui-5` (local commits).
 The full iOS keyboard covers half the terminal; this dictates without it.
 
-**What it is.** A microphone key at the front of the phone's key row
-(the app only, and only when the shell says `dictation: true` in
-`settings`, i.e. the model is bundled; never on the desktop page or the
-bridge). Tap to start, tap again (or Done) to stop, ✕ to cancel. The
-keyboard goes down on start. While listening, a strip above the key row
-(two lines at most) shows a pulsing dot and the end of the text so far.
-On stop the text lands in the compose line (✎), unfocused, so the
-keyboard stays down until the user taps into it; Send or Paste as
-before. A second dictation appends. Leaving the pane while listening
-cancels. The app going to the background stops and keeps the text.
+**What it is.** Two input modes below a pane (`components/InputDock.tsx`,
+the pure part in `term/inputMode.ts`), kept per device: by the shell
+(`input_mode` in the `settings` message and event, in UserDefaults),
+since the app's page store is non-persistent and its localStorage ends
+with the app; localStorage (`rlord.inputMode`) too, for the bridge. Voice exists only when the shell says
+`dictation: true` in `settings` (the model is bundled; never on the
+desktop page or the bridge) and is the default there; elsewhere it is
+Keys only.
+
+- **Voice:** the keyboard stays down and a tap on the terminal does
+  nothing (`setTapToType(false)` in `term.ts` stops xterm.js's
+  focus-on-mousedown). A dock (panel, rounded top, 72 px plus the safe
+  area): Esc, ↑, ↓, the round accent microphone, ⏎, ⋯, and the switch to
+  Keys. The microphone turns into a pulsing stop button; a draft card
+  above the dock shows the draft so far and the live words (Cancel,
+  Done). On Done the text stays in the card: tap to edit (the keyboard
+  comes up for that edit only, and the dock row steps aside), Send
+  (paste + Enter), Paste, Clear. Dictating again appends. No draft, not
+  listening: no card. ⋯ opens a sheet: Tab, ⇧Tab, ←, →, Ctrl, Alt, ^C,
+  Del (DEL, for a slip without the keyboard), Paste, *Write a line* (the old compose line: the card, empty and
+  focused), Copy screen, text size.
+- **Keys:** the keyboard types straight into the terminal; a key row
+  over it: a "Voice" pill first, then (scrolling) Esc, Tab, ⇧Tab, Ctrl,
+  Alt, the arrows, ⏎, ^C, then ⋯ (Paste, Write a line, Copy screen, text
+  size) and hide/show the keyboard. With the keyboard down the row is
+  72 px, like Voice's, so a switch doesn't move the terminal; with it
+  up it is 52 px and drops the safe-area padding (`kb-up` on the root,
+  `keyboardUp` in `phone.ts`).
+- **Viewer:** while another screen holds the pane, the dock shows "Controlled
+  by …" and Take over in the same place (`ControlDock`); the desktop page
+  keeps its bar on top.
+
+Leaving the pane while listening cancels. The app going to the
+background stops and keeps the text. Debug builds take
+`-rlordFakeDictation "<text>"` (a stand-in, word by word, no mic or
+model) for the UI test's screenshot walk-through
+(`testShowsTheInputDock`, run when `TEST_RUNNER_RLORD_SHOTS` names a
+folder), with the stack's `hold-overlord` for the viewer's dock and
+`-rlordAppearance dark|light` (debug) for the look, since the
+simulator's own appearance setting didn't reach the app.
+
+Owed: the font size (`rlord.termFont`) is still only in localStorage, so
+on the phone it resets when the app quits; it could ride the same
+`settings` field. The draft card's text is per pane mount (leaving the
+pane drops it).
 
 **Engine.** NVIDIA Parakeet TDT 0.6B v3 as Core ML
 (`FluidInference/parakeet-tdt-0.6b-v3-coreml` at revision
