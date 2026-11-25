@@ -1064,7 +1064,7 @@
   background: none;
   border-radius: 0;
   padding: 2px 0 2px var(--s2);
-  box-shadow: inset 2px 0 0 var(--line);
+  box-shadow: inset 2px 0 0 var(--fill-down);
 }
 .msg-at {
   font: var(--t-cap);
@@ -1269,7 +1269,9 @@
   align-items: flex-end;
   padding: 0;
   background: rgb(0 0 0 / 0.45);
-  overflow: hidden;
+  /* (clip, not hidden: focusing the sheet's first control while it
+     slides up must not scroll the backdrop and lift the sheet.) */
+  overflow: clip;
 }
 .phone .modal {
   width: 100%;
@@ -1420,7 +1422,7 @@
   font: var(--t-sub);
   color: var(--accent);
 }
-.phone .form .field-value > .small {
+.phone .form .field-value .small {
   padding-left: 4px;
 }
 .phone .form .hints-note {
@@ -2307,6 +2309,10 @@ section.pair:has(.pair-robot) {
 .phone .pane-view.stopped,
 .phone .pane-view.stopped > .pane {
   background: var(--bg);
+}
+/* (The terminal draws its own black: hidden while there is nothing in it.) */
+.phone .pane-view.stopped .term {
+  visibility: hidden;
 }
 .phone .pane-view.stopped .pane-note {
   background: none;

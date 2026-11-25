@@ -405,6 +405,12 @@ final class PairAndAskUITests: XCTestCase {
             // The app lock's cover (a simulator has no passcode: as far as it shows).
             launch(["-rlordReset", "YES", "-appLock", "YES"] + appearance)
             XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 10), "no lock cover")
+            // The system's passcode sheet comes up over the cover: close it
+            // (its × at the top left), so the cover itself shows.
+            Thread.sleep(forTimeInterval: 2)
+            XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                .coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.115)).tap()
+            Thread.sleep(forTimeInterval: 1)
             try shot("lock-\(look)")
             // Pairing's first step, and the scanner.
             launch(["-rlordReset", "YES", "-appLock", "NO"] + appearance)
@@ -433,6 +439,8 @@ final class PairAndAskUITests: XCTestCase {
             try stack(#"rpc session.archive {"ref":"fixture-7"}"#)
             show("Both")
             waitFor(shows("fixture session 7"), "the archived row")
+            // (It is last: scroll the list to it.)
+            page().swipeUp()
             try shot("list-archived-\(look)")
             try stack(#"rpc session.unarchive {"ref":"fixture-7"}"#)
             show("Live")
