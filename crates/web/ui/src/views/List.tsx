@@ -4,15 +4,16 @@
 
 import { useSignal, useSignalEffect } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Tell } from "../components/Actions";
 import { now, ago, lastUpdate } from "../components/time";
 import { Icon, ICON } from "../components/icons";
+import { Modal } from "../components/Modal";
 import { Status } from "../components/Status";
 import { usageFigure } from "../components/usage";
-import type { Overlord, Row, Snapshot } from "../proto";
+import type { Overlord, Row, Snapshot, Sort } from "../proto";
 import { href, type Route } from "../route";
-import { SORTS, type Store, type View } from "../store";
+import { DEFAULT_VIEW, SORTS, type Store, type View } from "../store";
 import type { Caps } from "../transport";
 import type { FormKind } from "../ui";
 
@@ -26,6 +27,8 @@ export function List({
   route,
   caps,
   oneNew = false,
+  hideNew = false,
+  compact = false,
   waiting,
 }: {
   store: Store;
@@ -33,6 +36,10 @@ export function List({
   caps: Caps;
   /** One New button (describe; manual from inside it): no keyboard for `n` / `N`. */
   oneNew?: boolean;
+  /** No New button here (the phone's is in its title bar). */
+  hideNew?: boolean;
+  /** The sort, the order and live/archived behind one button and a sheet (the phone). */
+  compact?: boolean;
   /** Under the overlord's row: what waits in the phone's outbox. */
   waiting?: ComponentChildren;
 }) {
@@ -43,32 +50,34 @@ export function List({
   const selected = route.kind === "session" ? route.id : store.selected.value;
   return (
     <div class="list">
-      <div class="new">
-        {oneNew ? (
-          <button type="button" class="tinted" onClick={() => open(store, "describe")}>
-            + New session
-          </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              title="describe it; the overlord sets it up (n)"
-              onClick={() => open(store, "describe")}
-            >
+      {!hideNew && (
+        <div class="new">
+          {oneNew ? (
+            <button type="button" class="tinted" onClick={() => open(store, "describe")}>
               + New session
             </button>
-            <button
-              type="button"
-              class="dim"
-              title="pick every field yourself (N)"
-              onClick={() => open(store, "manual")}
-            >
-              Manual
-            </button>
-          </>
-        )}
-      </div>
-      <Controls store={store} view={view} />
+          ) : (
+            <>
+              <button
+                type="button"
+                title="describe it; the overlord sets it up (n)"
+                onClick={() => open(store, "describe")}
+              >
+                + New session
+              </button>
+              <button
+                type="button"
+                class="dim"
+                title="pick every field yourself (N)"
+                onClick={() => open(store, "manual")}
+              >
+                Manual
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      <Controls store={store} view={view} compact={compact} />
       {snap && <OverlordRow o={snap.overlord} labels={labels} active={route.kind === "overlord"} />}
       {snap?.overlord && caps.tell && <Tell store={store} />}
       {waiting}
@@ -88,7 +97,8 @@ export function open(store: Store, kind: FormKind): void {
   store.form.value = { kind, cmd: null, touched: false };
 }
 
-function Controls({ store, view }: { store: Store; view: View }) {
+function Controls({ store, view, compact }: { store: Store; view: View; compact: boolean }) {
+  const [viewing, setViewing] = useState(false);
   // Typing waits a moment before asking the daemon.
   const text = useSignal(view.search);
   useSignalEffect(() => {
@@ -127,43 +137,137 @@ function Controls({ store, view }: { store: Store; view: View }) {
           text.value = e.currentTarget.value;
         }}
       />
-      <label class="sort">
-        <span class="dim">sort</span>
-        <select
-          value={view.sort}
-          onChange={(e) => {
-            const v = SORTS.find((s) => s.sort === e.currentTarget.value);
-            if (v) store.setView({ sort: v.sort });
-          }}
-        >
-          {SORTS.map((s) => (
-            <option value={s.sort}>{s.label}</option>
-          ))}
-        </select>
-      </label>
-      <button
-        type="button"
-        class="reverse"
-        title="reverse the order"
-        aria-pressed={view.reverse}
-        onClick={() => store.setView({ reverse: !view.reverse })}
-      >
-        <Icon d={view.reverse ? ICON.arrowUp : ICON.arrowDown} size={13} />
-      </button>
-      <select
-        class="archived"
-        aria-label="live or archived"
-        value={view.archived}
-        onChange={(e) => {
-          const v = e.currentTarget.value;
-          if (v === "live" || v === "only" || v === "all") store.setView({ archived: v });
-        }}
-      >
-        <option value="live">live</option>
-        <option value="only">archived</option>
-        <option value="all">live and archived</option>
-      </select>
+      {compact ? (
+        <>
+          <ViewButton view={view} show={() => setViewing(true)} />
+          {viewing && <ViewSheet store={store} view={view} close={() => setViewing(false)} />}
+        </>
+      ) : (
+        <>
+          <label class="sort">
+            <span class="dim">sort</span>
+            <select
+              value={view.sort}
+              onChange={(e) => {
+                const v = SORTS.find((s) => s.sort === e.currentTarget.value);
+                if (v) store.setView({ sort: v.sort });
+              }}
+            >
+              {SORTS.map((s) => (
+                <option value={s.sort}>{s.label}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            class="reverse"
+            title="reverse the order"
+            aria-pressed={view.reverse}
+            onClick={() => store.setView({ reverse: !view.reverse })}
+          >
+            <Icon d={view.reverse ? ICON.arrowUp : ICON.arrowDown} size={13} />
+          </button>
+          <select
+            class="archived"
+            aria-label="live or archived"
+            value={view.archived}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              if (v === "live" || v === "only" || v === "all") store.setView({ archived: v });
+            }}
+          >
+            <option value="live">live</option>
+            <option value="only">archived</option>
+            <option value="all">live and archived</option>
+          </select>
+        </>
+      )}
     </div>
+  );
+}
+
+const SHOW: { archived: View["archived"]; label: string; short: string }[] = [
+  { archived: "live", label: "Live", short: "live" },
+  { archived: "only", label: "Archived", short: "archived" },
+  { archived: "all", label: "Both", short: "live and archived" },
+];
+
+/** The order's two directions, in the words the sort calls for (the daemon's first). */
+function orderWords(sort: Sort): [string, string] {
+  if (sort === "name") return ["A to Z", "Z to A"];
+  if (sort === "usage") return ["Most first", "Least first"];
+  return ["Newest first", "Oldest first"];
+}
+
+/** The phone's sort, order and live/archived in words: one button that opens the View sheet. */
+function ViewButton({ view, show: showSheet }: { view: View; show: () => void }) {
+  const sort = SORTS.find((s) => s.sort === view.sort)?.label ?? view.sort;
+  const show = SHOW.find((s) => s.archived === view.archived)?.short ?? view.archived;
+  const changed =
+    view.sort !== DEFAULT_VIEW.sort ||
+    view.reverse !== DEFAULT_VIEW.reverse ||
+    view.archived !== DEFAULT_VIEW.archived;
+  return (
+    <button
+      type="button"
+      class={`view-button${changed ? " changed" : ""}`}
+      aria-label={`View: ${sort}, ${orderWords(view.sort)[view.reverse ? 1 : 0]}, ${show}`}
+      onClick={showSheet}
+    >
+      <Icon d={ICON.sort} size={16} />
+      <span class="view-words">
+        {sort} {view.reverse ? "↑" : "↓"} · {show}
+      </span>
+    </button>
+  );
+}
+
+/** One choice in the View sheet: a row with a check when chosen. */
+function Choice({ on, label, pick }: { on: boolean; label: string; pick: () => void }) {
+  return (
+    <button type="button" role="menuitemradio" aria-checked={on} class="choice" onClick={pick}>
+      <span>{label}</span>
+      {on && <Icon d={ICON.check} size={18} />}
+    </button>
+  );
+}
+
+/** The View sheet (the phone): Sort, Order, Show. Each tap applies; Done closes. */
+function ViewSheet({ store, view, close }: { store: Store; view: View; close: () => void }) {
+  const [first, second] = orderWords(view.sort);
+  return (
+    <Modal title="View" onClose={close}>
+      <div class="view-sheet">
+        <p class="choice-head">Sort</p>
+        <div class="choices-card" role="group" aria-label="sort">
+          {SORTS.map((s) => (
+            <Choice
+              on={view.sort === s.sort}
+              label={s.label}
+              pick={() => store.setView({ sort: s.sort })}
+            />
+          ))}
+        </div>
+        <p class="choice-head">Order</p>
+        <div class="choices-card" role="group" aria-label="order">
+          <Choice on={!view.reverse} label={first} pick={() => store.setView({ reverse: false })} />
+          <Choice on={view.reverse} label={second} pick={() => store.setView({ reverse: true })} />
+        </div>
+        <p class="choice-head">Show</p>
+        <div class="choices-card" role="group" aria-label="show">
+          {SHOW.map((s) => (
+            <Choice
+              on={view.archived === s.archived}
+              label={s.label}
+              pick={() => store.setView({ archived: s.archived })}
+            />
+          ))}
+        </div>
+        <button type="button" class="primary done" onClick={close}>
+          Done
+        </button>
+      </div>
+    </Modal>
   );
 }
 

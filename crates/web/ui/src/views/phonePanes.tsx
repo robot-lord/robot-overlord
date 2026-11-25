@@ -61,23 +61,27 @@ function useTab(tabs: Tab[]): [Tab, (t: Tab) => void] {
   return [picked && tabs.includes(picked) ? picked : first, pick];
 }
 
-/** The overlord: its terminal (Start when it isn't running) and its transcript. */
+const OVERLORD_TABS: Tab[] = ["terminal", "transcript", "details"];
+
+/** The overlord: its terminal (Start when it isn't running), its transcript, its agents and buttons. */
 export function OverlordBody({
   store,
   t,
   o,
+  details,
   extras,
 }: {
   store: Store;
   t: RemoteTransport;
   o: Overlord;
+  details: ComponentChildren;
   extras: PhoneExtras;
 }) {
   const makeLink = useStream(t, "overlord");
-  const [tab, pick] = useTab(["terminal", "transcript"]);
+  const [tab, pick] = useTab(OVERLORD_TABS);
   return (
     <>
-      <Tabs tabs={["terminal", "transcript"]} on={tab} pick={pick} />
+      <Tabs tabs={OVERLORD_TABS} on={tab} pick={pick} />
       {tab === "terminal" ? (
         <Pane
           store={store}
@@ -92,8 +96,10 @@ export function OverlordBody({
             </>
           }
         />
-      ) : (
+      ) : tab === "transcript" ? (
         <SessionText store={store} api={t} s={o} />
+      ) : (
+        details
       )}
     </>
   );

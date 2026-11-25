@@ -5,9 +5,10 @@
 
 import { useEffect, useState } from "preact/hooks";
 import { ConfirmButton } from "../components/Actions";
-import { Back } from "./Session";
+import { NavBar } from "./Session";
+import type { ComponentChildren } from "preact";
 import {
-  connBad,
+  connTone,
   connWords,
   deviceName,
   keysWords,
@@ -21,12 +22,28 @@ import robot from "../assets/robot.png";
 
 export type Send = (m: AppMessage) => void;
 
-/** The header's connection line: the state in words, with the host's name. */
+/** The list's connection line: the state in words, with the host's name. */
 export function ConnLine({ phone }: { phone: Phone }) {
   const c = phone.conn.value;
-  const bad = c ? connBad(c.state) : false;
-  const cls = !c ? "connecting" : c.state === "live" ? "open" : bad ? "closed" : "connecting";
-  return <span class={`conn conn-${cls}`}>{connWords(c)}</span>;
+  return <span class={`conn conn-${connTone(c)}`}>{connWords(c)}</span>;
+}
+
+/** An inner screen's connection: a dot in its bar, its words for screen readers. */
+export function ConnDot({ phone }: { phone: Phone }) {
+  const c = phone.conn.value;
+  return <span class={`conn-dot conn-${connTone(c)}`} role="img" aria-label={connWords(c)} />;
+}
+
+/** Under an inner screen's bar while the connection isn't live: its words. */
+export function ConnStrip({ phone }: { phone: Phone }) {
+  const c = phone.conn.value;
+  const tone = connTone(c);
+  if (tone === "ok") return null;
+  return (
+    <p class={`conn-strip conn-${tone}`} role="status">
+      {connWords(c)}
+    </p>
+  );
 }
 
 function NameStep({
@@ -154,6 +171,7 @@ function Toggle({
       </span>
       <input
         type="checkbox"
+        role="switch"
         checked={on ?? false}
         disabled={on === null}
         onChange={(e) => set(e.currentTarget.checked)}
@@ -163,7 +181,16 @@ function Toggle({
 }
 
 /** This phone and its link to the computer (`#/status`). */
-export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
+export function StatusScreen({
+  phone,
+  send,
+  trail,
+}: {
+  phone: Phone;
+  send: Send;
+  /** The bar's end (the connection dot). */
+  trail?: ComponentChildren;
+}) {
   useEffect(() => {
     send({ app: "status" });
     // Sets nothing: the shell answers with its settings.
@@ -177,10 +204,8 @@ export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
   const relay = st?.relay ?? c?.relay;
   return (
     <section class="view status-screen">
-      <header class="view-head">
-        <Back />
-        <h1>This phone</h1>
-      </header>
+      <NavBar title="This phone" trail={trail} />
+      <h2 class="section-head">This computer</h2>
       <dl class="facts">
         <dt>Computer</dt>
         <dd>{host ?? "not paired"}</dd>
@@ -188,18 +213,16 @@ export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
         <dd>{relay ? relayName(relay) : "none"}</dd>
         <dt>Connection</dt>
         <dd>{connWords(c)}</dd>
-        <dt>This phone</dt>
+      </dl>
+      <h2 class="section-head">This phone</h2>
+      <dl class="facts">
+        <dt>Name</dt>
         <dd>
           {st?.device_name ?? "…"}
-          {st?.device_id && <span class="dim"> · {st.device_id}</span>}
+          {st?.device_id && <span class="dim device-id">{st.device_id}</span>}
         </dd>
         <dt>Keys</dt>
         <dd>{st ? keysWords(st.keys) : "…"}</dd>
-        <dt>Versions</dt>
-        <dd>
-          {st ? `app ${st.version} · API ${st.api.min}–${st.api.max}` : "…"}
-          {hello && ` · rlord-web ${hello.version}`}
-        </dd>
       </dl>
       <div class="toggles">
         <Toggle
@@ -219,6 +242,10 @@ export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
           set={(v) => send({ app: "settings", app_lock: v })}
         />
       </div>
+      <p class="versions">
+        {st ? `app ${st.version} · API ${st.api.min}–${st.api.max}` : "…"}
+        {hello && ` · rlord-web ${hello.version}`}
+      </p>
       {host && (
         <div class="actions unpair">
           <ConfirmButton

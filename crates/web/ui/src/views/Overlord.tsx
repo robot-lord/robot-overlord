@@ -4,11 +4,11 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { OverlordActions, useRunner } from "../components/Actions";
+import { OverlordActions, OverlordDetails, useRunner } from "../components/Actions";
 import { Status, Work } from "../components/Status";
 import type { Overlord as OverlordRow } from "../proto";
 import type { Store } from "../store";
-import { Back } from "./Session";
+import { Back, NavBar } from "./Session";
 
 /** Start the overlord (`overlord.ensure`), saying how it went. */
 export function StartOverlord({ store }: { store: Store }) {
@@ -33,10 +33,19 @@ export function StartOverlord({ store }: { store: Store }) {
 export function Overlord({
   store,
   body,
+  compact = false,
+  trail,
 }: {
   store: Store;
-  /** Below the buttons: the pane (and on the phone the transcript). */
-  body: (o: OverlordRow) => ComponentChildren;
+  /**
+   * Below the buttons: the pane (and on the phone the transcript).
+   * `details`: a compact view's buttons and agents, for it to place.
+   */
+  body: (o: OverlordRow, details: ComponentChildren) => ComponentChildren;
+  /** Only the bar on top; the buttons and agents go to `details` (the phone). */
+  compact?: boolean;
+  /** A compact view's bar ends with this. */
+  trail?: ComponentChildren;
 }) {
   const o = store.snapshot.value?.overlord ?? null;
   const r = useRunner(store);
@@ -44,15 +53,40 @@ export function Overlord({
   if (!o) {
     return (
       <section class="view">
-        <header class="view-head">
-          <Back />
-          <h1>overlord</h1>
-        </header>
+        {compact ? (
+          <NavBar title="overlord" trail={trail} />
+        ) : (
+          <header class="view-head">
+            <Back />
+            <h1>overlord</h1>
+          </header>
+        )}
         <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
       </section>
     );
   }
   const active = o.overlords.find((a) => a.active);
+  if (compact) {
+    const sub = (
+      <>
+        <Status s={o} full />
+        <span class="dim">{active?.label ?? o.agent}</span>
+        {o.model && <span class="dim">{o.model}</span>}
+      </>
+    );
+    const details = (
+      <div class="details">
+        <Work s={o} />
+        <OverlordDetails o={o} r={r} />
+      </div>
+    );
+    return (
+      <section class="view">
+        <NavBar title="overlord" sub={sub} trail={trail} />
+        {body(o, details)}
+      </section>
+    );
+  }
   return (
     <section class="view">
       <header class="view-head">
@@ -64,7 +98,7 @@ export function Overlord({
         <Work s={o} />
       </header>
       <OverlordActions o={o} r={r} />
-      {body(o)}
+      {body(o, null)}
     </section>
   );
 }

@@ -26,11 +26,11 @@ import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
 import { listView, Store } from "./store";
 import { Reporter } from "./ui";
-import { List } from "./views/List";
+import { List, open as openForm } from "./views/List";
 import { Overlord } from "./views/Overlord";
-import { ConnLine, Pairing, StatusScreen } from "./views/Phone";
+import { ConnDot, ConnLine, ConnStrip, Pairing, StatusScreen } from "./views/Phone";
 import { OverlordBody, SessionBody } from "./views/phonePanes";
-import { Back, Session } from "./views/Session";
+import { NavBar, Session } from "./views/Session";
 import robot from "./assets/robot.png";
 import "./app.css";
 import "./phone.css";
@@ -186,6 +186,14 @@ function App({ t }: { t: RemoteTransport }) {
   const status = statusOpen.value;
   const snap = store.snapshot.value;
   const cancel = (id: string) => send({ app: "cancel", request: id });
+  // An inner screen's bar: the connection as a dot (and its words in a
+  // strip while it isn't live).
+  const dot = (
+    <>
+      <ConnDot phone={phone} />
+      <ConnStrip phone={phone} />
+    </>
+  );
   return (
     <div class={`app at-${status ? "status" : r.kind}`}>
       <header class="bar">
@@ -197,6 +205,15 @@ function App({ t }: { t: RemoteTransport }) {
           <span class="err">{store.error.value}</span>
         )}
         <OverlordLink />
+        <button
+          type="button"
+          class="new-button"
+          aria-label="New session"
+          title="describe it; the overlord sets it up"
+          onClick={() => openForm(store, "describe")}
+        >
+          <Icon d={ICON.plus} size={20} />
+        </button>
         <a class="menu-link" href="#/status" aria-label="this phone">
           <Icon d={ICON.gear} size={22} />
         </a>
@@ -216,26 +233,29 @@ function App({ t }: { t: RemoteTransport }) {
             route={r}
             caps={t.caps}
             oneNew
+            hideNew
+            compact
             waiting={<Waiting cancel={cancel} />}
           />
         </aside>
         <main class="main">
           {status ? (
-            <StatusScreen phone={phone} send={send} />
+            <StatusScreen phone={phone} send={send} trail={dot} />
           ) : r.kind === "list" ? (
             <p class="hint">Pick the overlord or a session.</p>
           ) : r.kind === "overlord" ? (
             snap ? (
               <Overlord
                 store={store}
-                body={(o) => <OverlordBody store={store} t={t} o={o} extras={extras} />}
+                compact
+                trail={dot}
+                body={(o, details) => (
+                  <OverlordBody store={store} t={t} o={o} details={details} extras={extras} />
+                )}
               />
             ) : (
               <section class="view">
-                <header class="view-head">
-                  <Back />
-                  <h1>overlord</h1>
-                </header>
+                <NavBar title="overlord" trail={dot} />
                 <p class="hint">Waiting for your computer.</p>
               </section>
             )
@@ -245,6 +265,12 @@ function App({ t }: { t: RemoteTransport }) {
               store={store}
               id={r.id}
               compact
+              trail={
+                <>
+                  {dot}
+                  <OverlordLink />
+                </>
+              }
               body={(s, act, details) => (
                 <SessionBody
                   store={store}

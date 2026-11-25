@@ -214,9 +214,10 @@ final class PairAndAskUITests: XCTestCase {
 
     /// Screenshots of the screens the dock test doesn't show (pairing's
     /// two steps, the list and its Groups tab and filter, the new-session
-    /// sheet, a stopped session's Transcript and Details and a confirm,
-    /// the overlord's Transcript, the status screen, a toast, the
-    /// computer offline), light and dark, into the folder
+    /// sheet, the View sheet, a stopped session's Transcript and Details
+    /// and a confirm, a long name in the bar, the overlord's Transcript and
+    /// Details, the status screen, a toast, the computer offline on the
+    /// list and on an inner screen), light and dark, into the folder
     /// `TEST_RUNNER_RLORD_SHOTS` names. Skipped without it. Names as in the
     /// screenshot checklist (docs/working/phone-polish.md).
     func testShowsTheScreens() throws {
@@ -274,7 +275,14 @@ final class PairAndAskUITests: XCTestCase {
             try shot("list-filter-\(look)")
             app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
 
-            tap("+ New session")
+            let viewButton = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'View:'")).firstMatch
+            waitFor(viewButton, "the View button")
+            viewButton.tap()
+            waitFor(page().buttons["Done"], "the View sheet")
+            try shot("list-view-sheet-\(look)")
+            page().buttons["Done"].tap()
+
+            tap("New session")
             try shot("new-session-\(look)")
             tap("close")
 
@@ -291,19 +299,27 @@ final class PairAndAskUITests: XCTestCase {
             tap("No")
             tap("back to the list")
 
+            let long = link("fixture session 5")
+            waitFor(long, "fixture session 5's row")
+            long.tap()
+            waitFor(shows("Transcript"), "fixture session 5")
+            try shot("session-long-name-\(look)")
+            tap("back to the list")
+
             let overlord = link("overlord")
             waitFor(overlord, "the overlord")
             overlord.tap()
             tap("Transcript")
             waitFor(shows("What needs me today?"), "the overlord's transcript")
             try shot("overlord-transcript-\(look)")
+            tap("Details")
+            waitFor(shows("OpenCode"), "the overlord's agents")
+            try shot("overlord-details-\(look)")
             tap("back to the list")
 
             tap("this phone")
             waitFor(shows("App lock"), "the status screen")
             try shot("status-\(look)")
-            page().swipeUp()
-            try shot("status-bottom-\(look)")
             tap("back to the list")
 
             let sent = try stack("notice The overlord archived fixture session 7.")
@@ -315,6 +331,10 @@ final class PairAndAskUITests: XCTestCase {
             try stack("stop-plugin")
             waitFor(shows("is offline"), "the computer offline")
             try shot("offline-\(look)")
+            row.tap()
+            waitFor(shows("is offline"), "the computer offline on an inner screen")
+            try shot("offline-inner-\(look)")
+            tap("back to the list")
             // (The supervisor settles after a stop before the next start.)
             Thread.sleep(forTimeInterval: 1)
             try stack("start-plugin")

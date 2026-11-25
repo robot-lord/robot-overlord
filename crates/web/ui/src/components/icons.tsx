@@ -29,6 +29,8 @@ export const ICON = {
   arrowDown: "M11 4h2v12.2l4.6-4.6 1.4 1.4-7 7-7-7 1.4-1.4 4.6 4.6z",
   /** Oldest first (the list's order reversed). */
   arrowUp: "M11 20h2V7.8l4.6 4.6 1.4-1.4-7-7-7 7 1.4 1.4 4.6-4.6z",
+  /** The list's order (sort, then up or down). */
+  sort: "M7 19V8.8l-2.6 2.6L3 10l5-5 5 5-1.4 1.4L9 8.8V19zM17 5v10.2l2.6-2.6L21 14l-5 5-5-5 1.4-1.4 2.6 2.6V5z",
   pin: "M8 3h8v2h-1v5l3 3v2h-5v6h-2v-6H6v-2l3-3V5H8z",
   star: "M12 3.1L14.41 9.28 21.04 9.66 15.9 13.87 17.58 20.29 12 16.7 6.42 20.29 8.1 13.87 2.96 9.66 9.59 9.28z",
   branch:

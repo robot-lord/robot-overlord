@@ -26,11 +26,37 @@ export function Back() {
   );
 }
 
+/**
+ * A compact view's bar (the phone's): back, the title with a line under
+ * it, then `trail` (the phone's connection dot and overlord pill).
+ */
+export function NavBar({
+  title,
+  sub,
+  trail,
+}: {
+  title: string;
+  sub?: ComponentChildren;
+  trail?: ComponentChildren;
+}) {
+  return (
+    <header class="view-head nav-bar">
+      <Back />
+      <div class="nav-title">
+        <h1>{title}</h1>
+        {sub && <div class="nav-sub">{sub}</div>}
+      </div>
+      {trail && <span class="nav-trail">{trail}</span>}
+    </header>
+  );
+}
+
 export function Session({
   store,
   id,
   body,
   compact = false,
+  trail,
 }: {
   store: Store;
   id: string;
@@ -41,6 +67,8 @@ export function Session({
   body: (s: SessionBase, act: Runner, details: ComponentChildren) => ComponentChildren;
   /** Only the name and status on top. */
   compact?: boolean;
+  /** A compact view's bar ends with this (the phone's connection and overlord). */
+  trail?: ComponentChildren;
 }) {
   const listed: SessionBase | undefined = store.row(id);
   // Not in the list's view (archived, filtered out): asked for once.
@@ -68,9 +96,13 @@ export function Session({
   if (!s) {
     return (
       <section class="view">
-        <header class="view-head">
-          <Back />
-        </header>
+        {compact ? (
+          <NavBar title="" trail={trail} />
+        ) : (
+          <header class="view-head">
+            <Back />
+          </header>
+        )}
         <p class="hint">{missing ?? "loading…"}</p>
       </section>
     );
@@ -102,11 +134,7 @@ export function Session({
     );
     return (
       <section class="view">
-        <header class="view-head">
-          <Back />
-          <h1>{s.name}</h1>
-          <Status s={s} full />
-        </header>
+        <NavBar title={s.name} sub={<Status s={s} full />} trail={trail} />
         {body(s, act, details)}
       </section>
     );
