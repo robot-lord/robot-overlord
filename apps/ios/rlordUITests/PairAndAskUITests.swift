@@ -122,6 +122,14 @@ final class PairAndAskUITests: XCTestCase {
         app.activate()
         connected()
         waitFor(shows(answer), "the pane redrawn after coming back", timeout: 45)
+
+        // A swipe right from the screen's left edge, on the terminal: back
+        // to the list (not a drag into the pane, which tmux would take for
+        // its copy mode).
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.45))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        from.press(forDuration: 0, thenDragTo: to, withVelocity: 600, thenHoldForDuration: 0)
+        waitFor(shows("fixture session 0"), "the list after the edge swipe")
     }
 
     /// Screenshots of the input dock (Voice idle, listening, a draft, the

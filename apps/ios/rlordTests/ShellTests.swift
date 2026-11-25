@@ -5,6 +5,7 @@
 import CryptoKit
 import RlordDictation
 import Security
+import UIKit
 import XCTest
 
 @testable import rlord
@@ -468,5 +469,33 @@ final class DictationModelTests: XCTestCase {
         d.warm()
         await until("ready again") { self.d.model == .ready }
         XCTAssertEqual(loads.value, 2)
+    }
+}
+
+/// The back swipe from the screen's left edge (the shell's, over the terminal).
+final class EdgeSwipeTests: XCTestCase {
+    func testTheEdgeSwipeTellsThePageToGoBack() throws {
+        let data = try XCTUnwrap(WebController.backEvent.data(using: .utf8))
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(obj["event"] as? String, "back")
+        XCTAssertEqual(obj.count, 1)
+        // Far enough, or a flick; not a twitch at the edge.
+        XCTAssertTrue(WebController.edgeSwipeGoesBack(translation: 120, velocity: 0))
+        XCTAssertTrue(WebController.edgeSwipeGoesBack(translation: 40, velocity: 800))
+        XCTAssertFalse(WebController.edgeSwipeGoesBack(translation: 40, velocity: 100))
+        XCTAssertFalse(WebController.edgeSwipeGoesBack(translation: 10, velocity: 900))
+    }
+
+    @MainActor
+    func testTheEdgeSwipeSitsOnTheWebView() {
+        let c = WebController()
+        let pans = (c.webView.gestureRecognizers ?? []).filter {
+            type(of: $0) == UIPanGestureRecognizer.self && $0.delegate === c
+        }
+        XCTAssertEqual(pans.count, 1)
+        XCTAssertTrue(pans.first?.cancelsTouchesInView ?? false)
+        XCTAssertEqual(WebController.edgeWidth, 20)
+        XCTAssertFalse(WebController.edgeSwipeNote.isEmpty)
+        print("rlord: the edge swipe is \(WebController.edgeSwipeNote)")
     }
 }

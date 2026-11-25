@@ -1513,7 +1513,13 @@ everything; `pair_continue`, `pair_cancel`, `unpair`, `cancel`,
 pasteboard's text, read only then), `copy` and `dictate_start`,
 `dictate_stop`, `dictate_cancel` and `dictate_warm` (on-device
 dictation, a test build: `dictation` events back, each with the speech
-model's state; docs/working/web-ui-remote.md) itself;
+model's state; docs/working/web-ui-remote.md) itself, and sends
+`back` when the user swipes right from the screen's left edge (its own
+pan for touches that begin within 20 pt of it, after WebKit's back
+swipe fails, so a swipe that starts on the terminal goes back too; the
+page goes to the list as its back link does, and its terminal ignores
+touches that begin in that strip: no mouse report, no selection, no
+wheel into tmux's copy mode);
 its web view's content view has no accessory bar and no smart
 punctuation. Engine to
 page: answers by id and events (`conn` with its state, `pairing`,
