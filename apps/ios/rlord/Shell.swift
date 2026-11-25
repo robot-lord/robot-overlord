@@ -164,9 +164,10 @@ final class Shell: ObservableObject {
             if let appLock { UserDefaults.standard.set(appLock, forKey: Setting.appLock) }
             if let inputMode { UserDefaults.standard.set(inputMode, forKey: Setting.inputMode) }
             if let notifications { setNotifications(notifications) } else { sendSettings() }
-            // Switched to Voice: the model loads before the first tap. A
-            // fresh page asks with `settings`, and hears the model's state.
-            if inputMode == "voice" { dictation.warm() }
+            // Switched to the dock (its microphone): the model loads before
+            // the first tap. A fresh page asks with `settings`, and hears
+            // the model's state.
+            if inputMode == "dock" || inputMode == "voice" { dictation.warm() }
             dictation.announce()
         case .paste:
             // Read only when the page asks (its Paste key); iOS shows its
@@ -208,7 +209,11 @@ final class Shell: ObservableObject {
         switch app {
         case "scan": return .scan
         case "settings":
-            let mode = (obj["input_mode"] as? String).flatMap { ["voice", "keys"].contains($0) ? $0 : nil }
+            // (The dock or terminal typing; the page reads the older Voice
+            // and Keys as the dock.)
+            let mode = (obj["input_mode"] as? String).flatMap {
+                ["dock", "terminal", "voice", "keys"].contains($0) ? $0 : nil
+            }
             return .settings(
                 appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool,
                 inputMode: mode)
@@ -262,11 +267,12 @@ final class Shell: ObservableObject {
         }
     }
 
-    /// Whether the speech model loads as the app comes to the front: in
-    /// Voice (the default where the app dictates), not in Keys, where it
-    /// waits for a switch or a tap on the microphone.
+    /// Whether the speech model loads as the app comes to the front: with
+    /// the dock (the default, the microphone in it; the older Voice and
+    /// Keys are the dock now), not in terminal typing, where it waits for
+    /// a switch back or a tap on the microphone.
     nonisolated static func warmsDictation(inputMode: String?) -> Bool {
-        inputMode != "keys"
+        inputMode != "terminal"
     }
 
     // MARK: The scanner

@@ -134,6 +134,9 @@ final class BridgeTests: XCTestCase {
             Shell.shellMessage(#"{"app":"settings","input_mode":"keys"}"#),
             .settings(appLock: nil, notifications: nil, inputMode: "keys"))
         XCTAssertEqual(
+            Shell.shellMessage(#"{"app":"settings","input_mode":"terminal"}"#),
+            .settings(appLock: nil, notifications: nil, inputMode: "terminal"))
+        XCTAssertEqual(
             Shell.shellMessage(#"{"app":"settings","input_mode":"loud"}"#),
             .settings(appLock: nil, notifications: nil, inputMode: nil))
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_start"}"#), .dictateStart)
@@ -255,9 +258,12 @@ final class DictationTests: XCTestCase {
     }
 
     func testKeysDoesNotWarmTheModel() {
-        XCTAssertTrue(Shell.warmsDictation(inputMode: nil), "Voice is the default")
+        XCTAssertTrue(Shell.warmsDictation(inputMode: nil), "the dock is the default")
+        XCTAssertTrue(Shell.warmsDictation(inputMode: "dock"))
         XCTAssertTrue(Shell.warmsDictation(inputMode: "voice"))
-        XCTAssertFalse(Shell.warmsDictation(inputMode: "keys"))
+        // (Keys is read as the dock now: it has the microphone.)
+        XCTAssertTrue(Shell.warmsDictation(inputMode: "keys"))
+        XCTAssertFalse(Shell.warmsDictation(inputMode: "terminal"))
     }
 
     func testTheInstallKeyIsTheBundlesPathAndBuild() {
