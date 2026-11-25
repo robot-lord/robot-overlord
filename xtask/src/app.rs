@@ -24,8 +24,9 @@ usage: cargo xtask app <task>
   ios [--sim [NAME|UDID] | --device ID]
                         page, bindings, engine, dictation model, a Debug build;
                         install and launch (the simulator by default)
-  test-ios [--sim NAME|UDID] [--unit]
+  test-ios [--sim NAME|UDID] [--unit] [--only CLASS/TEST]
                         the app's XCTest and XCUITest on a simulator (--unit: XCTest only;
+                        --only: one UI test, e.g. PairAndAskUITests/testShowsTheScreens;
                         the dictation model only if already cached)
   dev [--port N]        the phone page in a desktop browser: a loopback host (fixture
                         sessions, a fake overlord, the real relay and plugin), the
@@ -279,6 +280,11 @@ fn parse_dest(args: &[String]) -> Result<Dest> {
                 dest = Dest::Device(id.clone())
             }
             "--unit" => {}
+            "--only" => {
+                if it.next().is_none() {
+                    return cmd::usage("--only needs a test (CLASS/TEST)");
+                }
+            }
             s if s.starts_with("--") => return cmd::usage(format!("unknown option {s}\n{USAGE}")),
             _ => {}
         }
@@ -399,6 +405,12 @@ fn ios(root: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `--only CLASS/TEST`: the one UI test to run.
+fn only_test(args: &[String]) -> Option<&str> {
+    let i = args.iter().position(|a| a == "--only")?;
+    args.get(i + 1).map(String::as_str)
+}
+
 fn test_ios(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
     let unit_only = args.iter().any(|a| a == "--unit");
@@ -416,6 +428,9 @@ fn test_ios(root: &Path, args: &[String]) -> Result<()> {
     // The UI test pairs with a real host: the loopback stack, which the
     // simulator reaches on the Mac's 127.0.0.1. Its pairing code and
     // control folder reach the test runner as TEST_RUNNER_ variables.
+    if let Some(only) = only_test(args) {
+        c.arg(format!("-only-testing:rlordUITests/{only}"));
+    }
     let mut stack = Stack::start(root, true)?;
     let qr = stack.pairing_code()?;
     c.env("TEST_RUNNER_RLORD_QR", &qr)
@@ -655,6 +670,16 @@ mod tests {
             parse_dest(&s(&["--sim", "iPhone 17"])).unwrap(),
             Dest::Sim(Some("iPhone 17".into()))
         );
+        assert_eq!(
+            parse_dest(&s(&["--only", "A/testB", "--sim", "X"])).unwrap(),
+            Dest::Sim(Some("X".into()))
+        );
+        assert_eq!(
+            only_test(&s(&["--unit", "--only", "A/testB"])),
+            Some("A/testB")
+        );
+        assert_eq!(only_test(&s(&["--unit"])), None);
+        assert!(parse_dest(&s(&["--only"])).is_err());
         assert_eq!(
             parse_dest(&s(&["--sim", "--unit"])).unwrap(),
             Dest::Sim(None)

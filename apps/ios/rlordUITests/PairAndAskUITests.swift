@@ -212,6 +212,116 @@ final class PairAndAskUITests: XCTestCase {
         button("cancel dictation").tap()
     }
 
+    /// Screenshots of the screens the dock test doesn't show (pairing's
+    /// two steps, the list and its Groups tab and filter, the new-session
+    /// sheet, a stopped session's Transcript and Details and a confirm,
+    /// the overlord's Transcript, the status screen, a toast, the
+    /// computer offline), light and dark, into the folder
+    /// `TEST_RUNNER_RLORD_SHOTS` names. Skipped without it. Names as in the
+    /// screenshot checklist (docs/working/phone-polish.md).
+    func testShowsTheScreens() throws {
+        guard let dir = ProcessInfo.processInfo.environment["RLORD_SHOTS"] else {
+            throw XCTSkip("screenshots only when TEST_RUNNER_RLORD_SHOTS names a folder")
+        }
+        let shots = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        func shot(_ name: String) throws {
+            Thread.sleep(forTimeInterval: 0.8)
+            try XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: shots.appendingPathComponent("\(name).png"))
+        }
+        let labelled = { (label: String) in
+            self.page().descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+        func tap(_ label: String) {
+            let e = labelled(label)
+            waitFor(e, label)
+            e.tap()
+        }
+        func link(_ text: String) -> XCUIElement {
+            page().links.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+        for look in ["light", "dark"] {
+            // A code of its own, held on its six digits until confirmed.
+            try stack("hold-pairing")
+            let qr = try XCTUnwrap(try stack("pair")["qr"] as? String)
+            app.terminate()
+            app.launchArguments = [
+                "-rlordReset", "YES", "-rlordQR", qr, "-appLock", "NO", "-rlordAppearance", look,
+            ]
+            app.launch()
+            let next = page().buttons["Continue"]
+            waitFor(next, "the pairing name step")
+            try shot("pair-name-\(look)")
+            next.tap()
+            waitFor(shows("code "), "the six digits")
+            try shot("pair-code-\(look)")
+            try stack("confirm")
+            connected()
+            waitFor(shows("fixture session 0"), "a fixture session in the list")
+            try shot("list-\(look)")
+
+            tap("Groups")
+            try shot("list-groups-\(look)")
+            tap("Sessions")
+
+            let filter = labelled("filter sessions")
+            waitFor(filter, "the filter")
+            filter.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard")
+            app.typeText("release")
+            try shot("list-filter-\(look)")
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+
+            tap("+ New session")
+            try shot("new-session-\(look)")
+            tap("close")
+
+            let row = link("fixture session 0")
+            waitFor(row, "fixture session 0's row")
+            row.tap()
+            waitFor(shows("This session isn't running"), "the Resume card")
+            try shot("session-transcript-\(look)")
+            tap("Details")
+            try shot("session-details-\(look)")
+            tap("Archive")
+            waitFor(shows("Archive it"), "the confirm")
+            try shot("session-confirm-\(look)")
+            tap("No")
+            tap("back to the list")
+
+            let overlord = link("overlord")
+            waitFor(overlord, "the overlord")
+            overlord.tap()
+            tap("Transcript")
+            waitFor(shows("What needs me today?"), "the overlord's transcript")
+            try shot("overlord-transcript-\(look)")
+            tap("back to the list")
+
+            tap("this phone")
+            waitFor(shows("App lock"), "the status screen")
+            try shot("status-\(look)")
+            page().swipeUp()
+            try shot("status-bottom-\(look)")
+            tap("back to the list")
+
+            let sent = try stack("notice The overlord archived fixture session 7.")
+            XCTAssertEqual(sent["sent"] as? Bool, true, "no phone to send the notice to")
+            waitFor(shows("archived fixture session 7"), "the toast")
+            try shot("toast-\(look)")
+            tap("dismiss")
+
+            try stack("stop-plugin")
+            waitFor(shows("is offline"), "the computer offline")
+            try shot("offline-\(look)")
+            // (The supervisor settles after a stop before the next start.)
+            Thread.sleep(forTimeInterval: 1)
+            try stack("start-plugin")
+            connected()
+        }
+    }
+
     /// The input dock's switch to Keys, when it shows Voice.
     func useKeys() {
         let keys = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Keys'")).firstMatch

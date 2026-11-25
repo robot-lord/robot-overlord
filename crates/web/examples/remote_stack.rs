@@ -16,6 +16,10 @@
 //! - `status`: `relay.status`;
 //! - `hold-overlord`: a page (`page:stack`) takes the fake overlord's pane,
 //!   so a device showing it is a viewer (the app's screenshots);
+//! - `hold-pairing`: `--auto-confirm` waits, so a pairing stays on its six
+//!   digits (the app's screenshots); `confirm` confirms it and lets
+//!   `--auto-confirm` go on;
+//! - `notice TEXT`: a notice (a toast) on the most recently used phone;
 //! - `quit` (or the end of stdin).
 //!
 //! With `--auto-confirm` a pending pairing is confirmed as soon as it
@@ -36,6 +40,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,7 +63,7 @@ struct Args {
 fn args() -> Result<Args> {
     let mut a = Args {
         dir: PathBuf::new(),
-        sessions: 3,
+        sessions: 8,
         auto_confirm: false,
     };
     let mut it = std::env::args().skip(1);
@@ -136,25 +141,194 @@ fn environment(dir: &Path) -> Result<tempfile::TempDir> {
     Ok(run)
 }
 
-/// Fixture rows: a few sessions, none running.
-fn fixtures(db: &Db, n: usize) -> Result<()> {
+/// How one fixture row looks (the list's screenshots need variety).
+struct Look {
+    /// Appended to `fixture session {i}` (a long one tests truncation).
+    suffix: &'static str,
+    agent: &'static str,
+    status: Status,
+    /// Minutes since its last message.
+    ago_min: i64,
+    description: &'static str,
+    tags: &'static [&'static str],
+    branch: Option<&'static str>,
+    notes: &'static str,
+    pinned: bool,
+}
+
+const LOOKS: [Look; 8] = [
+    // A stopped session with a conversation, notes, a branch and a pin:
+    // the Transcript (with Resume) and Details screenshots.
+    Look {
+        suffix: "",
+        agent: "claude",
+        status: Status::Stopped,
+        ago_min: 95,
+        description: "Phone app polish: tokens, buttons, list rows",
+        tags: &["web", "phone"],
+        branch: Some("feat/phone-polish"),
+        notes: "Round 1 is CSS only.\nKeep the dock's heights; check light and dark.",
+        pinned: true,
+    },
+    Look {
+        suffix: "",
+        agent: "codex",
+        status: Status::Working,
+        ago_min: 2,
+        description: "Speed up the transcript reader",
+        tags: &["web"],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: "",
+        agent: "claude",
+        status: Status::WaitingInput,
+        ago_min: 25,
+        description: "Release checklist for 1.4",
+        tags: &["release", "ci", "infra"],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: "",
+        agent: "opencode",
+        status: Status::Idle,
+        ago_min: 3 * 60,
+        description: "",
+        tags: &[],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: "",
+        agent: "claude",
+        status: Status::Error,
+        ago_min: 26 * 60,
+        description: "Relay reconnect after sleep",
+        tags: &["infra"],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: ": migrate the relay's token store to the new key format and backfill",
+        agent: "codex",
+        status: Status::Idle,
+        ago_min: 3 * 24 * 60,
+        description: "Move every stored token to the new key format, keep the old ones readable \
+                      until the next release, and backfill the devices paired before the change",
+        tags: &["infra"],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: "",
+        agent: "claude",
+        status: Status::Stopped,
+        ago_min: 6 * 24 * 60,
+        description: "",
+        tags: &[],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+    Look {
+        suffix: "",
+        agent: "claude",
+        status: Status::Stopped,
+        ago_min: 20 * 24 * 60,
+        description: "Old spike: a TUI theme picker",
+        tags: &["tui"],
+        branch: None,
+        notes: "",
+        pinned: false,
+    },
+];
+
+/// Fixture rows: ids `fixture-{i}` and names starting `fixture session
+/// {i}` (tests look for them), none running. The first eight vary (see
+/// `LOOKS`): statuses, ages, tags, a description, a branch, notes, a pin.
+/// The in-memory daemon runs no background pass, so a status holds
+/// without a pane. `fixture-0` has a short transcript under `dir`.
+fn fixtures(db: &Db, dir: &Path, n: usize) -> Result<()> {
+    let now = now_ms();
     for i in 0..n {
         let id = format!("fixture-{i}");
-        let name = format!("fixture session {i}");
+        let look = LOOKS.get(i);
+        let name = format!("fixture session {i}{}", look.map_or("", |l| l.suffix));
+        let ago = look.map_or(30 * 24 * 60, |l| l.ago_min) * 60_000;
+        let live = look.is_some_and(|l| l.status != Status::Stopped);
+        let tmux = format!("rlord-fixture-{i}");
         db.insert_session(&NewSession {
             id: &id,
             name: &name,
-            agent: "claude",
+            agent: look.map_or("claude", |l| l.agent),
             agent_session: Some(&id),
             project_path: "/tmp",
-            tmux_session: None,
+            // (A name only: no such tmux session runs.)
+            tmux_session: live.then_some(tmux.as_str()),
             launch_spec: "{}",
-            created_at: 1,
+            created_at: now - ago - 2 * 24 * 3_600_000,
             repo_path: None,
             workspace_path: None,
-            branch: None,
+            branch: look.and_then(|l| l.branch),
             role: "",
         })?;
+        let Some(l) = look else { continue };
+        db.set_status(&id, l.status, now - ago)?;
+        db.touch_last_user_msg(&id, now - ago - 60_000)?;
+        db.touch_last_agent_msg(&id, now - ago)?;
+        if !l.description.is_empty() {
+            db.set_description(&id, l.description)?;
+        }
+        for t in l.tags {
+            db.add_tag(&id, t)?;
+        }
+        if !l.notes.is_empty() {
+            db.set_notes(&id, l.notes)?;
+        }
+        if l.pinned {
+            db.set_pinned(&id, true)?;
+        }
+    }
+    // A favourite group.
+    db.set_group_order(&["web".to_string()])?;
+    if n > 0 {
+        let t = dir.join("fixture-0.jsonl");
+        let at = |min: i64| now - LOOKS[0].ago_min * 60_000 - min * 60_000;
+        let lines = [
+            transcript_line_at(
+                "user",
+                json!("Make the phone app's buttons look like iOS ones."),
+                at(12),
+            ),
+            transcript_line_at(
+                "assistant",
+                json!([
+                    {"type": "text", "text": "Looking at the phone's stylesheet first."},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "rg -n 'button' crates/web/ui/src/phone.css"}}
+                ]),
+                at(11),
+            ),
+            transcript_line_at(
+                "assistant",
+                json!([{"type": "text", "text": "Buttons are now borderless with a soft fill; the main action of each screen is filled violet, and destructive ones are red text."}]),
+                at(4),
+            ),
+            transcript_line_at("user", json!("Thanks. Leave the dock as it is."), at(2)),
+            transcript_line_at(
+                "assistant",
+                json!([{"type": "text", "text": "Done: the dock keeps its sizes and only takes the new colours."}]),
+                at(0),
+            ),
+        ];
+        std::fs::write(&t, lines.join("\n") + "\n")?;
+        db.upsert_transcript_source("fixture-0", &t.to_string_lossy())?;
     }
     Ok(())
 }
@@ -195,6 +369,13 @@ impl Relay {
 
 /// One command: the event it said (None: quit).
 async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<Option<Value>> {
+    if let Some(text) = line.trim().strip_prefix("notice ") {
+        let d = daemon.clone();
+        let text = text.to_string();
+        let sent =
+            tokio::task::spawn_blocking(move || rlord_daemon::ui::test_notice(&d, &text)).await?;
+        return Ok(Some(say(json!({"event": "notice", "sent": sent}))));
+    }
     Ok(Some(match line.trim() {
         "" => json!({}),
         "pair" => {
@@ -237,6 +418,17 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
             .await?;
             say(json!({"event": "held", "held": held}))
         }
+        "hold-pairing" => {
+            HOLD_PAIRING.store(true, Ordering::SeqCst);
+            say(json!({"event": "holding"}))
+        }
+        "confirm" => {
+            let s = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await??;
+            let pending = s["pending"].clone();
+            tokio::task::spawn_blocking(|| rpc("relay.confirm", json!({}))).await??;
+            HOLD_PAIRING.store(false, Ordering::SeqCst);
+            say(json!({"event": "confirmed", "name": pending["name"], "code": pending["code"]}))
+        }
         "quit" => return Ok(None),
         other => say(json!({"event": "error", "message": format!("unknown command {other}")})),
     }))
@@ -257,10 +449,16 @@ async fn connected() -> Result<()> {
     }
 }
 
-/// Confirms a pending pairing as soon as it shows.
+/// While set, `auto_confirm` leaves a pending pairing alone (`hold-pairing`).
+static HOLD_PAIRING: AtomicBool = AtomicBool::new(false);
+
+/// Confirms a pending pairing as soon as it shows (unless held).
 async fn auto_confirm() {
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        if HOLD_PAIRING.load(Ordering::SeqCst) {
+            continue;
+        }
         let Ok(Ok(s)) = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await else {
             continue;
         };
@@ -329,7 +527,7 @@ fn main() -> Result<()> {
     let control = a.dir.join("control");
     std::fs::create_dir_all(&control)?;
     let db = Db::open_in_memory()?;
-    fixtures(&db, a.sessions)?;
+    fixtures(&db, &a.dir, a.sessions)?;
     let overlord = match start_overlord(&db, &a.dir) {
         Ok(()) => true,
         Err(e) => {
@@ -429,10 +627,17 @@ fn start_overlord(db: &Db, dir: &Path) -> Result<()> {
     let home = dir.join("overlord");
     std::fs::create_dir_all(&home)?;
     let transcript = home.join(TRANSCRIPT);
-    std::fs::write(
-        &transcript,
-        transcript_line("assistant", "Fake overlord here: ask me anything.") + "\n",
-    )?;
+    // A message each way before its greeting (the Transcript tab's
+    // screenshots).
+    let lines = [
+        transcript_line("user", "What needs me today?"),
+        transcript_line(
+            "assistant",
+            "fixture session 2 waits for you: the 1.4 release checklist.",
+        ),
+        transcript_line("assistant", "Fake overlord here: ask me anything."),
+    ];
+    std::fs::write(&transcript, lines.join("\n") + "\n")?;
     let home_s = home.to_string_lossy().to_string();
     db.insert_session(&NewSession {
         id: OVERLORD_ID,
@@ -464,7 +669,12 @@ fn transcript_line(kind: &str, text: &str) -> String {
     } else {
         json!([{"type": "text", "text": text}])
     };
-    let at = rlord_core::agents::opencode::iso_ms(now_ms());
+    transcript_line_at(kind, content, now_ms())
+}
+
+/// A transcript line with its content as given, written at `at` (ms).
+fn transcript_line_at(kind: &str, content: Value, at: i64) -> String {
+    let at = rlord_core::agents::opencode::iso_ms(at);
     json!({"type": kind, "timestamp": at, "message": {"role": kind, "content": content}})
         .to_string()
 }

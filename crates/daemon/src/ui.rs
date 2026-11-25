@@ -1229,6 +1229,23 @@ pub fn keys_open(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(json!({"shown": "key screen", "on": to.name(), "note": note}))
 }
 
+/// Tests: a one-line notice (a toast) on the most recently used paired
+/// device, as a command for it carries one. Whether there was one to send
+/// it to. Only with the `test-helpers` feature (the web crate's
+/// `remote_stack`, for the phone app's screenshots).
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn test_notice(d: &Daemon, text: &str) -> bool {
+    let Some(device) = latest_device(d) else {
+        return false;
+    };
+    d.ui_cmd_to(
+        &Target::Device(device),
+        json!({"cmd": "notice", "text": text}),
+    );
+    true
+}
+
 #[cfg(test)]
 mod target_tests {
     use super::*;
