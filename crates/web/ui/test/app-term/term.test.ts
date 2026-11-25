@@ -17,6 +17,7 @@ import type { Snapshot } from "../../src/proto";
 import { type Bridge, type BridgeHost, findBridge, type RemoteTransport } from "../../src/remote";
 import { RemotePaneLink } from "../../src/remotePane";
 import { Store } from "../../src/store";
+import { deliver } from "../../src/term/compose";
 import { keyBytes } from "../../src/term/keys";
 
 const BRIDGE = process.env.RLORD_BRIDGE_URL;
@@ -357,6 +358,37 @@ describe("Claude Code's terminal on the phone's pane link", () => {
       screen.has('You said: "first pasted line second pasted line"'),
     );
     expect(screen.has('You said: "first pasted line"')).toBe(false);
+  });
+
+  it("sends a compose draft as the dock does, sees it arrive, and gets one turn", async () => {
+    const { link, screen } = await open(MAIN);
+    t = link;
+    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the last answer ended", () => !screen.has("esc to interrupt"));
+    const text = "compose check two\nwith a second line";
+    // What the compose card's Send does (term/compose.ts): one paste (as
+    // xterm.js sends it), the gap, Enter, then the screen watched for the
+    // first line.
+    const r = await deliver(text, {
+      paste: (x) => {
+        const body = x.replaceAll(/\r?\n/g, "\r");
+        link.input(screen.term.modes.bracketedPasteMode ? `\x1b[200~${body}\x1b[201~` : body);
+        return true;
+      },
+      enter: () => {
+        link.input(keyBytes("enter", keys));
+        return true;
+      },
+      screen: () => screen.text(),
+      linked: () => link.state.kind === "open",
+    });
+    expect(r).toBe("arrived");
+    // One turn with both lines: the Enter after the gap submitted the
+    // paste whole (the fake model echoes the prompt, white space folded).
+    await until("the echo of both lines", () =>
+      screen.has('You said: "compose check two with a second line"'),
+    );
+    expect(screen.has('You said: "compose check two"')).toBe(false);
   });
 
   it("opens as a viewer while the terminal holds it, and takes over", async () => {

@@ -1,11 +1,12 @@
-// The phone's input modes (term/inputMode.ts): Voice or Keys, kept per
-// device, Voice only where the app dictates; when the draft card shows.
+// The phone's input modes (term/inputMode.ts): the dock or terminal
+// typing, kept per device, the dock by default; when the draft card shows.
 
 import { describe, expect, it } from "vitest";
 import {
   cardFor,
   loadMode,
   modeFor,
+  parseMode,
   previewWaits,
   saveMode,
   tapTypes,
@@ -22,26 +23,32 @@ function memory() {
 }
 
 describe("input mode", () => {
-  it("is Voice until picked where the app dictates, else Keys", () => {
-    expect(modeFor(null, true)).toBe("voice");
-    expect(modeFor(null, false)).toBe("keys");
+  it("is the dock until terminal typing is picked, with or without dictation", () => {
+    expect(modeFor(null)).toBe("dock");
+    expect(modeFor("terminal")).toBe("terminal");
+    expect(modeFor("dock")).toBe("dock");
   });
 
-  it("keeps the picked mode, but never Voice without dictation", () => {
-    expect(modeFor("keys", true)).toBe("keys");
-    expect(modeFor("voice", true)).toBe("voice");
-    expect(modeFor("voice", false)).toBe("keys");
+  it("reads the older Voice and Keys as the dock", () => {
+    expect(parseMode("voice")).toBe("dock");
+    expect(parseMode("keys")).toBe("dock");
+    expect(parseMode("dock")).toBe("dock");
+    expect(parseMode("terminal")).toBe("terminal");
+    expect(parseMode("loud")).toBeNull();
+    expect(parseMode(null)).toBeNull();
   });
 
   it("is kept on the device across panes and restarts", () => {
     const s = memory();
     expect(loadMode(s)).toBeNull();
-    saveMode(s, "keys");
-    expect(loadMode(s)).toBe("keys");
+    saveMode(s, "terminal");
+    expect(loadMode(s)).toBe("terminal");
     // A fresh read (a new pane, the app started again) sees the same.
-    expect(modeFor(loadMode(s), true)).toBe("keys");
-    saveMode(s, "voice");
-    expect(modeFor(loadMode(s), true)).toBe("voice");
+    expect(modeFor(loadMode(s))).toBe("terminal");
+    saveMode(s, "dock");
+    expect(modeFor(loadMode(s))).toBe("dock");
+    s.setItem("rlord.inputMode", "keys");
+    expect(modeFor(loadMode(s))).toBe("dock");
   });
 
   it("ignores what it can't read or keep", () => {
@@ -54,14 +61,14 @@ describe("input mode", () => {
       },
     };
     expect(loadMode(bad)).toBeNull();
-    expect(() => saveMode(bad, "keys")).not.toThrow();
+    expect(() => saveMode(bad, "terminal")).not.toThrow();
     expect(loadMode(null)).toBeNull();
     expect(loadMode({ getItem: () => "loud", setItem: () => {} })).toBeNull();
   });
 
-  it("lets a tap on the terminal type only in Keys", () => {
-    expect(tapTypes("keys")).toBe(true);
-    expect(tapTypes("voice")).toBe(false);
+  it("lets a tap on the terminal type only in terminal typing", () => {
+    expect(tapTypes("terminal")).toBe(true);
+    expect(tapTypes("dock")).toBe(false);
   });
 });
 

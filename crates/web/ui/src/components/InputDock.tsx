@@ -1,20 +1,22 @@
 // The phone's input, below the terminal, in one of two modes
 // (term/inputMode.ts), kept per device:
 //
-// - Voice (where the app can dictate; the default there): the keyboard
-//   stays down and a tap on the terminal does nothing. A dock: Esc, ↑, ↓,
-//   the microphone, ⏎, ⋯ (the other keys, paste, text size, Copy
-//   screen) and the switch to Keys. Dictating shows a draft card above
-//   the dock with the text so far; on Done the text stays in it, to edit
-//   (a tap brings the keyboard up for that edit only), Send (one paste,
-//   then Enter), Paste (no Enter) or Clear. Dictating again appends.
-//   The shell loads the speech model ahead of the first tap; while it
-//   loads, the microphone wears a spinning ring (still tappable: it
-//   records at once and the preview starts when the model is ready) and
-//   a slim line says so, with Retry if the load fails.
-// - Keys: the iOS keyboard types straight into the terminal, with a key
-//   row above it (the switch back to Voice first, then Esc, Tab, ⇧Tab,
-//   sticky Ctrl and Alt, the arrows, ⏎, ^C, ⋯, and hide or show the
+// - The dock (the default): the keyboard stays down and a tap on the
+//   terminal does nothing. Esc, ↑, ↓, the microphone (where the app
+//   dictates), ⏎, ⋯ (the other keys, paste, text size, Copy screen, Type
+//   in terminal) and ⌨, which opens the compose card on the iOS keyboard
+//   (a plain text area: third-party keyboards work). Dictating shows the
+//   card with the text so far; typing and dictating fill the same draft,
+//   kept per session (term/compose.ts). Send is one paste, a short gap,
+//   then Enter, and the draft stays until the pane's screen shows it
+//   arrived ("Not sure it arrived" otherwise, to send again or clear);
+//   Paste (no Enter); Clear. The shell loads the speech model ahead of the
+//   first tap; while it loads, the microphone wears a spinning ring (still
+//   tappable: it records at once and the preview starts when the model is
+//   ready) and a slim line says so, with Retry if the load fails.
+// - Terminal typing: the iOS keyboard types straight into the terminal,
+//   with a key row above it (Dock, back to the dock, first; then Esc, Tab,
+//   ⇧Tab, sticky Ctrl and Alt, the arrows, ⏎, ^C, ⋯, and hide or show the
 //   keyboard).
 //
 // Bytes come from term/keys.ts; the terminal sends them only while this
@@ -26,6 +28,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { appendDictated, type VoiceStatus } from "../phone";
 import type { DictationEvent } from "../proto";
 import type { TermHandle } from "../term";
+import { deliver, draftOf, keepDraft } from "../term/compose";
 import { cardFor, type InputMode, previewWaits, voiceLine } from "../term/inputMode";
 import { type Key, keyBytes, type Mods, PASTE_MAX, tooLong } from "../term/keys";
 import { FONT_MAX, FONT_MIN } from "../term/layout";
@@ -64,6 +67,7 @@ export function InputDock({
   mode,
   setMode,
   typing,
+  draftKey,
 }: {
   /** None until the pane is open: the dock is there, its keys do nothing. */
   term: TermHandle | null;
@@ -74,18 +78,33 @@ export function InputDock({
   changeFont: (by: -1 | 1) => void;
   /** The last key-to-echo time (ms), for the read-out. */
   echo: number | null;
-  /** Null where the app can't dictate (and on the desktop bridge): Keys only. */
+  /** Null where the app can't dictate (and on the desktop bridge): the dock without the microphone. */
   dictate: Dictate | null;
   mode: InputMode;
   setMode: (m: InputMode) => void;
   /** The terminal has the keyboard (it is up, typing into the pane). */
   typing: boolean;
+  /** Whose draft this is (the pane's session): it outlives the pane. */
+  draftKey: string | null;
 }) {
-  const [draft, setDraft] = useState("");
-  // The card's text field has the keyboard (tapped to edit, or Write).
+  const [draft, setDraft] = useState(() => draftOf(draftKey));
+  useEffect(() => keepDraft(draftKey, draft), [draftKey, draft]);
+  // The card's text field has the keyboard (tapped to edit, or ⌨).
   const [editing, setEditing] = useState(false);
-  // Write opened an empty card: focus it on showing.
+  // ⌨ opened the card (maybe empty): focus it on showing.
   const [writeOpen, setWriteOpen] = useState(false);
+  // The last Send: under way, not sure it arrived, or refused.
+  const [sending, setSending] = useState<"idle" | "sending" | "unsure" | "refused">("idle");
+  // Focused in ⌨'s tap, so iOS brings the keyboard up; the card's field
+  // takes the focus over as it shows.
+  const proxy = useRef<HTMLTextAreaElement>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   const [more, setMore] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const said = dictate?.state ?? null;
@@ -109,7 +128,7 @@ export function InputDock({
     const t = setTimeout(() => setJustReady(false), READY_NOTE_MS);
     return () => clearTimeout(t);
   }, [voice?.model]);
-  const line = mode === "voice" ? voiceLine({ voice, live, justReady }) : { kind: "none" as const };
+  const line = mode === "dock" ? voiceLine({ voice, live, justReady }) : { kind: "none" as const };
 
   // What dictation made lands in the draft; an error is a note.
   useEffect(() => {
@@ -185,27 +204,70 @@ export function InputDock({
     else term.paste(t, false);
   };
 
-  /** The draft into the terminal, as one paste (then Enter if `enter`). */
-  const sendDraft = (enter: boolean): void => {
+  /**
+   * Paste (no Enter): the draft into the terminal as one paste, gone from
+   * the card once handed over.
+   */
+  const pasteDraft = (): void => {
     if (!draft || !term) return;
     if (tooLong(draft)) {
       setNote(`Too long to paste (over ${PASTE_MAX / 1024} KiB).`);
       return;
     }
-    if (term.paste(draft, enter)) {
+    if (term.paste(draft, false)) {
       setDraft("");
       setNote(null);
+      setSending("idle");
       setWriteOpen(false);
-      if (mode === "voice") blurAll();
+      if (mode === "dock") blurAll();
     }
   };
 
-  // The switch: Keys brings the keyboard up on the terminal (in this tap,
-  // so iOS shows it); Voice takes it down. Dictating carries on into the
-  // card either way.
+  /**
+   * Send: paste, a short gap, Enter (term/compose.ts). The draft stays
+   * until the screen shows it arrived; not sure, it stays with Send again.
+   */
+  const sendDraft = async (): Promise<void> => {
+    if (!draft || !term || sending === "sending") return;
+    if (tooLong(draft)) {
+      setNote(`Too long to paste (over ${PASTE_MAX / 1024} KiB).`);
+      return;
+    }
+    const text = draft;
+    const t = term;
+    setNote(null);
+    setSending("sending");
+    if (mode === "dock") blurAll();
+    const r = await deliver(text, {
+      paste: (x) => t.paste(x, false),
+      enter: () => t.send("\r"),
+      screen: () => t.text(),
+      linked: () => t.link.state.kind === "open",
+    });
+    if (!mounted.current) return;
+    if (r === "arrived") {
+      // (Unless it was edited meanwhile.)
+      setDraft((d) => (d === text ? "" : d));
+      setSending("idle");
+      setWriteOpen(false);
+    } else {
+      setSending(r);
+    }
+  };
+
+  /** ⌨: the compose card, focused, with the keyboard up (in this tap). */
+  const compose = (): void => {
+    setMore(false);
+    proxy.current?.focus();
+    setWriteOpen(true);
+  };
+
+  // The switch: terminal typing brings the keyboard up on the terminal (in
+  // this tap, so iOS shows it); the dock takes it down. Dictating carries
+  // on into the card either way.
   const switchTo = (m: InputMode): void => {
     setMore(false);
-    if (m === "keys") {
+    if (m === "terminal") {
       term?.setTapToType(true);
       term?.focus();
     } else {
@@ -221,8 +283,8 @@ export function InputDock({
     listening: listening || starting,
     editing: editing || writeOpen,
   });
-  // Typing into the card in Voice: the card sits right on the keyboard.
-  const rowHidden = mode === "voice" && editing;
+  // Typing into the card in the dock: the card sits right on the keyboard.
+  const rowHidden = mode === "dock" && editing;
 
   return (
     <div class={`dock-wrap mode-${mode}${term ? "" : " off"}`}>
@@ -268,9 +330,12 @@ export function InputDock({
           focus={writeOpen}
           setEditing={setEditing}
           canSend={term !== null}
-          send={sendDraft}
+          sending={sending}
+          send={() => void sendDraft()}
+          pasteIt={pasteDraft}
           clear={() => {
             setDraft("");
+            setSending("idle");
             setWriteOpen(false);
             blurAll();
           }}
@@ -295,7 +360,7 @@ export function InputDock({
             else if (what === "copy") {
               if (term) copy(term.text());
             } else {
-              setWriteOpen(true);
+              switchTo("terminal");
             }
           }}
         />
@@ -326,9 +391,17 @@ export function InputDock({
           )}
         </div>
       )}
+      {/* (Focused by ⌨'s tap, for the keyboard; never seen.) */}
+      {mode === "dock" && (
+        <textarea class="focus-proxy" ref={proxy} tabIndex={-1} aria-hidden="true" />
+      )}
       {!rowHidden &&
-        (mode === "voice" ? (
-          <div class="dock-row row-voice" role="toolbar" aria-label="voice input">
+        (mode === "dock" ? (
+          <div
+            class={`dock-row row-voice${dictate ? "" : " no-mic"}`}
+            role="toolbar"
+            aria-label="input dock"
+          >
             <KeyButton label="Esc" title="Escape" onPress={() => press("esc")} />
             <KeyButton title="up" onPress={() => press("up")}>
               <Icon d={ICON.up} />
@@ -336,18 +409,20 @@ export function InputDock({
             <KeyButton title="down" onPress={() => press("down")}>
               <Icon d={ICON.down} />
             </KeyButton>
-            <button
-              type="button"
-              class={`mic${listening ? " rec" : ""}${starting || working ? " busy" : ""}${
-                warming && !live ? " warming" : ""
-              }`}
-              aria-pressed={listening}
-              aria-label={listening ? "stop dictating" : working ? "making text" : "dictate"}
-              disabled={working || starting || !dictate}
-              onClick={mic}
-            >
-              <Icon d={listening ? ICON.stop : ICON.mic} size={listening ? 24 : 28} />
-            </button>
+            {dictate && (
+              <button
+                type="button"
+                class={`mic${listening ? " rec" : ""}${starting || working ? " busy" : ""}${
+                  warming && !live ? " warming" : ""
+                }`}
+                aria-pressed={listening}
+                aria-label={listening ? "stop dictating" : working ? "making text" : "dictate"}
+                disabled={working || starting}
+                onClick={mic}
+              >
+                <Icon d={listening ? ICON.stop : ICON.mic} size={listening ? 24 : 28} />
+              </button>
+            )}
             <KeyButton title="Enter" onPress={() => press("enter")}>
               <Icon d={ICON.enter} />
             </KeyButton>
@@ -356,26 +431,24 @@ export function InputDock({
             </KeyButton>
             <button
               type="button"
-              class="key switch"
-              aria-label="Keys: type with the keyboard"
-              onClick={() => switchTo("keys")}
+              class="key compose"
+              aria-label="Compose: type a message"
+              onClick={compose}
             >
               <Icon d={ICON.keyboard} />
             </button>
           </div>
         ) : (
           <div class="dock-row row-keys" role="toolbar" aria-label="terminal keys">
-            {dictate && (
-              <button
-                type="button"
-                class="switch voice-switch"
-                aria-label="Voice: dictate instead of typing"
-                onClick={() => switchTo("voice")}
-              >
-                <Icon d={ICON.mic} size={18} />
-                <span>Voice</span>
-              </button>
-            )}
+            <button
+              type="button"
+              class="switch voice-switch"
+              aria-label="Dock: back to compose and voice"
+              onClick={() => switchTo("dock")}
+            >
+              <Icon d={ICON.back} size={18} />
+              <span>Dock</span>
+            </button>
             <div class="keys-scroll">
               <KeyButton label="Esc" title="Escape" keepFocus onPress={() => press("esc")} />
               <KeyButton label="Tab" title="Tab" keepFocus onPress={() => press("tab")} />
@@ -515,12 +588,12 @@ function More({
   font: number;
   changeFont: (by: -1 | 1) => void;
   echo: number | null;
-  act: (what: "paste" | "copy" | "write") => void;
+  act: (what: "paste" | "copy" | "terminal") => void;
 }) {
-  const keepFocus = mode === "keys";
+  const keepFocus = mode === "terminal";
   return (
     <div class="sheet" role="group" aria-label="more keys and actions">
-      {mode === "voice" && (
+      {mode === "dock" && (
         <div class="sheet-grid">
           <KeyButton label="Tab" title="Tab" onPress={() => press("tab")} />
           <KeyButton label="⇧Tab" title="Shift-Tab" onPress={() => press("backtab")} />
@@ -548,7 +621,7 @@ function More({
           <KeyButton label="Del" title="Delete (backspace)" onPress={() => press("backspace")} />
         </div>
       )}
-      <div class="sheet-actions">
+      <div class={`sheet-actions${mode === "dock" ? "" : " two"}`}>
         <button
           type="button"
           class="key wide"
@@ -558,10 +631,12 @@ function More({
           <Icon d={ICON.paste} size={18} />
           Paste
         </button>
-        <button type="button" class="key wide" onClick={() => act("write")}>
-          <Icon d={ICON.text} size={18} />
-          Write a line
-        </button>
+        {mode === "dock" && (
+          <button type="button" class="key wide" onClick={() => act("terminal")}>
+            <Icon d={ICON.keyboard} size={18} />
+            Type in terminal
+          </button>
+        )}
         <button
           type="button"
           class="key wide"
@@ -608,17 +683,22 @@ function Draft({
   focus,
   setEditing,
   canSend,
+  sending,
   send,
+  pasteIt,
   clear,
   hide,
 }: {
   text: string;
   setText: (t: string) => void;
-  /** Focus it on showing (Write: the keyboard comes up). */
+  /** Focus it on showing (⌨: the keyboard comes up). */
   focus: boolean;
   setEditing: (on: boolean) => void;
   canSend: boolean;
-  send: (enter: boolean) => void;
+  /** The last Send: under way, not sure it arrived, refused. */
+  sending: "idle" | "sending" | "unsure" | "refused";
+  send: () => void;
+  pasteIt: () => void;
   clear: () => void;
   /** Put the keyboard away (keep the text). */
   hide: () => void;
@@ -632,22 +712,25 @@ function Draft({
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+  // Opened by ⌨: the field takes the focus (and the keyboard ⌨'s tap
+  // brought up). Filled by dictation: unfocused, the keyboard stays down.
+  useEffect(() => {
+    if (focus) field.current?.focus();
+  }, [focus]);
   useEffect(() => () => setEditing(false), []);
+  const busy = sending === "sending";
   return (
     <form
-      class="card draft"
+      class={`card draft${sending === "unsure" || sending === "refused" ? " unsure" : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
-        send(true);
+        send();
       }}
     >
       <textarea
         ref={field}
         rows={1}
-        // Filled by dictation: unfocused (the keyboard stays down until
-        // a tap). Opened by Write: focused.
-        autoFocus={focus}
-        placeholder="Type a line, then send"
+        placeholder="Type a message, then Send"
         aria-label="draft"
         value={text}
         onFocus={() => {
@@ -660,6 +743,16 @@ function Draft({
         }}
         onInput={(e) => setText(e.currentTarget.value)}
       />
+      {sending === "unsure" && (
+        <p class="draft-note" role="status">
+          Not sure it arrived. Send again, or Clear.
+        </p>
+      )}
+      {sending === "refused" && (
+        <p class="draft-note" role="status">
+          Another screen holds this pane: Take over to send.
+        </p>
+      )}
       <div class="card-actions">
         <button type="button" class="ghost" onPointerDown={keep} onClick={clear}>
           Clear
@@ -679,19 +772,19 @@ function Draft({
         <button
           type="button"
           title="paste it without Enter"
-          disabled={!text || !canSend}
+          disabled={!text || !canSend || busy}
           onPointerDown={keep}
-          onClick={() => send(false)}
+          onClick={pasteIt}
         >
           Paste
         </button>
         <button
           type="submit"
           class="primary fill"
-          disabled={!text || !canSend}
+          disabled={!text || !canSend || busy}
           onPointerDown={keep}
         >
-          Send
+          {busy ? "Sending…" : sending === "unsure" ? "Send again" : "Send"}
         </button>
       </div>
     </form>

@@ -1607,20 +1607,39 @@
   display: block;
 }
 
-/* Voice: three keys, the microphone, three keys. */
+/* The dock: three keys, the microphone, three keys (six keys where the
+   app can't dictate). */
 .dock-row.row-voice {
   display: grid;
   grid-template-columns: repeat(3, minmax(44px, 1fr)) auto repeat(3, minmax(44px, 1fr));
   gap: 4px;
+}
+.dock-row.row-voice.no-mic {
+  grid-template-columns: repeat(6, minmax(44px, 1fr));
 }
 .dock-row.row-voice button.key {
   min-width: 0;
   padding: 0;
   height: 48px;
 }
-/* The switch to Keys: a key like its neighbours, its icon in the accent. */
-.dock-row.row-voice button.key.switch {
+/* ⌨, the compose card: a key like its neighbours, its icon in the accent. */
+.dock-row.row-voice button.key.compose {
   color: var(--accent);
+}
+/* What ⌨'s tap focuses so iOS brings the keyboard up, before the card's
+   field takes the focus over: never seen, 16 px (no zoom). */
+.focus-proxy {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  resize: none;
+  pointer-events: none;
 }
 button.mic {
   width: 60px;
@@ -1866,6 +1885,9 @@ button.voice-switch::after {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+}
+.sheet-actions.two {
+  grid-template-columns: repeat(2, 1fr);
 }
 .dock-wrap .sheet button.key.wide {
   gap: 6px;
@@ -2324,4 +2346,14 @@ section.pair:has(.pair-robot) {
   display: flex;
   align-self: stretch;
   flex: 1;
+}
+
+/* A Send that may not have arrived: the card says so, Send again or Clear. */
+.card.draft.unsure {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+}
+.draft-note {
+  margin: 0;
+  font: var(--t-sub);
+  color: var(--warn);
 }

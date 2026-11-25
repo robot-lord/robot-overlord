@@ -15,9 +15,9 @@
 //   new size goes out only on a rotation or a font-size change, 200 ms
 //   after it settles. A drag past the top is the wheel (SGR reports), when
 //   the pane asked for the mouse.
-// - On the phone a tap on the terminal brings the keyboard up only in the
-//   Keys input mode (`setTapToType`, term/inputMode.ts); in Voice it does
-//   nothing (no focus, no mouse report).
+// - On the phone a tap on the terminal brings the keyboard up only in
+//   terminal typing (`setTapToType`, term/inputMode.ts); in the dock it
+//   does nothing (no focus, no mouse report).
 
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -25,6 +25,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { ControlView } from "./control";
 import type { MakeLink, PaneLink, PaneState } from "./paneLink";
+import { PASTE_ENTER_GAP_MS } from "./term/compose";
 import { applyMods, type Mods, tooLong, wheel } from "./term/keys";
 import { Drag, fitScale, fullHeight } from "./term/layout";
 
@@ -92,7 +93,9 @@ export interface TermHandle {
   send(data: string): boolean;
   /**
    * Text as one paste (bracketed when the pane asked), then Enter if
-   * `enter`. Refused (false) over 64 KiB or while viewing.
+   * `enter`, PASTE_ENTER_GAP_MS later (term/compose.ts: a TUI timing a
+   * paste burst would take an Enter in it as a newline). Refused (false)
+   * over 64 KiB or while viewing.
    */
   paste(text: string, enter: boolean): boolean;
   /** The sticky modifiers for the next key typed. */
@@ -448,7 +451,11 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       } finally {
         pasting = false;
       }
-      if (enter) send("\r");
+      if (enter) {
+        setTimeout(() => {
+          if (holding) send("\r");
+        }, PASTE_ENTER_GAP_MS);
+      }
       return true;
     },
     setMods,

@@ -649,7 +649,7 @@ export interface SettingsEvent {
   /** The shell can dictate (its speech model is bundled): the Voice input mode exists. */
   dictation?: boolean;
   /** The input mode picked last (the page's own storage doesn't outlive the app). */
-  input_mode?: "voice" | "keys";
+  input_mode?: "dock" | "terminal" | "voice" | "keys";
 }
 
 /** The shell's answer to `{"app":"paste"}`: the pasteboard's text ("" when it has none). */
@@ -753,7 +753,7 @@ export type AppMessage =
       app_lock?: boolean;
       notifications?: boolean;
       /** The input mode under a pane, kept by the shell across restarts. */
-      input_mode?: "voice" | "keys";
+      input_mode?: "dock" | "terminal" | "voice" | "keys";
     }
   /** The shell's: answered `paste` with the pasteboard's text (iOS shows its paste notice). */
   | { app: "paste" }

@@ -1,6 +1,6 @@
 // A pane on screen: the terminal, the control bar when another screen
 // holds it, what to say when it isn't showing, and on the phone the input
-// dock below it (Voice or Keys, components/InputDock.tsx; who holds the
+// dock below it (the dock or terminal typing, components/InputDock.tsx; who holds the
 // pane and Take over in its place while another screen does). One link while mounted (`mountTerm` with the
 // entry's `makeLink`); the view remounts it (by `key`) for another target.
 
@@ -71,11 +71,11 @@ export function Pane({
   const [took, setTook] = useState<string | null>(null);
   const [takeError, setTakeError] = useState<string | null>(null);
   const [taking, setTaking] = useState(false);
-  // The device's input mode (Voice only where the app dictates).
+  // The device's input mode: the dock until terminal typing is picked.
   const [picked, setPicked] = useState<InputMode | null>(
     () => phone?.inputMode ?? loadMode(safeStorage()),
   );
-  const mode = modeFor(picked, Boolean(phone?.dictate));
+  const mode = modeFor(picked);
   const [typing, setTyping] = useState(false);
 
   useEffect(() => {
@@ -234,6 +234,7 @@ export function Pane({
           mode={mode}
           setMode={pickMode}
           typing={typing}
+          draftKey={open?.id ?? null}
         />
       )}
       {phone?.debug && (

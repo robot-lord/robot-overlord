@@ -25,6 +25,7 @@ import {
 import { wirePhone } from "./phoneApp";
 import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
+import { parseMode } from "./term/inputMode";
 import { listView, Store } from "./store";
 import { Reporter } from "./ui";
 import { type EmptyWhy, List, open as openForm } from "./views/List";
@@ -171,7 +172,7 @@ function App({ t }: { t: RemoteTransport }) {
     paste: () => t.paste(),
     copy: (text) => t.copy(text),
     debug: debugBuild(phone.settings.value),
-    inputMode: phone.settings.value?.input_mode ?? null,
+    inputMode: parseMode(phone.settings.value?.input_mode),
     keepInputMode: (m) => send({ app: "settings", input_mode: m }),
     dictate: canDictate(phone.settings.value)
       ? {
