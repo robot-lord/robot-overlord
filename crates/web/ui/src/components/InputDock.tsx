@@ -8,6 +8,10 @@
 //   the dock with the text so far; on Done the text stays in it, to edit
 //   (a tap brings the keyboard up for that edit only), Send (one paste,
 //   then Enter), Paste (no Enter) or Clear. Dictating again appends.
+//   The shell loads the speech model ahead of the first tap; while it
+//   loads, the microphone wears a spinning ring (still tappable: it
+//   records at once and the preview starts when the model is ready) and
+//   a slim line says so, with Retry if the load fails.
 // - Keys: the iOS keyboard types straight into the terminal, with a key
 //   row above it (the switch back to Voice first, then Esc, Tab, ⇧Tab,
 //   sticky Ctrl and Alt, the arrows, ⏎, ^C, ⋯, and hide or show the
@@ -19,10 +23,10 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { appendDictated } from "../phone";
+import { appendDictated, type VoiceStatus } from "../phone";
 import type { DictationEvent } from "../proto";
 import type { TermHandle } from "../term";
-import { cardFor, type InputMode } from "../term/inputMode";
+import { cardFor, type InputMode, previewWaits, voiceLine } from "../term/inputMode";
 import { type Key, keyBytes, type Mods, PASTE_MAX, tooLong } from "../term/keys";
 import { FONT_MAX, FONT_MIN } from "../term/layout";
 
@@ -33,12 +37,19 @@ const keep = (e: Event): void => e.preventDefault();
 export interface Dictate {
   /** The shell's last event (null: nothing under way). */
   state: DictationEvent | null;
+  /** The speech model's state (null: not heard yet). */
+  voice: VoiceStatus | null;
   start(): void;
   stop(): void;
   cancel(): void;
   /** Forget a handled `done` or `error`. */
   clear(): void;
+  /** Load the model again after a failed load. */
+  warm(): void;
 }
+
+/** How long "Voice ready" shows after a load the user saw. */
+const READY_NOTE_MS = 1500;
 
 // Icons: inline SVG paths (24-unit boxes), drawn in the text colour.
 const ICON = {
@@ -109,6 +120,21 @@ export function InputDock({
   // prompt the first time).
   const [starting, setStarting] = useState(false);
   const live = starting || listening || working;
+  const voice = dictate?.voice ?? null;
+  const warming = voice?.model === "loading";
+
+  // "Voice ready" for a moment after a load the dock showed.
+  const [justReady, setJustReady] = useState(false);
+  const lastModel = useRef(voice?.model);
+  useEffect(() => {
+    const was = lastModel.current;
+    lastModel.current = voice?.model;
+    if (was !== "loading" || voice?.model !== "ready") return;
+    setJustReady(true);
+    const t = setTimeout(() => setJustReady(false), READY_NOTE_MS);
+    return () => clearTimeout(t);
+  }, [voice?.model]);
+  const line = mode === "voice" ? voiceLine({ voice, live, justReady }) : { kind: "none" as const };
 
   // What dictation made lands in the draft; an error is a note.
   useEffect(() => {
@@ -230,6 +256,9 @@ export function InputDock({
           <div class="card-head">
             <span class={`card-dot${listening || starting ? "" : " working"}`} aria-hidden="true" />
             <span class="card-title">{working ? "Making text…" : "Listening"}</span>
+            {!working && previewWaits(listening || starting, voice) && (
+              <span class="card-wait">— preview starts when voice is ready</span>
+            )}
           </div>
           <p class="card-text" ref={liveText}>
             {card.draft && <span>{card.draft} </span>}
@@ -301,6 +330,27 @@ export function InputDock({
           {note}
         </p>
       )}
+      {line.kind !== "none" && (
+        <div class={`voice-line ${line.kind}`} role="status">
+          {line.kind === "loading" && (
+            <p>
+              Getting voice ready…
+              {line.first && (
+                <span class="dim"> First time on this phone takes a little longer.</span>
+              )}
+            </p>
+          )}
+          {line.kind === "ready" && <p>Voice ready</p>}
+          {line.kind === "failed" && (
+            <>
+              <p class="err">Voice didn't load.</p>
+              <button type="button" class="ghost" onClick={() => dictate?.warm()}>
+                Retry
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {!rowHidden &&
         (mode === "voice" ? (
           <div class="dock-row row-voice" role="toolbar" aria-label="voice input">
@@ -313,7 +363,9 @@ export function InputDock({
             </KeyButton>
             <button
               type="button"
-              class={`mic${listening ? " rec" : ""}${starting || working ? " busy" : ""}`}
+              class={`mic${listening ? " rec" : ""}${starting || working ? " busy" : ""}${
+                warming && !live ? " warming" : ""
+              }`}
               aria-pressed={listening}
               aria-label={listening ? "stop dictating" : working ? "making text" : "dictate"}
               disabled={working || starting || !dictate}
@@ -429,7 +481,6 @@ export function InputDock({
 
 /** What the live card says before any words. */
 function waitWords(said: DictationEvent | null): string {
-  if (said?.state === "listening" && said.loading) return "Loading the speech model…";
   if (said?.state === "listening") return "Say it, then Done.";
   if (said?.state === "working") return "…";
   return "Starting…";

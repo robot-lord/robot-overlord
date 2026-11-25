@@ -14,6 +14,7 @@ import type {
   PairingEvent,
   SettingsEvent,
   StatusEvent,
+  VoiceModel,
 } from "./proto";
 
 /** What the pairing screens show. */
@@ -171,6 +172,13 @@ export function waitingWords(i: OutboxItem): string {
   }
 }
 
+/** The speech model's state, as the input dock shows it. */
+export interface VoiceStatus {
+  model: VoiceModel;
+  /** The first load of this install (it takes longer). */
+  first: boolean;
+}
+
 /** The shell can dictate on the phone (its speech model is bundled). */
 export function canDictate(s: SettingsEvent | null): boolean {
   return s?.dictation === true;
@@ -200,13 +208,14 @@ export function dictationWords(ev: DictationEvent): string {
   switch (ev.state) {
     case "listening":
       if (ev.text) return dictationTail(ev.text);
-      return ev.loading ? "Listening (loading the speech model)…" : "Listening…";
+      return ev.model === "loading" ? "Listening (voice is getting ready)…" : "Listening…";
     case "working":
       return ev.text ? `${dictationTail(ev.text)} …` : "Making text…";
     case "error":
       return ev.message;
     case "done":
     case "idle":
+    case "model":
       return "";
   }
 }
@@ -227,6 +236,8 @@ export class Phone {
   readonly hello = signal<Hello | null>(null);
   /** On-device dictation's last event (null: nothing under way or to show). */
   readonly dictation = signal<DictationEvent | null>(null);
+  /** The shell's speech model, from the last event that said (null: not yet heard). */
+  readonly voice = signal<VoiceStatus | null>(null);
 
   apply(ev: AppEvent): void {
     switch (ev.event) {
@@ -260,7 +271,9 @@ export class Phone {
         // (RemoteTransport answers its `paste()` with it.)
         return;
       case "dictation":
-        this.dictation.value = ev.state === "idle" ? null : ev;
+        if (ev.model) this.voice.value = { model: ev.model, first: ev.first === true };
+        // (A model event changes nothing under way.)
+        if (ev.state !== "model") this.dictation.value = ev.state === "idle" ? null : ev;
         return;
     }
   }

@@ -102,6 +102,13 @@ final class Shell: ObservableObject {
             Task { @MainActor in self?.network(online: online, key: key) }
         }
         monitor.start(queue: DispatchQueue(label: "rlord.path"))
+        // The speech model is let go on a memory warning (and loaded again
+        // on the next warm-up or tap).
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dictation.release() }
+        }
     }
 
     private func startEngine() {
@@ -156,6 +163,10 @@ final class Shell: ObservableObject {
             if let appLock { UserDefaults.standard.set(appLock, forKey: Setting.appLock) }
             if let inputMode { UserDefaults.standard.set(inputMode, forKey: Setting.inputMode) }
             if let notifications { setNotifications(notifications) } else { sendSettings() }
+            // Switched to Voice: the model loads before the first tap. A
+            // fresh page asks with `settings`, and hears the model's state.
+            if inputMode == "voice" { dictation.warm() }
+            dictation.announce()
         case .paste:
             // Read only when the page asks (its Paste key); iOS shows its
             // own paste notice.
@@ -168,6 +179,8 @@ final class Shell: ObservableObject {
             dictation.stop()
         case .dictateCancel:
             dictation.cancel()
+        case .dictateWarm:
+            dictation.warm()
         case nil:
             engine?.pageMessage(json: text)
         }
@@ -180,8 +193,9 @@ final class Shell: ObservableObject {
         case paste
         /// "Copy screen": the page's text, to the pasteboard.
         case copy(String)
-        /// The input dock's microphone: on-device dictation.
-        case dictateStart, dictateStop, dictateCancel
+        /// The input dock's microphone: on-device dictation (`dictateWarm`:
+        /// load the model now, the page's Retry).
+        case dictateStart, dictateStop, dictateCancel, dictateWarm
     }
 
     /// The page messages the shell serves itself; nil for the engine's.
@@ -202,6 +216,7 @@ final class Shell: ObservableObject {
         case "dictate_start": return .dictateStart
         case "dictate_stop": return .dictateStop
         case "dictate_cancel": return .dictateCancel
+        case "dictate_warm": return .dictateWarm
         default: return nil
         }
     }
@@ -246,6 +261,13 @@ final class Shell: ObservableObject {
         }
     }
 
+    /// Whether the speech model loads as the app comes to the front: in
+    /// Voice (the default where the app dictates), not in Keys, where it
+    /// waits for a switch or a tap on the microphone.
+    nonisolated static func warmsDictation(inputMode: String?) -> Bool {
+        inputMode != "keys"
+    }
+
     // MARK: The scanner
 
     func scanned(_ qr: String) {
@@ -272,6 +294,9 @@ final class Shell: ObservableObject {
             leftAt = nil
             if locked && arriving { unlock() }
             engine?.lifecycle(foreground: true)
+            if Self.warmsDictation(inputMode: UserDefaults.standard.string(forKey: Setting.inputMode)) {
+                dictation.warm()
+            }
         case .inactive:
             // Covered in the app switcher too.
             covered = true

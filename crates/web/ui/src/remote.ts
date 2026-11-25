@@ -233,8 +233,13 @@ export class RemoteTransport implements Transport, PaneBridge {
   }
 
   /** On-device dictation, by the shell (answered by `dictation` events). */
-  dictate(what: "start" | "stop" | "cancel"): void {
-    const app = { start: "dictate_start", stop: "dictate_stop", cancel: "dictate_cancel" } as const;
+  dictate(what: "start" | "stop" | "cancel" | "warm"): void {
+    const app = {
+      start: "dictate_start",
+      stop: "dictate_stop",
+      cancel: "dictate_cancel",
+      warm: "dictate_warm",
+    } as const;
     this.send({ app: app[what] });
   }
 

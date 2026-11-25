@@ -151,12 +151,14 @@ function App({ t }: { t: RemoteTransport }) {
     dictate: canDictate(phone.settings.value)
       ? {
           state: phone.dictation.value,
+          voice: phone.voice.value,
           start: () => t.dictate("start"),
           stop: () => t.dictate("stop"),
           cancel: () => t.dictate("cancel"),
           clear: () => {
             phone.dictation.value = null;
           },
+          warm: () => t.dictate("warm"),
         }
       : null,
   };

@@ -215,11 +215,11 @@ describe("the outbox's line and debug builds", () => {
 
 describe("dictation", () => {
   it("keeps the shell's last event, and nothing after a cancel", () => {
-    const p = run([{ event: "dictation", state: "listening", text: "", loading: true }]);
+    const p = run([{ event: "dictation", state: "listening", text: "", model: "loading" }]);
     expect(p.dictation.value && dictationWords(p.dictation.value)).toBe(
-      "Listening (loading the speech model)…",
+      "Listening (voice is getting ready)…",
     );
-    p.apply({ event: "dictation", state: "listening", text: "run the tests", loading: false });
+    p.apply({ event: "dictation", state: "listening", text: "run the tests", model: "ready" });
     expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests");
     p.apply({ event: "dictation", state: "working", text: "run the tests" });
     expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests …");
@@ -227,6 +227,31 @@ describe("dictation", () => {
     expect(p.dictation.value).toBeNull();
     p.apply({ event: "dictation", state: "error", error: "denied", message: "no mic" });
     expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("no mic");
+  });
+
+  it("keeps the model's state apart from what is under way", () => {
+    const p = run([]);
+    expect(p.voice.value).toBeNull();
+    p.apply({ event: "dictation", state: "model", model: "loading", first: true });
+    expect(p.voice.value).toEqual({ model: "loading", first: true });
+    expect(p.dictation.value).toBeNull();
+    // Tapped while it loads: listening at once, the model still loading.
+    p.apply({ event: "dictation", state: "listening", text: "", model: "loading", first: true });
+    expect(p.dictation.value?.state).toBe("listening");
+    // Ready mid-recording: the recording carries on.
+    p.apply({ event: "dictation", state: "model", model: "ready" });
+    expect(p.voice.value).toEqual({ model: "ready", first: false });
+    expect(p.dictation.value?.state).toBe("listening");
+    p.apply({ event: "dictation", state: "listening", text: "hi", model: "ready" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("hi");
+    // A failed load (then a cancel): the model says failed, nothing under way.
+    p.apply({ event: "dictation", state: "model", model: "failed" });
+    p.apply({ event: "dictation", state: "idle", model: "failed" });
+    expect(p.voice.value).toEqual({ model: "failed", first: false });
+    expect(p.dictation.value).toBeNull();
+    // An event without the field leaves the model's state as it was.
+    p.apply({ event: "dictation", state: "idle" });
+    expect(p.voice.value?.model).toBe("failed");
   });
 
   it("shows the end of a long text, cut at a word", () => {

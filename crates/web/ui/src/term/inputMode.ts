@@ -3,8 +3,11 @@
 // and a draft card for what was said) and Keys (the iOS keyboard types
 // straight into the terminal, a key row above it). The mode is the
 // device's, kept across panes and restarts; Voice exists only where the
-// app can dictate. components/InputDock.tsx draws it; inputMode.test.ts
+// app can dictate. The line about the speech model (loading, ready,
+// failed) is here too. components/InputDock.tsx draws it; inputMode.test.ts
 // checks it.
+
+import type { VoiceStatus } from "../phone";
 
 export type InputMode = "voice" | "keys";
 
@@ -69,4 +72,43 @@ export function cardFor(o: {
   }
   if (o.draft || o.editing) return { kind: "draft", text: o.draft };
   return { kind: "none" };
+}
+
+/** The slim line above the Voice dock about the speech model. */
+export type VoiceLine =
+  | { kind: "none" }
+  /** "Getting voice ready…" (`first`: and that the first time takes longer). */
+  | { kind: "loading"; first: boolean }
+  /** "Voice ready", briefly, after a load the user saw. */
+  | { kind: "ready" }
+  /** The load failed: a short error and Retry. */
+  | { kind: "failed" };
+
+/**
+ * What the line says. Nothing while dictating (the live card says it),
+ * nothing for a model that is ready (after its brief note) or not loaded.
+ */
+export function voiceLine(o: {
+  voice: VoiceStatus | null;
+  /** Dictating: the live card shows. */
+  live: boolean;
+  /** The model turned ready a moment ago, while the dock showed. */
+  justReady: boolean;
+}): VoiceLine {
+  if (o.live || !o.voice) return { kind: "none" };
+  switch (o.voice.model) {
+    case "loading":
+      return { kind: "loading", first: o.voice.first };
+    case "failed":
+      return { kind: "failed" };
+    case "ready":
+      return o.justReady ? { kind: "ready" } : { kind: "none" };
+    case "cold":
+      return { kind: "none" };
+  }
+}
+
+/** Listening before the model is ready: recording, the preview waits for it. */
+export function previewWaits(listening: boolean, voice: VoiceStatus | null): boolean {
+  return listening && voice?.model === "loading";
 }

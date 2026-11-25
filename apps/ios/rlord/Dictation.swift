@@ -5,6 +5,14 @@
 // events: `listening` with the text so far, `working` while the last pass
 // runs, `done` with the text, `idle` after a cancel, and `error`. The audio
 // never leaves the phone and is dropped when the text is made.
+//
+// The model loads ahead of the first tap (`warm`: the shell calls it when
+// the app comes to the front in Voice, or the user switches to Voice),
+// then runs one pass over silence. Every event carries its state
+// (`model`: cold, loading, ready, failed; `first` while the first load of
+// this install runs, which compiles the model for the Neural Engine), and
+// `state: "model"` says when it changes. It stays loaded while the app
+// runs and is let go on a memory warning (`release`).
 
 import AVFoundation
 import Foundation
@@ -20,7 +28,22 @@ enum DictationModel {
         else { return nil }
         return dir
     }
+
+    /// This install of the app: its bundle's path (new on every install
+    /// and update) and build. Core ML's compiled copy of the model lasts
+    /// as long as it, so a load under a new key is the slow first one.
+    static func install(_ bundle: Bundle = .main) -> String {
+        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return "\(bundle.bundlePath)#\(build)"
+    }
 }
+
+/// A loaded model: the real one, or the tests' and the debug stand-in's.
+protocol SpeechModel: Sendable {
+    func transcribe(_ samples: [Float]) async throws -> String
+}
+
+extension Transcriber: SpeechModel {}
 
 /// What the tap appends and the passes read, across threads.
 final class SampleBuffer: @unchecked Sendable {
@@ -52,228 +75,28 @@ final class SampleBuffer: @unchecked Sendable {
     }
 }
 
-@MainActor
-final class Dictation {
-    enum State { case idle, listening, working }
+/// The microphone, as hooks (the tests replace them).
+struct Microphone {
+    /// Asks for access the first time; whether it is on.
+    var permission: @MainActor () async -> Bool
+    /// Starts recording into the buffer, as 16 kHz mono samples.
+    var start: @MainActor (SampleBuffer) throws -> Void
+    var stop: @MainActor () -> Void
 
-    /// Error codes the page knows.
-    enum Failure: String {
-        case denied, noModel = "no_model", failed
+    /// The phone's, through AVAudioEngine.
+    @MainActor static func live() -> Microphone {
+        let audio = AVAudioEngine()
+        return Microphone(
+            permission: { await AVAudioApplication.requestRecordPermission() },
+            start: { buffer in try startAudio(audio, into: buffer) },
+            stop: {
+                audio.inputNode.removeTap(onBus: 0)
+                audio.stop()
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            })
     }
 
-    /// Text so far, every this often while listening (after the last pass ends).
-    static let partialEvery: Duration = .milliseconds(600)
-    /// A longer recording stops by itself.
-    static let maxSeconds: Double = 300
-
-    /// Events for the page.
-    var send: ([String: Any]) -> Void = { _ in }
-
-    private(set) var state: State = .idle
-    private var transcriber: Transcriber?
-    private var loading: Task<Transcriber, Error>?
-    private let audio = AVAudioEngine()
-    private let buffer = SampleBuffer()
-    /// Bumped by every start and cancel: a pass of an older one is dropped.
-    private var generation = 0
-    private var partials: Task<Void, Never>?
-    private var lastText = ""
-    private var modelDir: URL?
-
-    // MARK: Events
-
-    nonisolated static func event(_ state: String, text: String? = nil, loading: Bool? = nil) -> [String: Any] {
-        var e: [String: Any] = ["event": "dictation", "state": state]
-        if let text { e["text"] = text }
-        if let loading { e["loading"] = loading }
-        return e
-    }
-
-    nonisolated static func failure(_ f: Failure, _ message: String) -> [String: Any] {
-        ["event": "dictation", "state": "error", "error": f.rawValue, "message": message]
-    }
-
-    // MARK: Start, stop, cancel
-
-    func start() {
-        guard state == .idle else { return }
-        #if DEBUG
-        if let text = Self.fakeText {
-            fakeStart(text)
-            return
-        }
-        #endif
-        guard let dir = DictationModel.bundled() else {
-            send(Self.failure(.noModel, "This build has no speech model."))
-            return
-        }
-        modelDir = dir
-        generation += 1
-        let gen = generation
-        state = .listening
-        lastText = ""
-        buffer.clear()
-        Task {
-            guard await AVAudioApplication.requestRecordPermission() else {
-                guard gen == generation else { return }
-                state = .idle
-                send(Self.failure(.denied, "Microphone access is off for rlord. Turn it on in Settings."))
-                return
-            }
-            guard gen == generation, state == .listening else { return }
-            do {
-                try startAudio()
-            } catch {
-                state = .idle
-                send(Self.failure(.failed, "The microphone didn't start: \(error.localizedDescription)"))
-                return
-            }
-            // Recording starts at once; the model loads beside it the first time.
-            send(Self.event("listening", text: "", loading: transcriber == nil))
-            let model = load(dir)
-            partials = Task { await self.partialLoop(gen, model) }
-        }
-    }
-
-    func stop() {
-        #if DEBUG
-        if Self.fakeText != nil {
-            fakeStop()
-            return
-        }
-        #endif
-        guard state == .listening, let dir = modelDir else { return }
-        let gen = generation
-        stopAudio()
-        state = .working
-        send(Self.event("working", text: lastText))
-        let samples = buffer.snapshot()
-        buffer.clear()
-        let model = load(dir)
-        Task {
-            var text = ""
-            do {
-                // Under a quarter of a second is a tap, not speech.
-                if samples.count > Int(Transcriber.sampleRate / 4) {
-                    text = try await model.value.transcribe(samples)
-                }
-            } catch {
-                guard gen == generation else { return }
-                state = .idle
-                send(Self.failure(.failed, "Couldn't make text of it: \(error.localizedDescription)"))
-                return
-            }
-            guard gen == generation else { return }
-            state = .idle
-            send(Self.event("done", text: text))
-        }
-    }
-
-    func cancel() {
-        generation += 1
-        #if DEBUG
-        fake?.cancel()
-        #endif
-        if state == .listening, Self.fakeText == nil { stopAudio() }
-        state = .idle
-        buffer.clear()
-        send(Self.event("idle"))
-    }
-
-    // MARK: A stand-in (debug builds)
-
-    /// UI tests and screenshots: `-rlordFakeDictation "<text>"` plays
-    /// dictation without the microphone or the model, a word at a time,
-    /// listening until stopped (debug builds only).
-    static var fakeText: String? {
-        #if DEBUG
-        UserDefaults.standard.string(forKey: "rlordFakeDictation")
-        #else
-        nil
-        #endif
-    }
-
-    #if DEBUG
-    private var fake: Task<Void, Never>?
-    private var fakeSaid = ""
-
-    private func fakeStart(_ text: String) {
-        generation += 1
-        let gen = generation
-        state = .listening
-        fakeSaid = ""
-        send(Self.event("listening", text: "", loading: false))
-        fake = Task {
-            for word in text.split(separator: " ") {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard gen == generation, state == .listening else { return }
-                fakeSaid = fakeSaid.isEmpty ? String(word) : "\(fakeSaid) \(word)"
-                send(Self.event("listening", text: fakeSaid))
-            }
-        }
-    }
-
-    private func fakeStop() {
-        guard state == .listening else { return }
-        fake?.cancel()
-        state = .idle
-        send(Self.event("working", text: fakeSaid))
-        send(Self.event("done", text: fakeSaid))
-    }
-    #endif
-
-    // MARK: The model
-
-    /// The loaded model, or its load (once; a failed load is tried again next time).
-    private func load(_ dir: URL) -> Task<Transcriber, Error> {
-        if let transcriber { return Task { transcriber } }
-        if let loading { return loading }
-        let t = Task.detached(priority: .userInitiated) { try await Transcriber.load(from: dir) }
-        loading = t
-        Task {
-            do {
-                transcriber = try await t.value
-            } catch {
-                NSLog("rlord: the speech model didn't load: \(error)")
-            }
-            loading = nil
-        }
-        return t
-    }
-
-    /// While listening: the text so far, one pass after another.
-    private func partialLoop(_ gen: Int, _ model: Task<Transcriber, Error>) async {
-        let t: Transcriber
-        do {
-            t = try await model.value
-        } catch {
-            guard gen == generation, state == .listening else { return }
-            cancel()
-            send(Self.failure(.failed, "The speech model didn't load: \(error.localizedDescription)"))
-            return
-        }
-        var done = 0
-        while gen == generation, state == .listening {
-            try? await Task.sleep(for: Self.partialEvery)
-            guard gen == generation, state == .listening else { return }
-            let n = buffer.count
-            if Double(n) > Self.maxSeconds * Transcriber.sampleRate {
-                stop()
-                return
-            }
-            // A pass once there is half a second, then each time a third more has come.
-            guard n > Int(Transcriber.sampleRate / 2), n - done > Int(Transcriber.sampleRate / 3) else { continue }
-            done = n
-            guard let text = try? await t.transcribe(buffer.snapshot()) else { continue }
-            guard gen == generation, state == .listening else { return }
-            lastText = text
-            send(Self.event("listening", text: text, loading: false))
-        }
-    }
-
-    // MARK: The microphone
-
-    private func startAudio() throws {
+    @MainActor private static func startAudio(_ audio: AVAudioEngine, into buffer: SampleBuffer) throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
         try session.setActive(true)
@@ -284,9 +107,8 @@ final class Dictation {
             interleaved: false),
             let converter = AVAudioConverter(from: from, to: to)
         else { throw DictationError.format }
-        let buffer = buffer
         input.installTap(onBus: 0, bufferSize: 4096, format: from) { pcm, _ in
-            if let samples = Self.convert(pcm, converter, to) { buffer.append(samples) }
+            if let samples = convert(pcm, converter, to) { buffer.append(samples) }
         }
         audio.prepare()
         do {
@@ -297,18 +119,8 @@ final class Dictation {
         }
     }
 
-    private func stopAudio() {
-        audio.inputNode.removeTap(onBus: 0)
-        audio.stop()
-        partials?.cancel()
-        partials = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
     /// One tap buffer as 16 kHz mono samples (on the tap's thread).
-    nonisolated static func convert(_ pcm: AVAudioPCMBuffer, _ converter: AVAudioConverter, _ to: AVAudioFormat)
-        -> [Float]?
-    {
+    static func convert(_ pcm: AVAudioPCMBuffer, _ converter: AVAudioConverter, _ to: AVAudioFormat) -> [Float]? {
         let ratio = to.sampleRate / pcm.format.sampleRate
         let capacity = AVAudioFrameCount(Double(pcm.frameLength) * ratio) + 32
         guard let out = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: capacity) else { return nil }
@@ -327,6 +139,308 @@ final class Dictation {
         return Array(UnsafeBufferPointer(start: data[0], count: Int(out.frameLength)))
     }
 }
+
+@MainActor
+final class Dictation {
+    enum State { case idle, listening, working }
+
+    /// The speech model, as the page hears of it.
+    enum Model: String { case cold, loading, ready, failed }
+
+    /// Error codes the page knows.
+    enum Failure: String {
+        case denied, noModel = "no_model", failed
+    }
+
+    /// A longer recording stops by itself.
+    static let maxSeconds: Double = 300
+    /// UserDefaults: the install (`DictationModel.install`) the model last loaded under.
+    static let loadedKey = "dictationModelLoaded"
+
+    /// Events for the page.
+    var send: ([String: Any]) -> Void = { _ in }
+
+    // Hooks: the tests (and the debug stand-in) replace them.
+    /// The model's folder (nil: this build has none).
+    var modelDir: () -> URL? = { DictationModel.bundled() }
+    /// Loads and warms the model, off the main thread.
+    var loadModel: @Sendable (URL) async throws -> any SpeechModel = Dictation.loadTranscriber
+    var mic: Microphone
+    /// Text so far, every this often while listening (after the last pass ends).
+    var partialEvery: Duration = .milliseconds(600)
+    var defaults: UserDefaults = .standard
+    var install: String = DictationModel.install()
+
+    private(set) var state: State = .idle
+    private(set) var model: Model = .cold
+    /// The load under way is the first of this install (the slow one).
+    private(set) var firstLoad = false
+    private var speech: (any SpeechModel)?
+    /// The one load under way: a warm-up, a tap and a stop share it.
+    private var loading: Task<any SpeechModel, Error>?
+    private let buffer = SampleBuffer()
+    /// Bumped by every start and cancel: a pass of an older one is dropped.
+    private var generation = 0
+    private var partials: Task<Void, Never>?
+    private var lastText = ""
+
+    init() {
+        mic = Microphone.live()
+        #if DEBUG
+        if let text = Self.fakeText { fakeHooks(text) }
+        #endif
+    }
+
+    // MARK: Events
+
+    nonisolated static func event(_ state: String, text: String? = nil) -> [String: Any] {
+        var e: [String: Any] = ["event": "dictation", "state": state]
+        if let text { e["text"] = text }
+        return e
+    }
+
+    nonisolated static func failure(_ f: Failure, _ message: String) -> [String: Any] {
+        ["event": "dictation", "state": "error", "error": f.rawValue, "message": message]
+    }
+
+    /// An event, with the model's state on it.
+    private func emit(_ e: [String: Any]) {
+        var e = e
+        e["model"] = model.rawValue
+        if model == .loading, firstLoad { e["first"] = true }
+        send(e)
+    }
+
+    /// The model's state alone (a fresh page asks with `settings`).
+    func announce() {
+        guard modelDir() != nil else { return }
+        emit(["event": "dictation", "state": "model"])
+    }
+
+    // MARK: The model
+
+    /// Load the model ahead of a tap: once, and nothing while it loads or
+    /// is loaded. After a failed load it tries again (the page's Retry).
+    func warm() {
+        _ = load()
+    }
+
+    /// Let the model go (a memory warning), unless it is in use; the next
+    /// warm-up or tap loads it again.
+    func release() {
+        guard speech != nil, loading == nil, state == .idle else { return }
+        speech = nil
+        model = .cold
+        NSLog("rlord: the speech model was let go (memory warning)")
+        announce()
+    }
+
+    /// The loaded model, or its load (nil: this build has none).
+    private func load() -> Task<any SpeechModel, Error>? {
+        if let speech { return Task { speech } }
+        if let loading { return loading }
+        guard let dir = modelDir() else { return nil }
+        firstLoad = defaults.string(forKey: Self.loadedKey) != install
+        model = .loading
+        announce()
+        let load = loadModel
+        let first = firstLoad
+        let t = Task.detached(priority: .userInitiated) { try await load(dir) }
+        loading = t
+        let started = ContinuousClock.now
+        Task {
+            do {
+                speech = try await t.value
+                model = .ready
+                defaults.set(install, forKey: Self.loadedKey)
+                NSLog("rlord: the speech model is ready in \(ContinuousClock.now - started) (first on this install: \(first))")
+            } catch {
+                model = .failed
+                NSLog("rlord: the speech model didn't load: \(error)")
+            }
+            loading = nil
+            firstLoad = false
+            announce()
+        }
+        return t
+    }
+
+    /// The real model: loaded, then one pass over silence.
+    nonisolated static let loadTranscriber: @Sendable (URL) async throws -> any SpeechModel = { dir in
+        let started = ContinuousClock.now
+        let t = try await Transcriber.load(from: dir)
+        let loaded = ContinuousClock.now
+        try await t.warmUp()
+        NSLog("rlord: speech model loaded in \(loaded - started), warmed up in \(ContinuousClock.now - loaded)")
+        return t
+    }
+
+    // MARK: Start, stop, cancel
+
+    func start() {
+        guard state == .idle else { return }
+        // The load starts with the tap if it hasn't yet (and during the
+        // microphone's prompt the first time).
+        guard let model = load() else {
+            send(Self.failure(.noModel, "This build has no speech model."))
+            return
+        }
+        generation += 1
+        let gen = generation
+        state = .listening
+        lastText = ""
+        buffer.clear()
+        Task {
+            guard await mic.permission() else {
+                guard gen == generation else { return }
+                state = .idle
+                emit(Self.failure(.denied, "Microphone access is off for rlord. Turn it on in Settings."))
+                return
+            }
+            guard gen == generation, state == .listening else { return }
+            do {
+                try mic.start(buffer)
+            } catch {
+                state = .idle
+                emit(Self.failure(.failed, "The microphone didn't start: \(error.localizedDescription)"))
+                return
+            }
+            // Recording starts at once; the text follows once the model is ready.
+            emit(Self.event("listening", text: ""))
+            partials = Task { await self.partialLoop(gen, model) }
+        }
+    }
+
+    func stop() {
+        guard state == .listening, let model = load() else { return }
+        let gen = generation
+        stopAudio()
+        state = .working
+        emit(Self.event("working", text: lastText))
+        let samples = buffer.snapshot()
+        buffer.clear()
+        Task {
+            var text = ""
+            do {
+                // Under a quarter of a second is a tap, not speech.
+                if samples.count > Int(Transcriber.sampleRate / 4) {
+                    text = try await model.value.transcribe(samples)
+                }
+            } catch {
+                guard gen == generation else { return }
+                state = .idle
+                // A failed load says so itself (`model: failed`, with Retry).
+                if self.model == .failed {
+                    emit(Self.event("idle"))
+                } else {
+                    emit(Self.failure(.failed, "Couldn't make text of it: \(error.localizedDescription)"))
+                }
+                return
+            }
+            guard gen == generation else { return }
+            state = .idle
+            emit(Self.event("done", text: text))
+        }
+    }
+
+    func cancel() {
+        generation += 1
+        if state == .listening { stopAudio() }
+        state = .idle
+        buffer.clear()
+        emit(Self.event("idle"))
+    }
+
+    private func stopAudio() {
+        mic.stop()
+        partials?.cancel()
+        partials = nil
+    }
+
+    /// While listening: the text so far, one pass after another.
+    private func partialLoop(_ gen: Int, _ model: Task<any SpeechModel, Error>) async {
+        let t: any SpeechModel
+        do {
+            t = try await model.value
+        } catch {
+            // The page shows the failed load (with Retry); what was said is dropped.
+            guard gen == generation, state == .listening else { return }
+            cancel()
+            return
+        }
+        var done = 0
+        while gen == generation, state == .listening {
+            try? await Task.sleep(for: partialEvery)
+            guard gen == generation, state == .listening else { return }
+            let n = buffer.count
+            if Double(n) > Self.maxSeconds * Transcriber.sampleRate {
+                stop()
+                return
+            }
+            // A pass once there is half a second, then each time a third more has come.
+            guard n > Int(Transcriber.sampleRate / 2), n - done > Int(Transcriber.sampleRate / 3) else { continue }
+            done = n
+            guard let text = try? await t.transcribe(buffer.snapshot()) else { continue }
+            guard gen == generation, state == .listening else { return }
+            lastText = text
+            emit(Self.event("listening", text: text))
+        }
+    }
+
+    // MARK: A stand-in (debug builds)
+
+    /// UI tests and screenshots: `-rlordFakeDictation "<text>"` plays
+    /// dictation without the microphone or the model, a word at a time
+    /// (one every quarter second), listening until stopped. With
+    /// `-rlordFakeModelSeconds N` its stand-in model takes N seconds to
+    /// load (debug builds only).
+    static var fakeText: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "rlordFakeDictation")
+        #else
+        nil
+        #endif
+    }
+
+    #if DEBUG
+    private func fakeHooks(_ text: String) {
+        let seconds = UserDefaults.standard.double(forKey: "rlordFakeModelSeconds")
+        modelDir = { URL(fileURLWithPath: "/fake-model") }
+        loadModel = { _ in
+            if seconds > 0 { try await Task.sleep(for: .seconds(seconds)) }
+            return FakeSpeech(text: text)
+        }
+        let silence = [Float](repeating: 0, count: 4_000)
+        // Samples arrive as if spoken, so the passes have something to read.
+        var feed: Task<Void, Never>?
+        mic = Microphone(
+            permission: { true },
+            start: { buffer in
+                feed = Task { @MainActor in
+                    while !Task.isCancelled {
+                        buffer.append(silence)
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+            },
+            stop: { feed?.cancel() })
+        partialEvery = .milliseconds(250)
+    }
+    #endif
+}
+
+#if DEBUG
+/// The stand-in model: the fake text, a word per quarter second of audio.
+struct FakeSpeech: SpeechModel {
+    let text: String
+
+    func transcribe(_ samples: [Float]) async throws -> String {
+        let words = text.split(separator: " ")
+        let n = min(words.count, samples.count / 4_000)
+        return words.prefix(n).joined(separator: " ")
+    }
+}
+#endif
 
 enum DictationError: Error {
     case format

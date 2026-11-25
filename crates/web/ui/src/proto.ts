@@ -657,13 +657,18 @@ export interface PasteEvent {
   text: string;
 }
 
+/** The shell's speech model: not loaded, loading, ready, or its load failed. */
+export type VoiceModel = "cold" | "loading" | "ready" | "failed";
+
 /**
  * On-device dictation, from the shell: `listening` with the text so far
- * (`loading` while the model loads the first time), `working` while the
- * last pass runs, `done` with the text, `idle` after a cancel, `error`.
+ * (none until the model is ready), `working` while the last pass runs,
+ * `done` with the text, `idle` after a cancel, `error`, and `model` when
+ * only the model's state changed. Each carries the model's state
+ * (`first`: the load under way is the first of this install, the slow one).
  */
-export type DictationEvent =
-  | { event: "dictation"; state: "listening"; text: string; loading?: boolean }
+export type DictationEvent = (
+  | { event: "dictation"; state: "listening"; text: string }
   | { event: "dictation"; state: "working"; text: string }
   | { event: "dictation"; state: "done"; text: string }
   | { event: "dictation"; state: "idle" }
@@ -673,7 +678,9 @@ export type DictationEvent =
       /** `denied`: no microphone access; `no_model`: none bundled. */
       error: "denied" | "no_model" | "failed";
       message: string;
-    };
+    }
+  | { event: "dictation"; state: "model" }
+) & { model?: VoiceModel; first?: boolean };
 
 /** What the native side sends the page beyond the control socket's messages. */
 export type AppEvent =
@@ -754,7 +761,9 @@ export type AppMessage =
   /** The shell's: on-device dictation, answered by `dictation` events. */
   | { app: "dictate_start" }
   | { app: "dictate_stop" }
-  | { app: "dictate_cancel" };
+  | { app: "dictate_cancel" }
+  /** The shell's: load the speech model now (Retry after a failed load). */
+  | { app: "dictate_warm" };
 
 /** Everything the native side sends the page. */
 export type BridgeMessage = ControlMessage | RemoteReply | AppEvent | PaneEvent;

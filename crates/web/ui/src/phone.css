@@ -384,6 +384,31 @@ button.mic:disabled {
 button.mic.busy {
   opacity: 0.6;
 }
+/* The speech model loading: a ring turning around the microphone (it
+   still takes a tap). */
+button.mic.warming {
+  position: relative;
+}
+button.mic.warming::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: mic-ring 0.9s linear infinite;
+  pointer-events: none;
+}
+@keyframes mic-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.mic.warming::after {
+    animation-duration: 3s;
+  }
+}
 button.mic.rec {
   background: var(--bad);
   box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent);
@@ -583,6 +608,38 @@ button.voice-switch:active {
 }
 .dock-note {
   margin: 8px 12px 0;
+}
+/* The speech model's line above the Voice dock: loading, ready, failed. */
+.voice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 12px 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--dim);
+  animation: dock-in 180ms ease-out;
+}
+.voice-line p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.voice-line .dim {
+  display: block;
+}
+.voice-line.ready p {
+  color: var(--accent);
+}
+.voice-line button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 12px;
+}
+.card-wait {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
 }
 
 /* Another screen holds the pane: who, and Take over, in the dock's place. */

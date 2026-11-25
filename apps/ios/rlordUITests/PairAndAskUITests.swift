@@ -130,7 +130,7 @@ final class PairAndAskUITests: XCTestCase {
         let fake = ["-rlordFakeDictation", "run the tests and fix what fails, then open a pull request"]
         /// The app (again) in `look`, on the overlord's terminal. The
         /// appearance is the page's own (`-rlordAppearance`).
-        func open(_ look: String, first: [String] = []) {
+        func open(_ look: String, first: [String] = [], extra: [String] = []) {
             if app.state == .runningForeground {
                 // Away first, as a phone would be: WebKit writes the
                 // page's storage out (the mode is kept across restarts).
@@ -138,7 +138,7 @@ final class PairAndAskUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 3)
             }
             app.terminate()
-            app.launchArguments = first + ["-appLock", "NO", "-rlordAppearance", look] + fake
+            app.launchArguments = first + ["-appLock", "NO", "-rlordAppearance", look] + fake + extra
             app.launch()
             if !first.isEmpty {
                 let next = page().buttons["Continue"]
@@ -198,6 +198,18 @@ final class PairAndAskUITests: XCTestCase {
         try shot("viewer-light")
         page().buttons["Take over"].tap()
         waitFor(voice, "the key row back after Take over")
+        voice.tap()
+        // The speech model still loading (the stand-in's takes 25 s): the
+        // line above the dock, then a tap records at once.
+        open("dark", extra: ["-rlordFakeModelSeconds", "25"])
+        let again = page().buttons["Take over"]
+        if again.waitForExistence(timeout: 3) { again.tap() }
+        waitFor(shows("Getting voice ready"), "the model's line")
+        try shot("voice-warming-dark")
+        button("dictate").tap()
+        waitFor(shows("preview starts when voice is ready"), "the card waiting for the model")
+        try shot("voice-listening-warming-dark")
+        button("cancel dictation").tap()
     }
 
     /// The input dock's switch to Keys, when it shows Voice.

@@ -239,16 +239,20 @@ describe("pane streams on the transport", () => {
     h.t.dictate("start");
     h.t.dictate("stop");
     h.t.dictate("cancel");
-    expect([h.bridge.json(1), h.bridge.json(2), h.bridge.json(3)]).toEqual([
+    h.t.dictate("warm");
+    expect([h.bridge.json(1), h.bridge.json(2), h.bridge.json(3), h.bridge.json(4)]).toEqual([
       { app: "dictate_start" },
       { app: "dictate_stop" },
       { app: "dictate_cancel" },
+      { app: "dictate_warm" },
     ]);
-    h.bridge.push({ event: "dictation", state: "listening", text: "hello", loading: false });
-    h.bridge.push({ event: "dictation", state: "done", text: "hello there" });
+    h.bridge.push({ event: "dictation", state: "model", model: "loading", first: true });
+    h.bridge.push({ event: "dictation", state: "listening", text: "hello", model: "ready" });
+    h.bridge.push({ event: "dictation", state: "done", text: "hello there", model: "ready" });
     expect(h.app).toEqual([
-      { event: "dictation", state: "listening", text: "hello", loading: false },
-      { event: "dictation", state: "done", text: "hello there" },
+      { event: "dictation", state: "model", model: "loading", first: true },
+      { event: "dictation", state: "listening", text: "hello", model: "ready" },
+      { event: "dictation", state: "done", text: "hello there", model: "ready" },
     ]);
   });
 });

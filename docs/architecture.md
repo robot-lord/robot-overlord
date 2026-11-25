@@ -1511,8 +1511,9 @@ everything; `pair_continue`, `pair_cancel`, `unpair`, `cancel`,
 `status`), and `pane` messages (`input` with base64 bytes, `resize`,
 `ack`, `close`). The shell answers `scan`, `settings`, `paste` (the
 pasteboard's text, read only then), `copy` and `dictate_start`,
-`dictate_stop` and `dictate_cancel` (on-device dictation, a test
-build: `dictation` events back; docs/working/web-ui-remote.md) itself;
+`dictate_stop`, `dictate_cancel` and `dictate_warm` (on-device
+dictation, a test build: `dictation` events back, each with the speech
+model's state; docs/working/web-ui-remote.md) itself;
 its web view's content view has no accessory bar and no smart
 punctuation. Engine to
 page: answers by id and events (`conn` with its state, `pairing`,

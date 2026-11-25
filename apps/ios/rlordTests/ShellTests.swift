@@ -139,6 +139,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_start"}"#), .dictateStart)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_stop"}"#), .dictateStop)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_cancel"}"#), .dictateCancel)
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_warm"}"#), .dictateWarm)
         // Everything else is the engine's, untouched.
         XCTAssertNil(Shell.shellMessage(#"{"app":"ready"}"#))
         XCTAssertNil(Shell.shellMessage(#"{"app":"unpair"}"#))
@@ -211,11 +212,10 @@ final class BackgroundTests: XCTestCase {
 @MainActor
 final class DictationTests: XCTestCase {
     func testEventsHaveThePagesShape() {
-        let e = Dictation.event("listening", text: "hi", loading: true)
+        let e = Dictation.event("listening", text: "hi")
         XCTAssertEqual(e["event"] as? String, "dictation")
         XCTAssertEqual(e["state"] as? String, "listening")
         XCTAssertEqual(e["text"] as? String, "hi")
-        XCTAssertEqual(e["loading"] as? Bool, true)
         XCTAssertNil(Dictation.event("idle")["text"])
         let f = Dictation.failure(.noModel, "none")
         XCTAssertEqual(f["state"] as? String, "error")
@@ -242,14 +242,225 @@ final class DictationTests: XCTestCase {
     }
 
     func testStartingWithoutAModelSaysSo() {
-        // The test bundle's main bundle is the app; when it has no model
-        // (a test build without one), start answers no_model at once.
-        guard DictationModel.bundled() == nil else { return }
         let d = Dictation()
+        d.modelDir = { nil }
         var got: [[String: Any]] = []
         d.send = { got.append($0) }
+        d.warm()
+        d.announce()
+        XCTAssertTrue(got.isEmpty, "no model: nothing to warm or say")
         d.start()
         XCTAssertEqual(got.first?["error"] as? String, "no_model")
         XCTAssertEqual(d.state, .idle)
+    }
+
+    func testKeysDoesNotWarmTheModel() {
+        XCTAssertTrue(Shell.warmsDictation(inputMode: nil), "Voice is the default")
+        XCTAssertTrue(Shell.warmsDictation(inputMode: "voice"))
+        XCTAssertFalse(Shell.warmsDictation(inputMode: "keys"))
+    }
+
+    func testTheInstallKeyIsTheBundlesPathAndBuild() {
+        let key = DictationModel.install()
+        XCTAssertTrue(key.hasPrefix(Bundle.main.bundlePath + "#"), key)
+    }
+}
+
+/// The model's state machine: warm-up, a tap while it loads, a failed
+/// load and Retry, a memory warning. A stand-in model and microphone.
+@MainActor
+final class DictationModelTests: XCTestCase {
+    /// Holds the stand-in model's load until opened.
+    actor Gate {
+        private var open = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func wait() async {
+            if open { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func release() {
+            open = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func bump() { lock.lock(); n += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+    }
+
+    struct Words: SpeechModel {
+        func transcribe(_ samples: [Float]) async throws -> String {
+            samples.isEmpty ? "" : "\(samples.count) samples"
+        }
+    }
+
+    struct Broken: Error {}
+
+    var d: Dictation!
+    var got: [[String: Any]] = []
+    var gate: Gate!
+    let loads = Count()
+    var defaults: UserDefaults!
+    let suite = "rlord-tests-\(UUID().uuidString)"
+    var buffer: SampleBuffer?
+    var micStops = 0
+
+    override func setUp() async throws {
+        defaults = UserDefaults(suiteName: suite)
+        gate = Gate()
+        d = Dictation()
+        d.defaults = defaults
+        d.install = "/app#1"
+        d.modelDir = { URL(fileURLWithPath: "/model") }
+        d.partialEvery = .milliseconds(10)
+        let gate = gate!, loads = loads
+        d.loadModel = { _ in
+            loads.bump()
+            await gate.wait()
+            return Words()
+        }
+        d.mic = Microphone(
+            permission: { true },
+            start: { [weak self] b in self?.buffer = b },
+            stop: { [weak self] in self?.micStops += 1 })
+        d.send = { [weak self] in self?.got.append($0) }
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    /// The model states sent, in order (`first` marked).
+    var models: [String] {
+        got.filter { $0["state"] as? String == "model" }.map {
+            ($0["model"] as? String ?? "?") + (($0["first"] as? Bool) == true ? "+first" : "")
+        }
+    }
+
+    func until(_ what: String, _ cond: @escaping () -> Bool) async {
+        var tries = 0
+        while !cond(), tries < 300 {
+            tries += 1
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let ok = cond()
+        XCTAssertTrue(ok, what)
+    }
+
+    func testWarmLoadsOnceAndSaysSo() async {
+        d.warm()
+        d.warm()
+        d.announce()
+        XCTAssertEqual(d.model, .loading)
+        XCTAssertEqual(models, ["loading+first", "loading+first"], "the first load of this install")
+        await gate.release()
+        await until("ready") { self.d.model == .ready }
+        d.warm()
+        XCTAssertEqual(loads.value, 1, "never loaded twice")
+        XCTAssertEqual(models.last, "ready")
+        XCTAssertEqual(defaults.string(forKey: Dictation.loadedKey), "/app#1")
+    }
+
+    func testALaterLoadOfTheSameInstallIsNotTheFirst() async {
+        defaults.set("/app#1", forKey: Dictation.loadedKey)
+        d.warm()
+        XCTAssertEqual(models, ["loading"])
+        // A new install (or build) is a first load again.
+        let other = Dictation()
+        other.defaults = defaults
+        other.install = "/app-2#1"
+        other.modelDir = d.modelDir
+        other.loadModel = d.loadModel
+        var said: [[String: Any]] = []
+        other.send = { said.append($0) }
+        other.warm()
+        XCTAssertEqual(said.last?["first"] as? Bool, true)
+        await gate.release()
+    }
+
+    func testATapWhileLoadingRecordsAtOnceAndPreviewsWhenReady() async {
+        d.warm()
+        d.start()
+        await until("listening") { self.got.contains { $0["state"] as? String == "listening" } }
+        let listening = got.first { $0["state"] as? String == "listening" }
+        XCTAssertEqual(listening?["model"] as? String, "loading")
+        XCTAssertEqual(listening?["first"] as? Bool, true)
+        buffer?.append([Float](repeating: 0, count: 16_000))
+        // No text while it loads.
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(got.contains { ($0["text"] as? String)?.isEmpty == false })
+        await gate.release()
+        await until("text so far") { self.got.contains { $0["text"] as? String == "16000 samples" } }
+        let partial = got.first { $0["text"] as? String == "16000 samples" }
+        XCTAssertEqual(partial?["model"] as? String, "ready")
+        XCTAssertNil(partial?["first"])
+        XCTAssertEqual(loads.value, 1, "the tap shared the warm-up's load")
+        d.stop()
+        await until("done") { self.got.last?["state"] as? String == "done" }
+        XCTAssertEqual(d.state, .idle)
+        XCTAssertEqual(micStops, 1)
+    }
+
+    func testStoppingBeforeTheModelIsReadyWaitsForIt() async {
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        d.stop()
+        XCTAssertEqual(got.last?["state"] as? String, "working")
+        await gate.release()
+        await until("done") { self.got.last?["state"] as? String == "done" }
+        XCTAssertEqual(got.last?["text"] as? String, "8000 samples")
+    }
+
+    func testAFailedLoadSaysSoAndRetryLoadsAgain() async {
+        let loads = loads
+        d.loadModel = { _ in
+            loads.bump()
+            throw Broken()
+        }
+        d.warm()
+        await until("failed") { self.d.model == .failed }
+        XCTAssertEqual(models, ["loading+first", "failed"])
+        XCTAssertNil(defaults.string(forKey: Dictation.loadedKey), "not loaded: still the first")
+        d.loadModel = { _ in
+            loads.bump()
+            return Words()
+        }
+        d.warm()
+        await until("ready") { self.d.model == .ready }
+        XCTAssertEqual(loads.value, 2)
+        XCTAssertEqual(models.suffix(2), ["loading+first", "ready"])
+    }
+
+    func testAFailedLoadWhileListeningCancels() async {
+        d.loadModel = { _ in throw Broken() }
+        d.start()
+        await until("idle") { self.got.contains { $0["state"] as? String == "idle" } }
+        XCTAssertEqual(d.state, .idle)
+        XCTAssertEqual(d.model, .failed)
+        XCTAssertFalse(got.contains { $0["state"] as? String == "error" }, "the failed model says it, with Retry")
+    }
+
+    func testAMemoryWarningLetsAnIdleModelGo() async {
+        d.warm()
+        d.release()
+        XCTAssertEqual(d.model, .loading, "not while it loads")
+        await gate.release()
+        await until("ready") { self.d.model == .ready }
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        d.release()
+        XCTAssertEqual(d.model, .ready, "not while it is in use")
+        d.cancel()
+        d.release()
+        XCTAssertEqual(d.model, .cold)
+        XCTAssertEqual(models.last, "cold")
+        d.warm()
+        await until("ready again") { self.d.model == .ready }
+        XCTAssertEqual(loads.value, 2)
     }
 }

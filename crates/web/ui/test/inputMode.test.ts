@@ -2,7 +2,16 @@
 // device, Voice only where the app dictates; when the draft card shows.
 
 import { describe, expect, it } from "vitest";
-import { cardFor, loadMode, modeFor, saveMode, tapTypes } from "../src/term/inputMode";
+import {
+  cardFor,
+  loadMode,
+  modeFor,
+  previewWaits,
+  saveMode,
+  tapTypes,
+  voiceLine,
+} from "../src/term/inputMode";
+import type { VoiceModel } from "../src/proto";
 
 function memory() {
   const m = new Map<string, string>();
@@ -79,5 +88,52 @@ describe("draft card", () => {
       text: "run the tests",
     });
     expect(cardFor({ ...base, editing: true })).toEqual({ kind: "draft", text: "" });
+  });
+});
+
+const at = (model: VoiceModel, first = false) => ({ model, first });
+
+describe("the speech model's line", () => {
+  it("says voice is getting ready, and that the first time takes longer", () => {
+    expect(voiceLine({ voice: at("loading"), live: false, justReady: false })).toEqual({
+      kind: "loading",
+      first: false,
+    });
+    expect(voiceLine({ voice: at("loading", true), live: false, justReady: false })).toEqual({
+      kind: "loading",
+      first: true,
+    });
+  });
+
+  it("says ready only for a moment, and nothing for a model not loaded", () => {
+    expect(voiceLine({ voice: at("ready"), live: false, justReady: true })).toEqual({
+      kind: "ready",
+    });
+    expect(voiceLine({ voice: at("ready"), live: false, justReady: false })).toEqual({
+      kind: "none",
+    });
+    expect(voiceLine({ voice: at("cold"), live: false, justReady: false })).toEqual({
+      kind: "none",
+    });
+    expect(voiceLine({ voice: null, live: false, justReady: false })).toEqual({ kind: "none" });
+  });
+
+  it("offers Retry after a failed load", () => {
+    expect(voiceLine({ voice: at("failed"), live: false, justReady: false })).toEqual({
+      kind: "failed",
+    });
+  });
+
+  it("steps aside while dictating: the live card says it", () => {
+    expect(voiceLine({ voice: at("loading", true), live: true, justReady: false })).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("tells the listening card the preview waits for the model", () => {
+    expect(previewWaits(true, at("loading"))).toBe(true);
+    expect(previewWaits(true, at("ready"))).toBe(false);
+    expect(previewWaits(false, at("loading"))).toBe(false);
+    expect(previewWaits(true, null)).toBe(false);
   });
 });

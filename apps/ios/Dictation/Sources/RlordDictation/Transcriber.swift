@@ -28,11 +28,18 @@ public actor Transcriber {
         requiredFiles.allSatisfy { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
     }
 
-    /// Load the model from `dir` (the first load compiles it for the
-    /// Neural Engine and takes a few seconds; later ones are quicker).
+    /// Load the model from `dir`. The first load after the app is
+    /// installed or updated compiles it for the Neural Engine and is much
+    /// slower; the OS keeps that, so later loads only read it in.
     public static func load(from dir: URL) async throws -> Transcriber {
         let models = try AsrModels.loadLocal(from: dir, version: .v3)
         return Transcriber(manager: AsrManager(config: .default, models: models))
+    }
+
+    /// One pass over a second of silence, so the first real one is quick
+    /// (Core ML sets up the model's first prediction lazily).
+    public func warmUp() async throws {
+        _ = try await transcribe([])
     }
 
     /// The text for 16 kHz mono samples ("" for silence).

@@ -6039,8 +6039,10 @@ Keys only.
 
 Leaving the pane while listening cancels. The app going to the
 background stops and keeps the text. Debug builds take
-`-rlordFakeDictation "<text>"` (a stand-in, word by word, no mic or
-model) for the UI test's screenshot walk-through
+`-rlordFakeDictation "<text>"` (a stand-in model and microphone, a word
+per quarter second, through the same states; `-rlordFakeModelSeconds N`
+makes its load take N seconds; the walk-through uses it for
+`voice-warming-dark` and `voice-listening-warming-dark`) for the UI test's screenshot walk-through
 (`testShowsTheInputDock`, run when `TEST_RUNNER_RLORD_SHOTS` names a
 folder), with the stack's `hold-overlord` for the viewer's dock and
 `-rlordAppearance dark|light` (debug) for the look, since the
@@ -6062,17 +6064,55 @@ prebuilt NeMo text-normalization library (a second Rust runtime beside
 the engine's). The files are the default v3 set: Preprocessor, the
 6-bit-palettized Encoder, Decoder, JointDecisionv3 and the vocabulary,
 483 MB. Loaded with `AsrModels.loadLocal` (no download path)
-from the app bundle, on the first tap (recording starts at once; the
-strip says it is loading). Partial text: the whole recording so far is
+from the app bundle, ahead of the first tap (below). Partial text: the whole recording so far is
 transcribed again every 0.6 s after the last pass ends (Parakeet isn't
 streaming here); the final pass runs on stop. A recording stops by
 itself at 5 minutes. No silence auto-stop.
 
+**Warm-up.** On the phone the first dictation after launch was much
+slower than later ones and had no preview: the model loaded lazily on
+the first tap, and the partial loop waits for it. The first load after
+an install or update also has Core ML compile the model for the Neural
+Engine (the OS caches that until the app is reinstalled or updated, or
+the cache is evicted); every launch still reads the weights in, and the
+first prediction sets itself up. So the shell loads it early
+(`Dictation.warm`): when the app comes to the front with the mode
+Voice (or none picked yet), and when the page switches to Voice
+(`settings` with `input_mode: "voice"`); never in Keys until a switch
+or a tap. Then one pass over a second of silence
+(`Transcriber.warmUp`). One load at a time: a warm-up, a tap and a stop
+share it. It stays loaded while the app runs, the background included,
+and is let go only on `didReceiveMemoryWarningNotification` (when
+nothing uses it). No timed release in the background: a suspended app
+runs no code, so a timer can't fire there; the OS's memory warning, or
+ending the app, gives the memory back, and the next warm-up loads it
+again. In the dock: while it loads the microphone wears a turning ring
+(still tappable) and a line above the dock says "Getting voice ready…",
+plus "First time on this phone takes a little longer." on the first
+load of this install (`first`: a UserDefaults key holding the bundle's
+path and build, new on every install and update); "Voice ready" for a
+moment after; on a failed load "Voice didn't load." and Retry
+(`dictate_warm`). A tap while it loads records at once; the card says
+"Listening — preview starts when voice is ready" and shows text once it
+is. The load times are in the log (`rlord: speech model loaded in …,
+warmed up in …`).
+
+Measured in the simulator (iPhone 18 Pro, iOS 27.2, on the Mac's CPU:
+no Neural Engine, so the phone's first-load compile is not what it
+measures): first launch after install, load 2.2 s + warm-up 1.0 s
+(3.2 s to ready); later launches, load 0.09 s + warm-up 1.0 s (1.1 s).
+So even cached, the first pass costs about a second; the warm-up takes
+it off the user's first tap. On the phone: by hand (the log line).
+
 **Bridge.** Page to shell: `{"app":"dictate_start"}`, `dictate_stop`,
-`dictate_cancel`. Shell to page: `{"event":"dictation","state":…}` with
-`listening` (`text`, `loading`), `working` (`text`), `done` (`text`),
-`idle` (after a cancel) and `error` (`error`: `denied`, `no_model`,
-`failed`; `message`). Audio is 16 kHz mono in memory only and is dropped
+`dictate_cancel`, `dictate_warm` (load the model now: Retry). Shell to
+page: `{"event":"dictation","state":…}` with `listening` (`text`; none
+until the model is ready), `working` (`text`), `done` (`text`), `idle`
+(after a cancel), `error` (`error`: `denied`, `no_model`, `failed`;
+`message`), and `model` when only the model's state changed (a fresh
+page hears it in answer to `settings`). Every one carries `model`
+(`cold`, `loading`, `ready`, `failed`) and `first: true` while the
+first load of this install runs. Audio is 16 kHz mono in memory only and is dropped
 once the text is made. `NSMicrophoneUsageDescription`: "rlord turns what
 you say into text on this phone. The audio never leaves it."
 
@@ -6099,7 +6139,14 @@ The app makes no request for the model.
   int8 rebuild (`Encoder_v2`, 594 MB) avoids it at +150 MB. Try the
   default first.
 - **How it feels on the phone** (latency of the first load and of the
-  passes, accuracy on code words and commands, battery): by hand.
+  passes, accuracy on code words and commands, battery): by hand. The
+  first load after install on the phone and a later launch's, from the
+  log line, would firm up the warm-up note above.
+- **The model kept in memory in the background.** Chosen: kept, let go
+  only on a memory warning. If the phone's memory use in the background
+  turns out to cost (rlord ended by the OS more often), letting it go on
+  entering the background is the alternative, at the price of a reload
+  (about a second, more on the phone) on every return.
 - Not built: silence auto-stop, Android, a language choice (v3 detects
   among 25 European languages), the model's licence notice in the app's
   own about screen (CC-BY-4.0 asks for attribution; the model card is in
