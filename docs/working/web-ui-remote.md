@@ -5999,3 +5999,73 @@ the reopen time on mobile wants it (not built).
   Owed: close it if tmux grows a way.
 - The phone bundle's URL check exempting only `/THIRD-PARTY-LICENSES.md`
   is accepted.
+
+## On-device dictation (test)
+
+A test build to see how it feels, on `feat/web-ui-5` (local commits).
+The full iOS keyboard covers half the terminal; this dictates without it.
+
+**What it is.** A microphone key at the front of the phone's key row
+(the app only, and only when the shell says `dictation: true` in
+`settings`, i.e. the model is bundled; never on the desktop page or the
+bridge). Tap to start, tap again (or Done) to stop, ✕ to cancel. The
+keyboard goes down on start. While listening, a strip above the key row
+(two lines at most) shows a pulsing dot and the end of the text so far.
+On stop the text lands in the compose line (✎), unfocused, so the
+keyboard stays down until the user taps into it; Send or Paste as
+before. A second dictation appends. Leaving the pane while listening
+cancels. The app going to the background stops and keeps the text.
+
+**Engine.** NVIDIA Parakeet TDT 0.6B v3 as Core ML
+(`FluidInference/parakeet-tdt-0.6b-v3-coreml` at revision
+`7dd20fe6b1797d35f5e3307e8b1732d9a178edfe`, CC-BY-4.0, model card bundled
+beside it), run by FluidAudio 0.18.4 (Apache-2.0, revision
+`e0c6103bc87a88d25276cad491c86e757f58c865` in `Package.resolved`).
+FluidAudio comes in through a local package (`apps/ios/Dictation`,
+`RlordDictation`) with **no traits**: no TTS, no diarizer, and not its
+prebuilt NeMo text-normalization library (a second Rust runtime beside
+the engine's). The files are the default v3 set: Preprocessor, the
+6-bit-palettized Encoder, Decoder, JointDecisionv3 and the vocabulary,
+483 MB. Loaded with `AsrModels.loadLocal` (no download path)
+from the app bundle, on the first tap (recording starts at once; the
+strip says it is loading). Partial text: the whole recording so far is
+transcribed again every 0.6 s after the last pass ends (Parakeet isn't
+streaming here); the final pass runs on stop. A recording stops by
+itself at 5 minutes. No silence auto-stop.
+
+**Bridge.** Page to shell: `{"app":"dictate_start"}`, `dictate_stop`,
+`dictate_cancel`. Shell to page: `{"event":"dictation","state":…}` with
+`listening` (`text`, `loading`), `working` (`text`), `done` (`text`),
+`idle` (after a cancel) and `error` (`error`: `denied`, `no_model`,
+`failed`; `message`). Audio is 16 kHz mono in memory only and is dropped
+once the text is made. `NSMicrophoneUsageDescription`: "rlord turns what
+you say into text on this phone. The audio never leaves it."
+
+**Delivery.** `cargo xtask app model` (`xtask/src/app_model.rs`) fetches
+the pinned files from Hugging Face on the Mac, checks each SHA-256
+against its table, caches them in `target/dictation-model/` and
+hard-links them into `apps/ios/Generated/dictation/` (a folder
+reference in the project). `app ios` always does it; `app test-ios`
+bundles it only if cached (the tests never need the model or the mic).
+The app makes no request for the model.
+
+**Owed, for the user's call:**
+
+- **Bundle or download in the app.** The test bundles the model: the
+  app is about half a gigabyte bigger. A shipped app would rather fetch
+  it on first use, which needs a network path besides the relay (today
+  the app's only one) and its own decision. FluidAudio **links download
+  code we never call** (its Hugging Face client in
+  `Shared/Download/`, `URLSession`); `check-deps` scans only the app's
+  own sources, so it passes. Choosing in-app download would also mean
+  either using that code or writing our own.
+- **The encoder.** The default encoder (6-bit palettized, 445 MB) has a
+  known token corruption in some contexts (FluidAudio issue #760); the
+  int8 rebuild (`Encoder_v2`, 594 MB) avoids it at +150 MB. Try the
+  default first.
+- **How it feels on the phone** (latency of the first load and of the
+  passes, accuracy on code words and commands, battery): by hand.
+- Not built: silence auto-stop, Android, a language choice (v3 detects
+  among 25 European languages), the model's licence notice in the app's
+  own about screen (CC-BY-4.0 asks for attribution; the model card is in
+  the bundle).
