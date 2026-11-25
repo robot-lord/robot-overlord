@@ -84,19 +84,37 @@ final class PairAndAskUITests: XCTestCase {
         waitFor(overlord, "the overlord row")
         overlord.tap()
         waitFor(shows("fake overlord"), "the fake overlord's pane drawn", timeout: 45)
-        // Voice is the default where the app dictates: switch to Keys,
-        // which brings the keyboard up on the terminal.
-        useKeys()
-        typeIntoTerminal("hi rlord")
+        // The dock is the default: ⌨ opens the compose card on the
+        // keyboard; Send pastes it and presses Enter.
+        useDock()
+        compose("hi rlord")
+        page().buttons["Send"].tap()
         let answer = "Fake overlord here: you said \"hi rlord\""
         waitFor(shows(answer), "the overlord's answer in its pane")
+        // The draft stays until the screen shows it arrived, then goes.
+        let draft = page().textViews["draft"]
+        let cleared = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: draft)
+        wait(for: [cleared], timeout: 15)
 
-        // The key row's Enter, after typing on the keyboard.
-        typeIntoTerminal("again", enter: false)
+        // Paste (no Enter), then the dock's Enter.
+        compose("again")
+        page().buttons["Paste"].tap()
         let enterKey = page().buttons.matching(NSPredicate(format: "label == '⏎' OR label == 'Enter'")).firstMatch
-        waitFor(enterKey, "the key row's Enter")
+        waitFor(enterKey, "the dock's Enter")
         enterKey.tap()
-        waitFor(shows("Fake overlord here: you said \"again\""), "the key row's Enter")
+        waitFor(shows("Fake overlord here: you said \"again\""), "the dock's Enter")
+
+        // Type in terminal (⋯): the keyboard straight into the terminal.
+        // (A toggle, aria-pressed, is a switch to XCUITest: any element by label.)
+        page().descendants(matching: .any)
+            .matching(NSPredicate(format: "label == 'more keys'")).firstMatch.tap()
+        let typeIn = page().buttons["Type in terminal"]
+        waitFor(typeIn, "Type in terminal in the ⋯ sheet")
+        typeIn.tap()
+        typeIntoTerminal("typed in the terminal")
+        waitFor(shows("Fake overlord here: you said \"typed in the terminal\""), "terminal typing")
+        // Back to the dock (the mode is kept: the next run starts there).
+        useDock()
 
         // Away and back: the pane is opened again and drawn whole.
         XCUIDevice.shared.press(.home)
@@ -126,7 +144,8 @@ final class PairAndAskUITests: XCTestCase {
             self.page().descendants(matching: .any)
                 .matching(NSPredicate(format: "label == %@", label)).firstMatch
         }
-        let voice = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Voice'")).firstMatch
+        // Terminal typing's way back to the dock.
+        let dock = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Dock'")).firstMatch
         let fake = ["-rlordFakeDictation", "run the tests and fix what fails, then open a pull request"]
         /// The app (again) in `look`, on the overlord's terminal. The
         /// appearance is the page's own (`-rlordAppearance`).
@@ -160,11 +179,11 @@ final class PairAndAskUITests: XCTestCase {
             let takeOver = page().buttons["Take over"]
             if takeOver.waitForExistence(timeout: 3) { takeOver.tap() }
             if n == 0 {
-                if voice.waitForExistence(timeout: 3) { voice.tap() }
+                if dock.waitForExistence(timeout: 3) { dock.tap() }
             } else {
-                // Keys, picked last time, was kept across the restart.
-                waitFor(voice, "Keys kept across a restart", timeout: 10)
-                voice.tap()
+                // Terminal typing, picked last time, was kept across the restart.
+                waitFor(dock, "terminal typing kept across a restart", timeout: 10)
+                dock.tap()
             }
             let mic = button("dictate")
             waitFor(mic, "the microphone")
@@ -176,12 +195,23 @@ final class PairAndAskUITests: XCTestCase {
             waitFor(page().textViews["draft"], "the draft card")
             try shot("voice-draft-\(look)")
             page().buttons["Clear"].tap()
+            // ⌨: the compose card on the keyboard.
+            compose("check the release notes")
+            try shot("compose-\(look)")
+            page().buttons["Clear"].tap()
+            // A Send whose text never shows (the fake overlord clears its
+            // screen for this line): the draft stays, not sure it arrived.
+            compose("this one gets lost")
+            page().buttons["Send"].tap()
+            waitFor(shows("Not sure it arrived"), "the not-sure note", timeout: 20)
+            try shot("compose-unsure-\(look)")
+            page().buttons["Clear"].tap()
             button("more keys").tap()
             waitFor(page().buttons["Copy screen"], "the ⋯ sheet")
             try shot("voice-more-\(look)")
-            button("more keys").tap()
-            useKeys()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard in Keys")
+            // Type in terminal: the keyboard straight into the terminal.
+            page().buttons["Type in terminal"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard in terminal typing")
             try shot("keys-\(look)")
             button("hide the keyboard").tap()
             let gone = NSPredicate(format: "exists == false")
@@ -197,8 +227,8 @@ final class PairAndAskUITests: XCTestCase {
         waitFor(shows("Controlled by"), "the viewer's dock")
         try shot("viewer-light")
         page().buttons["Take over"].tap()
-        waitFor(voice, "the key row back after Take over")
-        voice.tap()
+        waitFor(dock, "the key row back after Take over")
+        dock.tap()
         // The speech model still loading (the stand-in's takes 25 s): the
         // line above the dock, then a tap records at once.
         open("dark", extra: ["-rlordFakeModelSeconds", "25"])
@@ -501,10 +531,20 @@ final class PairAndAskUITests: XCTestCase {
         }
     }
 
-    /// The input dock's switch to Keys, when it shows Voice.
-    func useKeys() {
-        let keys = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Keys'")).firstMatch
-        if keys.waitForExistence(timeout: 5) { keys.tap() }
+    /// Back to the dock, if terminal typing is on (kept from an earlier run).
+    func useDock() {
+        let dock = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Dock'")).firstMatch
+        if dock.waitForExistence(timeout: 3) { dock.tap() }
+    }
+
+    /// ⌨: the compose card with the keyboard up, then `text` typed into it.
+    func compose(_ text: String) {
+        let key = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Compose'")).firstMatch
+        waitFor(key, "⌨, the compose key")
+        key.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard for the compose card")
+        waitFor(page().textViews["draft"], "the compose card")
+        app.typeText(text)
     }
 
     /// Tap the terminal (its keyboard comes up, unless it is up) and type

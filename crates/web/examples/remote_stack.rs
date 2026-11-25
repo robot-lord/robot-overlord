@@ -36,7 +36,8 @@
 //! fake-overlord`): a device's pane (and `overlord.new_session`) types into
 //! it as into a real one, and it answers each line in a Claude Code
 //! transcript that `session.messages`
-//! reads. Should rlord ever start an agent here (a restart), `claude`,
+//! reads (all but "this one gets lost", which clears its screen instead:
+//! the compose card's "not sure it arrived"). Should rlord ever start an agent here (a restart), `claude`,
 //! `codex` and `opencode` on this stack's PATH are this program too, and
 //! the login shell is never asked: no real agent can run.
 //!
@@ -713,8 +714,12 @@ fn transcript_line_at(kind: &str, content: Value, at: i64) -> String {
         .to_string()
 }
 
+/// A line the fake overlord swallows, clearing its screen.
+const LOST_LINE: &str = "this one gets lost";
+
 /// The fake overlord, in its pane: each line typed is a user message, and
-/// its answer follows, both in the transcript.
+/// its answer follows, both in the transcript (but `LOST_LINE`, which
+/// clears the screen and leaves no trace).
 fn fake_overlord() -> Result<()> {
     let path = std::env::var_os(TRANSCRIPT_VAR).context("no transcript for the fake overlord")?;
     let mut out = std::io::stdout();
@@ -724,7 +729,11 @@ fn fake_overlord() -> Result<()> {
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let text = line.trim();
-        if !text.is_empty() {
+        if text == LOST_LINE {
+            // The screen cleared as if the line never came: the compose
+            // card's "not sure it arrived" (the app's screenshots).
+            write!(out, "\x1b[2J\x1b[H")?;
+        } else if !text.is_empty() {
             let answer = format!("Fake overlord here: you said \"{text}\".");
             let mut f = std::fs::OpenOptions::new()
                 .append(true)
