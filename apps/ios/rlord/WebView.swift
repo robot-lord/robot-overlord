@@ -153,7 +153,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
         webView.isOpaque = false
-        webView.backgroundColor = .systemBackground
+        // The page's own background (phone.css --bg), so nothing flashes
+        // at launch or at the edges of the swipe back.
+        webView.backgroundColor = UIColor(named: "PageBackground") ?? .systemBackground
         #if DEBUG
         webView.isInspectable = true
         // Screenshots: `-rlordAppearance dark|light` sets the page's look

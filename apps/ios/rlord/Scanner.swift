@@ -23,15 +23,18 @@ struct ScannerSheet: View {
             VStack(spacing: 16) {
                 if denied {
                     Text("rlord needs the camera to scan the pairing code. Allow it in Settings, then try again.")
+                        .font(Look.sub)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding()
                 } else {
                     CameraView(onCode: onCode, onDenied: { denied = true })
                         .aspectRatio(1, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                         .padding()
                     Text("Scan the code your computer shows (`rlord relay pair`, or Devices in rlord).")
-                        .font(.footnote)
+                        .font(Look.sub)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
                 }
@@ -50,6 +53,8 @@ struct ScannerSheet: View {
                 #endif
                 Spacer()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color("PageBackground").ignoresSafeArea())
             .navigationTitle("Pair with a computer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
