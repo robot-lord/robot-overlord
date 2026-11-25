@@ -5,7 +5,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMessages, TranscriptMessage } from "../src/proto";
 import type { Requester } from "../src/store";
-import { MessageLog, mergeLatest, mergeOlder, POLL_MS, pollEvery } from "../src/transcript";
+import {
+  dayWords,
+  MessageLog,
+  mergeLatest,
+  mergeOlder,
+  place,
+  POLL_MS,
+  pollEvery,
+  RUN_MS,
+} from "../src/transcript";
 
 const msg = (line: number, text = `m${line}`): TranscriptMessage => ({
   line,
@@ -153,5 +162,43 @@ describe("the transcript", () => {
     expect(pollEvery("working", false)).toBeNull();
     expect(pollEvery("idle", true)).toBeNull();
     expect(pollEvery(null, true)).toBeNull();
+  });
+});
+
+describe("the transcript's rhythm", () => {
+  const now = new Date(2026, 10, 24, 15, 0).getTime();
+  const at = (minAgo: number) => new Date(now - minAgo * 60_000).toISOString();
+  const m = (who: TranscriptMessage["who"], minAgo: number | null) => ({
+    who,
+    at: minAgo === null ? null : at(minAgo),
+  });
+
+  it("groups one side's messages a few minutes apart into a run", () => {
+    const p = place(
+      [m("you", 30), m("you", 29), m("agent", 28), m("tool", 27), m("agent", 20)],
+      now,
+    );
+    expect(p.map((x) => [x.first, x.last])).toEqual([
+      [true, false],
+      [false, true],
+      [true, false],
+      // (A tool line is the agent's side.)
+      [false, true],
+      [true, true],
+    ]);
+    expect(p.every((x) => x.day === null)).toBe(true);
+  });
+
+  it("ends a run at a gap, a missing time or a new day", () => {
+    const gap = RUN_MS / 60_000 + 1;
+    const p = place([m("agent", 100), m("agent", 100 - gap), m("agent", null), m("agent", 1)], now);
+    expect(p.map((x) => x.last)).toEqual([true, true, true, true]);
+  });
+
+  it("marks where the day changes, the first too when there are several", () => {
+    const p = place([m("you", 26 * 60), m("agent", 25 * 60), m("you", 10)], now);
+    expect(p.map((x) => x.day)).toEqual(["Yesterday", null, "Today"]);
+    expect(dayWords(new Date(now), now)).toBe("Today");
+    expect(dayWords(new Date(2026, 10, 20), now)).not.toMatch(/Today|Yesterday/);
   });
 });

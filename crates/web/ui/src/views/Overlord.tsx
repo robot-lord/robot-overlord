@@ -35,6 +35,7 @@ export function Overlord({
   body,
   compact = false,
   trail,
+  none,
 }: {
   store: Store;
   /**
@@ -46,6 +47,8 @@ export function Overlord({
   compact?: boolean;
   /** A compact view's bar ends with this. */
   trail?: ComponentChildren;
+  /** A compact view's body when there is no overlord yet. */
+  none?: ComponentChildren;
 }) {
   const o = store.snapshot.value?.overlord ?? null;
   const r = useRunner(store);
@@ -61,7 +64,11 @@ export function Overlord({
             <h1>overlord</h1>
           </header>
         )}
-        <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
+        {compact && none ? (
+          none
+        ) : (
+          <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
+        )}
       </section>
     );
   }

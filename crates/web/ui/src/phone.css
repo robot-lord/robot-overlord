@@ -41,6 +41,8 @@
   --field-card: var(--raise);
   /* A select's chevron and the filter's magnifier, in --dim / --faint. */
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%239c9ca8' d='M12 16.5L5.5 10l1.4-1.4 5.1 5.1 5.1-5.1 1.4 1.4z'/%3E%3C/svg%3E");
+  /* A checked box's tick, on --accent-solid in both looks. */
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M9.5 17.9L3.8 12.2l1.4-1.4 4.3 4.3 9.3-9.3 1.4 1.4z'/%3E%3C/svg%3E");
   --magnifier: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%236c6c78' d='M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM14.6 16l1.4-1.4 5 5-1.4 1.4z'/%3E%3C/svg%3E");
 
   /* Type: size / line, weight. Nothing on the phone is under 12 px. */
@@ -130,7 +132,9 @@
 }
 /* No hover on touch: app.css's hover looks would stick after a tap. */
 @media (hover: none) {
-  .phone a.row:not(.selected):hover {
+  /* (Not while pressed: a tap is a hover too, and this would hide the
+     row's pressed look.) */
+  .phone a.row:not(.selected, :active):hover {
     background: none;
   }
   .phone .brand:hover {
@@ -207,7 +211,7 @@
   color: var(--accent);
 }
 .phone button.tinted:active:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 28%, var(--panel));
+  background: color-mix(in srgb, var(--accent) 40%, var(--panel));
 }
 .phone button.dim,
 .phone button.link,
@@ -337,7 +341,7 @@
   color: var(--accent);
 }
 .phone .bar .new-button:active:not(:disabled) {
-  background-color: color-mix(in srgb, var(--accent) 34%, var(--panel));
+  background-color: color-mix(in srgb, var(--accent) 40%, var(--panel));
 }
 @media (max-width: 899px) {
   .phone .app:not(.at-list) > .bar,
@@ -481,7 +485,9 @@
   padding: 0 14px;
 }
 .phone .view-button {
-  flex: 0 1 auto;
+  /* (Basis 0: it shrinks and truncates rather than wrap to a row of its own.) */
+  flex: 1 1 0;
+  max-width: max-content;
   min-width: 0;
   min-height: 36px;
   height: 36px;
@@ -503,7 +509,7 @@
 }
 /* The View sheet: Sort, Order, Show, each a card of choices. */
 .phone .view-sheet {
-  padding-bottom: max(var(--s4), env(safe-area-inset-bottom));
+  padding-bottom: 0;
 }
 .phone .choice-head,
 .phone .card-head-line,
@@ -524,6 +530,7 @@
 }
 .phone .choices-card .choice {
   width: 100%;
+  height: 44px;
   justify-content: space-between;
   padding: 0 var(--s4);
   border-radius: 0;
@@ -548,10 +555,18 @@
 .phone .choices-card .choice svg {
   color: var(--accent);
 }
+/* Done in a bar at the sheet's bottom, as the form's buttons are. */
+.phone .view-sheet .sheet-bar {
+  position: sticky;
+  bottom: 0;
+  margin: var(--s4) calc(-1 * var(--s4)) 0;
+  padding: var(--s3) var(--s4) max(var(--s3), env(safe-area-inset-bottom));
+  background: var(--panel);
+  box-shadow: 0 -1px 0 var(--line);
+}
 .phone .view-sheet .done {
   width: 100%;
   min-height: 50px;
-  margin-top: var(--s4);
 }
 
 /* Rows: the name and its age, then the status and the agent, then the
@@ -860,6 +875,19 @@
   background: var(--faint);
   transition: background-color 300ms ease;
 }
+/* Live: the dot goes from sight (its words stay for screen readers and
+   the UI tests); it shows only beside the strip. */
+.phone .nav-bar {
+  position: relative;
+}
+.phone .conn-dot.conn-ok {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 /* While the connection isn't live: its words under the bar. */
 .phone .conn-strip {
   order: 9;
@@ -901,6 +929,10 @@
   margin-right: -6px;
   padding: 0;
   color: var(--accent);
+}
+.phone .back:active,
+.phone .menu-link:active {
+  opacity: 0.5;
 }
 .phone .back svg {
   display: block;
@@ -979,8 +1011,19 @@
   -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: 2px;
   padding: var(--s2) var(--s4) max(var(--s4), env(safe-area-inset-bottom));
+}
+/* A run (one side, minutes apart) sits tight; runs 12 px apart; the time
+   under a run's last message only. */
+.msgs .msg.run-first:not(:first-child) {
+  margin-top: 10px;
+}
+.msg-day {
+  align-self: center;
+  margin: var(--s3) 0 2px;
+  font: var(--t-cap);
+  color: var(--faint);
 }
 .msgs .older {
   align-self: center;
@@ -1350,13 +1393,25 @@
   line-height: 44px;
   text-align: left;
 }
-.phone input[type="checkbox"] {
-  accent-color: var(--accent-solid);
-}
+/* A form's checkbox: drawn, so it is the same violet in both looks
+   (WebKit lightens accent-color in dark). */
 .phone .form .field-value input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
   width: 22px;
   height: 22px;
   margin: 0;
+  border-radius: 6px;
+  background-color: var(--fill-down);
+}
+.phone .form .field-value input[type="checkbox"]:checked {
+  background:
+    var(--tick) center / 16px 16px no-repeat,
+    var(--accent-solid);
+}
+.phone .form .field-value input[type="checkbox"]:disabled {
+  opacity: 0.4;
 }
 .phone .form .field-value button.link,
 .phone .form > button.link {
@@ -1364,6 +1419,9 @@
   padding: 0 4px;
   font: var(--t-sub);
   color: var(--accent);
+}
+.phone .form .field-value > .small {
+  padding-left: 4px;
 }
 .phone .form .hints-note {
   font: var(--t-sub);
@@ -1399,6 +1457,7 @@
   min-height: 50px;
 }
 .phone .form .buttons button:not(.primary) {
+  min-height: 36px;
   background: none;
   color: var(--accent);
 }
@@ -1636,7 +1695,13 @@ button.mic.rec {
   scrollbar-width: none;
   scroll-snap-type: x proximity;
   /* Fades at the edges: there is more to scroll to. */
-  mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 8px,
+    #000 calc(100% - 32px),
+    transparent calc(100% - 4px)
+  );
   /* The last key scrolls clear of the fade. */
   padding: 0 32px 0 4px;
 }
@@ -2129,6 +2194,13 @@ section.pair:has(.pair-robot) {
   background-color: var(--ok);
   background-position: 21px center;
 }
+/* Pressed: the knob stretches, as iOS's does. */
+.phone .toggle input[type="checkbox"]:active:not(:disabled) {
+  background-size: 35px 29px;
+}
+.phone .toggle input[type="checkbox"]:checked:active:not(:disabled) {
+  background-position: 15px center;
+}
 .phone .toggle input[type="checkbox"]:disabled {
   opacity: 0.4;
 }
@@ -2176,4 +2248,72 @@ section.pair:has(.pair-robot) {
   button.mic.warming::after {
     animation-duration: 3s;
   }
+}
+
+/* Empty and waiting states (views/Phone.tsx Empty): the robot, a line, a
+   quieter line, an action; centred a little above the middle. */
+.phone .empty-state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  padding: var(--s8) var(--s8) calc(var(--s8) + 64px);
+  text-align: center;
+}
+.phone .list .empty-state {
+  padding: var(--s8) var(--s8) var(--s4);
+}
+.phone .empty-robot {
+  width: 72px;
+  height: 72px;
+  margin-bottom: var(--s2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+}
+.phone .empty-state p {
+  margin: 0;
+}
+.phone .empty-title {
+  font: var(--t-title);
+  color: var(--fg);
+}
+.phone .empty-line {
+  max-width: 280px;
+  font: var(--t-sub);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.phone .empty-state button {
+  margin-top: var(--s2);
+}
+.phone .empty-state .dim {
+  font: var(--t-sub);
+}
+/* A transcript's words while it has no messages (loading, an error). */
+.phone .empty-note {
+  margin: var(--s4);
+  text-align: center;
+  font: var(--t-sub);
+  color: var(--dim);
+}
+.phone .empty-note::first-letter {
+  text-transform: uppercase;
+}
+/* A pane that isn't running: on the page, not on the terminal's black,
+   with no dock. */
+.phone .pane-view.stopped,
+.phone .pane-view.stopped > .pane {
+  background: var(--bg);
+}
+.phone .pane-view.stopped .pane-note {
+  background: none;
+  color: var(--fg);
+}
+.phone .pane-view.stopped .not-running {
+  display: flex;
+  align-self: stretch;
+  flex: 1;
 }

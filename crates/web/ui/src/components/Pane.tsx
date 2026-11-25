@@ -180,7 +180,11 @@ export function Pane({
   };
 
   return (
-    <div class={`pane-view${view.kind === "viewer" ? " viewing" : ""}${phone ? " on-phone" : ""}`}>
+    <div
+      class={`pane-view${view.kind === "viewer" ? " viewing" : ""}${phone ? " on-phone" : ""}${
+        phone && state.kind === "not_running" ? " stopped" : ""
+      }`}
+    >
       {open && view.kind === "viewer" && !phone && (
         <div class={`control-bar${blocked ? " attention" : ""}`} role="status">
           <span class="control-who">{controlWords(view)}</span>

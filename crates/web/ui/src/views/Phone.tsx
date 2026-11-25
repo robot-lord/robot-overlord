@@ -22,6 +22,31 @@ import robot from "../assets/robot.png";
 
 export type Send = (m: AppMessage) => void;
 
+/**
+ * An empty or waiting state on the phone: the robot (optional), one line,
+ * one quieter line (optional), an action (optional), centred.
+ */
+export function Empty({
+  robot: withRobot = false,
+  title,
+  line,
+  action,
+}: {
+  robot?: boolean;
+  title: string;
+  line?: ComponentChildren;
+  action?: ComponentChildren;
+}) {
+  return (
+    <div class="empty-state">
+      {withRobot && <img class="empty-robot" src={robot} alt="" width={72} height={72} />}
+      <p class="empty-title">{title}</p>
+      {line && <p class="empty-line">{line}</p>}
+      {action}
+    </div>
+  );
+}
+
 /** The list's connection line: the state in words, with the host's name. */
 export function ConnLine({ phone }: { phone: Phone }) {
   const c = phone.conn.value;

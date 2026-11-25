@@ -5,12 +5,14 @@
 // reaches the page, and a link in one is only text.
 
 import { signal } from "@preact/signals";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { isRunning } from "../actions";
 import { ResumeButton, type Runner, RunnerNote } from "../components/Actions";
 import type { SessionBase, Status, TranscriptMessage } from "../proto";
 import type { Requester, Store } from "../store";
-import { MessageLog, pollEvery } from "../transcript";
+import { now } from "../components/time";
+import { MessageLog, type Placed, place, pollEvery } from "../transcript";
 
 /** Whether the page is on screen (the app in the foreground). */
 const visible = signal(typeof document === "undefined" || document.visibilityState === "visible");
@@ -43,11 +45,13 @@ function clock(at: string | null): string {
     : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function Message({ m }: { m: TranscriptMessage }) {
+/** One message; its time only at the end of a run (`p`). */
+function Message({ m, p }: { m: TranscriptMessage; p: Placed | undefined }) {
+  const last = p?.last ?? true;
   return (
-    <div class={`msg msg-${m.who}`}>
+    <div class={`msg msg-${m.who}${p?.first === false ? "" : " run-first"}`}>
       <p class="msg-text">{m.text}</p>
-      {m.at && <span class="msg-at">{clock(m.at)}</span>}
+      {m.at && last && <span class="msg-at">{clock(m.at)}</span>}
     </div>
   );
 }
@@ -56,12 +60,22 @@ function Message({ m }: { m: TranscriptMessage }) {
  * A log's messages, oldest first, scrolled to the newest. Earlier ones
  * load when scrolled to the top (or by the button there).
  */
-export function MessageList({ log, empty }: { log: MessageLog; empty: string }) {
+export function MessageList({
+  log,
+  empty,
+  emptyView,
+}: {
+  log: MessageLog;
+  empty: string;
+  /** Drawn instead of the plain line when there are no messages; `text` is what it would say. */
+  emptyView?: ((text: string) => ComponentChildren) | undefined;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   /** Distance from the bottom to keep while earlier messages come in above. */
   const keep = useRef<number | null>(null);
   const msgs = log.messages.value;
+  const placed = useMemo(() => place(msgs, now.value), [msgs, now.value]);
   const older = () => {
     const el = box.current;
     if (el) keep.current = el.scrollHeight - el.scrollTop;
@@ -92,11 +106,17 @@ export function MessageList({ log, empty }: { log: MessageLog; empty: string }) 
           {log.loadingOlder.value ? "loading…" : "Earlier messages"}
         </button>
       )}
-      {msgs.length === 0 && (
-        <p class="hint">{log.error.value ?? (log.loaded.value ? empty : "loading…")}</p>
-      )}
-      {msgs.map((m) => (
-        <Message key={m.line} m={m} />
+      {msgs.length === 0 &&
+        (emptyView ? (
+          emptyView(log.error.value ?? (log.loaded.value ? empty : "loading…"))
+        ) : (
+          <p class="hint">{log.error.value ?? (log.loaded.value ? empty : "loading…")}</p>
+        ))}
+      {msgs.map((m, i) => (
+        <Fragment key={m.line}>
+          {placed[i]?.day && <p class="msg-day">{placed[i]?.day}</p>}
+          <Message m={m} p={placed[i]} />
+        </Fragment>
       ))}
       {msgs.length > 0 && log.error.value && <p class="err msg-err">{log.error.value}</p>}
     </div>
@@ -108,14 +128,16 @@ export function SessionMessages({
   store,
   api,
   s,
+  emptyView,
 }: {
   store: Store;
   api: Requester;
   s: SessionBase;
+  emptyView?: ((text: string) => ComponentChildren) | undefined;
 }) {
   const log = useMemo(() => new MessageLog(api, s.id), [api, s.id]);
   useRefresh(log, store, s.status);
-  return <MessageList log={log} empty="No messages yet." />;
+  return <MessageList log={log} empty="No messages yet." emptyView={emptyView} />;
 }
 
 /** The Transcript tab: Resume when it isn't running, then its messages. */
@@ -124,12 +146,14 @@ export function SessionText({
   api,
   s,
   act,
+  emptyView,
 }: {
   store: Store;
   api: Requester;
   s: SessionBase;
   /** Resume's runner; none for the overlord (Start is above). */
   act?: Runner;
+  emptyView?: ((text: string) => ComponentChildren) | undefined;
 }) {
   return (
     <div class="session-text">
@@ -140,7 +164,7 @@ export function SessionText({
           <RunnerNote r={act} />
         </div>
       )}
-      <SessionMessages store={store} api={api} s={s} />
+      <SessionMessages store={store} api={api} s={s} emptyView={emptyView} />
     </div>
   );
 }

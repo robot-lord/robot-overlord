@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useMemo, useState } from "preact/hooks";
 import { isRunning } from "../actions";
-import type { Runner } from "../components/Actions";
+import { ResumeButton, type Runner, RunnerNote } from "../components/Actions";
 import { Pane, type PhoneExtras } from "../components/Pane";
 import type { MakeLink } from "../paneLink";
 import type { Overlord, SessionBase } from "../proto";
@@ -13,7 +13,14 @@ import type { RemoteTransport } from "../remote";
 import { RemotePaneLink } from "../remotePane";
 import type { Store } from "../store";
 import { StartOverlord } from "./Overlord";
+import { Empty } from "./Phone";
 import { SessionText } from "./Transcript";
+
+/** The Transcript tab with no messages: "No messages yet", else the words it has (loading, an error). */
+function transcriptEmpty(text: string): ComponentChildren {
+  if (text === "No messages yet.") return <Empty title="No messages yet" />;
+  return <p class="empty-note">{text}</p>;
+}
 
 /** A bridge stream for `target`. */
 function useStream(t: RemoteTransport, target: string): MakeLink {
@@ -90,14 +97,11 @@ export function OverlordBody({
           expectId={o.id}
           phone={extras}
           notRunning={
-            <>
-              <p>The overlord isn't running.</p>
-              <StartOverlord store={store} />
-            </>
+            <Empty title="The overlord isn't running" action={<StartOverlord store={store} />} />
           }
         />
       ) : tab === "transcript" ? (
-        <SessionText store={store} api={t} s={o} />
+        <SessionText store={store} api={t} s={o} emptyView={transcriptEmpty} />
       ) : (
         details
       )}
@@ -128,9 +132,9 @@ export function SessionBody({
     <>
       <Tabs tabs={tabs} on={tab} pick={pick} />
       {tab === "terminal" ? (
-        <SessionTerm store={store} t={t} s={s} extras={extras} />
+        <SessionTerm store={store} t={t} s={s} act={act} extras={extras} />
       ) : tab === "transcript" ? (
-        <SessionText store={store} api={t} s={s} act={act} />
+        <SessionText store={store} api={t} s={s} act={act} emptyView={transcriptEmpty} />
       ) : (
         details
       )}
@@ -142,11 +146,13 @@ function SessionTerm({
   store,
   t,
   s,
+  act,
   extras,
 }: {
   store: Store;
   t: RemoteTransport;
   s: SessionBase;
+  act: Runner;
   extras: PhoneExtras;
 }) {
   const makeLink = useStream(t, s.id);
@@ -157,7 +163,17 @@ function SessionTerm({
       makeLink={makeLink}
       watch={`${s.status}:${s.tmux_session ?? ""}`}
       phone={extras}
-      notRunning={<p>This session isn't running.</p>}
+      notRunning={
+        <Empty
+          title="This session isn't running"
+          action={
+            <>
+              <ResumeButton s={s} r={act} />
+              <RunnerNote r={act} />
+            </>
+          }
+        />
+      }
     />
   );
 }

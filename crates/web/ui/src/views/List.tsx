@@ -22,6 +22,9 @@ function agentLabels(s: Snapshot | null): Map<string, string> {
   return new Map((s?.overlord?.overlords ?? []).map((o) => [o.agent, o.label]));
 }
 
+/** Why the list has no rows: none at all, none match the filter, or no snapshot yet. */
+export type EmptyWhy = "none" | "nomatch" | "loading" | "waiting";
+
 export function List({
   store,
   route,
@@ -30,6 +33,7 @@ export function List({
   hideNew = false,
   compact = false,
   waiting,
+  empty,
 }: {
   store: Store;
   route: Route;
@@ -42,6 +46,8 @@ export function List({
   compact?: boolean;
   /** Under the overlord's row: what waits in the phone's outbox. */
   waiting?: ComponentChildren;
+  /** Drawn instead of the plain line when there are no rows (the phone's empty states). */
+  empty?: (why: EmptyWhy) => ComponentChildren;
 }) {
   const snap = store.snapshot.value;
   const view = store.view.value;
@@ -83,7 +89,15 @@ export function List({
       {waiting}
       {view.tab === "groups" && snap && <Groups store={store} snap={snap} />}
       {snap ? (
-        <Rows rows={store.rows.value} labels={labels} selected={selected} view={view} />
+        <Rows
+          rows={store.rows.value}
+          labels={labels}
+          selected={selected}
+          view={view}
+          empty={empty}
+        />
+      ) : empty ? (
+        empty(store.conn.value === "open" ? "loading" : "waiting")
       ) : (
         <p class="empty">{store.conn.value === "open" ? "loading…" : "waiting for rlord…"}</p>
       )}
@@ -263,9 +277,11 @@ function ViewSheet({ store, view, close }: { store: Store; view: View; close: ()
             />
           ))}
         </div>
-        <button type="button" class="primary done" onClick={close}>
-          Done
-        </button>
+        <div class="sheet-bar">
+          <button type="button" class="primary done" onClick={close}>
+            Done
+          </button>
+        </div>
       </div>
     </Modal>
   );
@@ -339,13 +355,16 @@ function Rows({
   labels,
   selected,
   view,
+  empty,
 }: {
   rows: Row[];
   labels: Map<string, string>;
   selected: string | null;
   view: View;
+  empty?: ((why: EmptyWhy) => ComponentChildren) | undefined;
 }) {
   if (rows.length === 0) {
+    if (empty) return empty(view.search ? "nomatch" : "none");
     return <p class="empty">{view.search ? "nothing matches" : "no sessions"}</p>;
   }
   const at = now.value;

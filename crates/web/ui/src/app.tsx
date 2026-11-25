@@ -14,6 +14,7 @@ import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
 import {
   canDictate,
+  connWords,
   debugBuild,
   keyboardUp,
   Phone,
@@ -26,9 +27,9 @@ import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
 import { listView, Store } from "./store";
 import { Reporter } from "./ui";
-import { List, open as openForm } from "./views/List";
+import { type EmptyWhy, List, open as openForm } from "./views/List";
 import { Overlord } from "./views/Overlord";
-import { ConnDot, ConnLine, ConnStrip, Pairing, StatusScreen } from "./views/Phone";
+import { ConnDot, ConnLine, ConnStrip, Empty, Pairing, StatusScreen } from "./views/Phone";
 import { OverlordBody, SessionBody } from "./views/phonePanes";
 import { NavBar, Session } from "./views/Session";
 import robot from "./assets/robot.png";
@@ -122,6 +123,28 @@ function OverlordLink() {
       overlord
     </a>
   );
+}
+
+/** The list with no rows: none yet, none that match, or no computer yet. */
+function ListEmpty({ why }: { why: EmptyWhy }) {
+  if (why === "nomatch") {
+    const q = store.view.value.search;
+    return (
+      <Empty
+        title="Nothing matches"
+        line={`“${q}”`}
+        action={
+          <button type="button" class="ghost" onClick={() => store.setView({ search: "" })}>
+            Clear filter
+          </button>
+        }
+      />
+    );
+  }
+  if (why === "none") {
+    return <Empty robot title="No sessions yet" line="Tap + to describe one to the overlord." />;
+  }
+  return <Empty robot title="Waiting for your computer" line={connWords(phone.conn.value)} />;
 }
 
 /** What waits in the outbox (a described new session): one line each, with Cancel. */
@@ -222,12 +245,6 @@ function App({ t }: { t: RemoteTransport }) {
       <Toast store={store} />
       <div class="body">
         <aside class="side">
-          {!snap && (
-            <a class="row overlord" href="#/overlord">
-              <span class="name">overlord</span>
-              <span class="dim">waiting for your computer</span>
-            </a>
-          )}
           <List
             store={store}
             route={r}
@@ -235,6 +252,7 @@ function App({ t }: { t: RemoteTransport }) {
             oneNew
             hideNew
             compact
+            empty={(why) => <ListEmpty why={why} />}
             waiting={<Waiting cancel={cancel} />}
           />
         </aside>
@@ -249,6 +267,13 @@ function App({ t }: { t: RemoteTransport }) {
                 store={store}
                 compact
                 trail={dot}
+                none={
+                  <Empty
+                    robot
+                    title="No overlord yet"
+                    line="Run rlord in a terminal to set one up."
+                  />
+                }
                 body={(o, details) => (
                   <OverlordBody store={store} t={t} o={o} details={details} extras={extras} />
                 )}
@@ -256,7 +281,7 @@ function App({ t }: { t: RemoteTransport }) {
             ) : (
               <section class="view">
                 <NavBar title="overlord" trail={dot} />
-                <p class="hint">Waiting for your computer.</p>
+                <Empty robot title="Waiting for your computer" line={connWords(phone.conn.value)} />
               </section>
             )
           ) : (
@@ -292,7 +317,14 @@ function App({ t }: { t: RemoteTransport }) {
 const root = document.getElementById("app");
 if (root) {
   render(
-    transport ? <App t={transport} /> : <p class="hint">This page runs inside the rlord app.</p>,
+    transport ? (
+      <App t={transport} />
+    ) : (
+      <section class="pair starting">
+        <img class="pair-robot" src={robot} alt="" width={112} height={112} />
+        <p class="hint">This page runs inside the rlord app.</p>
+      </section>
+    ),
     root,
   );
 }
