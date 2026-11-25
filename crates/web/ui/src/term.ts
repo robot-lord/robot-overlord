@@ -112,6 +112,27 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
+  // On the phone, text comes only from `input` events, read here. When a
+  // keyboard inserts a whole phrase at once (dictation, Wispr Flow, a
+  // third-party keyboard), WebKit fires a keypress carrying just its
+  // first character, and xterm.js drops an input event that follows a
+  // keydown: one letter arrived. So keypress is ignored, and the text of
+  // every insert (typed, dictated, a keyboard's phrase) goes in here,
+  // before xterm.js sees the event. Keys that aren't text (Enter, arrows,
+  // ctrl combinations) still go through xterm.js on keydown; a
+  // composition (an IME) and a paste are still xterm.js's.
+  if (phone) {
+    term.attachCustomKeyEventHandler((ev) => ev.type !== "keypress");
+    const TEXT = new Set(["insertText", "insertFromVoice", "insertReplacementText"]);
+    const onInput = (ev: Event): void => {
+      const e = ev as InputEvent;
+      if (e.target !== term.textarea || !e.data || !TEXT.has(e.inputType)) return;
+      e.stopPropagation();
+      term.input(e.data, true);
+      if (term.textarea) term.textarea.value = "";
+    };
+    el.addEventListener("input", onInput, true);
+  }
 
   let disposed = false;
   let glFails = 0;

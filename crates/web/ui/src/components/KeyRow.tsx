@@ -6,7 +6,7 @@
 // term/keys.ts; the terminal sends them only while this screen holds the
 // pane.
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { TermHandle } from "../term";
 import { type Key, keyBytes, type Mods, PASTE_MAX, tooLong } from "../term/keys";
 import { FONT_MAX, FONT_MIN } from "../term/layout";
@@ -169,6 +169,7 @@ export function KeyRow({
 function Compose({ term }: { term: TermHandle }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
   const send = (enter: boolean): void => {
     if (!text) return;
     if (tooLong(text)) {
@@ -177,6 +178,7 @@ function Compose({ term }: { term: TermHandle }) {
     }
     if (term.paste(text, enter)) {
       setText("");
+      if (field.current) field.current.style.height = "auto";
       setError(null);
     }
   };
@@ -189,13 +191,20 @@ function Compose({ term }: { term: TermHandle }) {
       }}
     >
       <textarea
+        ref={field}
         rows={1}
-        placeholder="type, then send"
+        // Opened to be typed in (or dictated into): the keyboard comes up.
+        autoFocus
+        placeholder="type or dictate, then send"
         aria-label="compose a line"
         value={text}
         onInput={(e) => {
-          setText(e.currentTarget.value);
+          const el = e.currentTarget;
+          setText(el.value);
           setError(null);
+          // Grows with a long dictation, up to the CSS max-height.
+          el.style.height = "auto";
+          el.style.height = `${el.scrollHeight}px`;
         }}
       />
       <button type="submit" class="primary" disabled={!text}>
