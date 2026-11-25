@@ -1076,7 +1076,10 @@ pub(crate) fn reassert(d: &Daemon) {
 }
 
 /// Tests: `surface` opens session `id`'s pane (tmux session `tmux`) as
-/// `pane.open` would, without asking tmux whether it runs.
+/// `pane.open` would, without asking tmux whether it runs. It skips the
+/// control checks, so it exists only with the `test-helpers` feature
+/// (this crate's integration tests, the web crate's `remote_stack`).
+#[cfg(feature = "test-helpers")]
 #[doc(hidden)]
 pub fn test_open(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, rows: u16) -> bool {
     let who = who(d, Surface::parse(surface).expect("a surface"));
@@ -1085,7 +1088,9 @@ pub fn test_open(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, row
 }
 
 /// Tests: `surface` opens and takes session `id`'s pane (tmux session
-/// `tmux`) as `pane.take` would, without asking tmux whether it runs.
+/// `tmux`) as `pane.take` would, without asking tmux whether it runs
+/// (`test-helpers` only, as `test_open`).
+#[cfg(feature = "test-helpers")]
 #[doc(hidden)]
 pub fn test_take(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, rows: u16) -> bool {
     let who = who(d, Surface::parse(surface).expect("a surface"));

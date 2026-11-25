@@ -2697,6 +2697,7 @@ dependencies = [
  "anyhow",
  "libc",
  "robot-overlord-core",
+ "robot-overlord-daemon",
  "rusqlite",
  "serde",
  "serde_json",
