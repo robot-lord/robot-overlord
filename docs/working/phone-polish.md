@@ -1,4 +1,4 @@
-**Status:** in progress (rounds 0–2 built and reviewed; round 3's build list is next; its go-ahead list waits for the user)
+**Status:** in progress (rounds 0–3's build list built; the go-ahead list waits for the user; the by-hand pass with real agents is still owed)
 
 # Phone app visual polish
 
@@ -1102,6 +1102,52 @@ Where round 2 differs from the plan, and why:
   bridge, not to the simulator's stack. The real-agent palette check is
   owed to the by-hand pass (the fake overlord only prints plain text).
 
+- Round 3, build list: built (`6376c77` the page, `9136d5d` the shell,
+  `0de5fad` the stack and the shots test, and a follow-up of fixes from
+  the shots). Items 1–7 done. Shots in `…/scratchpad/round-3/`: the
+  checklist, and the new `lock`, `pair-start`, `scanner`, `list-empty`,
+  `list-nomatch`, `list-archived`, `session-edit`, `fork`,
+  `new-session-manual` (and `-bottom`), `picker`, `banner`,
+  `new-session-proposal`; the desktop before/after
+  (`desktop-{list,session,overlord}-{before,after}`: no change).
+  `testShowsMoreScreens` shoots the new ones; `remote_stack` takes
+  `rpc METHOD JSON` (the overlord's forms).
+
+Where round 3 differs from the plan, and why:
+
+- Empty states: the list's "before the first snapshot" replaces the
+  phone's old "overlord · waiting for your computer" row above it (both
+  said the same). `Pane` takes no slot: it adds a `stopped` class (only
+  when it has the phone's extras, so the desktop markup is the same) and
+  the phone's `notRunning` is the Empty with Resume or Start it.
+- The shell's robot is a copy of `robot.png` in the asset catalog
+  (`Robot`), and the colours are named colours there (`PageBackground`,
+  `AccentColor`, `AccentSolid`); the launch screen takes
+  `PageBackground` through `INFOPLIST_KEY_UILaunchScreen_UIColorName`.
+  Debug builds apply `-rlordAppearance` to the shell's own views as the
+  web view already did (screenshot plumbing only). The cover's title
+  ("rlord is locked") shows only while locked, not when merely covered.
+- The form's checkbox is drawn (`appearance: none`, a tick as a data-URI
+  background): `accent-color` is lightened by WebKit in dark, so it
+  couldn't give the same violet in both looks.
+- Not shot: `pair-connecting` (it can't be held: the code arrives at
+  once), `list-waiting` (a described session waits in the outbox only
+  while the computer is away, and the form stays open, busy, until it
+  is back: the outbox line can't be seen under it), `terminal-landscape`
+  (the app is portrait only: `UISupportedInterfaceOrientations` is
+  portrait; dropped).
+
+Found, not fixed (behaviour, for the user's call):
+
+- The repo picker's note says `skipped: [object Object], …`
+  (`forms/NewSession.tsx` joins `repos.skipped`, whose items are
+  objects). A one-line display fix, on the desktop page too.
+- A parked form's "open it now" keeps the form already open: `FormHost`
+  renders the same `NewSession` component, whose state was set at its
+  first render, so the overlord's proposal doesn't show until the form
+  is closed and reopened. A `key` on the form would fix it (shared, so
+  the desktop page changes too).
+
 ## Review log
 
 One dated entry per round: what was shot, what the planner found, what
@@ -1228,3 +1274,33 @@ was fixed, what is owed.
   it from `cargo xtask app dev` in a browser instead and accept the
   missing safe areas). The palette against real agents and the blank
   terminal under the keyboard: the by-hand pass.
+- 2026-11-24, round 3 build list (implementer). Shot the checklist and
+  the item 4 screens into `…/scratchpad/round-3/`, light and dark, with
+  the desktop pair (unchanged). Fixed from the shots: the stopped pane's
+  terminal still drawing its black over the page, the backdrop
+  scrolling a sheet up when its first control took focus, the tool
+  line's rule invisible in light, the summary button wrapping to a row
+  of its own with a long view ("live and archived"), the fork form's
+  note out of line, and on iOS the View sheet clipped to the list's box
+  (no grabber, no dimmed bar: `-webkit-overflow-scrolling` on `.side`
+  made the list the fixed sheet's clip; dropped, momentum scrolling is
+  iOS's default).
+
+  **Item 7, press and focus by hand** (WebKit on the dev page at 402 pt,
+  touch emulated, both looks: each control held 250 ms, its computed
+  background, transform and opacity read while held and after a release
+  off it; the held crops are in `…/scratchpad/press/`). Gave feedback
+  and released clean: the overlord card, a segmented tab, the `+`, the
+  View button, a View sheet row, Done (filled), the sheet's close, Resume
+  (tinted), Edit (plain), Archive (destructive), Unpair, a dock key.
+  Found and fixed: list rows gave none (the hover-off rule for touch
+  outranked `:active`, and a tap is a hover); the back chevron and the
+  gear gave none (now 50% while held); the switch gave none (its knob
+  now stretches while held, as iOS's does); the tinted buttons' pressed
+  tint was too close to their rest tint in dark (26% to 28%: now 40%).
+  Nothing stuck after release. Not exercised there: the microphone and
+  the Voice pill (the dev page can't dictate; both have their own
+  `:active` rules: scale 0.94, a 30% tint). Focus: `:focus-visible`
+  draws the 2 px accent ring on buttons and links (keyboard only, so no
+  ring after a tap); inputs ring on focus. Owed: the same pass on a
+  phone, by hand, with a real agent's pane.

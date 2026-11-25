@@ -457,7 +457,9 @@
 /* The list: New session, the filter, the tabs and the sort. */
 .phone .side {
   background: var(--bg);
-  -webkit-overflow-scrolling: touch;
+  /* (No -webkit-overflow-scrolling: iOS scrolls with momentum anyway, and
+     with it WebKit clips the View sheet, fixed inside the list, to the
+     list's box.) */
   overscroll-behavior: contain;
 }
 .phone .controls {
