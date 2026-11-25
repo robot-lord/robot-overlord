@@ -1,4 +1,4 @@
-**Status:** in progress (rounds 0 and 1 built and reviewed; round 2, refined after the review, is next)
+**Status:** in progress (rounds 0–2 built; round 3 waits for the round 2 review and go-aheads)
 
 # Phone app visual polish
 
@@ -825,7 +825,6 @@ looks; file names `<screen>-<light|dark>.png`.
 | 18 | `keys-hidden` | Keys, keyboard down |
 | 19 | `viewer` | "Controlled by …" with Take over |
 | 20 | `status` | the status screen, scrolled to the top |
-| 21 | `status-bottom` | scrolled to Unpair, if it doesn't fit one screen |
 | 22 | `toast` | any toast over the list (if one can be raised from the stack; else owed) |
 | 23 | `offline` | the list with the relay stopped (`restart-relay` mid-way or the plugin stopped): the connection state |
 
@@ -912,15 +911,48 @@ Where round 1 differs from the plan, and why:
   by a pixel or two (the reverse button, a pinned name, the branch);
   nothing else moved (`desktop-*-before/after`).
 
-Owed:
+Owed after round 1 (the round 1 review settled these): `status-bottom`
+left the checklist; the red offline came in round 2 as `connTone`; the
+blank terminal under the sheet and keyboard is for the by-hand pass.
 
-- `status-bottom` is the same as `status`: the status screen fits one
-  screen at 402 pt.
-- `offline` shows the computer offline (the plugin stopped), whose dot is
-  amber (`ConnLine` counts it as connecting); a red one would need
-  `connBad` to change, which is behaviour.
-- The terminal is blank in `voice-more` and `keys` (it slides under the
-  bar with the sheet or keyboard up); it was so before round 1.
+- Round 2: built (`3b4cf36` connTone, `5573520` terminal palette,
+  `aa26f4e` structure and the review fixes, and a follow-up for the
+  bar's height with the strip). Items 1–7 done; item 8 (empty states)
+  slipped to round 3, as the plan allows. Shots in
+  `…/scratchpad/round-2/`: the checklist (without `status-bottom`),
+  plus `overlord-details`, `list-view-sheet`, `session-long-name`,
+  `offline-inner`, and the desktop before/after
+  (`desktop-{list,session,overlord}-{before,after}`: only the
+  terminal's colours changed). The UI test now taps `New session` (the
+  `+`), opens the View sheet, Details on the overlord, fixture 5, and a
+  session while the computer is offline.
+
+Where round 2 differs from the plan, and why:
+
+- Item 8 (empty states) is not built: lowest priority, allowed to slip.
+  Most of its places are in shared components (`List`'s rows,
+  `MessageList`), which need props of their own; better done with
+  round 3's other polish than squeezed in here.
+- The inner bar is a `NavBar` component in `Session.tsx` (used by the
+  compact session, the compact overlord, the status screen and the
+  overlord's waiting screen), rendered only on the compact path, so the
+  desktop page's heads are untouched. The trail is rendered with
+  `display: contents` so the strip can take the bar's last row.
+- The overlord's agents in Details are buttons (the active one disabled
+  and checked) with `aria-pressed`; Stop is not red (as a session's Stop
+  isn't).
+- The View sheet's Order words follow the sort: "A to Z" for name, "Most
+  first" for usage, "Newest first" otherwise (the daemon's first is
+  descending except for name). Its sort labels are the desktop's,
+  capitalized by CSS.
+- `--accent-quiet` (18% in both looks) for the "you" bubble and the tag
+  chips, so they stay quieter than a tinted button at the new 26%.
+- The filter's placeholder is capitalized only on `.filter` (a general
+  `::placeholder` capitalize would turn "latest (default)" into "Latest
+  (Default)").
+- `no-network` is owed: `network down` belongs to `cargo xtask app dev`'s
+  bridge, not to the simulator's stack. The real-agent palette check is
+  owed to the by-hand pass (the fake overlord only prints plain text).
 
 ## Review log
 
@@ -989,3 +1021,9 @@ was fixed, what is owed.
   agent that the prompt stays visible; if it does, nothing to fix.
   `status-bottom` equals `status` at this size and can leave the
   checklist.
+- 2026-11-24, round 2 (implementer). Shot the checklist and the extra
+  shots into `…/scratchpad/round-2/`, light and dark, with the desktop
+  before/after. Fixed while reviewing: the inner bar shrinking when the
+  connection strip shows under it; the View sheet's labels capitalized.
+  Owed: empty states (round 3), `no-network`, the palette against real
+  agents (by hand). Waiting for the planner's review.
