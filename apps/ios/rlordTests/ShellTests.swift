@@ -3,6 +3,7 @@
 // bridge's message routing and navigation rules.
 
 import CryptoKit
+import RlordDictation
 import Security
 import XCTest
 
@@ -120,7 +121,7 @@ final class PageAssetsTests: XCTestCase {
 
 @MainActor
 final class BridgeTests: XCTestCase {
-    func testTheShellServesOnlyScanSettingsAndTheClipboard() {
+    func testTheShellServesOnlyScanSettingsTheClipboardAndDictation() {
         XCTAssertEqual(Shell.shellMessage(#"{"app":"scan"}"#), .scan)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"paste"}"#), .paste)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"copy","text":"a b"}"#), .copy("a b"))
@@ -129,6 +130,9 @@ final class BridgeTests: XCTestCase {
             Shell.shellMessage(#"{"app":"settings","app_lock":false}"#),
             .settings(appLock: false, notifications: nil))
         XCTAssertEqual(Shell.shellMessage(#"{"app":"settings"}"#), .settings(appLock: nil, notifications: nil))
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_start"}"#), .dictateStart)
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_stop"}"#), .dictateStop)
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_cancel"}"#), .dictateCancel)
         // Everything else is the engine's, untouched.
         XCTAssertNil(Shell.shellMessage(#"{"app":"ready"}"#))
         XCTAssertNil(Shell.shellMessage(#"{"app":"unpair"}"#))
@@ -193,5 +197,53 @@ final class BackgroundTests: XCTestCase {
         XCTAssertEqual(PageListener.text(kind: "waiting", count: 3), "3 sessions need you")
         XCTAssertNil(PageListener.text(kind: "waiting", count: 0))
         XCTAssertNil(PageListener.text(kind: "other", count: 2))
+    }
+}
+
+/// Dictation's own logic, without the microphone or the model (the
+/// simulator may have neither).
+@MainActor
+final class DictationTests: XCTestCase {
+    func testEventsHaveThePagesShape() {
+        let e = Dictation.event("listening", text: "hi", loading: true)
+        XCTAssertEqual(e["event"] as? String, "dictation")
+        XCTAssertEqual(e["state"] as? String, "listening")
+        XCTAssertEqual(e["text"] as? String, "hi")
+        XCTAssertEqual(e["loading"] as? Bool, true)
+        XCTAssertNil(Dictation.event("idle")["text"])
+        let f = Dictation.failure(.noModel, "none")
+        XCTAssertEqual(f["state"] as? String, "error")
+        XCTAssertEqual(f["error"] as? String, "no_model")
+        XCTAssertEqual(f["message"] as? String, "none")
+        XCTAssertEqual(Dictation.Failure.denied.rawValue, "denied")
+    }
+
+    func testAModelFolderIsCompleteOnlyWithEveryFile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("model-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(Transcriber.complete(dir))
+        for f in Transcriber.requiredFiles.dropLast() {
+            try Data().write(to: dir.appendingPathComponent(f))
+        }
+        XCTAssertFalse(Transcriber.complete(dir))
+        try Data().write(to: dir.appendingPathComponent(Transcriber.requiredFiles.last!))
+        XCTAssertTrue(Transcriber.complete(dir))
+    }
+
+    func testABundleWithoutTheModelHasNone() {
+        XCTAssertNil(DictationModel.bundled(Bundle(for: Self.self)))
+    }
+
+    func testStartingWithoutAModelSaysSo() {
+        // The test bundle's main bundle is the app; when it has no model
+        // (a test build without one), start answers no_model at once.
+        guard DictationModel.bundled() == nil else { return }
+        let d = Dictation()
+        var got: [[String: Any]] = []
+        d.send = { got.append($0) }
+        d.start()
+        XCTAssertEqual(got.first?["error"] as? String, "no_model")
+        XCTAssertEqual(d.state, .idle)
     }
 }

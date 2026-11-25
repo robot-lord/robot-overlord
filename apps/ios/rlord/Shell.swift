@@ -1,8 +1,9 @@
 // The shell's whole job: start the engine, pass JSON between the page and
 // the engine, open the scanner, report lifecycle and network changes, lock
 // the app, run the OS's background refresh and post local notifications.
-// It reads only the two page messages it serves itself (`scan` and
-// `settings`); everything else goes to the engine as it is.
+// It reads only the page messages it serves itself (`scan`, `settings`,
+// the clipboard's and dictation's); everything else goes to the engine as
+// it is.
 
 import Foundation
 import LocalAuthentication
@@ -69,6 +70,7 @@ final class Shell: ObservableObject {
     static let shared = Shell()
 
     let web = WebController()
+    let dictation = Dictation()
     private(set) var engine: Engine?
     @Published var startError: String?
     @Published var scanning = false
@@ -87,6 +89,7 @@ final class Shell: ObservableObject {
         locked = UserDefaults.standard.bool(forKey: Setting.appLock)
         listener.shell = self
         web.onMessage = { [weak self] text in self?.fromPage(text) }
+        dictation.send = { [weak self] obj in self?.sendEvent(obj) }
         startEngine()
         web.start()
         monitor.pathUpdateHandler = { [weak self] path in
@@ -155,6 +158,12 @@ final class Shell: ObservableObject {
             sendEvent(["event": "paste", "text": UIPasteboard.general.string ?? ""])
         case .copy(let text):
             UIPasteboard.general.string = text
+        case .dictateStart:
+            dictation.start()
+        case .dictateStop:
+            dictation.stop()
+        case .dictateCancel:
+            dictation.cancel()
         case nil:
             engine?.pageMessage(json: text)
         }
@@ -167,6 +176,8 @@ final class Shell: ObservableObject {
         case paste
         /// "Copy screen": the page's text, to the pasteboard.
         case copy(String)
+        /// The key row's microphone: on-device dictation.
+        case dictateStart, dictateStop, dictateCancel
     }
 
     /// The page messages the shell serves itself; nil for the engine's.
@@ -181,6 +192,9 @@ final class Shell: ObservableObject {
             return .settings(appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool)
         case "paste": return .paste
         case "copy": return (obj["text"] as? String).map { .copy($0) }
+        case "dictate_start": return .dictateStart
+        case "dictate_stop": return .dictateStop
+        case "dictate_cancel": return .dictateCancel
         default: return nil
         }
     }
@@ -196,6 +210,8 @@ final class Shell: ObservableObject {
         var obj: [String: Any] = [
             "event": "settings", "app_lock": d.bool(forKey: Setting.appLock),
             "notifications": d.bool(forKey: Setting.notifications), "platform": "ios",
+            // The key row shows its microphone only when the model is bundled.
+            "dictation": DictationModel.bundled() != nil,
         ]
         #if DEBUG
         // The page mirrors a terminal's text into a hidden element, for
@@ -253,6 +269,8 @@ final class Shell: ObservableObject {
             covered = true
         case .background:
             covered = true
+            // The microphone stops in the background: what was said becomes text.
+            dictation.stop()
             leftAt = leftAt ?? Date()
             goingToBackground()
         @unknown default:
