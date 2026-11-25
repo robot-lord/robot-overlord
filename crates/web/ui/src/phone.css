@@ -804,7 +804,7 @@
 .phone .nav-bar {
   flex-wrap: wrap;
   gap: 0 var(--s2);
-  min-height: 52px;
+  min-height: 0;
   box-sizing: content-box;
 }
 @media (max-width: 899px) {
@@ -815,6 +815,8 @@
 .phone .nav-title {
   flex: 1;
   min-width: 0;
+  /* (The bar's height, also with the strip under it.) */
+  min-height: 52px;
   display: flex;
   flex-direction: column;
   justify-content: center;
