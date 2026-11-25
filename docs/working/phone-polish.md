@@ -1,4 +1,4 @@
-**Status:** in progress (rounds 0–2 built; round 3 waits for the round 2 review and go-aheads)
+**Status:** in progress (rounds 0–2 built and reviewed; round 3's build list is next; its go-ahead list waits for the user)
 
 # Phone app visual polish
 
@@ -766,34 +766,182 @@ if `network down` can be driven from the UI test's stack (else owed);
 open, to show the bar truncating); a real agent's pane for the palette
 if one can be shot by hand.
 
-### Round 3: feel (each item needs a go-ahead after the round 2 review)
+### Round 3: finish
+
+Two lists. The build list needs no decision and is next. The go-ahead
+list is not built until the user says so, item by item.
+
+#### Build list
+
+In priority order. Everything here is visual; where a shared component
+is touched, the new part is behind a prop the desktop page doesn't pass,
+and the desktop before/after pair is part of "done" again.
+
+1. **Empty and waiting states**, built so the desktop page is not
+   affected.
+   - A phone-only `Empty` component in `views/Phone.tsx`: an optional
+     robot tile (72 px, `--r-lg`, the bundled `robot.png`), one
+     `--t-title` line, one optional `--t-sub` `--dim` line (max 280 px
+     wide), an optional action. Centred in its container, 32 px above
+     the optical middle.
+   - Shared components don't import it. Each takes an optional render
+     slot and falls back to what it draws today, so the desktop page,
+     which passes nothing, is byte-for-byte the same markup:
+     `List`'s `Rows` gets `empty?: (why: "none" | "nomatch" | "loading"
+     | "waiting") => ComponentChildren`; `MessageList` gets
+     `emptyView?: (text: string) => ComponentChildren` (`text` is the
+     words it would have shown: the error, "loading…", or `empty`);
+     `Pane` keeps `notRunning` as it is (the phone already passes its
+     own).
+   - Where, and what they say (sentence case, a full stop only on the
+     second line):
+     - List, no sessions: robot; "No sessions yet"; "Tap + to describe
+       one to the overlord."
+     - List, nothing matches: no robot; "Nothing matches"; the filter's
+       text in quotes; a ghost "Clear filter" (sets the search to "").
+     - List, before the first snapshot: robot; "Waiting for your
+       computer"; `connWords`.
+     - Transcript, no messages: no robot; "No messages yet".
+     - Transcript, an error or offline (`offline-inner-*`: today a
+       lowercase "the computer is offline" floating under the Resume
+       card): no robot; the words with their first letter capitalized
+       by CSS (`::first-letter`), `--t-sub` `--dim`. When the connection
+       strip already says it, this is the only line.
+     - Terminal tab, pane not running (`session-long-name-*`: today a
+       grey line in the middle of a black screen): the state sits on the
+       page's `--bg`, not on `--term-bg` (a class on `.pane-view` while
+       the note shows), with "This session isn't running" and the same
+       tinted Resume the Transcript card has (`ResumeButton` and its
+       runner are already in `phonePanes.tsx`'s reach through `act`;
+       the overlord's has "Start it"). No dock under it.
+     - Overlord, no snapshot / none set up: robot; the existing words
+       split into a title and a line.
+     - The starting screen and the non-app fallback: robot, centred, the
+       words under it, as the pairing screens are.
+   - The pairing screens keep their layout; the start step ("Scan")
+     gets its shot (see checklist).
+2. **The inner bar's connection dot.** A lone green dot at the right of
+   the overlord's and the status screen's bar, or beside the overlord
+   pill on a session's, reads as noise or as the overlord's own status
+   (`voice-idle-*`, `session-*`, `status-*`). When the tone is `ok` the
+   dot is visually hidden: clipped as `.term-mirror` is, not `display:
+   none`, so its `aria-label` stays in the accessibility tree and the UI
+   test still finds `: connected`. It shows for `wait`, `down` and
+   `bad`, where the strip is under it. The list's pill is unchanged.
+3. **Transcript rhythm** (`views/Transcript.tsx`, phone-only in
+   practice; the grouping is a pure function in `transcript.ts` with a
+   unit test).
+   - A time under every bubble is noise (`session-transcript-*`). Show
+     `.msg-at` only on the last message of a run: consecutive messages
+     from the same side less than five minutes apart are a run. Bubbles
+     inside a run sit 2 px apart, runs 12 px apart.
+   - Tool lines have not been seen in a shot: the fixture's tool call is
+     inside an agent message. Give `fixture-0`'s transcript a real tool
+     message and check the round 1 style (mono, dim, a left rule, no
+     bubble); fix what is off.
+   - A day separator (`--t-cap`, `--faint`, centred: "Today",
+     "Yesterday", or the date) where the day changes between two
+     messages.
+4. **Screens no round has shot.** Shoot each, light and dark, then fix
+   what breaks the language (tokens, gutter, one filled action). Expect
+   small `phone.css` work in each; list what was changed.
+   - `pair-start` (launch without `-rlordQR`: the Scan screen) and
+     `pair-connecting` if it can be held.
+   - `session-edit` (Details, Edit open: name, description, tags,
+     notes, Save).
+   - `new-session-manual` ("Fill in every field yourself"), scrolled to
+     the top and to the bottom; `new-session-proposal` if the stack can
+     raise a `confirm_new_session` (the `.note`, the `owner` badges, a
+     `.blocker`); `fork` (the fork form from Details).
+   - `picker` (the repo picker inside the form: `.picker`, `.choices`).
+   - `list-waiting` (a described session waiting in the outbox under
+     the overlord's card: `.waiting`), and a failed one if it can be
+     made.
+   - `banner` (a parked form's banner) if the stack can raise one.
+   - `list-archived` (Show: Archived or Both; the 55% rows) and
+     `list-empty` / `list-nomatch` for item 1.
+   - `terminal-landscape`, if the app rotates: the safe-area insets left
+     and right of the bar, the tabs and the dock. If it doesn't rotate,
+     say so here and drop it.
+5. **Small things from the round 2 review** (`phone.css`):
+   - The form's checkbox in dark is a pale lavender with a white tick
+     (`new-session-dark`): `accent-color: var(--accent-solid)` in both
+     looks.
+   - The Keys row's last visible key still ends in a clipped glyph in
+     light (`keys-light`, "Ctr"). Keep the fade; make the fade's colour
+     stops reach full transparency 4 px before the scroller's edge so
+     the key's fill is gone by the time it meets the ⋯ button.
+   - The View sheet's rows are 43 px; make them 44 and give the sheet's
+     Done the same sticky bar the form has.
+   - The New session sheet's Cancel under Send repeats the close
+     button. Keep both (Cancel is the shared form's), but make Cancel a
+     36 px ghost so the bar is shorter and the last field isn't cut in
+     half at the default height (`new-session-*`, the worktree row).
+6. **The shell's own surfaces match the page** (`apps/ios/rlord`,
+   colours and type only; no logic, no bridge).
+   - The web view's and the root view's background are
+     `.systemBackground` (white, or pure black), while the page is
+     `#f2f2f6` / `#0d0d10`: a flash at launch and at the edges during
+     the swipe-back gesture. Use one named colour in the asset catalog
+     ("PageBackground", light `#f2f2f6`, dark `#0d0d10`) for both, and
+     for the launch screen.
+   - Shoot the app-lock cover and, as far as a simulator shows it, the
+     scanner (`lock-*`, `scanner-*`). Bring their type and colours to
+     the tokens: the robot tile, a `--t-title` line, the filled violet
+     button (`#6d4be6` / `#7c5cf0`, 50 high, radius 12) for Unlock, a
+     ghost Cancel on the scanner over a dimmed frame.
+7. **Press and focus states, by hand.** A screenshot can't show them.
+   On a simulator or a phone, tap and hold each kind of control (a list
+   row, a segmented tab, a filled, tinted, ghost and destructive
+   button, a dock key, the microphone, a sheet row, a switch) in both
+   looks, and record in the review log any that give no feedback or
+   stick after release. Fix those.
+
+**Not in the build list:** the bridge, the engine, input logic, the
+dock's structure and heights, `app.css`, anything on the go-ahead list.
+
+**Done when:** the checklist and the item 4 shots exist in
+`…/scratchpad/round-3/`, the desktop pairs show no change, and the
+commands in "Ground rules" pass.
+
+#### Go-ahead list (not built without the user's yes)
+
+Each changes behaviour or scope, so each waits. The planner's
+recommendation is given for each.
 
 1. **Haptics.** A new shell-answered message, `{ app: "haptic", kind:
-   "tap" | "toggle" | "success" | "warn" }`, sent by the page on: a dock
-   key press (`tap`), mode switch and sticky Ctrl/Alt (`toggle`),
-   dictation start and stop (`toggle`), Send and Take over succeeding
-   (`success`), a refused action (`warn`). The shell maps them to
-   `UIImpactFeedbackGenerator(.light)`, `UISelectionFeedbackGenerator`
-   and `UINotificationFeedbackGenerator`. This changes the bridge
-   contract (`proto.ts`, `apps/ios/rlord`, `rlord-device bridge` must
-   ignore it, "The bridge contract" in `docs/architecture.md`), so it is
-   a behaviour change and waits for the user. A setting to turn it off
-   is not needed: iOS has one.
-2. **Route transition.** `document.startViewTransition` around the hash
-   change for list → inner screen (a 240 ms slide and fade), skipped
-   under reduced motion and whenever the target screen mounts a terminal
-   in the same frame if that proves janky with WebGL. Judge on a real
-   phone; drop it if it stutters.
-3. **Dynamic Type.** `.phone { font: -apple-system-body }` with the type
-   tokens in `rem`, so the UI follows the user's text size. Needs a pass
-   at the largest sizes; the dock's key caps and the terminal do not
-   scale with it (the terminal has its own size control).
-4. **Wide screens.** The two-column layout at 900 px and up (iPad,
-   landscape Max phones) with the new tokens: the list as a sidebar on
-   `--bg`, the main pane on `--panel`.
-5. **The scanner and the lock screen** (`apps/ios/rlord/Scanner.swift`,
-   the app-lock cover in `RlordApp.swift`): SwiftUI colours and type
-   matched to the tokens. Shell-only, small.
+   "tap" | "toggle" | "success" | "warn" }`: a dock key press (`tap`),
+   a mode switch and sticky Ctrl/Alt (`toggle`), dictation start and
+   stop (`toggle`), Send and Take over succeeding (`success`), a
+   refused action (`warn`), mapped in the shell to the three UIKit
+   feedback generators. It changes the bridge contract (`proto.ts`,
+   `apps/ios/rlord`, `rlord-device bridge` must ignore it, "The bridge
+   contract" in `docs/architecture.md`).
+   **Recommendation: yes.** It is the largest remaining gain in feel:
+   the dock is a keyboard, and keys that don't click feel like a web
+   page however they look. Small, additive, one direction (page to
+   shell, no answer), and iOS's own setting turns it off.
+2. **Route transition** (`document.startViewTransition` on list →
+   inner screen).
+   **Recommendation: no, for now.** The shell already has the native
+   swipe-back gesture (`allowsBackForwardNavigationGestures`), which
+   gives the motion that matters. A forward slide over a screen that
+   mounts a WebGL terminal in the same frame is the likeliest thing in
+   this plan to stutter, and a stuttering transition is worse than
+   none. Revisit only if the by-hand pass says navigation feels abrupt.
+3. **Dynamic Type** (`font: -apple-system-body`, the type tokens in
+   `rem`).
+   **Recommendation: yes, but as its own effort after this one.** It
+   is an accessibility feature more than polish, it needs a layout pass
+   at the largest sizes on every screen, and it would double this
+   round's screenshots. The tokens are already custom properties, so
+   nothing done now gets in its way.
+4. **Wide screens** (two columns at 900 px and up: iPad, a Max phone
+   in landscape).
+   **Recommendation: defer until iPad is a target.** One cheap check
+   belongs in the build list's item 4 instead: if the phone rotates, a
+   landscape shot must not be broken. A designed two-column layout is
+   separate work.
 
 ## Screenshot checklist
 
@@ -1027,3 +1175,56 @@ was fixed, what is owed.
   connection strip shows under it; the View sheet's labels capitalized.
   Owed: empty states (round 3), `no-network`, the palette against real
   agents (by hand). Waiting for the planner's review.
+- 2026-11-24, round 2 review (planner). Looked at every shot in
+  `…/scratchpad/round-2/`, light and dark, and the three desktop pairs.
+
+  **Verdict.** Accepted as built, deviations included (`NavBar` on the
+  compact path only, `--accent-quiet`, the Order words following the
+  sort, the placeholder rule on `.filter` only). The desktop page
+  differs only in the terminal's colours (`desktop-overlord-*`), as
+  intended. This round did what it was for: the overlord's terminal
+  starts under two bars instead of five (`voice-idle-*`), and the app
+  now reads as one design from pairing to the dock.
+
+  **Fixed, as planned.** One bar per screen with a two-line title that
+  truncates (`session-long-name-*`). The overlord's Details tab with its
+  agents as a card (`overlord-details-*`). The list is a title bar,
+  search and one control row, with `+` and the gear in the bar
+  (`list-*`); the View sheet is clear (`list-view-sheet-*`). Offline is
+  red on the list and a strip on inner screens (`offline-*`,
+  `offline-inner-*`). The status screen has its sections and a quiet
+  versions footer (`status-*`). The terminal's rounded top makes light
+  mode read as a screen set into the page rather than a sandwich
+  (`voice-idle-light`, `viewer-light`). The dark segmented control's
+  selection is visible. Archive spans the row. The Voice pill and the
+  keys are one height. "10 ms" is lowercase.
+
+  **Still off (round 3's build list).**
+  - Empty states are the weakest screens now: a grey line in a black
+    void for a pane that isn't running (`session-long-name-*`), a
+    lowercase "the computer is offline" floating in the transcript
+    (`offline-inner-*`). Item 1.
+  - The lone green dot in inner bars is noise, and beside the overlord
+    pill it reads as the overlord's status. Item 2.
+  - A timestamp under every bubble (`session-transcript-*`). Item 3.
+  - Not yet seen at all: the Scan screen, the edit form, the manual and
+    fork forms, the picker, the outbox lines, the banner, archived rows,
+    landscape, the shell's lock and scanner. Item 4 and 6.
+  - Small: the dark checkbox's contrast, the clipped last key in light,
+    the form's bottom bar cutting the last field. Item 5.
+
+  **How close it is.** Close. Judged on these shots, the screens a user
+  spends time in (list, session, overlord terminal with the dock,
+  status, pairing) look good, in both looks, and consistent with each
+  other; nobody would call them ugly. What separates this from finished
+  is not on those screens: the states nobody has shot (item 4 is likely
+  to find a rough form or two), empty states, and feel, which
+  screenshots can't show (press feedback, the missing haptics, how a
+  real agent's colours sit on the new palette). The by-hand pass on a
+  phone with a real Claude Code, Codex and OpenCode pane is still the
+  largest unknown.
+
+  **Owed.** `no-network` (needs the dev bridge's `network down`; shoot
+  it from `cargo xtask app dev` in a browser instead and accept the
+  missing safe areas). The palette against real agents and the blank
+  terminal under the keyboard: the by-hand pass.
