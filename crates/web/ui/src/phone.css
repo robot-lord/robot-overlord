@@ -1886,6 +1886,14 @@ button.voice-switch::after {
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
+/* (Paste, Type in terminal, Copy screen: sized to their words, so the
+   middle one doesn't wrap.) */
+.sheet-actions:not(.two) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.sheet-actions .key.wide {
+  white-space: nowrap;
+}
 .sheet-actions.two {
   grid-template-columns: repeat(2, 1fr);
 }

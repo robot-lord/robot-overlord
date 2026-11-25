@@ -37,6 +37,51 @@ import { ICON, Icon } from "./icons";
 /** Buttons that keep the keyboard up: no focus change on press. */
 const keep = (e: Event): void => e.preventDefault();
 
+/** How long after a touch's pointerup its click is swallowed. */
+const GHOST_CLICK_MS = 800;
+
+/**
+ * Swallow the click that follows a touch already acted on: by then the
+ * keyboard may have gone down and moved the dock, and the click would land
+ * on whatever moved under the finger (a key, Clear).
+ */
+function swallowNextClick(x: number, y: number): void {
+  const stop = (e: MouseEvent): void => {
+    // (Only the touch's own click, where it ended: the next tap elsewhere
+    // is the user's.)
+    if (Math.abs(e.clientX - x) > 24 || Math.abs(e.clientY - y) > 24) return;
+    e.preventDefault();
+    e.stopPropagation();
+    done();
+  };
+  const done = (): void => {
+    window.removeEventListener("click", stop, true);
+    clearTimeout(timer);
+  };
+  const timer = setTimeout(done, GHOST_CLICK_MS);
+  window.addEventListener("click", stop, true);
+}
+
+/**
+ * A card button's handlers. A touch acts on its own pointerup, which goes
+ * to the button it began on (implicit capture), so a tap still lands when
+ * the keyboard goes down meanwhile and the card moves under the finger;
+ * the click after it is swallowed. A mouse or a keyboard acts on click.
+ * The press never takes the focus.
+ */
+function tap(act: () => void) {
+  return {
+    onPointerDown: keep,
+    onMouseDown: keep,
+    onPointerUp: (e: PointerEvent) => {
+      if (e.pointerType === "mouse" || (e.currentTarget as HTMLButtonElement).disabled) return;
+      swallowNextClick(e.clientX, e.clientY);
+      act();
+    },
+    onClick: act,
+  };
+}
+
 /** On-device dictation, by the app's shell (only where it can dictate). */
 export interface Dictate {
   /** The shell's last event (null: nothing under way). */
@@ -754,17 +799,11 @@ function Draft({
         </p>
       )}
       <div class="card-actions">
-        <button type="button" class="ghost" onPointerDown={keep} onClick={clear}>
+        <button type="button" class="ghost" {...tap(clear)}>
           Clear
         </button>
         {focused && (
-          <button
-            type="button"
-            class="ghost"
-            aria-label="done editing"
-            onPointerDown={keep}
-            onClick={hide}
-          >
+          <button type="button" class="ghost" aria-label="done editing" {...tap(hide)}>
             <Icon d={ICON.hide} size={18} />
           </button>
         )}
@@ -773,16 +812,15 @@ function Draft({
           type="button"
           title="paste it without Enter"
           disabled={!text || !canSend || busy}
-          onPointerDown={keep}
-          onClick={pasteIt}
+          {...tap(pasteIt)}
         >
           Paste
         </button>
         <button
-          type="submit"
+          type="button"
           class="primary fill"
           disabled={!text || !canSend || busy}
-          onPointerDown={keep}
+          {...tap(send)}
         >
           {busy ? "Sending…" : sending === "unsure" ? "Send again" : "Send"}
         </button>

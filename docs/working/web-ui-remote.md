@@ -6000,6 +6000,49 @@ the reopen time on mobile wants it (not built).
 - The phone bundle's URL check exempting only `/THIRD-PARTY-LICENSES.md`
   is accepted.
 
+## Compose-first input (the user's call, 2026-11-25)
+
+Supersedes the Voice/Keys split below where they differ.
+
+- **One dock** for voice and typing (`components/InputDock.tsx`):
+  Esc, ↑, ↓, the microphone (only where the app dictates; the dock is
+  otherwise the same without it), ⏎, ⋯, and ⌨. ⌨ opens the compose card
+  focused on the iOS keyboard: a plain text area, so third-party
+  keyboards (Wispr Flow) work. Focus comes in ⌨'s own tap through a
+  hidden proxy text area (`.focus-proxy`), then moves to the card's
+  field, so iOS keeps the keyboard up. Dictation and typing fill the
+  same draft. Send = one paste, then Enter; Paste = no Enter; Clear.
+- **Terminal typing** is "Type in terminal" in the ⋯ sheet: today's Keys
+  row (keyboard into xterm.js), with a "Dock" pill first to go back. A
+  tap on the terminal brings the keyboard up only there. The kept mode
+  is `dock` or `terminal` (default dock), in the shell's `input_mode`
+  and localStorage; the older `voice` and `keys` both read as the dock
+  (`parseMode`), and the shell accepts all four. The speech model warms
+  unless the mode is `terminal`.
+- **Send hardening** (`term/compose.ts`, `deliver`): Enter goes
+  `PASTE_ENTER_GAP_MS` (40 ms) after the paste, so a TUI that tells a
+  paste from typing by timing (Codex) doesn't take the Enter as a
+  newline (`TermHandle.paste`'s own Enter takes the same gap). The draft
+  stays until the screen shows the text's first non-blank line (white
+  space removed, its first 24 characters) more often than before the
+  Send, read at least 300 ms after the Enter (an echo the program then
+  clears doesn't count), within 6 s. Otherwise, or if the link drops,
+  the card says "Not sure it arrived" with Send again and Clear. A pane
+  another screen holds refuses the paste and keeps the text.
+- **Drafts per session**, in memory only (a `Map` by the pane's session
+  id): they survive leaving and reopening the pane, not quitting the
+  app (the page's storage ends with the app, and a shell round trip per
+  key isn't worth it).
+- Tests: `compose.test.ts` (arrival, refusal, not sure, drafts),
+  `inputMode.test.ts` (modes and the old values), `test-term` (a
+  two-line compose Send to the real Claude Code on the fake model:
+  arrives, one turn), the iOS UI tests (Send and Paste through ⌨, one
+  run through Type in terminal, the not-sure card from a line the fake
+  overlord swallows).
+- **Owed:** compose Send into Codex and OpenCode panes, by hand (only
+  Claude Code is tested, by `test-term`; the 40 ms gap is for Codex's
+  paste-burst detection and is unproven there).
+
 ## On-device dictation (test)
 
 A test build to see how it feels, on `feat/web-ui-5` (local commits).
@@ -6050,8 +6093,8 @@ simulator's own appearance setting didn't reach the app.
 
 Owed: the font size (`rlord.termFont`) is still only in localStorage, so
 on the phone it resets when the app quits; it could ride the same
-`settings` field. The draft card's text is per pane mount (leaving the
-pane drops it).
+`settings` field. (The draft is per session now, in memory: see
+"Compose-first input".)
 
 **Engine.** NVIDIA Parakeet TDT 0.6B v3 as Core ML
 (`FluidInference/parakeet-tdt-0.6b-v3-coreml` at revision

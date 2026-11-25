@@ -714,6 +714,8 @@ fn transcript_line_at(kind: &str, content: Value, at: i64) -> String {
         .to_string()
 }
 
+/// The fake overlord's first line.
+const BANNER: &str = "fake overlord (rlord's app stack): no agent runs here";
 /// A line the fake overlord swallows, clearing its screen.
 const LOST_LINE: &str = "this one gets lost";
 
@@ -723,7 +725,7 @@ const LOST_LINE: &str = "this one gets lost";
 fn fake_overlord() -> Result<()> {
     let path = std::env::var_os(TRANSCRIPT_VAR).context("no transcript for the fake overlord")?;
     let mut out = std::io::stdout();
-    writeln!(out, "fake overlord (rlord's app stack): no agent runs here")?;
+    writeln!(out, "{BANNER}")?;
     write!(out, "> ")?;
     out.flush()?;
     for line in std::io::stdin().lock().lines() {
@@ -732,7 +734,8 @@ fn fake_overlord() -> Result<()> {
         if text == LOST_LINE {
             // The screen cleared as if the line never came: the compose
             // card's "not sure it arrived" (the app's screenshots).
-            write!(out, "\x1b[2J\x1b[H")?;
+            // (Its first line again: tests find the pane by it.)
+            write!(out, "\x1b[2J\x1b[H{BANNER}\r\n")?;
         } else if !text.is_empty() {
             let answer = format!("Fake overlord here: you said \"{text}\".");
             let mut f = std::fs::OpenOptions::new()
