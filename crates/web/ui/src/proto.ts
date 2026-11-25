@@ -460,7 +460,8 @@ export interface FormRepos {
   repos: RepoChoice[];
   /** The first disk scan is still running: ask again shortly. */
   scanning: boolean;
-  skipped: string[];
+  /** Folders the scan left out, and why (`text`: the why in words). */
+  skipped: { path: string; why: string; text: string }[];
   skipped_more: number;
   roots: string[];
   code_dir: string;

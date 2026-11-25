@@ -16,6 +16,15 @@ import type {
   Op,
 } from "../proto";
 
+/** The repo picker's note: still scanning, or the folders the scan skipped. */
+export function pickerNote(repos: FormRepos | null): string | null {
+  if (!repos) return null;
+  if (repos.scanning) return "still scanning your code folder…";
+  if (repos.skipped.length === 0) return null;
+  const more = repos.skipped_more > 0 ? ` and ${repos.skipped_more} more` : "";
+  return `skipped: ${repos.skipped.map((s) => s.path).join(", ")}${more}`;
+}
+
 /** The hints the describe form sends, by the names the daemon uses. */
 export type Hint = "repo" | "agent" | "model" | "worktree" | "base" | "tags";
 export const HINTS: Hint[] = ["repo", "agent", "model", "worktree", "base", "tags"];

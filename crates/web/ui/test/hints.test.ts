@@ -6,6 +6,7 @@ import {
   launch,
   owner,
   picked,
+  pickerNote,
   prefill,
   prefillConfirm,
   request,
@@ -147,5 +148,21 @@ describe("an agent that can't launch", () => {
     expect(agentBlocker(d.agents, "opencode")?.why).not.toContain("install-hooks");
     const ok = d.agents.map((a) => ({ ...a, installed: true }));
     expect(agentBlocker(ok, "claude")).toBeNull();
+  });
+});
+
+describe("the repo picker's note", () => {
+  it("names the skipped folders by their path", () => {
+    expect(pickerNote(null)).toBeNull();
+    expect(pickerNote(repos)).toBeNull();
+    expect(pickerNote({ ...repos, scanning: true })).toBe("still scanning your code folder…");
+    const skipped = [
+      { path: "/scratch/home/big", why: "too_deep", text: "deeper than the scan goes" },
+      { path: "/scratch/home/old", why: "unreadable", text: "can't be read" },
+    ];
+    expect(pickerNote({ ...repos, skipped })).toBe("skipped: /scratch/home/big, /scratch/home/old");
+    expect(pickerNote({ ...repos, skipped, skipped_more: 3 })).toBe(
+      "skipped: /scratch/home/big, /scratch/home/old and 3 more",
+    );
   });
 });
