@@ -1137,16 +1137,13 @@ Where round 3 differs from the plan, and why:
   (the app is portrait only: `UISupportedInterfaceOrientations` is
   portrait; dropped).
 
-Found, not fixed (behaviour, for the user's call):
+Found in round 3 and fixed after it (the user's go-ahead; both pages):
 
-- The repo picker's note says `skipped: [object Object], …`
-  (`forms/NewSession.tsx` joins `repos.skipped`, whose items are
-  objects). A one-line display fix, on the desktop page too.
-- A parked form's "open it now" keeps the form already open: `FormHost`
-  renders the same `NewSession` component, whose state was set at its
-  first render, so the overlord's proposal doesn't show until the form
-  is closed and reopened. A `key` on the form would fix it (shared, so
-  the desktop page changes too).
+- The repo picker's note said `skipped: [object Object], …`: it now
+  lists the skipped folders' paths (`pickerNote` in `forms/hints.ts`).
+- A parked form's "open it now" kept the form already open: `FormHost`
+  now keys the form by its command (`formKey` in `ui.ts`), so the
+  overlord's proposal replaces it.
 
 ## Review log
 

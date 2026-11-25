@@ -22,6 +22,26 @@ export interface OpenForm {
   session?: SessionBase;
 }
 
+/** Ids for the commands forms are opened from (by identity). */
+const cmdIds = new WeakMap<object, number>();
+let lastCmdId = 0;
+
+/**
+ * Which form this is, for its component's key: the same while the user
+ * types in it (`touched` changes, the command doesn't), new for a form
+ * opened from another command (a parked one's "open it now"), so the
+ * form starts from that command rather than keeping the last one's state.
+ */
+export function formKey(f: OpenForm): string {
+  if (!f.cmd) return f.kind;
+  let id = cmdIds.get(f.cmd);
+  if (id === undefined) {
+    id = ++lastCmdId;
+    cmdIds.set(f.cmd, id);
+  }
+  return `${f.kind}:${id}`;
+}
+
 /** What to do for a command. */
 export type Effect =
   | { do: "route"; to: Route; closeForm: boolean }

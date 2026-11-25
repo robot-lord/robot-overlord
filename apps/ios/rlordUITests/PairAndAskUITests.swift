@@ -494,11 +494,7 @@ final class PairAndAskUITests: XCTestCase {
             try stack(#"rpc ui.confirm_new_session {"description":"Tidy the release notes for 1.4","agent":"codex","tags":["release"],"note":"Codex, as the last release sessions used it.","changed":["agent"]}"#)
             waitFor(shows("The overlord opened"), "the parked form's banner")
             try shot("banner-\(look)")
-            // (Open it now keeps the form already open: owed, see the plan.)
-            tap("dismiss")
-            page().buttons["Cancel"].tap()
-            // With no form of the user's open, the proposal opens by itself.
-            try stack(#"rpc ui.confirm_new_session {"description":"Tidy the release notes for 1.4","agent":"codex","tags":["release"],"note":"Codex, as the last release sessions used it.","changed":["agent"]}"#)
+            tap("open it now")
             waitFor(shows("Codex, as the last release"), "the overlord's proposal")
             try shot("new-session-proposal-\(look)")
             tap("close")
