@@ -44,17 +44,25 @@ export function ConfirmButton({
   label,
   ask,
   disabled,
+  danger = false,
   onConfirm,
 }: {
   label: string;
   ask: string;
   disabled?: boolean;
+  /** Destructive (archive, unpair): the first button says so by its class. */
+  danger?: boolean;
   onConfirm: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button type="button" disabled={disabled} onClick={() => setAsking(true)}>
+      <button
+        type="button"
+        class={danger ? "destructive" : undefined}
+        disabled={disabled}
+        onClick={() => setAsking(true)}
+      >
         {label}
       </button>
     );
@@ -92,6 +100,7 @@ export function ResumeButton({ s, r }: { s: SessionBase; r: Runner }) {
     return (
       <button
         type="button"
+        class="tinted"
         disabled={r.busy !== null}
         onClick={() =>
           void r.run("unarchiving…", [{ op: "session.unarchive", args: { ref: s.id } }])
@@ -104,6 +113,7 @@ export function ResumeButton({ s, r }: { s: SessionBase; r: Runner }) {
   return (
     <button
       type="button"
+      class="tinted"
       disabled={r.busy !== null}
       onClick={() => void r.run("resuming…", [{ op: "session.resume", args: { ref: s.id } }])}
     >
@@ -154,6 +164,7 @@ export function SessionActions({
         <ConfirmButton
           label="Archive"
           ask="Archive it (its agent stops)?"
+          danger
           disabled={busy}
           onConfirm={() => one("archiving…", "session.archive")}
         />

@@ -22,7 +22,7 @@ export function StartOverlord({ store }: { store: Store }) {
   };
   return (
     <>
-      <button type="button" onClick={start} disabled={starting === "starting…"}>
+      <button type="button" class="tinted" onClick={start} disabled={starting === "starting…"}>
         Start it
       </button>
       {starting && <p class="dim">{starting}</p>}

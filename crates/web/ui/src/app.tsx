@@ -8,6 +8,7 @@
 import { effect, signal } from "@preact/signals";
 import { render } from "preact";
 import { FormHost } from "./components/FormHost";
+import { Icon, ICON } from "./components/icons";
 import { Toast } from "./components/Toast";
 import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
@@ -30,6 +31,7 @@ import { Overlord } from "./views/Overlord";
 import { ConnLine, Pairing, StatusScreen } from "./views/Phone";
 import { OverlordBody, SessionBody } from "./views/phonePanes";
 import { Back, Session } from "./views/Session";
+import robot from "./assets/robot.png";
 import "./app.css";
 import "./phone.css";
 
@@ -117,7 +119,7 @@ function OverlordLink() {
       href="#/overlord"
       title={waits ? "the overlord waits for you" : "the overlord"}
     >
-      overlord{waits ? " •" : ""}
+      overlord
     </a>
   );
 }
@@ -166,7 +168,10 @@ function App({ t }: { t: RemoteTransport }) {
   if (sc === "starting") {
     return (
       <div class="app">
-        <p class="hint">starting…</p>
+        <section class="pair starting">
+          <img class="pair-robot" src={robot} alt="" width={112} height={112} />
+          <p class="hint">starting…</p>
+        </section>
       </div>
     );
   }
@@ -193,7 +198,7 @@ function App({ t }: { t: RemoteTransport }) {
         )}
         <OverlordLink />
         <a class="menu-link" href="#/status" aria-label="this phone">
-          ⋯
+          <Icon d={ICON.gear} size={22} />
         </a>
       </header>
       <FormHost store={store} manualInside />

@@ -3,6 +3,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
+import { Icon, ICON } from "./icons";
 
 export function Modal({
   title,
@@ -42,7 +43,7 @@ export function Modal({
         <header class="modal-head">
           <h2>{title}</h2>
           <button type="button" class="close" aria-label="close" disabled={busy} onClick={onClose}>
-            ×
+            <Icon d={ICON.close} size={20} />
           </button>
         </header>
         {children}

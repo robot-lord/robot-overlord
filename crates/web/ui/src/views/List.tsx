@@ -7,6 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { Tell } from "../components/Actions";
 import { now, ago, lastUpdate } from "../components/time";
+import { Icon, ICON } from "../components/icons";
 import { Status } from "../components/Status";
 import { usageFigure } from "../components/usage";
 import type { Overlord, Row, Snapshot } from "../proto";
@@ -44,7 +45,7 @@ export function List({
     <div class="list">
       <div class="new">
         {oneNew ? (
-          <button type="button" onClick={() => open(store, "describe")}>
+          <button type="button" class="tinted" onClick={() => open(store, "describe")}>
             + New session
           </button>
         ) : (
@@ -147,7 +148,7 @@ function Controls({ store, view }: { store: Store; view: View }) {
         aria-pressed={view.reverse}
         onClick={() => store.setView({ reverse: !view.reverse })}
       >
-        {view.reverse ? "↑" : "↓"}
+        <Icon d={view.reverse ? ICON.arrowUp : ICON.arrowDown} size={13} />
       </button>
       <select
         class="archived"
@@ -207,7 +208,7 @@ function Groups({ store, snap }: { store: Store; snap: Snapshot }) {
         >
           {g.favourite && (
             <span class="fav" title="favourite">
-              ★
+              <Icon d={ICON.star} size={12} />
             </span>
           )}
           <span class={g.tag === "" ? "dim" : ""}>{g.label}</span>
@@ -256,7 +257,7 @@ function Rows({
             <span class="name">
               {r.pinned && (
                 <span class="pin" title="pinned">
-                  ▴
+                  <Icon d={ICON.pin} size={10} />
                 </span>
               )}
               {r.name}

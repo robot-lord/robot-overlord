@@ -6,6 +6,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { type Runner, SessionActions, useRunner } from "../components/Actions";
+import { Icon, ICON } from "../components/icons";
 import { Status, Work } from "../components/Status";
 import type { Row, SessionBase } from "../proto";
 import type { Store } from "../store";
@@ -20,7 +21,7 @@ export function openFork(store: Store, s: SessionBase): void {
 export function Back() {
   return (
     <a class="back" href="#/" aria-label="back to the list">
-      ‹
+      <Icon d={ICON.back} />
     </a>
   );
 }
@@ -78,7 +79,11 @@ export function Session({
     <>
       <span class="dim">{store.agentLabel(s.agent)}</span>
       {s.model && <span class="dim">{s.model}</span>}
-      {s.branch && <span class="dim">⎇ {s.branch}</span>}
+      {s.branch && (
+        <span class="dim branch">
+          <Icon d={ICON.branch} size={12} /> {s.branch}
+        </span>
+      )}
       {s.tags.map((t) => (
         <span class="tag">#{t}</span>
       ))}

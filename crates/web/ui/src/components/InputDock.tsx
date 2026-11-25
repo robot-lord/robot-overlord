@@ -29,6 +29,7 @@ import type { TermHandle } from "../term";
 import { cardFor, type InputMode, previewWaits, voiceLine } from "../term/inputMode";
 import { type Key, keyBytes, type Mods, PASTE_MAX, tooLong } from "../term/keys";
 import { FONT_MAX, FONT_MIN } from "../term/layout";
+import { ICON, Icon } from "./icons";
 
 /** Buttons that keep the keyboard up: no focus change on press. */
 const keep = (e: Event): void => e.preventDefault();
@@ -50,32 +51,6 @@ export interface Dictate {
 
 /** How long "Voice ready" shows after a load the user saw. */
 const READY_NOTE_MS = 1500;
-
-// Icons: inline SVG paths (24-unit boxes), drawn in the text colour.
-const ICON = {
-  mic: "M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z",
-  stop: "M7 7h10v10H7z",
-  up: "M12 7.5l6.5 6.5-1.4 1.4L12 10.3l-5.1 5.1-1.4-1.4z",
-  down: "M12 16.5L5.5 10l1.4-1.4 5.1 5.1 5.1-5.1 1.4 1.4z",
-  left: "M7.5 12L14 5.5l1.4 1.4-5.1 5.1 5.1 5.1-1.4 1.4z",
-  right: "M16.5 12L10 18.5l-1.4-1.4 5.1-5.1-5.1-5.1L10 5.5z",
-  enter:
-    "M19 6v5a3 3 0 0 1-3 3H8.8l3.1 3.1-1.4 1.4L5 13l5.5-5.5 1.4 1.4L8.8 12H16a1 1 0 0 0 1-1V6z",
-  more: "M6 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z",
-  keyboard:
-    "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm0 2v8h16V8zm1.5 1.5h2v2h-2zm3.5 0h2v2H9zm3.5 0h2v2h-2zm3.5 0h2v2h-2zM8 13.5h8v1.5H8z",
-  hide: "M4 3h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v7h16V5zm2 1.5h2v2H6zm3.5 0h2v2h-2zm3.5 0h2v2h-2zm3.5 0h2v2h-2zM12 21.5l-3.5-3.5 1.4-1.4 2.1 2.1 2.1-2.1 1.4 1.4z",
-  close:
-    "M6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z",
-} as const;
-
-function Icon({ d, size = 20 }: { d: string; size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-      <path fill="currentColor" d={d} />
-    </svg>
-  );
-}
 
 export function InputDock({
   term,
@@ -580,9 +555,11 @@ function More({
           onPointerDown={keepFocus ? keep : undefined}
           onClick={() => act("paste")}
         >
+          <Icon d={ICON.paste} size={18} />
           Paste
         </button>
         <button type="button" class="key wide" onClick={() => act("write")}>
+          <Icon d={ICON.text} size={18} />
           Write a line
         </button>
         <button
@@ -591,6 +568,7 @@ function More({
           onPointerDown={keepFocus ? keep : undefined}
           onClick={() => act("copy")}
         >
+          <Icon d={ICON.copy} size={18} />
           Copy screen
         </button>
       </div>

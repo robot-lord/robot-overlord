@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "preact/hooks";
 import { ConfirmButton } from "../components/Actions";
+import { Back } from "./Session";
 import {
   connBad,
   connWords,
@@ -177,9 +178,7 @@ export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
   return (
     <section class="view status-screen">
       <header class="view-head">
-        <a class="back" href="#/" aria-label="back to the list">
-          ‹
-        </a>
+        <Back />
         <h1>This phone</h1>
       </header>
       <dl class="facts">
@@ -224,6 +223,7 @@ export function StatusScreen({ phone, send }: { phone: Phone; send: Send }) {
         <div class="actions unpair">
           <ConfirmButton
             label="Unpair this phone"
+            danger
             ask="Unpair? Pairing again needs a new code from your computer."
             onConfirm={() => send({ app: "unpair" })}
           />
