@@ -45,15 +45,62 @@ protocol SpeechModel: Sendable {
 
 extension Transcriber: SpeechModel {}
 
+/// Debug builds: dictation's timings, a line each, appended to
+/// `Library/Caches/dictation-timings.log` in the app's container (pulled
+/// with `xcrun devicectl device copy from … --domain-type
+/// appDataContainer`). Seconds since launch, then what happened.
+enum Timings {
+    static let launch = ContinuousClock.now
+    #if DEBUG
+    private static let queue = DispatchQueue(label: "rlord.timings")
+    static let file: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("dictation-timings.log")
+    #endif
+
+    static func log(_ line: String) {
+        #if DEBUG
+        let at = ContinuousClock.now - launch
+        let wall = ISO8601DateFormatter.string(
+            from: Date(), timeZone: .current, formatOptions: [.withInternetDateTime, .withFractionalSeconds])
+        let text = "\(wall) +\(ms(at)) \(line)\n"
+        queue.async {
+            guard let file, let data = text.data(using: .utf8) else { return }
+            if let h = try? FileHandle(forWritingTo: file) {
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: data)
+                try? h.close()
+            } else {
+                try? data.write(to: file)
+            }
+        }
+        #endif
+    }
+
+    /// A duration in milliseconds, for the log.
+    static func ms(_ d: Duration) -> String {
+        let c = d.components
+        return String(format: "%.0fms", max(0, Double(c.seconds) * 1000 + Double(c.attoseconds) / 1e15))
+    }
+}
+
 /// What the tap appends and the passes read, across threads.
 final class SampleBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var first: ContinuousClock.Instant?
 
     func append(_ more: [Float]) {
         lock.lock()
+        if first == nil, !more.isEmpty { first = .now }
         samples.append(contentsOf: more)
         lock.unlock()
+    }
+
+    /// When the first samples came since the last clear (the timings).
+    var firstAt: ContinuousClock.Instant? {
+        lock.lock()
+        defer { lock.unlock() }
+        return first
     }
 
     func snapshot() -> [Float] {
@@ -71,6 +118,7 @@ final class SampleBuffer: @unchecked Sendable {
     func clear() {
         lock.lock()
         samples = []
+        first = nil
         lock.unlock()
     }
 }
@@ -97,9 +145,12 @@ struct Microphone {
     }
 
     @MainActor private static func startAudio(_ audio: AVAudioEngine, into buffer: SampleBuffer) throws {
+        let t0 = ContinuousClock.now
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
+        let t1 = ContinuousClock.now
         try session.setActive(true)
+        let t2 = ContinuousClock.now
         let input = audio.inputNode
         let from = input.outputFormat(forBus: 0)
         guard let to = AVAudioFormat(
@@ -110,6 +161,7 @@ struct Microphone {
         input.installTap(onBus: 0, bufferSize: 4096, format: from) { pcm, _ in
             if let samples = convert(pcm, converter, to) { buffer.append(samples) }
         }
+        let t3 = ContinuousClock.now
         audio.prepare()
         do {
             try audio.start()
@@ -117,6 +169,11 @@ struct Microphone {
             input.removeTap(onBus: 0)
             throw error
         }
+        let t4 = ContinuousClock.now
+        Timings.log(
+            "audio: category \(Timings.ms(t1 - t0)), activate \(Timings.ms(t2 - t1)), "
+                + "input node+converter+tap \(Timings.ms(t3 - t2)), engine start \(Timings.ms(t4 - t3)) "
+                + "(\(from.sampleRate) Hz)")
     }
 
     /// One tap buffer as 16 kHz mono samples (on the tap's thread).
@@ -183,6 +240,9 @@ final class Dictation {
     private var generation = 0
     private var partials: Task<Void, Never>?
     private var lastText = ""
+    /// Dictations since launch, and when this one was tapped (the timings).
+    private var dictations = 0
+    private var tappedAt = ContinuousClock.now
 
     init() {
         mic = Microphone.live()
@@ -232,6 +292,7 @@ final class Dictation {
         speech = nil
         model = .cold
         NSLog("rlord: the speech model was let go (memory warning)")
+        Timings.log("model: let go (memory warning)")
         announce()
     }
 
@@ -241,6 +302,7 @@ final class Dictation {
         if let loading { return loading }
         guard let dir = modelDir() else { return nil }
         firstLoad = defaults.string(forKey: Self.loadedKey) != install
+        Timings.log("model: load starts (first on this install: \(firstLoad), dictations so far: \(dictations))")
         model = .loading
         announce()
         let load = loadModel
@@ -254,9 +316,11 @@ final class Dictation {
                 model = .ready
                 defaults.set(install, forKey: Self.loadedKey)
                 NSLog("rlord: the speech model is ready in \(ContinuousClock.now - started) (first on this install: \(first))")
+                Timings.log("model: ready in \(Timings.ms(ContinuousClock.now - started)) (first on this install: \(first))")
             } catch {
                 model = .failed
                 NSLog("rlord: the speech model didn't load: \(error)")
+                Timings.log("model: failed after \(Timings.ms(ContinuousClock.now - started)): \(error)")
             }
             loading = nil
             firstLoad = false
@@ -272,6 +336,7 @@ final class Dictation {
         let loaded = ContinuousClock.now
         try await t.warmUp()
         NSLog("rlord: speech model loaded in \(loaded - started), warmed up in \(ContinuousClock.now - loaded)")
+        Timings.log("model: loadLocal \(Timings.ms(loaded - started)), warm-up pass \(Timings.ms(ContinuousClock.now - loaded))")
         return t
     }
 
@@ -290,8 +355,15 @@ final class Dictation {
         state = .listening
         lastText = ""
         buffer.clear()
+        dictations += 1
+        let n = dictations
+        let tapped = ContinuousClock.now
+        tappedAt = tapped
+        Timings.log("dictation \(n): tap (model \(self.model.rawValue))")
         Task {
-            guard await mic.permission() else {
+            let allowed = await mic.permission()
+            Timings.log("dictation \(n): permission \(allowed) after \(Timings.ms(ContinuousClock.now - tapped))")
+            guard allowed else {
                 guard gen == generation else { return }
                 state = .idle
                 emit(Self.failure(.denied, "Microphone access is off for rlord. Turn it on in Settings."))
@@ -299,7 +371,10 @@ final class Dictation {
             }
             guard gen == generation, state == .listening else { return }
             do {
+                let t = ContinuousClock.now
                 try mic.start(buffer)
+                Timings.log("dictation \(n): microphone started in \(Timings.ms(ContinuousClock.now - t)), "
+                    + "\(Timings.ms(ContinuousClock.now - tapped)) after the tap")
             } catch {
                 state = .idle
                 emit(Self.failure(.failed, "The microphone didn't start: \(error.localizedDescription)"))
@@ -307,7 +382,7 @@ final class Dictation {
             }
             // Recording starts at once; the text follows once the model is ready.
             emit(Self.event("listening", text: ""))
-            partials = Task { await self.partialLoop(gen, model) }
+            partials = Task { await self.partialLoop(gen, model, n) }
         }
     }
 
@@ -319,12 +394,22 @@ final class Dictation {
         emit(Self.event("working", text: lastText))
         let samples = buffer.snapshot()
         buffer.clear()
+        let number = dictations
+        let stopped = ContinuousClock.now
+        let tapped = tappedAt
         Task {
             var text = ""
             do {
                 // Under a quarter of a second is a tap, not speech.
                 if samples.count > Int(Transcriber.sampleRate / 4) {
-                    text = try await model.value.transcribe(samples)
+                    let m = try await model.value
+                    let began = ContinuousClock.now
+                    text = try await m.transcribe(samples)
+                    Timings.log(String(
+                        format: "dictation %d: final: %.2fs of audio in %@ (model wait %@), done %@ after Done, %@ after the tap",
+                        number, Double(samples.count) / Transcriber.sampleRate,
+                        Timings.ms(ContinuousClock.now - began), Timings.ms(began - stopped),
+                        Timings.ms(ContinuousClock.now - stopped), Timings.ms(ContinuousClock.now - tapped)))
                 }
             } catch {
                 guard gen == generation else { return }
@@ -358,10 +443,12 @@ final class Dictation {
     }
 
     /// While listening: the text so far, one pass after another.
-    private func partialLoop(_ gen: Int, _ model: Task<any SpeechModel, Error>) async {
+    private func partialLoop(_ gen: Int, _ model: Task<any SpeechModel, Error>, _ number: Int) async {
         let t: any SpeechModel
+        let tapped = tappedAt
         do {
             t = try await model.value
+            Timings.log("dictation \(number): model in hand \(Timings.ms(ContinuousClock.now - tapped)) after the tap")
         } catch {
             // The page shows the failed load (with Retry); what was said is dropped.
             guard gen == generation, state == .listening else { return }
@@ -369,6 +456,8 @@ final class Dictation {
             return
         }
         var done = 0
+        var pass = 0
+        var loggedFirst = false
         while gen == generation, state == .listening {
             try? await Task.sleep(for: partialEvery)
             guard gen == generation, state == .listening else { return }
@@ -380,7 +469,19 @@ final class Dictation {
             // A pass once there is half a second, then each time a third more has come.
             guard n > Int(Transcriber.sampleRate / 2), n - done > Int(Transcriber.sampleRate / 3) else { continue }
             done = n
-            guard let text = try? await t.transcribe(buffer.snapshot()) else { continue }
+            if !loggedFirst, let first = buffer.firstAt {
+                loggedFirst = true
+                Timings.log("dictation \(number): first audio \(Timings.ms(first - tapped)) after the tap")
+            }
+            pass += 1
+            let audio = buffer.snapshot()
+            let began = ContinuousClock.now
+            let result = try? await t.transcribe(audio)
+            Timings.log(String(
+                format: "dictation %d: partial %d: %.2fs of audio in %@, %@ after the tap%@", number, pass,
+                Double(audio.count) / Transcriber.sampleRate, Timings.ms(ContinuousClock.now - began),
+                Timings.ms(ContinuousClock.now - tapped), result == nil ? " (failed)" : ""))
+            guard let text = result else { continue }
             guard gen == generation, state == .listening else { return }
             lastText = text
             emit(Self.event("listening", text: text))

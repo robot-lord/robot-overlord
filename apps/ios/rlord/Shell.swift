@@ -88,6 +88,7 @@ final class Shell: ObservableObject {
     private var launched = false
 
     init() {
+        Timings.log("launch: \(DictationModel.install()), input mode \(UserDefaults.standard.string(forKey: Setting.inputMode) ?? "none")")
         UserDefaults.standard.register(defaults: [Setting.appLock: true, Setting.notifications: false])
         locked = UserDefaults.standard.bool(forKey: Setting.appLock)
         listener.shell = self
@@ -278,6 +279,7 @@ final class Shell: ObservableObject {
     // MARK: Lifecycle, network
 
     func phase(_ phase: ScenePhase) {
+        Timings.log("app: \(phase)")
         switch phase {
         case .active:
             covered = false
