@@ -29,11 +29,31 @@ import { applyMods, type Mods, tooLong, wheel } from "./term/keys";
 import { Drag, fitScale, fullHeight } from "./term/layout";
 
 /** The terminal's look. */
+// The terminal's palette, on the desktop page and the phone alike. Its
+// background is app.css's `.pane` / `.pane-note` (and phone.css's
+// `--term-bg`): change them together.
 const THEME = {
-  background: "#0b0b0d",
-  foreground: "#d8d8dc",
-  cursor: "#c79af2",
-  selectionBackground: "#4a3d5c",
+  background: "#0d0d10",
+  foreground: "#ececf0",
+  cursor: "#b9a2ff",
+  cursorAccent: "#0d0d10",
+  selectionBackground: "#3a3352",
+  black: "#1c1c22",
+  red: "#ff6b6b",
+  green: "#4cc38a",
+  yellow: "#f0b354",
+  blue: "#6aa9ff",
+  magenta: "#b9a2ff",
+  cyan: "#5cc8d6",
+  white: "#c9c9d1",
+  brightBlack: "#6c6c78",
+  brightRed: "#ff8f8f",
+  brightGreen: "#7ddba8",
+  brightYellow: "#f6c97a",
+  brightBlue: "#93c1ff",
+  brightMagenta: "#d0c1ff",
+  brightCyan: "#8adbe6",
+  brightWhite: "#f4f4f7",
 };
 
 /** The phone's font (gate 1c: Claude Code's glyphs are all there). */

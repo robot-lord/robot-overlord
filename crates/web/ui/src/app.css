@@ -367,7 +367,8 @@ a.row:hover {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: #0b0b0d;
+  /* The terminal's background: term.ts's THEME (and phone.css's --term-bg). */
+  background: #0d0d10;
   /* A phone's terminal slides under the keyboard; a viewer's is scaled. */
   overflow: hidden;
 }
@@ -399,7 +400,8 @@ a.row:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgb(11 11 13 / 85%);
+  /* term.ts's THEME background, at 85%. */
+  background: rgb(13 13 16 / 85%);
   color: var(--dim);
   text-align: center;
 }
