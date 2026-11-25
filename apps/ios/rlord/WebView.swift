@@ -156,6 +156,13 @@ final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         webView.backgroundColor = .systemBackground
         #if DEBUG
         webView.isInspectable = true
+        // Screenshots: `-rlordAppearance dark|light` sets the page's look
+        // (a simulator's own appearance setting may not reach the app).
+        switch UserDefaults.standard.string(forKey: "rlordAppearance") {
+        case "dark": webView.overrideUserInterfaceStyle = .dark
+        case "light": webView.overrideUserInterfaceStyle = .light
+        default: break
+        }
         #endif
         TerminalInput.apply(to: webView)
     }

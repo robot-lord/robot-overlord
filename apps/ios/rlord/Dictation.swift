@@ -97,6 +97,12 @@ final class Dictation {
 
     func start() {
         guard state == .idle else { return }
+        #if DEBUG
+        if let text = Self.fakeText {
+            fakeStart(text)
+            return
+        }
+        #endif
         guard let dir = DictationModel.bundled() else {
             send(Self.failure(.noModel, "This build has no speech model."))
             return
@@ -130,6 +136,12 @@ final class Dictation {
     }
 
     func stop() {
+        #if DEBUG
+        if Self.fakeText != nil {
+            fakeStop()
+            return
+        }
+        #endif
         guard state == .listening, let dir = modelDir else { return }
         let gen = generation
         stopAudio()
@@ -159,11 +171,56 @@ final class Dictation {
 
     func cancel() {
         generation += 1
-        if state == .listening { stopAudio() }
+        #if DEBUG
+        fake?.cancel()
+        #endif
+        if state == .listening, Self.fakeText == nil { stopAudio() }
         state = .idle
         buffer.clear()
         send(Self.event("idle"))
     }
+
+    // MARK: A stand-in (debug builds)
+
+    /// UI tests and screenshots: `-rlordFakeDictation "<text>"` plays
+    /// dictation without the microphone or the model, a word at a time,
+    /// listening until stopped (debug builds only).
+    static var fakeText: String? {
+        #if DEBUG
+        UserDefaults.standard.string(forKey: "rlordFakeDictation")
+        #else
+        nil
+        #endif
+    }
+
+    #if DEBUG
+    private var fake: Task<Void, Never>?
+    private var fakeSaid = ""
+
+    private func fakeStart(_ text: String) {
+        generation += 1
+        let gen = generation
+        state = .listening
+        fakeSaid = ""
+        send(Self.event("listening", text: "", loading: false))
+        fake = Task {
+            for word in text.split(separator: " ") {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard gen == generation, state == .listening else { return }
+                fakeSaid = fakeSaid.isEmpty ? String(word) : "\(fakeSaid) \(word)"
+                send(Self.event("listening", text: fakeSaid))
+            }
+        }
+    }
+
+    private func fakeStop() {
+        guard state == .listening else { return }
+        fake?.cancel()
+        state = .idle
+        send(Self.event("working", text: fakeSaid))
+        send(Self.event("done", text: fakeSaid))
+    }
+    #endif
 
     // MARK: The model
 

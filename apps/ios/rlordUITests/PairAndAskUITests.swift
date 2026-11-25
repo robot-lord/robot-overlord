@@ -25,8 +25,9 @@ final class PairAndAskUITests: XCTestCase {
     }
 
     /// Runs one stack command (`<name>.cmd` in its control folder) and
-    /// waits for its `.done`.
-    func stack(_ command: String) throws {
+    /// waits for its `.done`: the event it said.
+    @discardableResult
+    func stack(_ command: String) throws -> [String: Any] {
         let name = "\(Int(Date().timeIntervalSince1970 * 1000))-\(command)"
         let cmd = control.appendingPathComponent("\(name).cmd")
         try command.write(to: cmd, atomically: true, encoding: .utf8)
@@ -36,6 +37,8 @@ final class PairAndAskUITests: XCTestCase {
             XCTAssertLessThan(Date(), end, "the stack never ran \(command)")
             Thread.sleep(forTimeInterval: 0.2)
         }
+        let said = try Data(contentsOf: done)
+        return (try? JSONSerialization.jsonObject(with: said) as? [String: Any]) ?? [:]
     }
 
     func page() -> XCUIElement { app.webViews.firstMatch }
@@ -81,11 +84,14 @@ final class PairAndAskUITests: XCTestCase {
         waitFor(overlord, "the overlord row")
         overlord.tap()
         waitFor(shows("fake overlord"), "the fake overlord's pane drawn", timeout: 45)
+        // Voice is the default where the app dictates: switch to Keys,
+        // which brings the keyboard up on the terminal.
+        useKeys()
         typeIntoTerminal("hi rlord")
         let answer = "Fake overlord here: you said \"hi rlord\""
         waitFor(shows(answer), "the overlord's answer in its pane")
 
-        // The key row: Enter from the row, after typing on the keyboard.
+        // The key row's Enter, after typing on the keyboard.
         typeIntoTerminal("again", enter: false)
         let enterKey = page().buttons.matching(NSPredicate(format: "label == '⏎' OR label == 'Enter'")).firstMatch
         waitFor(enterKey, "the key row's Enter")
@@ -98,6 +104,106 @@ final class PairAndAskUITests: XCTestCase {
         app.activate()
         connected()
         waitFor(shows(answer), "the pane redrawn after coming back", timeout: 45)
+    }
+
+    /// Screenshots of the input dock (Voice idle, listening, a draft, the
+    /// ⋯ sheet, Keys with the keyboard up and down, a viewer's dock), light
+    /// and dark, into the folder `TEST_RUNNER_RLORD_SHOTS` names. Skipped
+    /// without it. Dictation is the debug stand-in (`-rlordFakeDictation`).
+    func testShowsTheInputDock() throws {
+        guard let dir = ProcessInfo.processInfo.environment["RLORD_SHOTS"] else {
+            throw XCTSkip("screenshots only when TEST_RUNNER_RLORD_SHOTS names a folder")
+        }
+        let shots = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+        func shot(_ name: String) throws {
+            Thread.sleep(forTimeInterval: 0.8)
+            try XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: shots.appendingPathComponent("\(name).png"))
+        }
+        // (A toggle, aria-pressed, is a switch to XCUITest: any element by label.)
+        let button = { (label: String) in
+            self.page().descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+        let voice = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Voice'")).firstMatch
+        let fake = ["-rlordFakeDictation", "run the tests and fix what fails, then open a pull request"]
+        /// The app (again) in `look`, on the overlord's terminal. The
+        /// appearance is the page's own (`-rlordAppearance`).
+        func open(_ look: String, first: [String] = []) {
+            if app.state == .runningForeground {
+                // Away first, as a phone would be: WebKit writes the
+                // page's storage out (the mode is kept across restarts).
+                XCUIDevice.shared.press(.home)
+                Thread.sleep(forTimeInterval: 3)
+            }
+            app.terminate()
+            app.launchArguments = first + ["-appLock", "NO", "-rlordAppearance", look] + fake
+            app.launch()
+            if !first.isEmpty {
+                let next = page().buttons["Continue"]
+                waitFor(next, "the pairing name step")
+                next.tap()
+            }
+            connected()
+            let overlord = page().links.matching(NSPredicate(format: "label CONTAINS 'overlord'")).firstMatch
+            waitFor(overlord, "the overlord row")
+            overlord.tap()
+            waitFor(shows("fake overlord"), "the fake overlord's pane drawn", timeout: 45)
+        }
+
+        // A code of its own: the other test used the stack's first.
+        let qr = try XCTUnwrap(try stack("pair")["qr"] as? String)
+        for (n, look) in ["light", "dark"].enumerated() {
+            open(look, first: n == 0 ? ["-rlordReset", "YES", "-rlordQR", qr] : [])
+            // The other test's phone, or this one before, may still hold it.
+            let takeOver = page().buttons["Take over"]
+            if takeOver.waitForExistence(timeout: 3) { takeOver.tap() }
+            if n == 0 {
+                if voice.waitForExistence(timeout: 3) { voice.tap() }
+            } else {
+                // Keys, picked last time, was kept across the restart.
+                waitFor(voice, "Keys kept across a restart", timeout: 10)
+                voice.tap()
+            }
+            let mic = button("dictate")
+            waitFor(mic, "the microphone")
+            try shot("voice-idle-\(look)")
+            mic.tap()
+            waitFor(shows("fix what fails"), "the words so far", timeout: 10)
+            try shot("voice-listening-\(look)")
+            page().buttons["Done"].tap()
+            waitFor(page().textViews["draft"], "the draft card")
+            try shot("voice-draft-\(look)")
+            page().buttons["Clear"].tap()
+            button("more keys").tap()
+            waitFor(page().buttons["Copy screen"], "the ⋯ sheet")
+            try shot("voice-more-\(look)")
+            button("more keys").tap()
+            useKeys()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard in Keys")
+            try shot("keys-\(look)")
+            button("hide the keyboard").tap()
+            let gone = NSPredicate(format: "exists == false")
+            let down = expectation(for: gone, evaluatedWith: app.keyboards.firstMatch)
+            wait(for: [down], timeout: 10)
+            try shot("keys-hidden-\(look)")
+        }
+        // Another screen takes the pane: the dock says who, with Take over.
+        try stack("hold-overlord")
+        waitFor(shows("Controlled by"), "the viewer's dock")
+        try shot("viewer-dark")
+        open("light")
+        waitFor(shows("Controlled by"), "the viewer's dock")
+        try shot("viewer-light")
+        page().buttons["Take over"].tap()
+        waitFor(voice, "the key row back after Take over")
+    }
+
+    /// The input dock's switch to Keys, when it shows Voice.
+    func useKeys() {
+        let keys = page().buttons.matching(NSPredicate(format: "label BEGINSWITH 'Keys'")).firstMatch
+        if keys.waitForExistence(timeout: 5) { keys.tap() }
     }
 
     /// Tap the terminal (its keyboard comes up, unless it is up) and type

@@ -16,6 +16,9 @@ import UserNotifications
 enum Setting {
     static let appLock = "appLock"
     static let notifications = "notifications"
+    /// The page's input mode under a pane ("voice" or "keys"): the page's
+    /// own storage is gone when the app quits (a non-persistent store).
+    static let inputMode = "inputMode"
 }
 
 /// Away this long, the app asks to unlock again.
@@ -149,8 +152,9 @@ final class Shell: ObservableObject {
         switch Self.shellMessage(text) {
         case .scan:
             scanning = true
-        case .settings(let appLock, let notifications):
+        case .settings(let appLock, let notifications, let inputMode):
             if let appLock { UserDefaults.standard.set(appLock, forKey: Setting.appLock) }
+            if let inputMode { UserDefaults.standard.set(inputMode, forKey: Setting.inputMode) }
             if let notifications { setNotifications(notifications) } else { sendSettings() }
         case .paste:
             // Read only when the page asks (its Paste key); iOS shows its
@@ -171,12 +175,12 @@ final class Shell: ObservableObject {
 
     enum ShellMessage: Equatable {
         case scan
-        case settings(appLock: Bool?, notifications: Bool?)
+        case settings(appLock: Bool?, notifications: Bool?, inputMode: String? = nil)
         /// The terminal's Paste key: the pasteboard's text, to the page.
         case paste
         /// "Copy screen": the page's text, to the pasteboard.
         case copy(String)
-        /// The key row's microphone: on-device dictation.
+        /// The input dock's microphone: on-device dictation.
         case dictateStart, dictateStop, dictateCancel
     }
 
@@ -189,7 +193,10 @@ final class Shell: ObservableObject {
         switch app {
         case "scan": return .scan
         case "settings":
-            return .settings(appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool)
+            let mode = (obj["input_mode"] as? String).flatMap { ["voice", "keys"].contains($0) ? $0 : nil }
+            return .settings(
+                appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool,
+                inputMode: mode)
         case "paste": return .paste
         case "copy": return (obj["text"] as? String).map { .copy($0) }
         case "dictate_start": return .dictateStart
@@ -210,9 +217,10 @@ final class Shell: ObservableObject {
         var obj: [String: Any] = [
             "event": "settings", "app_lock": d.bool(forKey: Setting.appLock),
             "notifications": d.bool(forKey: Setting.notifications), "platform": "ios",
-            // The key row shows its microphone only when the model is bundled.
-            "dictation": DictationModel.bundled() != nil,
+            // The page offers Voice input only when the model is bundled.
+            "dictation": DictationModel.bundled() != nil || Dictation.fakeText != nil,
         ]
+        if let mode = d.string(forKey: Setting.inputMode) { obj["input_mode"] = mode }
         #if DEBUG
         // The page mirrors a terminal's text into a hidden element, for
         // the UI tests.

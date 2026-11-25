@@ -130,6 +130,12 @@ final class BridgeTests: XCTestCase {
             Shell.shellMessage(#"{"app":"settings","app_lock":false}"#),
             .settings(appLock: false, notifications: nil))
         XCTAssertEqual(Shell.shellMessage(#"{"app":"settings"}"#), .settings(appLock: nil, notifications: nil))
+        XCTAssertEqual(
+            Shell.shellMessage(#"{"app":"settings","input_mode":"keys"}"#),
+            .settings(appLock: nil, notifications: nil, inputMode: "keys"))
+        XCTAssertEqual(
+            Shell.shellMessage(#"{"app":"settings","input_mode":"loud"}"#),
+            .settings(appLock: nil, notifications: nil, inputMode: nil))
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_start"}"#), .dictateStart)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_stop"}"#), .dictateStop)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_cancel"}"#), .dictateCancel)

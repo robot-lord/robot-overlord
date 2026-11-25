@@ -1084,6 +1084,19 @@ pub fn test_open(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, row
     with(d, |c| c.open(id, tmux, false, &who, cols, rows, false, now))
 }
 
+/// Tests: `surface` opens and takes session `id`'s pane (tmux session
+/// `tmux`) as `pane.take` would, without asking tmux whether it runs.
+#[doc(hidden)]
+pub fn test_take(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, rows: u16) -> bool {
+    let who = who(d, Surface::parse(surface).expect("a surface"));
+    let now = rlord_core::types::now_ms();
+    with(d, |c| {
+        c.open(id, tmux, false, &who, cols, rows, false, now);
+        c.take(id, tmux, false, &who, Some((cols, rows)), false, now)
+            .is_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

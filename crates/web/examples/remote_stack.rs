@@ -14,6 +14,8 @@
 //!   same key (a new `boot`, an empty queue);
 //! - `stop-plugin`, `start-plugin`: stop or start `rlord-web`;
 //! - `status`: `relay.status`;
+//! - `hold-overlord`: a page (`page:stack`) takes the fake overlord's pane,
+//!   so a device showing it is a viewer (the app's screenshots);
 //! - `quit` (or the end of stdin).
 //!
 //! With `--auto-confirm` a pending pairing is confirmed as soon as it
@@ -219,6 +221,21 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
         "status" => {
             let s = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await??;
             say(json!({"event": "status", "status": s}))
+        }
+        "hold-overlord" => {
+            let d = daemon.clone();
+            let held = tokio::task::spawn_blocking(move || {
+                rlord_daemon::control::test_take(
+                    &d,
+                    OVERLORD_ID,
+                    OVERLORD_TMUX,
+                    "page:stack",
+                    80,
+                    24,
+                )
+            })
+            .await?;
+            say(json!({"event": "held", "held": held}))
         }
         "quit" => return Ok(None),
         other => say(json!({"event": "error", "message": format!("unknown command {other}")})),
