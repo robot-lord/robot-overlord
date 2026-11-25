@@ -1,4 +1,4 @@
-**Status:** in progress (plan written; no round built yet)
+**Status:** in progress (rounds 0 and 1 built; round 2 waits for the round 1 review)
 
 # Phone app visual polish
 
@@ -424,7 +424,7 @@ judged on that.
    sheet, a session's Transcript and Details, the overlord's Transcript,
    the status screen. Names as in the checklist.
 3. Shoot the "before" set with it into
-   `…/scratchpad/before-sim/` so round 1 has a like-for-like comparison.
+   `…/scratchpad/round-0/` so round 1 has a like-for-like comparison.
 
 Not in this round: any CSS.
 
@@ -761,14 +761,77 @@ directly under the tabs with no stray band.
 
 ## Open questions
 
-- Whether the fixture stack can hold a pairing at the six-digit step and
-  raise a toast, for the screenshots (round 0 finds out).
-- Whether in-memory fixtures can carry statuses (working, waiting) with
-  no pane (round 0 finds out; if not, the status variety comes from a
-  page-level fixture in the dev build only).
 - The ANSI palette against real agents (round 2's by-hand check).
+
+Answered in round 0:
+
+- The stack holds a pairing on its six digits: `hold-pairing` stops
+  `--auto-confirm` until `confirm`.
+- It raises a toast: `notice TEXT` sends a notice to the most recently
+  used phone (`ui::test_notice`, `test-helpers` only).
+- In-memory fixtures keep a status with no pane: the stack's daemon runs
+  no background pass, so `set_status` holds (working, waiting, idle,
+  error, stopped all show).
+
+## Progress
+
+- Round 0: done (`1a933bd`). Eight varied fixtures by default (statuses,
+  ages, tags, one with three, a description, a branch, notes, a pin, a
+  long name, a transcript on `fixture-0`); the fake overlord's transcript
+  has a message each way. `testShowsTheScreens` shoots checklist items
+  1–10 and 20–23 (not 11, which is round 2); `testShowsTheInputDock`
+  shoots 12–19. `cargo xtask app test-ios --only CLASS/TEST` runs one UI
+  test. `remote_stack`'s `web-url` gives the local page's URL for the
+  desktop before/after.
+- Round 1: done (`ca1c6c9`, `7020153`). Shots in `…/scratchpad/round-1/`,
+  desktop before/after there too (`desktop-{list,session}-{before,after}`).
+
+Where round 1 differs from the plan, and why:
+
+- The list has the New session row plus two rows of controls (the
+  search field; then the segmented control with the sort, reverse and
+  live/archived pills), not two rows in all: New doesn't fit the interim
+  bar. The pills size to their text (`field-sizing: content`); on a
+  narrower screen, or with a long sort chosen, the last pill wraps.
+- Reverse is an arrow icon, down or up as the order (the glyphs it
+  replaces), not a `sort` icon rotated by class: the desktop page has no
+  rotation rule and must look the same.
+- `ConfirmButton`'s `danger` sets the class `destructive`, not `danger`:
+  app.css styles `button.danger` (a red border), so the desktop page
+  would change.
+- Save in the edit form is filled by `.edit-buttons button[type=submit]`
+  rather than a `primary` class (app.css styles `.primary` too).
+- The overlord row's robot is `robot.png` as a CSS background (the same
+  bundled file, no markup). The "sort" word is hidden by a rule on
+  `.sort > .dim`, not a `.visually-hidden` utility (List.tsx unchanged).
+- Icons added now are the ones round 1 uses (plus `plus`, `check`,
+  `chevron`); `search`, `sort`, `tag`, `phone`, `link`, `lock`, `bell`,
+  `trash`, `archive`, `fork`, `edit`, `play`, `restart` come with the
+  round that uses them. The filter's magnifier and the selects' chevron
+  are data-URI backgrounds, one per look.
+- On the desktop page an icon in place of a glyph shifts its neighbours
+  by a pixel or two (the reverse button, a pinned name, the branch);
+  nothing else moved (`desktop-*-before/after`).
+
+Owed:
+
+- `status-bottom` is the same as `status`: the status screen fits one
+  screen at 402 pt.
+- `offline` shows the computer offline (the plugin stopped), whose dot is
+  amber (`ConnLine` counts it as connecting); a red one would need
+  `connBad` to change, which is behaviour.
+- The terminal is blank in `voice-more` and `keys` (it slides under the
+  bar with the sheet or keyboard up); it was so before round 1.
 
 ## Review log
 
-(Empty. One dated entry per round: what was shot, what the planner
-found, what was fixed, what is owed.)
+One dated entry per round: what was shot, what the planner found, what
+was fixed, what is owed.
+
+- 2026-11-24, rounds 0 and 1 (implementer). Shot the checklist into
+  `…/scratchpad/round-0/` (before) and `…/scratchpad/round-1/` (after),
+  light and dark, with the desktop before/after. Fixed while reviewing
+  the round 1 shots: the form and edit fields not stretching (app.css's
+  `align-items: start`), the controls' third row, the overlord row's
+  gaps, icon sizes on the desktop page. Waiting for the planner's
+  review.
