@@ -126,6 +126,21 @@ export function connBad(k: ConnKind): boolean {
   );
 }
 
+/**
+ * How the connection looks (a class only, never behaviour): `ok` live;
+ * `wait` still trying (no event yet, connecting, at the relay); `down`
+ * nothing works until something outside the app changes (no network,
+ * the computer offline); `bad` what `connBad` is (pair again, update).
+ */
+export type ConnTone = "ok" | "wait" | "down" | "bad";
+
+export function connTone(c: ConnEvent | null): ConnTone {
+  if (!c) return "wait";
+  if (connBad(c.state)) return "bad";
+  if (c.state === "live") return "ok";
+  return c.state === "offline" || c.state === "host_offline" ? "down" : "wait";
+}
+
 /** Where the keys are, in words. */
 export function keysWords(k: StatusEvent["keys"]): string {
   return k === "hardware"

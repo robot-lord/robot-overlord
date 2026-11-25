@@ -7,6 +7,7 @@ import {
   appendDictated,
   canDictate,
   connBad,
+  connTone,
   connWords,
   debugBuild,
   deviceName,
@@ -135,6 +136,28 @@ describe("the connection in words", () => {
     expect(connWords({ event: "conn", state: "connecting" })).toBe("connecting to your computer…");
     expect(connBad("suspended")).toBe(true);
     expect(connBad("host_offline")).toBe(false);
+  });
+});
+
+describe("the connection's tone", () => {
+  it("is one of four looks for every state", () => {
+    expect(connTone(null)).toBe("wait");
+    const want: Record<ConnKind, string> = {
+      unpaired: "wait",
+      offline: "down",
+      connecting: "wait",
+      relay: "wait",
+      host_offline: "down",
+      live: "ok",
+      wrong_relay: "bad",
+      revoked: "bad",
+      update_app: "bad",
+      update_host: "bad",
+      suspended: "bad",
+    };
+    for (const [k, v] of Object.entries(want)) {
+      expect(connTone({ event: "conn", state: k as ConnKind })).toBe(v);
+    }
   });
 });
 
