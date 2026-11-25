@@ -15,6 +15,9 @@
 //   new size goes out only on a rotation or a font-size change, 200 ms
 //   after it settles. A drag past the top is the wheel (SGR reports), when
 //   the pane asked for the mouse.
+// - On the phone a tap on the terminal brings the keyboard up only in the
+//   Keys input mode (`setTapToType`, term/inputMode.ts); in Voice it does
+//   nothing (no focus, no mouse report).
 
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -56,6 +59,8 @@ export interface TermOpts {
   onEcho?: ((ms: number) => void) | undefined;
   /** The screen's text, after output (debug builds: a hidden mirror for UI tests). */
   mirror?: ((text: string) => void) | undefined;
+  /** The terminal took or lost the keyboard's focus (the phone's keyboard is up or down). */
+  onFocus?: ((focused: boolean) => void) | undefined;
 }
 
 export interface TermHandle {
@@ -84,6 +89,8 @@ export interface TermHandle {
   text(): string;
   /** A view-only device: no keyboard at all. */
   setReadOnly(ro: boolean): void;
+  /** The phone: whether a tap on the terminal brings the keyboard up (the Keys mode). */
+  setTapToType(on: boolean): void;
   dispose(): void;
 }
 
@@ -132,6 +139,28 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       if (term.textarea) term.textarea.value = "";
     };
     el.addEventListener("input", onInput, true);
+  }
+
+  // The Voice mode: a tap reaches neither xterm.js's focus on mousedown
+  // nor the textarea, so the keyboard stays down.
+  let tapToType = true;
+  const onTapDown = (e: Event): void => {
+    if (tapToType) return;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  const onFocusIn = (): void => {
+    if (!tapToType) {
+      term.blur();
+      return;
+    }
+    opts.onFocus?.(true);
+  };
+  const onFocusOut = (): void => opts.onFocus?.(false);
+  if (phone) {
+    el.addEventListener("mousedown", onTapDown, true);
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
   }
 
   let disposed = false;
@@ -440,6 +469,10 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       if (term.textarea) term.textarea.readOnly = only;
       if (only) term.blur();
     },
+    setTapToType: (on) => {
+      tapToType = on;
+      if (!on) term.blur();
+    },
     dispose: () => {
       disposed = true;
       link.stop();
@@ -454,6 +487,9 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("mousedown", onTapDown, true);
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
       for (const d of subs) d.dispose();
       term.dispose();
     },

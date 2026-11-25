@@ -645,8 +645,10 @@ export interface SettingsEvent {
   platform: "ios" | "android" | "bridge";
   /** A debug build: the page mirrors a terminal's text into a hidden element (UI tests read it). */
   debug?: boolean;
-  /** The shell can dictate (its speech model is bundled): the key row shows a microphone. */
+  /** The shell can dictate (its speech model is bundled): the Voice input mode exists. */
   dictation?: boolean;
+  /** The input mode picked last (the page's own storage doesn't outlive the app). */
+  input_mode?: "voice" | "keys";
 }
 
 /** The shell's answer to `{"app":"paste"}`: the pasteboard's text ("" when it has none). */
@@ -738,7 +740,13 @@ export type AppMessage =
   /** The shell's: opens the native scanner. */
   | { app: "scan" }
   /** The shell's: sets what is given, answers `settings` either way. */
-  | { app: "settings"; app_lock?: boolean; notifications?: boolean }
+  | {
+      app: "settings";
+      app_lock?: boolean;
+      notifications?: boolean;
+      /** The input mode under a pane, kept by the shell across restarts. */
+      input_mode?: "voice" | "keys";
+    }
   /** The shell's: answered `paste` with the pasteboard's text (iOS shows its paste notice). */
   | { app: "paste" }
   /** The shell's: puts `text` on the pasteboard. */

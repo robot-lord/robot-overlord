@@ -1,5 +1,5 @@
 // What the phone's key row and touch gestures send to a pane, as bytes
-// (strings of byte values below 128). Pure: the key row (components/KeyRow.tsx)
+// (strings of byte values below 128). Pure: the input dock (components/InputDock.tsx)
 // and the terminal (term.ts) call these; keys.test.ts checks them.
 
 /** The key row's keys that send bytes. */
@@ -14,7 +14,9 @@ export type Key =
   | "left"
   | "enter"
   /** ^C, whatever the sticky modifiers. */
-  | "ctrl_c";
+  | "ctrl_c"
+  /** Delete the character before the cursor (DEL, as the keyboard's ⌫ sends). */
+  | "backspace";
 
 export interface Mods {
   ctrl: boolean;
@@ -59,6 +61,8 @@ export function keyBytes(key: Key, o: KeyOpts): string {
       return o.alt ? `${ESC}\t` : "\t";
     case "enter":
       return o.alt ? `${ESC}\r` : "\r";
+    case "backspace":
+      return o.alt ? `${ESC}\x7f` : "\x7f";
   }
 }
 

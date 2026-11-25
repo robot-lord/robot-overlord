@@ -1,7 +1,7 @@
 // The phone app's page (app.html, built into dist-app/ by `cargo xtask
 // web build --app`). The same store, list, forms and session buttons as
 // the local page, over `RemoteTransport` to the app's engine: live panes
-// as streams over the bridge (with the key row), the read-only
+// as streams over the bridge (with the input dock), the read-only
 // transcript, no local-only screens, and the app's own pairing and
 // status screens. It has no network of its own.
 
@@ -11,7 +11,15 @@ import { FormHost } from "./components/FormHost";
 import { Toast } from "./components/Toast";
 import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
-import { canDictate, debugBuild, Phone, screen, viewportVars, waitingWords } from "./phone";
+import {
+  canDictate,
+  debugBuild,
+  keyboardUp,
+  Phone,
+  screen,
+  viewportVars,
+  waitingWords,
+} from "./phone";
 import { wirePhone } from "./phoneApp";
 import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
@@ -52,6 +60,7 @@ if (vv) {
     for (const [k, v] of Object.entries(viewportVars(vv))) {
       document.documentElement.style.setProperty(k, v);
     }
+    document.documentElement.classList.toggle("kb-up", keyboardUp(window.innerHeight, vv.height));
   };
   vv.addEventListener("resize", fit);
   vv.addEventListener("scroll", fit);
@@ -137,6 +146,8 @@ function App({ t }: { t: RemoteTransport }) {
     paste: () => t.paste(),
     copy: (text) => t.copy(text),
     debug: debugBuild(phone.settings.value),
+    inputMode: phone.settings.value?.input_mode ?? null,
+    keepInputMode: (m) => send({ app: "settings", input_mode: m }),
     dictate: canDictate(phone.settings.value)
       ? {
           state: phone.dictation.value,

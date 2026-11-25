@@ -1,6 +1,7 @@
 // A pane on screen: the terminal, the control bar when another screen
-// holds it, what to say when it isn't showing, and on the phone the key
-// row and the compose line. One link while mounted (`mountTerm` with the
+// holds it, what to say when it isn't showing, and on the phone the input
+// dock below it (Voice or Keys, components/InputDock.tsx; who holds the
+// pane and Take over in its place while another screen does). One link while mounted (`mountTerm` with the
 // entry's `makeLink`); the view remounts it (by `key`) for another target.
 
 import type { ComponentChildren } from "preact";
@@ -10,11 +11,12 @@ import type { MakeLink, PaneOpen, PaneState } from "../paneLink";
 import type { PaneTaken } from "../proto";
 import type { Store } from "../store";
 import { mountTerm, type TermHandle } from "../term";
+import { type InputMode, loadMode, modeFor, saveMode, tapTypes } from "../term/inputMode";
 import type { Mods } from "../term/keys";
 import { fontStep, loadFont, saveFont } from "../term/layout";
-import { type Dictate, KeyRow } from "./KeyRow";
+import { ControlDock, type Dictate, InputDock } from "./InputDock";
 
-/** What only the phone has: the shell's pasteboard and dictation, the key row, the font steps. */
+/** What only the phone has: the shell's pasteboard and dictation, the input dock, the font steps. */
 export interface PhoneExtras {
   /** The pasteboard's text, by the shell (null: no answer). */
   paste(): Promise<string | null>;
@@ -23,6 +25,10 @@ export interface PhoneExtras {
   debug: boolean;
   /** On-device dictation (the app only, when its model is bundled). */
   dictate: Dictate | null;
+  /** The input mode the shell kept (null: none, or a shell that keeps none). */
+  inputMode: InputMode | null;
+  /** Keep the picked mode in the shell (the app's page storage ends with the app). */
+  keepInputMode(m: InputMode): void;
 }
 
 function safeStorage(): Storage | null {
@@ -65,6 +71,12 @@ export function Pane({
   const [took, setTook] = useState<string | null>(null);
   const [takeError, setTakeError] = useState<string | null>(null);
   const [taking, setTaking] = useState(false);
+  // The device's input mode (Voice only where the app dictates).
+  const [picked, setPicked] = useState<InputMode | null>(
+    () => phone?.inputMode ?? loadMode(safeStorage()),
+  );
+  const mode = modeFor(picked, Boolean(phone?.dictate));
+  const [typing, setTyping] = useState(false);
 
   useEffect(() => {
     if (!el.current) return;
@@ -81,6 +93,7 @@ export function Pane({
       },
       onEcho: phone ? setEcho : undefined,
       mirror: phone?.debug ? setMirror : undefined,
+      onFocus: phone ? setTyping : undefined,
     });
     handle.current = h;
     return () => {
@@ -101,6 +114,15 @@ export function Pane({
       l.connect();
     }
   }, [watch, expectId]);
+
+  useEffect(() => {
+    if (phone) handle.current?.setTapToType(tapTypes(mode));
+  }, [mode]);
+  const pickMode = (m: InputMode): void => {
+    setPicked(m);
+    saveMode(safeStorage(), m);
+    phone?.keepInputMode(m);
+  };
 
   const open: PaneOpen | null = state.kind === "open" ? state : null;
   const snapControl = store.controlOf(open?.id ?? null);
@@ -127,6 +149,10 @@ export function Pane({
   useEffect(() => {
     handle.current?.setReadOnly(!input);
   }, [input]);
+  // Another screen took it: the phone's keyboard goes down.
+  useEffect(() => {
+    if (phone && view.kind === "viewer") handle.current?.blur();
+  }, [view.kind]);
 
   const take = async (): Promise<void> => {
     const h = handle.current;
@@ -154,8 +180,8 @@ export function Pane({
   };
 
   return (
-    <div class={`pane-view${view.kind === "viewer" ? " viewing" : ""}`}>
-      {open && view.kind === "viewer" && (
+    <div class={`pane-view${view.kind === "viewer" ? " viewing" : ""}${phone ? " on-phone" : ""}`}>
+      {open && view.kind === "viewer" && !phone && (
         <div class={`control-bar${blocked ? " attention" : ""}`} role="status">
           <span class="control-who">{controlWords(view)}</span>
           {view.canTake && (
@@ -181,8 +207,18 @@ export function Pane({
         )}
       </div>
       {/* (From the first render, so the terminal is laid out above it.) */}
+      {phone && state.kind !== "not_running" && open && view.kind === "viewer" && (
+        <ControlDock
+          words={controlWords(view)}
+          canTake={view.canTake}
+          taking={taking}
+          blocked={blocked}
+          error={takeError}
+          take={() => void take()}
+        />
+      )}
       {phone && view.kind === "holder" && input && state.kind !== "not_running" && (
-        <KeyRow
+        <InputDock
           term={open ? handle.current : null}
           mods={mods}
           paste={() => phone.paste()}
@@ -191,6 +227,9 @@ export function Pane({
           changeFont={changeFont}
           echo={echo}
           dictate={phone.dictate}
+          mode={mode}
+          setMode={pickMode}
+          typing={typing}
         />
       )}
       {phone?.debug && (

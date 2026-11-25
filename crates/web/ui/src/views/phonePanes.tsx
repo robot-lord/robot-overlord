@@ -1,5 +1,5 @@
 // The phone's bodies for the overlord and session views: a live pane over
-// the bridge (remotePane.ts) with the key row, the read-only transcript,
+// the bridge (remotePane.ts) with the input dock, the read-only transcript,
 // and a session's details, in tabs. Only app.tsx imports this.
 
 import type { ComponentChildren } from "preact";

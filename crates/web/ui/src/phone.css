@@ -248,103 +248,362 @@
   color: var(--bad);
 }
 
-/* The key row above the keyboard: one scrolling row of 44-point keys. */
-.keys-wrap {
-  border-top: 1px solid var(--line);
-  background: var(--bg);
-  padding-bottom: env(safe-area-inset-bottom);
+/* The input dock under a pane (components/InputDock.tsx): Voice (the
+   microphone between a few keys, the keyboard down) or Keys (a key row
+   on the keyboard). Both rows are 72 px with the keyboard down, so a
+   switch doesn't move the terminal. The panel's rounded top sits on the
+   terminal's black. */
+.pane-view.on-phone {
+  background: #0b0b0d;
 }
-.keys {
+.dock-wrap {
+  --key: color-mix(in srgb, var(--fg) 9%, var(--panel));
+  --key-down: color-mix(in srgb, var(--fg) 18%, var(--panel));
+  position: relative;
+  background: var(--panel);
+  border-radius: 16px 16px 0 0;
+  box-shadow:
+    0 -1px 0 var(--line),
+    0 -8px 24px rgb(0 0 0 / 0.18);
+  /* The row's own space below its keys counts toward the home indicator's. */
+  padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - 14px));
+}
+.kb-up .dock-wrap {
+  padding-bottom: 0;
+}
+.dock-wrap.off .dock-row,
+.dock-wrap.off .card,
+.dock-wrap.off .sheet {
+  opacity: 0.5;
+}
+.dock-row {
   display: flex;
-  gap: 4px;
-  padding: 4px 8px;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
   align-items: center;
+  gap: 6px;
+  height: 72px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  animation: dock-in 180ms ease-out;
 }
-.keys button {
+.kb-up .dock-row.row-keys {
+  height: 52px;
+}
+@keyframes dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock-row,
+  .card,
+  .sheet {
+    animation: none;
+  }
+}
+
+/* Keys: soft, borderless, 44 px at least. */
+.dock-wrap button.key {
   flex: none;
   min-width: 44px;
   min-height: 44px;
   padding: 0 10px;
-  font-family: ui-monospace, Menlo, monospace;
-}
-.keys button.on {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.keys.off {
-  opacity: 0.5;
-}
-.keys .echo {
-  flex: none;
-  font-size: 12px;
-  padding: 0 8px;
-}
-.keys-note {
-  margin: 0;
-  padding: 4px 12px 0;
-}
-/* Dictating: a slim strip above the keys, at most two lines of the text so far. */
-.dictation {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 4px 8px 0;
-}
-.dictation-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  line-height: 1.3;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.dictation-dot {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--bad);
-  animation: dictation-pulse 1.2s ease-in-out infinite;
-}
-.dictation-dot.working {
-  background: var(--dim);
-}
-@keyframes dictation-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-.keys button.mic {
+  border: none;
+  border-radius: 12px;
+  background: var(--key);
+  color: var(--fg);
+  font:
+    500 15px / 1 system-ui,
+    -apple-system,
+    sans-serif;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
-.keys button.mic.rec {
-  border-color: var(--bad);
-  color: var(--bad);
+.dock-wrap button.key:active {
+  background: var(--key-down);
 }
-/* The compose line: a text field sent as one paste. */
-.compose {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 8px 0;
+.dock-wrap button.key.on {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  color: var(--accent);
 }
-.compose textarea {
+.dock-wrap button.key:disabled {
+  color: var(--dim);
+}
+.dock-wrap button.key svg {
+  display: block;
+}
+
+/* Voice: three keys, the microphone, three keys. */
+.dock-row.row-voice {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(44px, 1fr)) auto repeat(3, minmax(44px, 1fr));
+  gap: 4px;
+}
+.dock-row.row-voice button.key {
+  min-width: 0;
+  padding: 0;
+  height: 48px;
+}
+.dock-row.row-voice button.key.switch {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, var(--panel));
+  color: var(--accent);
+}
+.dock-row.row-voice button.key.switch:active {
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+}
+button.mic {
+  width: 60px;
+  height: 60px;
+  min-width: 60px;
+  margin: 0 8px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 40%, transparent);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms ease,
+    transform 120ms ease;
+}
+button.mic:active {
+  transform: scale(0.94);
+}
+button.mic:disabled {
+  color: var(--bg);
+}
+button.mic.busy {
+  opacity: 0.6;
+}
+button.mic.rec {
+  background: var(--bad);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent);
+  animation: mic-pulse 1.4s ease-out infinite;
+}
+@keyframes mic-pulse {
+  70% {
+    box-shadow: 0 0 0 14px color-mix(in srgb, var(--bad) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 0%, transparent);
+  }
+}
+
+/* Keys: the switch back to Voice, the keys (scrolling), ⋯, the keyboard. */
+.dock-row.row-keys {
+  gap: 4px;
+}
+.dock-row.row-keys .keys-scroll {
   flex: 1;
   min-width: 0;
-  max-height: 30vh;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  /* Fades at the edges: there is more to scroll to. */
+  mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 12px), transparent);
+  padding: 0 4px;
 }
-.compose-err {
-  flex-basis: 100%;
+.dock-row.row-keys .keys-scroll::-webkit-scrollbar {
+  display: none;
+}
+.dock-row.row-keys button.key {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 14px;
+}
+button.voice-switch {
+  flex: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  color: var(--accent);
+  font-weight: 600;
+  -webkit-tap-highlight-color: transparent;
+}
+button.voice-switch:active {
+  background: color-mix(in srgb, var(--accent) 30%, var(--panel));
+}
+
+/* The draft card, above the dock: what is being said, or the text to send. */
+.card {
+  margin: 10px 10px 0;
+  padding: 10px 12px 8px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: dock-in 180ms ease-out;
+}
+.card.draft:focus-within {
+  border-color: var(--accent);
+}
+.card.live {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.card-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+.card-dot.working {
+  background: var(--dim);
+}
+@keyframes dot-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+.card-text {
   margin: 0;
+  font-size: 17px;
+  line-height: 1.35;
+  max-height: 26vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.card-text .said {
+  color: var(--accent);
+}
+.card-text .said.placeholder {
+  color: var(--dim);
+  font-style: italic;
+}
+.card textarea {
+  font:
+    17px / 1.35 system-ui,
+    -apple-system,
+    sans-serif;
+  color: var(--fg);
+  background: none;
+  border: none;
+  padding: 0;
+  resize: none;
+  max-height: 26vh;
+  outline: none;
+}
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-actions .spacer {
+  flex: 1;
+}
+.card-actions button {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.card-actions button.ghost {
+  border: none;
+  background: none;
+  color: var(--dim);
+  padding: 0 8px;
+}
+.dock-wrap button.fill,
+.dock-wrap button.primary.fill {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+.dock-wrap button.fill:disabled {
+  opacity: 0.45;
+  color: var(--bg);
+}
+
+/* The ⋯ sheet. */
+.sheet {
+  margin: 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: dock-in 160ms ease-out;
+}
+.sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.sheet-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.sheet .key.wide {
+  font-size: 14px;
+}
+.sheet-font {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+.sheet-font .font-px {
+  min-width: 24px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-font .echo {
+  margin-left: auto;
+  font-size: 12px;
+}
+.dock-note {
+  margin: 8px 12px 0;
+}
+
+/* Another screen holds the pane: who, and Take over, in the dock's place. */
+.control-row {
+  gap: 12px;
+  padding: 0 12px 0 16px;
+}
+.control-row .control-who {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+}
+.control-row button {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+}
+.dock-wrap.control.attention {
+  box-shadow:
+    0 -1.5px 0 var(--accent),
+    0 -8px 24px rgb(0 0 0 / 0.18);
 }
 /* The screen's text for UI tests (debug builds): read, never seen. */
 .term-mirror {

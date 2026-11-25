@@ -851,9 +851,9 @@ What it does:
 - **Use:** the list, and for the overlord (its button in the header, or
   the list's first row) and each session three tabs: *Terminal* (the
   live pane: type with the keyboard; the key row has Esc, Tab, ⇧Tab,
-  sticky Ctrl and Alt, the arrows, Enter, ^C, Paste, Copy screen, text
-  size and the compose line, an ordinary text field with autocorrect and
-  dictation sent as one paste; drag to scroll back when `[tmux] mouse`
+  sticky Ctrl and Alt, the arrows, Enter and ^C, and ⋯ has Paste, Copy
+  screen, text size and *Write a line*, an ordinary text field with
+  autocorrect and dictation sent as one paste; drag to scroll back when `[tmux] mouse`
   is on), *Transcript* (the recent conversation, to read and copy) and
   *Details*. A new session described while the computer is unreachable
   waits, visibly, and is sent when it's back (the app gives up after 24

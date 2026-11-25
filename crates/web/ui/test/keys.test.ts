@@ -22,6 +22,7 @@ describe("the key row's keys", () => {
       ["backtab", "\x1b[Z"],
       ["enter", "\r"],
       ["ctrl_c", "\x03"],
+      ["backspace", "\x7f"],
       ["up", "\x1b[A"],
       ["down", "\x1b[B"],
       ["right", "\x1b[C"],

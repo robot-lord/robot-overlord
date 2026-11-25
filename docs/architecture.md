@@ -1493,8 +1493,10 @@ is still to come and needs nothing new from the engine or the page.
   renderer only (a lost context gets a new addon; the CSP stays
   `style-src 'self'`, which refuses only xterm.js's `<style>` elements,
   unused by WebGL): every session and the overlord are reached through
-  their pane (`remotePane.ts`'s `RemotePaneLink`, `term.ts`), with a key
-  row, a compose line sent as one paste, Take over, and a Transcript tab
+  their pane (`remotePane.ts`'s `RemotePaneLink`, `term.ts`), with an input
+  dock below it (`components/InputDock.tsx`: a key row over the
+  keyboard, a line written or dictated and sent as one paste, Take over
+  in its place while another screen holds the pane), and a Transcript tab
   (`session.messages`). The WebView loads it from the bundle through a
   scheme handler (`rlord-app://page/`) under `connect-src 'none'` and
   Trusted Types, with a content rule list that blocks every other URL:

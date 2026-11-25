@@ -12,6 +12,7 @@ import {
   deviceName,
   dictationTail,
   dictationWords,
+  keyboardUp,
   keysWords,
   Phone,
   relayName,
@@ -167,6 +168,12 @@ describe("the status screen", () => {
     });
     expect(viewportVars({ height: 300, offsetTop: -3 })["--vvtop"]).toBe("0px");
   });
+
+  it("tells the keyboard from the browser's own bars", () => {
+    expect(keyboardUp(844, 844)).toBe(false);
+    expect(keyboardUp(844, 790)).toBe(false);
+    expect(keyboardUp(844, 508)).toBe(true);
+  });
 });
 
 describe("the outbox's line and debug builds", () => {
@@ -232,7 +239,7 @@ describe("dictation", () => {
     expect(t.slice(1).startsWith("word")).toBe(true);
   });
 
-  it("adds dictated text after what the compose line holds", () => {
+  it("adds dictated text after what the draft holds", () => {
     expect(appendDictated("", " hello ")).toBe("hello");
     expect(appendDictated("git", "status")).toBe("git status");
     expect(appendDictated("git ", "status")).toBe("git status");

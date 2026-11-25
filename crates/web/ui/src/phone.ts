@@ -144,6 +144,15 @@ export function viewportVars(vv: { height: number; offsetTop: number }): Record<
   };
 }
 
+/**
+ * The keyboard is up: it takes more of the screen than the browser's own
+ * bars could (the app sits over what it leaves; the dock drops its
+ * home-indicator padding then).
+ */
+export function keyboardUp(inner: number, visible: number): boolean {
+  return inner - visible > 120;
+}
+
 /** A request waiting in the outbox, as the list's line says it. */
 export function waitingWords(i: OutboxItem): string {
   const what = i.op === "overlord.new_session" ? "New session" : i.op;
@@ -178,7 +187,7 @@ export function dictationTail(text: string, max = DICTATION_TAIL): string {
   return `…${space >= 0 && space < max / 4 ? cut.slice(space + 1) : cut}`;
 }
 
-/** Dictated text after what the compose line already holds. */
+/** Dictated text after what the draft card already holds. */
 export function appendDictated(have: string, said: string): string {
   const t = said.trim();
   if (!t) return have;
