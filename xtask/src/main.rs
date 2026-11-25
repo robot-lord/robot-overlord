@@ -9,6 +9,7 @@
 
 mod app;
 mod app_dev;
+mod app_model;
 mod app_term;
 mod build;
 mod bump;

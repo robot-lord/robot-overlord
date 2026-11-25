@@ -18,11 +18,15 @@ usage: cargo xtask app <task>
 
   bindings              UniFFI's Swift (and Kotlin, once apps/android exists) for the engine
   core-ios              the engine for iOS devices and the simulator, as an xcframework
+  model                 the on-device dictation model (Parakeet TDT 0.6B v3, Core ML,
+                        about 483 MB): fetched at a pinned revision, SHA-256 checked,
+                        cached in target/, bundled into the app
   ios [--sim [NAME|UDID] | --device ID]
-                        page, bindings, engine, a Debug build; install and launch
-                        (the simulator by default)
+                        page, bindings, engine, dictation model, a Debug build;
+                        install and launch (the simulator by default)
   test-ios [--sim NAME|UDID] [--unit]
-                        the app's XCTest and XCUITest on a simulator (--unit: XCTest only)
+                        the app's XCTest and XCUITest on a simulator (--unit: XCTest only;
+                        the dictation model only if already cached)
   dev [--port N]        the phone page in a desktop browser: a loopback host (fixture
                         sessions, a fake overlord, the real relay and plugin), the
                         engine behind `rlord-device bridge`, paired, and the page served
@@ -50,6 +54,7 @@ pub fn main(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("bindings") => bindings(&root),
         Some("core-ios") => core_ios(&root),
+        Some("model") => crate::app_model::main(&root),
         Some("ios") => ios(&root, &args[1..]),
         Some("test-ios") => test_ios(&root, &args[1..]),
         Some("dev") => crate::app_dev::dev(&root, &args[1..]),
@@ -70,7 +75,7 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn ios_dir(root: &Path) -> PathBuf {
+pub(crate) fn ios_dir(root: &Path) -> PathBuf {
     root.join("apps/ios")
 }
 
@@ -295,10 +300,12 @@ fn workspace_version(root: &Path) -> Result<String> {
     crate::version::workspace_version(&toml).context("no version in Cargo.toml")
 }
 
-/// Everything the Xcode build consumes.
-fn prepare(root: &Path) -> Result<()> {
+/// Everything the Xcode build consumes. `fetch_model`: fetch the
+/// dictation model if it isn't cached (else a build without one).
+fn prepare(root: &Path, fetch_model: bool) -> Result<()> {
     page(root)?;
     bindings(root)?;
+    crate::app_model::bundle(root, fetch_model)?;
     core_ios(root)
 }
 
@@ -344,7 +351,7 @@ fn ensure_macos() -> Result<()> {
 fn ios(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
     let dest = parse_dest(args)?;
-    prepare(root)?;
+    prepare(root, true)?;
     match dest {
         Dest::Sim(name) => {
             let udid = simulator(name.as_deref())?;
@@ -398,7 +405,7 @@ fn test_ios(root: &Path, args: &[String]) -> Result<()> {
     let Dest::Sim(name) = parse_dest(args)? else {
         return cmd::usage("test-ios runs on a simulator only");
     };
-    prepare(root)?;
+    prepare(root, false)?;
     let udid = simulator(name.as_deref())?;
     boot(&udid)?;
     let mut c = xcodebuild(root, &["test"], &format!("id={udid}"), false)?;
