@@ -88,3 +88,34 @@ export class Drag {
     this.acc = 0;
   }
 }
+
+/**
+ * Touches that begin this close to the screen's left edge are the back
+ * swipe's (the shell's edge gesture, iOS's own), never the terminal's:
+ * no slide, no wheel or mouse report to the pane, no selection.
+ */
+export const EDGE_PX = 20;
+
+/** A touch on the terminal that began at the left edge, from start to end. */
+export class EdgeGuard {
+  /** The touch under way began at the edge. */
+  active = false;
+
+  /** A touch begins at `x` (client px): true when it is the edge's. */
+  start(x: number): boolean {
+    this.active = atEdge(x);
+    return this.active;
+  }
+
+  /** It ended (or was cancelled): true when it was the edge's. */
+  end(): boolean {
+    const was = this.active;
+    this.active = false;
+    return was;
+  }
+}
+
+/** Whether `x` (client px) is in the left edge's strip. */
+export function atEdge(x: number): boolean {
+  return x >= 0 && x < EDGE_PX;
+}

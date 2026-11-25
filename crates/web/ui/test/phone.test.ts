@@ -294,3 +294,17 @@ describe("dictation", () => {
     expect(appendDictated("keep", "  ")).toBe("keep");
   });
 });
+
+describe("the shell's back swipe", () => {
+  it("calls the page's back, and nothing else changes", () => {
+    const p = new Phone();
+    let backs = 0;
+    p.apply({ event: "back" });
+    p.onBack = () => {
+      backs += 1;
+    };
+    p.apply({ event: "back" });
+    expect(backs).toBe(1);
+    expect(p.conn.value).toBeNull();
+  });
+});

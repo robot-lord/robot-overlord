@@ -4,7 +4,10 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  atEdge,
   Drag,
+  EDGE_PX,
+  EdgeGuard,
   FONT_DEFAULT,
   fitScale,
   fontStep,
@@ -80,5 +83,22 @@ describe("a vertical drag", () => {
     const d = new Drag();
     d.move(80, 100, 20);
     expect(d.move(0, 30, 20)).toEqual({ pan: 30, wheel: 0 });
+  });
+});
+
+describe("the left edge", () => {
+  it("is the back swipe's strip, a touch from its start to its end", () => {
+    expect(atEdge(0)).toBe(true);
+    expect(atEdge(EDGE_PX - 1)).toBe(true);
+    expect(atEdge(EDGE_PX)).toBe(false);
+    expect(atEdge(200)).toBe(false);
+    const g = new EdgeGuard();
+    expect(g.start(4)).toBe(true);
+    // (Wherever the finger goes, the touch stays the edge's.)
+    expect(g.active).toBe(true);
+    expect(g.end()).toBe(true);
+    expect(g.active).toBe(false);
+    expect(g.start(120)).toBe(false);
+    expect(g.end()).toBe(false);
   });
 });

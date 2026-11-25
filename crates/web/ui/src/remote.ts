@@ -307,6 +307,7 @@ export class RemoteTransport implements Transport, PaneBridge {
         case "status":
         case "settings":
         case "dictation":
+        case "back":
           this.on.app(m);
           return;
         default:

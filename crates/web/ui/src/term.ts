@@ -27,7 +27,7 @@ import type { ControlView } from "./control";
 import type { MakeLink, PaneLink, PaneState } from "./paneLink";
 import { PASTE_ENTER_GAP_MS } from "./term/compose";
 import { applyMods, type Mods, tooLong, wheel } from "./term/keys";
-import { Drag, fitScale, fullHeight } from "./term/layout";
+import { atEdge, Drag, EdgeGuard, fitScale, fullHeight } from "./term/layout";
 
 /** The terminal's look. */
 // The terminal's palette, on the desktop page and the phone alike. Its
@@ -82,6 +82,13 @@ export interface TermOpts {
   mirror?: ((text: string) => void) | undefined;
   /** The terminal took or lost the keyboard's focus (the phone's keyboard is up or down). */
   onFocus?: ((focused: boolean) => void) | undefined;
+}
+
+/** A mouse event (a tap's) at the left edge: the back swipe's, not the terminal's. */
+function onEdgeMouse(e: MouseEvent): void {
+  if (!atEdge(e.clientX)) return;
+  e.stopPropagation();
+  e.preventDefault();
 }
 
 export interface TermHandle {
@@ -412,7 +419,27 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     lastY = null;
     drag.end();
   };
+  // A touch from the left edge is the back swipe's: it reaches neither
+  // xterm.js (a mouse report, a selection) nor the drag above (a wheel
+  // report: tmux's copy mode). Capture on the terminal's element runs
+  // before both.
+  const edge = new EdgeGuard();
+  const onEdgeStart = (e: TouchEvent): void => {
+    const t = e.touches[0];
+    if (e.touches.length === 1 && t && edge.start(t.clientX)) e.stopPropagation();
+  };
+  const onEdgeMove = (e: TouchEvent): void => {
+    if (edge.active) e.stopPropagation();
+  };
+  const onEdgeEnd = (e: TouchEvent): void => {
+    if (edge.end()) e.stopPropagation();
+  };
   if (phone) {
+    el.addEventListener("touchstart", onEdgeStart, { capture: true, passive: true });
+    el.addEventListener("touchmove", onEdgeMove, { capture: true, passive: true });
+    el.addEventListener("touchend", onEdgeEnd, { capture: true, passive: true });
+    el.addEventListener("touchcancel", onEdgeEnd, { capture: true, passive: true });
+    el.addEventListener("mousedown", onEdgeMouse, true);
     el.addEventListener("touchstart", onTouchStart, { passive: true });
     el.addEventListener("touchmove", onTouchMove, { passive: false });
     el.addEventListener("touchend", onTouchEnd, { passive: true });
@@ -510,6 +537,11 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       cancelAnimationFrame(viewFrame);
       if (settle) clearTimeout(settle);
       if (mirrorTimer) clearTimeout(mirrorTimer);
+      el.removeEventListener("touchstart", onEdgeStart, true);
+      el.removeEventListener("touchmove", onEdgeMove, true);
+      el.removeEventListener("touchend", onEdgeEnd, true);
+      el.removeEventListener("touchcancel", onEdgeEnd, true);
+      el.removeEventListener("mousedown", onEdgeMouse, true);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);

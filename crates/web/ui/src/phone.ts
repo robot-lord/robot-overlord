@@ -254,6 +254,9 @@ export class Phone {
   /** The shell's speech model, from the last event that said (null: not yet heard). */
   readonly voice = signal<VoiceStatus | null>(null);
 
+  /** The shell's back swipe (`back`): set by the page to go back. */
+  onBack: (() => void) | null = null;
+
   apply(ev: AppEvent): void {
     switch (ev.event) {
       case "conn": {
@@ -284,6 +287,9 @@ export class Phone {
         return;
       case "paste":
         // (RemoteTransport answers its `paste()` with it.)
+        return;
+      case "back":
+        this.onBack?.();
         return;
       case "dictation":
         if (ev.model) this.voice.value = { model: ev.model, first: ev.first === true };

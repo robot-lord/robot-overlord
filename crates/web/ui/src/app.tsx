@@ -47,6 +47,11 @@ function safeStorage(): Storage | null {
 
 const store = new Store(safeStorage(), { defaultView: true });
 const phone = new Phone();
+// The shell's back swipe from the screen's left edge (it wins over the
+// terminal's touches): back to the list, as an inner screen's back link.
+phone.onBack = () => {
+  if (location.hash !== "" && location.hash !== "#/") location.hash = "#/";
+};
 /** The status screen (`#/status`): the phone's own, not a route the daemon knows. */
 const statusOpen = signal(location.hash === "#/status");
 

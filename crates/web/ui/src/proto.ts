@@ -652,6 +652,15 @@ export interface SettingsEvent {
   input_mode?: "dock" | "terminal" | "voice" | "keys";
 }
 
+/**
+ * The shell's: the user swiped right from the screen's left edge (its own
+ * edge gesture, which wins over the terminal's touches). The page goes
+ * back, as its back link does.
+ */
+export interface BackEvent {
+  event: "back";
+}
+
 /** The shell's answer to `{"app":"paste"}`: the pasteboard's text ("" when it has none). */
 export interface PasteEvent {
   event: "paste";
@@ -691,7 +700,8 @@ export type AppEvent =
   | StatusEvent
   | SettingsEvent
   | PasteEvent
-  | DictationEvent;
+  | DictationEvent
+  | BackEvent;
 
 // Panes over the bridge (docs/working/web-ui-remote.md, "Slice 5 build",
 // "Engine and page (the bridge)"). A pane is a stream of the device's
