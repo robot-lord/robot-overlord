@@ -9,6 +9,7 @@ import {
   controlView,
   controlWords,
   surfaceOf,
+  takenAway,
 } from "../src/control";
 import type { Control, Snapshot } from "../src/proto";
 import { Store } from "../src/store";
@@ -129,5 +130,25 @@ describe("the control bar", () => {
       if (v.kind !== "viewer") throw new Error("a viewer");
       expect(controlWords(v)).toMatch(/view only|View only/);
     }
+  });
+});
+
+describe("taken away (the phone's haptic)", () => {
+  const other = controlView(facts({ control: held("terminal") }));
+  const mine = controlView(facts({ control: held(PHONE) }));
+  const viewOnly = controlView(facts({ control: held("terminal"), input: false }));
+
+  it("is felt when another screen takes the pane this one held, on the same open", () => {
+    expect(takenAway("holder", other, true)).toBe(true);
+  });
+
+  it("isn't on opening a pane already held, after a take, or on a view-only device", () => {
+    // A new open (another screen held it all along).
+    expect(takenAway("holder", other, false)).toBe(false);
+    expect(takenAway("viewer", other, true)).toBe(false);
+    // This screen's own Take over: viewer to holder.
+    expect(takenAway("viewer", mine, true)).toBe(false);
+    expect(takenAway("holder", mine, true)).toBe(false);
+    expect(takenAway("holder", viewOnly, true)).toBe(false);
   });
 });

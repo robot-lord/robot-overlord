@@ -1513,7 +1513,15 @@ everything; `pair_continue`, `pair_cancel`, `unpair`, `cancel`,
 pasteboard's text, read only then), `copy` and `dictate_start`,
 `dictate_stop`, `dictate_cancel` and `dictate_warm` (on-device
 dictation, a test build: `dictation` events back, each with the speech
-model's state; docs/working/web-ui-remote.md) itself, and sends
+model's state; docs/working/web-ui-remote.md) itself, and `haptic`
+(`kind` `warning` or `error`, no answer: a Send that may not have
+arrived or was refused, the pane taken by another screen; played with
+`UINotificationFeedbackGenerator`, not in the background, an unknown
+`kind` dropped). The kinds name outcomes, not gestures: a key click
+can't come through without a contract change. The page sends `haptic`
+only when the shell's `settings` say `platform` `ios`. The shell plays
+dictation's own haptics without the page (recording live, stopped at
+the limit, failed). It sends
 `back` when the user swipes right from the screen's left edge (its own
 pan for touches that begin within 20 pt of it, after WebKit's back
 swipe fails, so a swipe that starts on the terminal goes back too; the
@@ -1553,7 +1561,8 @@ yet: a refresh is the OS's choice of time.
 
 **Without a phone.** `rlord-device bridge` runs the same engine (software
 keys) behind a websocket on 127.0.0.1 that plays the shell: it serves
-`scan` and `settings`, passes everything else to the engine, and refuses
+`scan`, `settings`, `copy` and `paste`, drops `haptic`, passes
+everything else to the engine, and refuses
 a connection whose `Origin` it wasn't given. The dev build of the phone
 page (`app-dev.html`, `vite build --mode app-dev`, `dist-app-dev/`) adds
 a shim that makes `webkit.messageHandlers.rlord` that websocket, under a

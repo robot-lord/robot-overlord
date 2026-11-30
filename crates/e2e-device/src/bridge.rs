@@ -13,7 +13,9 @@
 //!   `{"event":"scan"}` on stdout, and whoever runs the bridge answers
 //!   with a `qr` line on stdin), and the pasteboard's `{"app":"copy",
 //!   "text"}` and `{"app":"paste"}` (answered `{"event":"paste","text"}`;
-//!   a clipboard of its own, in memory, never the desktop's);
+//!   a clipboard of its own, in memory, never the desktop's); and
+//!   `{"app":"haptic"}`, dropped (no haptics here; the page sends it only
+//!   to the iOS app, but it must never reach the engine);
 //! - everything else, the pane messages (`{"pane":…}`) included, goes to
 //!   the engine as it is;
 //! - every [`Listener::to_page`](rlord_e2e_client::Listener) message goes
@@ -118,8 +120,8 @@ impl Settings {
     }
 }
 
-/// A page message the shell serves itself (`scan`, `settings`); None for
-/// the engine's.
+/// A page message the shell serves itself (`scan`, `settings`, the
+/// clipboard's, `haptic`); None for the engine's.
 #[derive(Debug, PartialEq, Eq)]
 enum ShellMessage {
     Scan,
@@ -129,6 +131,8 @@ enum ShellMessage {
     },
     Copy(String),
     Paste,
+    /// The iOS shell's haptics: nothing to play here, dropped.
+    Haptic,
 }
 
 fn shell_message(text: &str) -> Option<ShellMessage> {
@@ -141,6 +145,7 @@ fn shell_message(text: &str) -> Option<ShellMessage> {
         }),
         "copy" => Some(ShellMessage::Copy(v["text"].as_str()?.to_string())),
         "paste" => Some(ShellMessage::Paste),
+        "haptic" => Some(ShellMessage::Haptic),
         _ => None,
     }
 }
@@ -417,6 +422,7 @@ impl Shared {
                 let text = self.clipboard.lock().unwrap().clone();
                 self.reply(json!({"event": "paste", "text": text}).to_string());
             }
+            Some(ShellMessage::Haptic) => {}
             None => self.engine.page_message(text.to_string()),
         }
     }
@@ -489,6 +495,17 @@ mod tests {
             shell_message(r#"{"app":"paste"}"#),
             Some(ShellMessage::Paste)
         );
+        for haptic in [
+            r#"{"app":"haptic","kind":"warning"}"#,
+            r#"{"app":"haptic","kind":"error"}"#,
+            r#"{"app":"haptic","kind":"tap"}"#,
+        ] {
+            assert_eq!(
+                shell_message(haptic),
+                Some(ShellMessage::Haptic),
+                "{haptic}"
+            );
+        }
         for engine in [
             r#"{"app":"ready"}"#,
             r#"{"app":"status"}"#,

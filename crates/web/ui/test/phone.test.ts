@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendDictated,
   canDictate,
+  canHaptic,
   connBad,
   connTone,
   connWords,
@@ -233,6 +234,14 @@ describe("the outbox's line and debug builds", () => {
     expect(canDictate({ ...s, platform: "ios" })).toBe(false);
     expect(canDictate({ ...s, platform: "bridge" })).toBe(false);
     expect(canDictate({ ...s, platform: "ios", dictation: true })).toBe(true);
+  });
+
+  it("asks for haptics only in the iOS app (not the desktop bridge)", () => {
+    const s = { event: "settings", app_lock: false, notifications: false } as const;
+    expect(canHaptic(null)).toBe(false);
+    expect(canHaptic({ ...s, platform: "bridge" })).toBe(false);
+    expect(canHaptic({ ...s, platform: "android" })).toBe(false);
+    expect(canHaptic({ ...s, platform: "ios" })).toBe(true);
   });
 });
 

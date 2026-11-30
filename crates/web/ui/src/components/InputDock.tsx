@@ -9,7 +9,8 @@
 //   card with the text so far; typing and dictating fill the same draft,
 //   kept per session (term/compose.ts). Send is one paste, a short gap,
 //   then Enter, and the draft stays until the pane's screen shows it
-//   arrived ("Not sure it arrived" otherwise, to send again or clear);
+//   arrived ("Not sure it arrived" otherwise, to send again or clear; in
+//   the app a haptic says so too, as it does a refused Send);
 //   Paste (no Enter); Clear. The shell loads the speech model ahead of the
 //   first tap; while it loads, the microphone wears a spinning ring (still
 //   tappable: it records at once and the preview starts when the model is
@@ -26,9 +27,9 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { appendDictated, type VoiceStatus } from "../phone";
-import type { DictationEvent } from "../proto";
+import type { DictationEvent, HapticKind } from "../proto";
 import type { TermHandle } from "../term";
-import { deliver, draftOf, keepDraft } from "../term/compose";
+import { deliverFelt, draftOf, keepDraft } from "../term/compose";
 import { cardFor, type InputMode, previewWaits, voiceLine } from "../term/inputMode";
 import { type Key, keyBytes, type Mods, PASTE_MAX, tooLong } from "../term/keys";
 import { FONT_MAX, FONT_MIN } from "../term/layout";
@@ -109,6 +110,7 @@ export function InputDock({
   changeFont,
   echo,
   dictate,
+  haptic,
   mode,
   setMode,
   typing,
@@ -125,6 +127,8 @@ export function InputDock({
   echo: number | null;
   /** Null where the app can't dictate (and on the desktop bridge): the dock without the microphone. */
   dictate: Dictate | null;
+  /** A haptic, by the app's shell (null: none, as on the desktop bridge). */
+  haptic: ((kind: HapticKind) => void) | null;
   mode: InputMode;
   setMode: (m: InputMode) => void;
   /** The terminal has the keyboard (it is up, typing into the pane). */
@@ -283,12 +287,16 @@ export function InputDock({
     setNote(null);
     setSending("sending");
     if (mode === "dock") blurAll();
-    const r = await deliver(text, {
-      paste: (x) => t.paste(x, false),
-      enter: () => t.send("\r"),
-      screen: () => t.text(),
-      linked: () => t.link.state.kind === "open",
-    });
+    const r = await deliverFelt(
+      text,
+      {
+        paste: (x) => t.paste(x, false),
+        enter: () => t.send("\r"),
+        screen: () => t.text(),
+        linked: () => t.link.state.kind === "open",
+      },
+      haptic,
+    );
     if (!mounted.current) return;
     if (r === "arrived") {
       // (Unless it was edited meanwhile.)

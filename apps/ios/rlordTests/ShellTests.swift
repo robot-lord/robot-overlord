@@ -122,7 +122,7 @@ final class PageAssetsTests: XCTestCase {
 
 @MainActor
 final class BridgeTests: XCTestCase {
-    func testTheShellServesOnlyScanSettingsTheClipboardAndDictation() {
+    func testTheShellServesOnlyScanSettingsTheClipboardDictationAndHaptics() {
         XCTAssertEqual(Shell.shellMessage(#"{"app":"scan"}"#), .scan)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"paste"}"#), .paste)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"copy","text":"a b"}"#), .copy("a b"))
@@ -144,6 +144,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_stop"}"#), .dictateStop)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_cancel"}"#), .dictateCancel)
         XCTAssertEqual(Shell.shellMessage(#"{"app":"dictate_warm"}"#), .dictateWarm)
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"haptic","kind":"warning"}"#), .haptic(.warning))
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"haptic","kind":"error"}"#), .haptic(.error))
+        // An unknown kind is the shell's, and dropped: never the engine's.
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"haptic","kind":"tap"}"#), .haptic(nil))
+        XCTAssertEqual(Shell.shellMessage(#"{"app":"haptic"}"#), .haptic(nil))
+        XCTAssertEqual(Shell.Haptic.warning.feedback, .warning)
+        XCTAssertEqual(Shell.Haptic.error.feedback, .error)
         // Everything else is the engine's, untouched.
         XCTAssertNil(Shell.shellMessage(#"{"app":"ready"}"#))
         XCTAssertNil(Shell.shellMessage(#"{"app":"unpair"}"#))

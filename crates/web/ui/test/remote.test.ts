@@ -234,6 +234,16 @@ describe("pane streams on the transport", () => {
     await expect(q).resolves.toBeNull();
   });
 
+  it("asks the shell for a haptic in one message, with no answer", () => {
+    const h = harness();
+    h.t.haptic("warning");
+    h.t.haptic("error");
+    expect([h.bridge.json(1), h.bridge.json(2)]).toEqual([
+      { app: "haptic", kind: "warning" },
+      { app: "haptic", kind: "error" },
+    ]);
+  });
+
   it("starts and stops dictation by the shell and hands its events on", () => {
     const h = harness();
     h.t.dictate("start");

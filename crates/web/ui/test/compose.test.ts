@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   type DeliverIo,
   deliver,
+  deliverFelt,
+  deliveryHaptic,
   draftOf,
   keepDraft,
   occurrences,
@@ -108,6 +110,30 @@ describe("Send", () => {
     const p = pane({ paste: false });
     expect(await deliver("anything", p.io, p.opts)).toBe("refused");
     expect(p.sent).toEqual([]);
+  });
+});
+
+describe("Send's haptic", () => {
+  it("is an error when refused, a warning when unsure, nothing when it arrived", async () => {
+    expect(deliveryHaptic("refused")).toBe("error");
+    expect(deliveryHaptic("unsure")).toBe("warning");
+    expect(deliveryHaptic("arrived")).toBeNull();
+
+    const felt: string[] = [];
+    const feel = (k: string) => felt.push(k);
+    const refused = pane({ paste: false });
+    expect(await deliverFelt("x", refused.io, feel, refused.opts)).toBe("refused");
+    expect(felt).toEqual(["error"]);
+    const unsure = pane();
+    expect(await deliverFelt("lost", unsure.io, feel, unsure.opts)).toBe("unsure");
+    expect(felt).toEqual(["error", "warning"]);
+    const ok = pane({ screen: "> " });
+    const io = { ...ok.io, enter: () => ok.io.enter() && (ok.show("> sent\nok"), true) };
+    expect(await deliverFelt("sent", io, feel, ok.opts)).toBe("arrived");
+    // Silence means it worked.
+    expect(felt).toEqual(["error", "warning"]);
+    // No shell that plays them (the desktop bridge): nothing to call.
+    expect(await deliverFelt("x", pane({ paste: false }).io, null)).toBe("refused");
   });
 });
 

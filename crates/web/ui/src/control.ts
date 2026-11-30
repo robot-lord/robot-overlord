@@ -74,6 +74,17 @@ export function controlView(f: ControlFacts): ControlView {
   return f.opened === false ? viewer("", false, true) : { kind: "holder" };
 }
 
+/**
+ * Another screen took the pane from this one while it was open: this
+ * screen held it and now views it, one that may take it back, on the
+ * same open (`sameOpen`). Not on opening a pane already held, nor for a
+ * view-only device. The phone feels it (a `warning` haptic): keys and
+ * Send go nowhere from then, and the bar is easy to miss.
+ */
+export function takenAway(was: ControlView["kind"], now: ControlView, sameOpen: boolean): boolean {
+  return sameOpen && was === "holder" && now.kind === "viewer" && now.canTake;
+}
+
 /** The control bar's words for a viewer. */
 export function controlWords(v: Extract<ControlView, { kind: "viewer" }>): string {
   if (!v.canTake && !v.name) return "View only";

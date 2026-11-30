@@ -14,6 +14,7 @@ import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
 import {
   canDictate,
+  canHaptic,
   connWords,
   debugBuild,
   keyboardUp,
@@ -179,6 +180,7 @@ function App({ t }: { t: RemoteTransport }) {
     debug: debugBuild(phone.settings.value),
     inputMode: parseMode(phone.settings.value?.input_mode),
     keepInputMode: (m) => send({ app: "settings", input_mode: m }),
+    haptic: canHaptic(phone.settings.value) ? (kind) => t.haptic(kind) : null,
     dictate: canDictate(phone.settings.value)
       ? {
           state: phone.dictation.value,

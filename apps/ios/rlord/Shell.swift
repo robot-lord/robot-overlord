@@ -2,8 +2,8 @@
 // the engine, open the scanner, report lifecycle and network changes, lock
 // the app, run the OS's background refresh and post local notifications.
 // It reads only the page messages it serves itself (`scan`, `settings`,
-// the clipboard's and dictation's); everything else goes to the engine as
-// it is.
+// the clipboard's, dictation's and `haptic`); everything else goes to the
+// engine as it is.
 
 import Foundation
 import LocalAuthentication
@@ -82,6 +82,7 @@ final class Shell: ObservableObject {
     @Published var covered = false
     @Published var needsPasscode = false
     private let listener = PageListener()
+    private let notice = UINotificationFeedbackGenerator()
     private let monitor = NWPathMonitor()
     private var lastPath: String?
     private var leftAt: Date?
@@ -183,6 +184,10 @@ final class Shell: ObservableObject {
             dictation.cancel()
         case .dictateWarm:
             dictation.warm()
+        case .haptic(let h):
+            // (An unknown kind is dropped; none in the background.)
+            guard let h, UIApplication.shared.applicationState == .active else { return }
+            notice.notificationOccurred(h.feedback)
         case nil:
             engine?.pageMessage(json: text)
         }
@@ -198,6 +203,23 @@ final class Shell: ObservableObject {
         /// The input dock's microphone: on-device dictation (`dictateWarm`:
         /// load the model now, the page's Retry).
         case dictateStart, dictateStop, dictateCancel, dictateWarm
+        /// A result the user may have missed (a Send that didn't get
+        /// through, the pane taken by another screen); nil: a kind this
+        /// shell doesn't know, dropped.
+        case haptic(Haptic?)
+    }
+
+    /// The page's haptics: outcomes, not gestures, so the page can't grow a
+    /// key click through them.
+    enum Haptic: String {
+        case warning, error
+
+        var feedback: UINotificationFeedbackGenerator.FeedbackType {
+            switch self {
+            case .warning: .warning
+            case .error: .error
+            }
+        }
     }
 
     /// The page messages the shell serves itself; nil for the engine's.
@@ -223,6 +245,7 @@ final class Shell: ObservableObject {
         case "dictate_stop": return .dictateStop
         case "dictate_cancel": return .dictateCancel
         case "dictate_warm": return .dictateWarm
+        case "haptic": return .haptic((obj["kind"] as? String).flatMap(Haptic.init(rawValue:)))
         default: return nil
         }
     }

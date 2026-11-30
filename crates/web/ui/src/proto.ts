@@ -774,7 +774,16 @@ export type AppMessage =
   | { app: "dictate_stop" }
   | { app: "dictate_cancel" }
   /** The shell's: load the speech model now (Retry after a failed load). */
-  | { app: "dictate_warm" };
+  | { app: "dictate_warm" }
+  /** The shell's (the iOS app only): one haptic for a result the user may have missed; no answer. */
+  | { app: "haptic"; kind: HapticKind };
+
+/**
+ * A haptic's meaning: outcomes, not gestures (a Send that may not have
+ * arrived, the pane taken by another screen: `warning`; a Send refused:
+ * `error`). A key click can't come through it without a contract change.
+ */
+export type HapticKind = "warning" | "error";
 
 /** Everything the native side sends the page. */
 export type BridgeMessage = ControlMessage | RemoteReply | AppEvent | PaneEvent;

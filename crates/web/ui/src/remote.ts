@@ -15,6 +15,7 @@ import type {
   AppMessage,
   BridgeMessage,
   ConnKind,
+  HapticKind,
   PageOp,
   PaneEvent,
   PaneMessage,
@@ -230,6 +231,11 @@ export class RemoteTransport implements Transport, PaneBridge {
   /** `text` onto the pasteboard, by the shell. */
   copy(text: string): void {
     this.send({ app: "copy", text });
+  }
+
+  /** A haptic, by the shell (the iOS app only: `canHaptic`); no answer. */
+  haptic(kind: HapticKind): void {
+    this.send({ app: "haptic", kind });
   }
 
   /** On-device dictation, by the shell (answered by `dictation` events). */

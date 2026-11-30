@@ -199,6 +199,14 @@ export function canDictate(s: SettingsEvent | null): boolean {
   return s?.dictation === true;
 }
 
+/**
+ * The shell plays haptics (`{app: "haptic"}`): the iOS app. Not the
+ * desktop bridge, nor a browser.
+ */
+export function canHaptic(s: SettingsEvent | null): boolean {
+  return s?.platform === "ios";
+}
+
 /** How much of the text so far the listening strip shows: its end. */
 export const DICTATION_TAIL = 140;
 

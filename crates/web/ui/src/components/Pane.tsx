@@ -6,9 +6,9 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { type ControlView, controlKey, controlView, controlWords } from "../control";
+import { type ControlView, controlKey, controlView, controlWords, takenAway } from "../control";
 import type { MakeLink, PaneOpen, PaneState } from "../paneLink";
-import type { PaneTaken } from "../proto";
+import type { HapticKind, PaneTaken } from "../proto";
 import type { Store } from "../store";
 import { mountTerm, type TermHandle } from "../term";
 import { type InputMode, loadMode, modeFor, saveMode, tapTypes } from "../term/inputMode";
@@ -29,6 +29,8 @@ export interface PhoneExtras {
   inputMode: InputMode | null;
   /** Keep the picked mode in the shell (the app's page storage ends with the app). */
   keepInputMode(m: InputMode): void;
+  /** A haptic, by the shell (null: no shell that plays them, as the desktop bridge). */
+  haptic: ((kind: HapticKind) => void) | null;
 }
 
 function safeStorage(): Storage | null {
@@ -153,6 +155,16 @@ export function Pane({
   useEffect(() => {
     if (phone && view.kind === "viewer") handle.current?.blur();
   }, [view.kind]);
+  // ...and, taken while this screen held it, the phone feels it.
+  const lastView = useRef<{ kind: ControlView["kind"]; open: PaneOpen | null }>({
+    kind: view.kind,
+    open,
+  });
+  useEffect(() => {
+    const was = lastView.current;
+    lastView.current = { kind: view.kind, open };
+    if (open && takenAway(was.kind, view, was.open === open)) phone?.haptic?.("warning");
+  }, [view.kind, open]);
 
   const take = async (): Promise<void> => {
     const h = handle.current;
@@ -231,6 +243,7 @@ export function Pane({
           changeFont={changeFont}
           echo={echo}
           dictate={phone.dictate}
+          haptic={phone.haptic}
           mode={mode}
           setMode={pickMode}
           typing={typing}

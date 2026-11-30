@@ -4,6 +4,8 @@
 // components/InputDock.tsx uses it; compose.test.ts and the real Claude
 // Code (test/app-term) check it.
 
+import type { HapticKind } from "../proto";
+
 /**
  * Between the paste and the Enter. A TUI that tells a paste from typing by
  * timing (Codex counts keys arriving in a burst as a paste) would take an
@@ -39,6 +41,22 @@ export function occurrences(screen: string, probe: string): number {
 
 /** How a Send went: on screen, not sure (timed out, the link dropped), or not sent at all. */
 export type Delivery = "arrived" | "unsure" | "refused";
+
+/**
+ * The haptic for how a Send went: the answer comes seconds after the tap,
+ * when the user may have looked away. Nothing when it arrived (silence
+ * means it worked).
+ */
+export function deliveryHaptic(d: Delivery): HapticKind | null {
+  switch (d) {
+    case "arrived":
+      return null;
+    case "unsure":
+      return "warning";
+    case "refused":
+      return "error";
+  }
+}
 
 /** The pane, as Send needs it. */
 export interface DeliverIo {
@@ -86,6 +104,23 @@ export async function deliver(text: string, io: DeliverIo, o: DeliverOpts = {}):
     if (now() >= end) return "unsure";
     await sleep(POLL_MS);
   }
+}
+
+/**
+ * `deliver`, then its haptic (`deliveryHaptic`, by the app's shell; null:
+ * none). Felt even if the pane was left meanwhile: the answer comes
+ * seconds after the tap, when the user may have looked away.
+ */
+export async function deliverFelt(
+  text: string,
+  io: DeliverIo,
+  haptic: ((kind: HapticKind) => void) | null,
+  o: DeliverOpts = {},
+): Promise<Delivery> {
+  const r = await deliver(text, io, o);
+  const feel = deliveryHaptic(r);
+  if (feel) haptic?.(feel);
+  return r;
 }
 
 /**
