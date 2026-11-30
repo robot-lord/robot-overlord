@@ -1,4 +1,4 @@
-**Status:** in progress (rounds 0–3's build list built; the go-ahead list waits for the user; the by-hand pass with real agents is still owed)
+**Status:** in progress (rounds 0–3's build list built; go-ahead item 1, haptics, approved and built; the rest of the go-ahead list waits for the user; the by-hand pass with real agents is still owed)
 
 # Phone app visual polish
 
@@ -909,18 +909,99 @@ commands in "Ground rules" pass.
 Each changes behaviour or scope, so each waits. The planner's
 recommendation is given for each.
 
-1. **Haptics.** A new shell-answered message, `{ app: "haptic", kind:
-   "tap" | "toggle" | "success" | "warn" }`: a dock key press (`tap`),
-   a mode switch and sticky Ctrl/Alt (`toggle`), dictation start and
-   stop (`toggle`), Send and Take over succeeding (`success`), a
-   refused action (`warn`), mapped in the shell to the three UIKit
-   feedback generators. It changes the bridge contract (`proto.ts`,
-   `apps/ios/rlord`, `rlord-device bridge` must ignore it, "The bridge
-   contract" in `docs/architecture.md`).
-   **Recommendation: yes.** It is the largest remaining gain in feel:
-   the dock is a keyboard, and keys that don't click feel like a web
-   page however they look. Small, additive, one direction (page to
-   shell, no answer), and iOS's own setting turns it off.
+1. **Haptics. Approved (a, b and c), built** (see Progress). The first plan (every dock
+   key, mode switches, sticky Ctrl/Alt, dictation start and stop, Send
+   and Take over succeeding, refusals) is withdrawn: the user doesn't
+   want decorative haptics. The test for what is left: the haptic says
+   something the user can't easily get otherwise (eyes off the screen,
+   a change that is easy to miss, an async result, a failure that
+   needs them). Three pass it. Any subset can be built; none is also a
+   fine answer.
+
+   **a. Dictation is recording, and dictation ended on its own.**
+   - *Trigger.* In the shell only (`apps/ios/rlord/Dictation.swift`).
+     Recording live: where `start()` emits `listening`, after
+     `mic.start` succeeded. Ended without the user: the `maxSeconds`
+     branch of `partialLoop` that calls `stop()`, and the failures
+     that end a dictation in progress (`mic.start` throwing, the
+     transcribe error in `stop()`). Not the user's own Done or cancel.
+   - *Generator.* Live: `UIImpactFeedbackGenerator(style: .medium)`,
+     `prepare()` at the tap so it lands on time. Ended at the limit:
+     `UINotificationFeedbackGenerator` `.warning`. Failed: `.error`.
+   - *Why.* The tap and the moment recording starts are apart (the
+     permission prompt the first time, the audio engine otherwise),
+     and people who dictate look away or hold the phone to speak.
+     Without it they talk before the microphone is on, or keep
+     talking after it stopped at five minutes. This is the system's
+     own convention for a recording starting.
+   - *Needs.* `AVAudioSession.setAllowHapticsAndSystemSoundsDuringRecording(true)`
+     next to the `setCategory(.record)` call; iOS mutes haptics during
+     a record session otherwise.
+   - *Bridge.* None. The shell already knows all of it.
+
+   **b. Send didn't get through.**
+   - *Trigger.* `sendDraft` in `components/InputDock.tsx`, when
+     `deliver` (`term/compose.ts`) returns `"unsure"` or `"refused"`.
+     Nothing on `"arrived"`.
+   - *Generator.* `UINotificationFeedbackGenerator`: `.error` for
+     `refused` (not sent), `.warning` for `unsure` (may not have been).
+   - *Why.* The answer comes up to 6 s (`ARRIVAL_MS`) after the tap,
+     by which time the user has looked away or pocketed the phone
+     believing the agent has its instructions. The card's note is easy
+     to miss; a session that never got its prompt costs real time.
+   - *Bridge.* One page-to-shell message, see below.
+
+   **c. Another screen took this pane while it was open.**
+   - *Trigger.* `components/Pane.tsx`: `view.kind` goes from
+     `"holder"` to `"viewer"` on a mounted pane (not on opening one
+     that is already held, and not after this screen's own Take over).
+   - *Generator.* `UINotificationFeedbackGenerator` `.warning`.
+   - *Why.* From that moment keys and Send go nowhere, and the only
+     sign is a bar appearing above the dock while the user is looking
+     at the keyboard or the terminal's output.
+   - *Bridge.* The same message as b.
+
+   **Rejected** (one line each):
+   - Dock key presses: the iOS keyboard's own haptic is off by
+     default, and a key's echo on the terminal is the feedback.
+   - Mode switch, sticky Ctrl/Alt: the control itself shows its state
+     under the finger that changed it.
+   - The user's own Done and cancel in dictation: they did it and the
+     card changes; only what happens without them gets a haptic.
+   - Send arrived: the usual case, and the card closing shows it.
+     Silence means it worked, which is what keeps b meaningful. (The
+     one to add if the user wants a confirmation: `.success`, no new
+     contract beyond b's.)
+   - Take over succeeding: the bar goes away at once, under the
+     finger.
+   - A key pressed while another screen holds the pane (`blocked`):
+     the bar already flashes where the user is looking; c covers the
+     moment that matters.
+   - Paste and clipboard notes, text size, Copy screen: the result is
+     on screen at once, and iOS shows its own paste banner.
+   - The edge back swipe, route changes, pull or scroll: decoration.
+   - An agent finishing or asking for input: that is a notification's
+     job (the shell's `notify`), with the system's own haptic.
+
+   **Norms.** Only `UIFeedbackGenerator` subclasses, with the meaning
+   UIKit gives them (notification types for a task's result, impact
+   for a physical event), so the Settings switch "System Haptics"
+   turns all of it off and rlord needs no setting of its own. No Core
+   Haptics patterns, no `AudioServicesPlaySystemSound` vibration, no
+   sound, never two for one event. Nothing fires in the background.
+
+   **Bridge contract (b and c only).** One additive, one-way message,
+   `{ app: "haptic", kind: "warning" | "error" }`, no answer. Touch
+   points: `AppMessage` in `proto.ts`; `Shell.shellMessage` and its
+   handler in `apps/ios/rlord/Shell.swift` (an unknown `kind` is
+   dropped); `rlord-device bridge` ignores it as it does the other
+   shell-answered messages; "The bridge contract" in
+   `docs/architecture.md`. The kinds name outcomes, not gestures, so
+   the page can't grow a key click through it without a contract
+   change. Building only a changes no contract at all.
+   **Recommendation: a and b; c if the user uses two screens on one
+   pane often enough to have been caught by it.** The user approved all
+   three.
 2. **Route transition** (`document.startViewTransition` on list →
    inner screen).
    **Recommendation: no, for now.** The shell already has the native
@@ -1136,6 +1217,45 @@ Where round 3 differs from the plan, and why:
   is back: the outbox line can't be seen under it), `terminal-landscape`
   (the app is portrait only: `UISupportedInterfaceOrientations` is
   portrait; dropped).
+
+- Go-ahead item 1, haptics: built, all three (the user's go-ahead for
+  a, b and c). (a) `Dictation.swift`: a `Cue` hook (`recording`,
+  `limit`, `failed`), played by `DictationHaptics` (medium impact; the
+  notification generator's `.warning` and `.error`; nothing unless the
+  app is active), readied at the tap; `setAllowHapticsAndSystemSoundsDuringRecording(true)`
+  after `setCategory(.record)`. (b) `deliverFelt` in `term/compose.ts`
+  (`deliveryHaptic`: refused `error`, unsure `warning`, arrived
+  nothing), used by `sendDraft`. (c) `takenAway` in `control.ts`, felt
+  from `Pane.tsx`. The bridge: `{ app: "haptic", kind }` in `proto.ts`,
+  `RemoteTransport.haptic`, `PhoneExtras.haptic` set only when
+  `canHaptic` (the shell's `settings` say `platform: "ios"`; null on the
+  desktop bridge and the desktop page has no `PhoneExtras`);
+  `Shell.ShellMessage.haptic` (an unknown kind is the shell's and
+  dropped, never the engine's); `rlord-device bridge` drops it; "The
+  bridge contract" in `docs/architecture.md` updated. Tests: Swift
+  (`DictationModelTests`: recording felt only once the microphone is
+  on, the user's Done and cancel and a denied prompt not felt, the
+  limit, a microphone that doesn't start, a failed last pass, a failed
+  load while listening; `BridgeTests`: the mapping), TS (`compose`,
+  `control`, `phone`, `remote`), Rust (`bridge::tests::shell_messages`).
+
+  Where it differs from the pitch, and why:
+  - A failed model load also counts as a failure that ends a dictation
+    without the user (`.error`): while listening (`partialLoop`, which
+    then cancels) and at Done (`stop()`'s `model == .failed` branch).
+    What was said is lost either way; the page's Retry line is easy to
+    miss with the phone held up to speak.
+  - Send's haptic fires even when the pane was left before the answer
+    came (the card's note can't show then; the draft stays for the
+    session).
+  - c is felt only for a viewer that may take it back (`canTake`): a
+    view-only device never held the pane.
+  - No `prepare()` for b and c: the page's message comes after a wait
+    anyway, and an unprepared generator is only a little late.
+
+  Owed: feeling them on the phone by hand (the simulator plays no
+  haptics): the recording cue's timing against the first words, and
+  that a record session doesn't mute them.
 
 Found in round 3 and fixed after it (the user's go-ahead; both pages):
 
