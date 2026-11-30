@@ -315,6 +315,8 @@ final class DictationModelTests: XCTestCase {
     let suite = "rlord-tests-\(UUID().uuidString)"
     var buffer: SampleBuffer?
     var micStops = 0
+    var cues: [Dictation.Cue] = []
+    var prepared = 0
 
     override func setUp() async throws {
         defaults = UserDefaults(suiteName: suite)
@@ -335,6 +337,8 @@ final class DictationModelTests: XCTestCase {
             start: { [weak self] b in self?.buffer = b },
             stop: { [weak self] in self?.micStops += 1 })
         d.send = { [weak self] in self?.got.append($0) }
+        d.prepareCue = { [weak self] in self?.prepared += 1 }
+        d.cue = { [weak self] in self?.cues.append($0) }
     }
 
     override func tearDown() async throws {
@@ -450,6 +454,71 @@ final class DictationModelTests: XCTestCase {
         XCTAssertEqual(d.state, .idle)
         XCTAssertEqual(d.model, .failed)
         XCTAssertFalse(got.contains { $0["state"] as? String == "error" }, "the failed model says it, with Retry")
+    }
+
+    // The haptics: recording live, stopped at the limit, failed; never the
+    // user's own Done or cancel.
+
+    func testRecordingIsFeltOnceTheMicrophoneIsOnAndDoneIsNot() async {
+        await gate.release()
+        d.start()
+        XCTAssertEqual(prepared, 1, "readied at the tap")
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        XCTAssertEqual(cues, [.recording])
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        d.stop()
+        await until("done") { self.got.last?["state"] as? String == "done" }
+        XCTAssertEqual(cues, [.recording], "the user's Done is not felt")
+        d.start()
+        await until("recording again") { self.cues.count == 2 }
+        d.cancel()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(cues, [.recording, .recording], "nor their cancel")
+    }
+
+    func testAMicrophoneThatDoesntStartIsAFailure() async {
+        d.mic.start = { _ in throw Broken() }
+        d.start()
+        await until("error") { self.got.contains { $0["state"] as? String == "error" } }
+        XCTAssertEqual(cues, [.failed])
+    }
+
+    func testDeniedAccessIsNotFelt() async {
+        d.mic.permission = { false }
+        d.start()
+        await until("error") { self.got.contains { $0["error"] as? String == "denied" } }
+        XCTAssertEqual(cues, [], "the user just answered the prompt")
+    }
+
+    func testStoppingAtTheLimitIsAWarning() async {
+        await gate.release()
+        d.maxSeconds = 1
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        buffer?.append([Float](repeating: 0, count: 17_000))
+        await until("done") { self.got.last?["state"] as? String == "done" }
+        XCTAssertEqual(cues, [.recording, .limit])
+    }
+
+    func testAFailedLastPassIsAnError() async {
+        struct Fails: SpeechModel {
+            func transcribe(_ samples: [Float]) async throws -> String { throw Broken() }
+        }
+        d.loadModel = { _ in Fails() }
+        d.partialEvery = .seconds(60)
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        d.stop()
+        await until("error") { self.got.last?["state"] as? String == "error" }
+        XCTAssertEqual(cues, [.recording, .failed])
+    }
+
+    func testAFailedLoadWhileListeningIsAnError() async {
+        d.loadModel = { _ in throw Broken() }
+        d.start()
+        await until("idle") { self.got.contains { $0["state"] as? String == "idle" } }
+        XCTAssertEqual(cues, [.recording, .failed])
     }
 
     func testAMemoryWarningLetsAnIdleModelGo() async {

@@ -13,10 +13,16 @@
 // this install runs, which compiles the model for the Neural Engine), and
 // `state: "model"` says when it changes. It stays loaded while the app
 // runs and is let go on a memory warning (`release`).
+//
+// Three haptics, only for what the user can't easily see while they speak
+// (`Cue`): recording is live (after the microphone started, which can be
+// well after the tap), it stopped by itself at the limit, and a failure
+// ended it. Never for the user's own Done or cancel.
 
 import AVFoundation
 import Foundation
 import RlordDictation
+import UIKit
 
 /// The bundled model's folder (`cargo xtask app model` puts it there).
 enum DictationModel {
@@ -148,6 +154,8 @@ struct Microphone {
         let t0 = ContinuousClock.now
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
+        // iOS mutes haptics in a record session otherwise (`Cue.recording`).
+        try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         let t1 = ContinuousClock.now
         try session.setActive(true)
         let t2 = ContinuousClock.now
@@ -197,9 +205,36 @@ struct Microphone {
     }
 }
 
+/// Dictation's haptics, through UIKit's feedback generators (so the
+/// Settings switch "System Haptics" turns them off). None in the
+/// background.
+@MainActor
+final class DictationHaptics {
+    private let impact = UIImpactFeedbackGenerator(style: .medium)
+    private let notice = UINotificationFeedbackGenerator()
+
+    /// At the tap, so the recording cue lands on time.
+    func prepare() {
+        impact.prepare()
+        notice.prepare()
+    }
+
+    func play(_ cue: Dictation.Cue) {
+        guard UIApplication.shared.applicationState == .active else { return }
+        switch cue {
+        case .recording: impact.impactOccurred()
+        case .limit: notice.notificationOccurred(.warning)
+        case .failed: notice.notificationOccurred(.error)
+        }
+    }
+}
+
 @MainActor
 final class Dictation {
     enum State { case idle, listening, working }
+
+    /// A haptic: recording is live, it stopped at the limit, or it failed.
+    enum Cue: Equatable { case recording, limit, failed }
 
     /// The speech model, as the page hears of it.
     enum Model: String { case cold, loading, ready, failed }
@@ -211,6 +246,8 @@ final class Dictation {
 
     /// A longer recording stops by itself.
     static let maxSeconds: Double = 300
+    /// This one's limit (the tests shorten it).
+    var maxSeconds = Dictation.maxSeconds
     /// UserDefaults: the install (`DictationModel.install`) the model last loaded under.
     static let loadedKey = "dictationModelLoaded"
 
@@ -227,6 +264,9 @@ final class Dictation {
     var partialEvery: Duration = .milliseconds(600)
     var defaults: UserDefaults = .standard
     var install: String = DictationModel.install()
+    /// The haptics: readied at the tap, then played (`Cue`).
+    var prepareCue: () -> Void
+    var cue: (Cue) -> Void
 
     private(set) var state: State = .idle
     private(set) var model: Model = .cold
@@ -246,6 +286,9 @@ final class Dictation {
 
     init() {
         mic = Microphone.live()
+        let haptics = DictationHaptics()
+        prepareCue = { haptics.prepare() }
+        cue = { haptics.play($0) }
         #if DEBUG
         if let text = Self.fakeText { fakeHooks(text) }
         #endif
@@ -359,6 +402,7 @@ final class Dictation {
         let n = dictations
         let tapped = ContinuousClock.now
         tappedAt = tapped
+        prepareCue()
         Timings.log("dictation \(n): tap (model \(self.model.rawValue))")
         Task {
             let allowed = await mic.permission()
@@ -377,10 +421,12 @@ final class Dictation {
                     + "\(Timings.ms(ContinuousClock.now - tapped)) after the tap")
             } catch {
                 state = .idle
+                cue(.failed)
                 emit(Self.failure(.failed, "The microphone didn't start: \(error.localizedDescription)"))
                 return
             }
             // Recording starts at once; the text follows once the model is ready.
+            cue(.recording)
             emit(Self.event("listening", text: ""))
             partials = Task { await self.partialLoop(gen, model, n) }
         }
@@ -414,6 +460,7 @@ final class Dictation {
             } catch {
                 guard gen == generation else { return }
                 state = .idle
+                cue(.failed)
                 // A failed load says so itself (`model: failed`, with Retry).
                 if self.model == .failed {
                     emit(Self.event("idle"))
@@ -452,6 +499,7 @@ final class Dictation {
         } catch {
             // The page shows the failed load (with Retry); what was said is dropped.
             guard gen == generation, state == .listening else { return }
+            cue(.failed)
             cancel()
             return
         }
@@ -462,7 +510,8 @@ final class Dictation {
             try? await Task.sleep(for: partialEvery)
             guard gen == generation, state == .listening else { return }
             let n = buffer.count
-            if Double(n) > Self.maxSeconds * Transcriber.sampleRate {
+            if Double(n) > maxSeconds * Transcriber.sampleRate {
+                cue(.limit)
                 stop()
                 return
             }
