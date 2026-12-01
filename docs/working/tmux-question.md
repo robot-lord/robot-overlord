@@ -1,4 +1,4 @@
-**Status:** exploring (no decision, nothing built; the user's calls are in "Questions for the user")
+**Status:** parked (decided 2026-12-01: option A now, inside `web-desktop.md`; the C spike after its round 3. See "Decisions")
 
 # Is tmux still the right substrate?
 
@@ -535,9 +535,29 @@ libraries move. If they pass, write the plan for C as its own effort.
 on every screen, and stop designing features that need the multiplexer's
 buffer.
 
+## Decisions (the user, 2026-12-01)
+
+The user accepted every recommendation in section 7:
+
+1. **Goal:** stop tmux leaking into the web and the phone, not drop tmux.
+   tmux stays in the terminal.
+2. **tmux copy mode stays** in rlord's terminal for now.
+3. **The editor case** is a place to write a long prompt or notes, not a
+   split: the agent's `$EDITOR` key (same pane, every screen) plus the
+   page's and phone's compose and notes fields.
+4. **Keep pinning the inline renderers** for now; design nothing new that
+   breaks when an agent is full-screen.
+5. **The page owns the wheel and history** (A's prefill), after the
+   clipboard. `web-desktop.md` question 3 is revised to match.
+6. **Zig / libghostty-vt only if `vt100` fails** the spike's gate 1.
+7. **The C spike comes after `web-desktop.md` round 3.**
+
+So option A's clipboard (OSC 52) and history work is in scope now, as
+part of `web-desktop.md` round 3. This doc waits for the spike.
+
 ## 7. Questions for the user
 
-Each with a recommendation. Nothing here is acted on until answered.
+Each with a recommendation. All answered; see "Decisions" above.
 
 1. **Is the goal to stop depending on tmux, or to stop tmux leaking into
    the web and the phone?** They lead to B and C. *Recommend the second:*

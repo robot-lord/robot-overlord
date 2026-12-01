@@ -1,4 +1,4 @@
-**Status:** in progress (plan only; nothing built. Waiting for the user's calls in "Open questions")
+**Status:** in progress (questions decided 2026-12-01; rounds 0 and 1 being built)
 
 # The desktop web page: as nice as the terminal
 
@@ -255,7 +255,10 @@ Accept: the task passes locally and in CI's web job; screenshots exist.
   restart, stop, archive, unarchive, pin, fork, rename, describe, notes,
   tags (the last four open the Edit form focused on that field until
   round 5).
-- `?`: every key and every status symbol, from the same table.
+- `?`: every key and every status symbol, from the same table. It also
+  names the agent's own "edit the prompt in `$EDITOR`" key (Ctrl-G in
+  Claude Code), which no page key may claim: it is how a long prompt is
+  written on every screen (`tmux-question.md` decision 3).
 - Focus is visible (a ring on the list, the cursor in the pane) and
   never lost: closing a form or a menu returns it where it was.
 
@@ -295,16 +298,30 @@ reviewed against round 0's.
   Plain-drag selection when the agent hasn't asked for the mouse.
 - Links: the web-links addon; open in a new tab with `noopener`. Only
   `http`/`https`.
-- History: depends on question 3 (keep tmux copy mode and add key help,
-  or give the page its own scrollback and find).
+- History (question 3, revised: the page owns the wheel and history;
+  `tmux-question.md` option A). After the clipboard:
+  - Prefill: on open, the daemon reads the pane's inline history
+    (`capture-pane -e -J -S -<n>`, bounded) and the plugin sends it ahead
+    of the live screen, so xterm.js has real scrollback (`scrollback` no
+    longer 0 on the desktop page). A new op or a field on `pane.open`;
+    remote only within the `api` level if the phone takes it later.
+  - The wheel scrolls the page's buffer when the agent hasn't asked for
+    the mouse; the web key table's wheel bindings go (tmux's view client
+    and the page must not both own the wheel). Full-screen agents still
+    get the wheel as mouse events.
+  - A find bar over xterm.js's buffer (the search addon).
+  - Known edge: after a resize tmux reflows and the prefilled lines
+    don't, until the pane is reopened. Recorded, not fixed.
+  - The transcript stays the long history (the Transcript tab).
 - Font size keys (`Cmd`/`Ctrl` `+`/`-`/`0`, remembered); the font family
   from a setting; the terminal theme from rlord's `theme` (a new
   read-only op or a field in `hello`; the palette table lives in one
   place and a fixture holds the page's copy to it).
 - Unicode width (the unicode addon) checked against the agents' TUIs.
 
-Accept: e2e copies a selection and a copy-mode yank and reads both from
-the clipboard; a URL in the pane is a link; font size survives a reload;
+Accept: e2e copies a selection and a copy-mode yank (OSC 52) and reads
+both from the clipboard; the wheel scrolls prefilled history and find
+finds a line in it; a URL in the pane is a link; font size survives a reload;
 each theme's screenshot matches the TUI's palette. `app test-term` still
 passes (the phone shares `term.ts`).
 
@@ -333,7 +350,8 @@ for what a headless browser can't show (installed window, locked keys).
   status lines): one read-only op returning the card `rlord show`
   prints, built by the daemon so the page doesn't re-derive it. The
   event log as a tab of the panel.
-- Inline edits: description and notes in place; the tags editor with
+- Inline edits: description and notes in place (with the agent's
+  `$EDITOR` key, this is the editor case: no splits); the tags editor with
   suggestions from the snapshot's groups and the "new tag?" check.
 - Groups: favourite, reorder, rename (new ops over the daemon's existing
   group methods; the overlord already has tools for these, so
@@ -351,7 +369,18 @@ the clipboard path, the app window) and `docs/guide.md`, then removes
 this doc (a residue in `docs/working-archive/` only if something is
 owed).
 
-## Open questions (the user's call)
+## Decisions (the user, 2026-12-01)
+
+The user accepted the recommendations below, with question 3 revised by
+`tmux-question.md` (decision 5): **the page owns the wheel and history**,
+not tmux copy mode. Option A's clipboard (OSC 52) and history work is in
+round 3. Summary: Playwright, dev-only; page keys mirror rlord's tmux
+keys, read from the config; the overlord as a drawer; no splits;
+notifications and the app window in, both opt-in; the terminal theme from
+`config.toml`, font and size per page; rounds in the order written; one
+PR into `feature/web`, opened after round 2 with the user's go-ahead.
+
+## Open questions (as asked; decided above)
 
 1. **Which browser tool drives the e2e tests and screenshots?**
    Recommend Playwright as a dev dependency of `crates/web/ui` only,
@@ -363,7 +392,8 @@ owed).
    Option-T) or get their own?** Recommend mirror, read from the
    config: one habit for both. Risk: Option-D can never be sent to an
    agent from the page, the same as in the terminal.
-3. **History: tmux copy mode, or the page's own scrollback?** Recommend
+3. **History: tmux copy mode, or the page's own scrollback?**
+   *Decided otherwise: the page owns it (see "Decisions").* Recommended
    keeping tmux's (one history, the same on every screen, no extra
    bytes) and fixing what hurts around it: copy reaching the clipboard,
    a visible "scrolling" mark, `esc` to leave. A native scrollbar and
@@ -393,7 +423,8 @@ owed).
 
 ## Progress
 
-- Plan written from the code and docs; nothing built.
+- Plan written from the code and docs.
+- 2026-12-01: the user's decisions recorded (above).
 
 ## Owed
 
