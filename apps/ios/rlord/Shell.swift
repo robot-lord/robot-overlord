@@ -168,7 +168,7 @@ final class Shell: ObservableObject {
             // Switched to the dock (its microphone): the model loads before
             // the first tap. A fresh page asks with `settings`, and hears
             // the model's state.
-            if inputMode == "dock" || inputMode == "voice" { dictation.warm() }
+            if let inputMode, Self.warmsDictation(inputMode: inputMode) { dictation.warm() }
             dictation.announce()
         case .paste:
             // Read only when the page asks (its Paste key); iOS shows its
@@ -333,8 +333,15 @@ final class Shell: ObservableObject {
             covered = true
         case .background:
             covered = true
-            // The microphone stops in the background: what was said becomes text.
-            dictation.stop()
+            // The microphone stops in the background: what was said becomes
+            // text, in the time the OS gives (the page hears once back).
+            let last = FlushTask()
+            last.id = UIApplication.shared.beginBackgroundTask(withName: "rlord.dictation") { last.end() }
+            if let pass = dictation.stop() {
+                Task { await pass.value; last.end() }
+            } else {
+                last.end()
+            }
             leftAt = leftAt ?? Date()
             goingToBackground()
         @unknown default:

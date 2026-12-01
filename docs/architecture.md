@@ -1520,8 +1520,8 @@ arrived or was refused, the pane taken by another screen; played with
 `kind` dropped). The kinds name outcomes, not gestures: a key click
 can't come through without a contract change. The page sends `haptic`
 only when the shell's `settings` say `platform` `ios`. The shell plays
-dictation's own haptics without the page (recording live, stopped at
-the limit, failed). It sends
+dictation's own haptics without the page (recording live, stopped by
+itself at the limit or with the audio taken away, failed). It sends
 `back` when the user swipes right from the screen's left edge (its own
 pan for touches that begin within 20 pt of it, after WebKit's back
 swipe fails, so a swipe that starts on the terminal goes back too; the

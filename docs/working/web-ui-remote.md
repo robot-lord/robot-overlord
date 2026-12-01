@@ -6107,7 +6107,14 @@ Keys only.
   keeps its bar on top.
 
 Leaving the pane while listening cancels. The app going to the
-background stops and keeps the text. Debug builds take
+background stops and keeps the text: the last pass runs in a background
+task (`beginBackgroundTask`), so it finishes instead of waiting for the
+app to come back. The microphone taken away while listening (an
+interruption such as a call, the engine stopping itself on a route or
+configuration change, the media services reset: `AudioLost`) stops the
+same way, keeping what was said, felt as at the limit: the engine has
+stopped by then, so carrying on would record nothing, and a cancel
+would drop speech the user can't say again. Debug builds take
 `-rlordFakeDictation "<text>"` (a stand-in model and microphone, a word
 per quarter second, through the same states; `-rlordFakeModelSeconds N`
 makes its load take N seconds; the walk-through uses it for

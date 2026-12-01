@@ -16,8 +16,9 @@
 //
 // Three haptics, only for what the user can't easily see while they speak
 // (`Cue`): recording is live (after the microphone started, which can be
-// well after the tap), it stopped by itself at the limit, and a failure
-// ended it. Never for the user's own Done or cancel.
+// well after the tap), it stopped by itself (at the limit, or the audio
+// was taken away: a call, a route change; what was said is kept), and a
+// failure ended it. Never for the user's own Done or cancel.
 
 import AVFoundation
 import Foundation
@@ -136,18 +137,24 @@ struct Microphone {
     /// Starts recording into the buffer, as 16 kHz mono samples.
     var start: @MainActor (SampleBuffer) throws -> Void
     var stop: @MainActor () -> Void
+    /// After a start: calls back (once, on the main actor) if the audio is
+    /// taken away while recording, until `stop`.
+    var watch: @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
 
     /// The phone's, through AVAudioEngine.
     @MainActor static func live() -> Microphone {
         let audio = AVAudioEngine()
+        let lost = AudioLost()
         return Microphone(
             permission: { await AVAudioApplication.requestRecordPermission() },
             start: { buffer in try startAudio(audio, into: buffer) },
             stop: {
+                lost.end()
                 audio.inputNode.removeTap(onBus: 0)
                 audio.stop()
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            })
+            },
+            watch: { then in lost.begin(audio, then) })
     }
 
     @MainActor private static func startAudio(_ audio: AVAudioEngine, into buffer: SampleBuffer) throws {
@@ -233,7 +240,8 @@ final class DictationHaptics {
 final class Dictation {
     enum State { case idle, listening, working }
 
-    /// A haptic: recording is live, it stopped at the limit, or it failed.
+    /// A haptic: recording is live, it stopped by itself (at the limit, or
+    /// the audio was taken away), or it failed.
     enum Cue: Equatable { case recording, limit, failed }
 
     /// The speech model, as the page hears of it.
@@ -350,7 +358,16 @@ final class Dictation {
         announce()
         let load = loadModel
         let first = firstLoad
-        let t = Task.detached(priority: .userInitiated) { try await load(dir) }
+        let t = Task<any SpeechModel, Error> {
+            do {
+                return try await Task.detached(priority: .userInitiated) { try await load(dir) }.value
+            } catch {
+                // Before anyone awaiting the load hears of it: a stop's
+                // last pass reads it to tell a failed load from a failed pass.
+                self.model = .failed
+                throw error
+            }
+        }
         loading = t
         let started = ContinuousClock.now
         Task {
@@ -425,6 +442,9 @@ final class Dictation {
                 emit(Self.failure(.failed, "The microphone didn't start: \(error.localizedDescription)"))
                 return
             }
+            // Taken away mid-recording (a call, a route change): what was
+            // said so far becomes text, as at the limit.
+            mic.watch { self.audioLost(gen, n) }
             // Recording starts at once; the text follows once the model is ready.
             cue(.recording)
             emit(Self.event("listening", text: ""))
@@ -432,8 +452,12 @@ final class Dictation {
         }
     }
 
-    func stop() {
-        guard state == .listening, let model = load() else { return }
+    /// Stop listening and make text of what was said. The last pass, to
+    /// await (the shell keeps the app running for it in the background);
+    /// nil when not listening.
+    @discardableResult
+    func stop() -> Task<Void, Never>? {
+        guard state == .listening, let model = load() else { return nil }
         let gen = generation
         stopAudio()
         state = .working
@@ -443,7 +467,7 @@ final class Dictation {
         let number = dictations
         let stopped = ContinuousClock.now
         let tapped = tappedAt
-        Task {
+        return Task {
             var text = ""
             do {
                 // Under a quarter of a second is a tap, not speech.
@@ -473,6 +497,16 @@ final class Dictation {
             state = .idle
             emit(Self.event("done", text: text))
         }
+    }
+
+    /// The microphone was taken away while listening: stopped by itself,
+    /// felt as at the limit, and what was said is kept.
+    private func audioLost(_ gen: Int, _ number: Int) {
+        guard gen == generation, state == .listening else { return }
+        NSLog("rlord: dictation \(number): the audio was taken away; stopping")
+        Timings.log("dictation \(number): audio taken away (interruption or route change): stopping")
+        cue(.limit)
+        stop()
     }
 
     func cancel() {
@@ -594,4 +628,45 @@ struct FakeSpeech: SpeechModel {
 
 enum DictationError: Error {
     case format
+}
+
+/// What takes the microphone away mid-recording: an interruption (a call,
+/// Siri, an alarm), the engine stopping itself on a configuration change
+/// (a route change: headphones in or out, a Bluetooth microphone), or the
+/// media services resetting. Each leaves the engine stopped and the tap
+/// silent, so recording would carry on with nothing coming in.
+@MainActor
+final class AudioLost {
+    private var observers: [NSObjectProtocol] = []
+
+    func begin(_ engine: AVAudioEngine, _ then: @escaping @MainActor () -> Void) {
+        end()
+        let center = NotificationCenter.default
+        let fire: @Sendable (Notification) -> Void = { [weak self] note in
+            if note.name == AVAudioSession.interruptionNotification {
+                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard raw.flatMap(AVAudioSession.InterruptionType.init) == .began else { return }
+            }
+            MainActor.assumeIsolated {
+                guard let self, !self.observers.isEmpty else { return }
+                self.end()
+                then()
+            }
+        }
+        let session = AVAudioSession.sharedInstance()
+        observers = [
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: session, queue: .main, using: fire),
+            center.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main,
+                using: fire),
+            center.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main, using: fire),
+        ]
+    }
+
+    func end() {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+    }
 }

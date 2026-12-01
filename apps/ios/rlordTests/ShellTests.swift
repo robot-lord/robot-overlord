@@ -528,6 +528,58 @@ final class DictationModelTests: XCTestCase {
         XCTAssertEqual(cues, [.recording, .failed])
     }
 
+    func testAStopWhileTheLoadFailsIsTheFailedModelNotAnError() async {
+        let gate = gate!
+        d.loadModel = { _ in
+            await gate.wait()
+            throw Broken()
+        }
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        d.stop()
+        await gate.release()
+        await until("idle") { self.d.state == .idle }
+        // The stop's last pass heard of the failed load after the model's
+        // state said so, whichever of its awaiters ran first.
+        XCTAssertEqual(d.model, .failed)
+        let said = got.compactMap { $0["state"] as? String }.filter { $0 != "model" }
+        XCTAssertEqual(said.suffix(2), ["working", "idle"])
+        XCTAssertFalse(got.contains { $0["state"] as? String == "error" }, "the failed model says it, with Retry")
+    }
+
+    func testAudioTakenAwayStopsAndKeepsWhatWasSaid() async {
+        var lost: (@MainActor () -> Void)?
+        d.mic.watch = { lost = $0 }
+        await gate.release()
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil && lost != nil }
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        lost?()
+        await until("done") { self.got.last?["state"] as? String == "done" }
+        XCTAssertEqual(got.last?["text"] as? String, "8000 samples")
+        XCTAssertEqual(cues, [.recording, .limit], "felt as stopping by itself")
+        XCTAssertEqual(micStops, 1)
+        // A late call (after it stopped) does nothing.
+        let n = got.count
+        lost?()
+        XCTAssertEqual(got.count, n)
+        XCTAssertEqual(cues, [.recording, .limit])
+        XCTAssertEqual(micStops, 1)
+    }
+
+    func testAStopHandsBackItsLastPass() async {
+        await gate.release()
+        XCTAssertNil(d.stop(), "not listening: nothing to wait for")
+        d.start()
+        await until("listening") { self.d.state == .listening && self.buffer != nil }
+        buffer?.append([Float](repeating: 0, count: 8_000))
+        let pass = d.stop()
+        XCTAssertNotNil(pass)
+        await pass?.value
+        XCTAssertEqual(got.last?["state"] as? String, "done")
+    }
+
     func testAMemoryWarningLetsAnIdleModelGo() async {
         d.warm()
         d.release()
