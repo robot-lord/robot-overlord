@@ -1,0 +1,401 @@
+**Status:** in progress (plan only; nothing built. Waiting for the user's calls in "Open questions")
+
+# The desktop web page: as nice as the terminal
+
+The user's goal: "the web interface for this would be as nice to use as
+directly using the terminal".
+
+Scope: the **desktop browser page** (`crates/web/ui`, entry `main.tsx`,
+served by `rlord-web` on `127.0.0.1`). Not the phone page (`phone.ts`,
+`views/Phone.tsx`, `phone.css`), which shares components with it and must
+not regress. Branch: `feat/web-ui-6`, off `feature/web` (dark: no
+releases until the final merge to `main`).
+
+This doc is the gap list, the target, the rounds, and the record of what
+each round built and what is owed. No time estimates in it or in reports
+about it.
+
+## What the page is today
+
+Read from the code at `2634dc6` (PR #96). Not looked at live for this
+plan: the scratch demo at `/tmp/rwd/r2` runs real Claude, and this
+machine has no headless browser the repo's tooling drives. Round 0 fixes
+that.
+
+- **Layout** (`main.tsx`, `app.css`): a header bar (brand, connection,
+  Code folder / Keys / Devices), a fixed 440 px list on the left, the
+  rest for one view. Under 900 px, one at a time.
+- **List** (`views/List.tsx`): New session / Manual buttons, Sessions and
+  Groups tabs, a filter box (the daemon parses the TUI's syntax), sort
+  select, reverse, live/archived select, the overlord's row with a "tell
+  the overlord" box, then rows as cards (status, name, agent, usage, age,
+  tags, description).
+- **A session** (`views/Session.tsx`, `components/Actions.tsx`): a header
+  line (name, status, agent, model, branch, tags, description), a row of
+  buttons (Resume / Restart / Stop / Archive / Pin / Edit / Fork), then
+  the live pane.
+- **The pane** (`components/Pane.tsx`, `term.ts`): xterm.js 6 with the
+  fit and WebGL addons only, 13 px, one fixed dark theme, `scrollback:
+  0` (tmux keeps history; the wheel enters copy mode), Option is Meta,
+  Option-click selects past tmux's mouse mode. Control (one holder, Take
+  over) works.
+- **Forms**: describe-then-confirm new session, manual, fork, code
+  folder, keys (read-only), devices.
+- **Keys**: `n`, `N`, `f`, and only when focus is outside the pane and
+  any field. Nothing else.
+- **Tests**: vitest units over the page's logic (`test/*.test.ts`,
+  xterm headless for the terminal), fixtures held to the daemon by
+  `crates/daemon/tests/web_api.rs`. No test drives the desktop page in a
+  real browser.
+
+## What a user does in the TUI and the terminal
+
+The TUI (`crates/tui`, defaults from `[keys]`):
+
+- Move: `j`/`k`, `g`/`G`, wheel, click. Open: `enter` (resumes a stopped
+  one), double-click, digits `1`–`9`.
+- Find: `/` filters as you type, `enter` attaches to the top match.
+  `o` sort, `O` reverse, `a` archived, `U` usage measure.
+- Tabs and groups: `tab`, `H`/`L`, `h`/`l` between the group column and
+  its sessions, `p` favourite, `J`/`K` reorder favourites, `R` rename a
+  group.
+- Act on the selected row: `r` restart, `S` stop, `x` archive (asks),
+  `u` unarchive, `p` pin, `R` rename, `D` describe, `E` notes
+  (`$EDITOR`), `#` tags editor (suggests tags in use), `f` fork, `n` /
+  `N` new. Right-click: the same as a menu.
+- Look: the preview (live pane) and the details card (status in words,
+  repo, branch, working dir, four timestamps, tags, description, notes,
+  background tasks, shells, Remote Control, sub-agents); `l` the event
+  log; hover a row for what each status mark means; `?` every key and
+  symbol; `:` the command launcher.
+- The overlord: Option-O opens its overlay over anything, Option-S
+  switches agent.
+- From inside any agent pane: Option-D back to the list, Option-O the
+  overlord, Option-T take over.
+
+The terminal itself (an attached tmux pane in kitty, iTerm2, Ghostty):
+every key reaches the agent; the wheel scrolls history; drag selects and
+the terminal copies it; paste (text, and images where the agent takes
+them); URLs open on click; the font, size and theme are the user's own;
+resize is instant; nothing else on screen.
+
+## Gaps, ranked by how much they hurt daily use
+
+1. **The keyboard stops at the pane.** Once the terminal has focus there
+   is no key back to the list, to the overlord, or to another session.
+   The web key table (`rlord-web`, `tmux::bind_web_table`) has no
+   keyboard bindings on purpose, so Option-D goes to the agent. In the
+   terminal that one key is pressed constantly. Every switch on the page
+   is a mouse trip.
+2. **The list has no keyboard.** No `j`/`k`, `enter`, `/`, digits, sort,
+   archived, tab or group keys, no per-row action keys. The TUI's whole
+   model (search, enter, act) is missing.
+3. **No fast switch.** No "jump to a session by typing", no "back to the
+   one I was in", no "next one that needs me". With the list out of
+   reach by keyboard, this compounds gap 1.
+4. **The terminal is a guest in its own view.** Header bar, session
+   header and a row of buttons sit above it; the list takes a fixed 440
+   px beside it and can't be narrowed or hidden. On a laptop the pane is
+   much smaller than the same session in a terminal window.
+5. **Copy, scroll and links are worse than a terminal.**
+   - Selecting needs Option-drag whenever the agent has the mouse; plain
+     drag starts tmux's copy mode, whose copy never reaches the system
+     clipboard (no OSC 52 handling, no bridge from tmux's buffer).
+   - `Ctrl-C` can't copy on Linux and Windows (it is the interrupt) and
+     there is no `Ctrl-Shift-C` / `Ctrl-Shift-V`.
+   - History is tmux copy mode only: no native scrollbar, no find.
+   - URLs and file paths aren't clickable (no links addon).
+6. **Browser-owned keys never arrive**: `Cmd-W`/`T`/`N`/`L`, and on
+   Linux and Windows `Ctrl-W`/`T`/`N`. `Ctrl-W` (delete word) closes the
+   tab. A browser tab can't fix this; an installed app window with the
+   Keyboard Lock API (Chromium) can for most of them.
+7. **The page doesn't call you.** The title is always "rlord": no count
+   of sessions that need you in the tab, no notification when one starts
+   waiting. In the terminal the list is one key away; a browser tab is
+   usually behind another.
+8. **Fixed look.** One dark terminal theme and a 13 px font, whatever
+   `theme` in `config.toml` says and whatever the user's terminal uses.
+   No font size keys.
+9. **No details.** The header shows a few facts; the TUI's details card
+   (working dir, repo, timestamps, notes shown, sub-agents, shells,
+   background tasks, the status explained) and the event log aren't
+   there. Notes are only inside the Edit form.
+10. **Row actions and editing are slower.** Every action is a button on
+    the open session; nothing acts on a list row without opening it (no
+    context menu, no keys). Tags are a plain text field (no suggestions,
+    no "new tag?" check). No usage-measure switch. Groups can't be
+    favourited, reordered or renamed (no ops exist for these).
+11. **The overlord is a place, not an overlay.** Going to it leaves the
+    session; in the terminal Option-O drops it over what you were doing
+    and puts you back. The "tell" box covers one-line requests only.
+12. **No help or launcher.** No `?` (keys, status symbols), no `:`.
+13. **Small things**: the empty right side says only "Pick the overlord
+    or a session"; the list is cards where the TUI is a dense table;
+    hovering a status mark explains less than the TUI's popup.
+
+Not gaps (by design, stays so): changing keys, first-time overlord
+setup, and pairing/confirming/revoking devices from anywhere but the
+user's own hand.
+
+## Target experience
+
+A window you can live in without the mouse, where the terminal is the
+main thing and the list is a sidebar.
+
+- **Terminal first.** With a session open the pane fills the window
+  except for one slim line (name, status, a few facts, a `⋯` menu for
+  the actions). The list is a sidebar that can be resized and hidden
+  (remembered in `localStorage`). Details are a panel opened on demand,
+  not rows above the pane.
+- **One escape key, as in the terminal.** The page handles a small set of
+  *page keys* before xterm.js sees them, mirroring rlord's tmux
+  bindings: back to the list (Option-D), the overlord (Option-O), take
+  over (Option-T), a switcher. They are read from the daemon's key
+  config (`keys.list` already returns it) so a user who moved Option-D
+  gets the same key here. Everything else goes to the agent, as today.
+- **The list has the TUI's keys.** Focus in the list: `j`/`k`,
+  `g`/`G`, `enter`, `/`, digits, `o`/`O`/`a`/`U`, `tab`, `H`/`L`, and
+  the row actions with the TUI's confirmations. Same letters, read from
+  the same config. A user who knows the TUI knows the page.
+- **A switcher** (the page's `:` and `/` in one): type to filter
+  sessions and commands, `enter` goes. Opened from anywhere, the pane
+  included.
+- **Copy and paste like a terminal app**: selection copies; tmux's
+  copy-mode copy lands on the system clipboard; paste works with the
+  platform's keys; links open.
+- **The page calls you**: the tab title carries the count that need
+  you; opt-in notifications.
+- **It looks like the user's rlord**: the page's terminal theme follows
+  `theme`; font and size are settable.
+- **An app window when wanted**: installable (a web manifest), where the
+  browser's own keys can be locked to the page.
+
+What it is not: a second TUI drawn in HTML. Forms, menus, details and
+editing use what a browser is good at (real text fields, a context menu,
+a resizable panel).
+
+## Constraints
+
+- **The `rlord` binary has no network code** (`cargo xtask check-deps`).
+  Everything here is in `crates/web` and `crates/web/ui`, plus plain
+  daemon RPCs.
+- **A new browser action is an op**: on `web::OPS`
+  (`crates/daemon/src/web.rs`) with its arguments and its `remote` flag,
+  in `proto.ts`'s `OPS`, tested in `crates/daemon/tests/web_api.rs`.
+  `ui.*`, `setup.*`, `config.*`, `tmux.*`, `admin.*` stay forbidden
+  families; what a page needs from them is hand-answered with arguments
+  picked one by one. New ops here default to `remote: false` (desktop
+  only) unless the phone wants them; a remote one stays within
+  `web::API`'s level (`remote_api.json`).
+- **CSP.** The local plugin sends `style-src 'self' 'unsafe-inline'`
+  (`crates/web/src/http.rs`, for xterm.js's run-time `<style>`); the
+  phone app's page is `style-src 'self'`. The code is shared, so the
+  rule is the phone's: classes in CSS files, no `style="…"`, no
+  `<style>`, no external fonts or images; CSSOM writes only for truly
+  dynamic values (a dragged sidebar width). `script-src 'self'`: no CDN,
+  every addon bundled and listed in `THIRD-PARTY-LICENSES.md`.
+- **The phone page must not regress.** Desktop-only modules are imported
+  only from `main.tsx` (as `views/panes.tsx` is), so the phone bundle
+  doesn't grow or gain a network API (`cargo xtask web check-app`,
+  `check-deps`). Shared components change only behind a prop the phone
+  doesn't pass. Desktop CSS goes in a new `desktop.css` imported by
+  `main.tsx`, or in `app.css` under `.app` selectors the phone doesn't
+  match. Each round runs `cargo xtask web check`, `web build --app`,
+  `web check-app`, `app test-e2e` (and `app test-ios` when a shared
+  component changed).
+- **Forms follow describe, then confirm** (CLAUDE.md): a describe field,
+  hint fields with defaults, a `confirm_*` tool that reopens the form.
+  No new form in this plan needs an overlord turn; metadata edits (tags,
+  description, notes) are direct, as in the TUI.
+- **The overlord's instructions**: a new thing the overlord can see or
+  set (a list view value, a UI command the page takes) updates
+  `crates/daemon/src/overlord.md` in the same change. Page-only
+  conveniences (keys, sidebar width, the switcher) don't.
+- **Control is unchanged**: one holder per pane, enforced by the daemon
+  and the plugin. Page keys are navigation, never a way around it.
+- **Device actions stay the user's**: no key or command confirms or
+  revokes a device without the Devices form.
+- **No install migrations**: new settings get defaults at creation.
+- **Official docs**: a round that changes what the page does updates
+  "Web UI" in `docs/architecture.md` and "The web UI" in
+  `docs/guide.md` in the same PR.
+
+## Rounds
+
+One branch (`feat/web-ui-6`), one PR into `feature/web`, a commit or a
+few per round. Each round is usable by itself. Order is by hurt.
+
+### Round 0: see it, and test it in a browser
+
+- `cargo xtask web e2e`: start a scratch rlord (the demo's set-up:
+  own tmux socket, stand-in agents, `RLORD_NO_LOGIN_SHELL=1`, own data
+  dir and port, `127.0.0.1`), open the desktop page in a headless
+  browser, run tests, write screenshots to a folder. Never `tmux -L
+  rlord`, never the default server, no real agent.
+- First tests: the list loads; opening a session shows its pane; typed
+  text reaches the stand-in agent; `n` opens the form.
+- "Before" screenshots at 1440×900 and 1280×720: list, a session, the
+  overlord, each form. Kept out of git.
+
+Accept: the task passes locally and in CI's web job; screenshots exist.
+
+### Round 1: keys
+
+- `keymap.ts` (pure, unit-tested): the daemon's key config (`keys.list`)
+  to page bindings; which keys are page keys in the pane, which apply in
+  the list.
+- Page keys while the pane has focus, taken in
+  `attachCustomKeyEventHandler` (desktop only): back to the list, the
+  overlord, take over, the switcher (round 2). Focus goes to the list's
+  selected row.
+- List keys: move, top/bottom, open, digits, filter (`/` focuses the
+  box; `enter` there opens the top match; `esc` clears then leaves),
+  sort, reverse, archived, tab, `H`/`L`, group column `h`/`l`.
+- Row action keys on the selected row with the TUI's confirmations:
+  restart, stop, archive, unarchive, pin, fork, rename, describe, notes,
+  tags (the last four open the Edit form focused on that field until
+  round 5).
+- `?`: every key and every status symbol, from the same table.
+- Focus is visible (a ring on the list, the cursor in the pane) and
+  never lost: closing a form or a menu returns it where it was.
+
+Accept: from page load, open a session, type, return, filter, open
+another, archive one, all without the pointer (an e2e test does exactly
+this). Unit tests for `keymap.ts`. A key the user changed in
+`config.toml` changes on the page (e2e with a scratch config). The
+phone's bundle and tests unchanged.
+
+### Round 2: terminal first, and the switcher
+
+- Layout: the pane fills the main area; the session header becomes one
+  line; the action buttons move into a `⋯` menu (also the row's
+  right-click menu) with their keys shown. Sidebar: drag to resize, a
+  key and a button to hide, both remembered.
+- The switcher: sessions (the daemon's filter, as the list's) and
+  commands (the launcher's set that makes sense here: sort, archived,
+  usage, new, code folder, keys, devices, web-only ones such as hide
+  sidebar). "Previous session" (a page-side stack) and "next that needs
+  you" as commands with keys.
+- The overlord as a drawer over the current session (its pane, sized as
+  a holder), toggled by the overlord key; `#/overlord` stays as the full
+  view. Depends on question 4.
+- The empty state: what needs you, and the keys.
+
+Accept: at 1440×900 the pane's rows and columns are within a few of a
+terminal window the same size (measured in e2e and written here). The
+switcher reaches any session in a filter word plus `enter`. Screenshots
+reviewed against round 0's.
+
+### Round 3: the terminal's own quality
+
+- Clipboard: selection copies (`Cmd-C`; `Ctrl-Shift-C` and
+  `Ctrl-Shift-V` elsewhere); tmux's copy-mode copy reaches the system
+  clipboard (OSC 52 through the view client: `set-clipboard` on the
+  view session, xterm.js's clipboard addon, write only, never read).
+  Plain-drag selection when the agent hasn't asked for the mouse.
+- Links: the web-links addon; open in a new tab with `noopener`. Only
+  `http`/`https`.
+- History: depends on question 3 (keep tmux copy mode and add key help,
+  or give the page its own scrollback and find).
+- Font size keys (`Cmd`/`Ctrl` `+`/`-`/`0`, remembered); the font family
+  from a setting; the terminal theme from rlord's `theme` (a new
+  read-only op or a field in `hello`; the palette table lives in one
+  place and a fixture holds the page's copy to it).
+- Unicode width (the unicode addon) checked against the agents' TUIs.
+
+Accept: e2e copies a selection and a copy-mode yank and reads both from
+the clipboard; a URL in the pane is a link; font size survives a reload;
+each theme's screenshot matches the TUI's palette. `app test-term` still
+passes (the phone shares `term.ts`).
+
+### Round 4: the page calls you, and the app window
+
+- The tab title: the count that need you and the open session's name. A
+  favicon mark while any do.
+- Notifications (opt-in, asked on a click, off by default): a session
+  starts needing you while the page is hidden. Click goes to it. Driven
+  from snapshots; no new op.
+- A web manifest and icons so the page installs as an app window
+  (Chromium, Safari's "Add to Dock"). In that window, Keyboard Lock
+  where the browser has it, so `Ctrl-W`, `Cmd-W` and friends reach the
+  agent; a visible line says which keys the browser still keeps.
+  `rlord web` gains nothing new: the installed app opens the same URL.
+
+Accept: unit tests for the title and the notify rule (one per change of
+state, none for the session on screen); e2e checks the manifest is
+served with the right headers and the CSP still holds. A by-hand list
+for what a headless browser can't show (installed window, locked keys).
+
+### Round 5: details, editing, groups
+
+- A details panel (a key and a button): the TUI card's fields. Needs
+  what `SessionBase` lacks (sub-agents, shells, background tasks, the
+  status lines): one read-only op returning the card `rlord show`
+  prints, built by the daemon so the page doesn't re-derive it. The
+  event log as a tab of the panel.
+- Inline edits: description and notes in place; the tags editor with
+  suggestions from the snapshot's groups and the "new tag?" check.
+- Groups: favourite, reorder, rename (new ops over the daemon's existing
+  group methods; the overlord already has tools for these, so
+  `overlord.md` needs nothing new).
+- The usage-measure switch; a denser row option (one line per session).
+
+Accept: `web_api.rs` tests for each new op; fixture-held types; e2e for
+the tags editor and a group rename.
+
+### Reconcile
+
+The round that finishes the effort promotes what lasts into
+`docs/architecture.md` ("Web UI": page keys and where they come from,
+the clipboard path, the app window) and `docs/guide.md`, then removes
+this doc (a residue in `docs/working-archive/` only if something is
+owed).
+
+## Open questions (the user's call)
+
+1. **Which browser tool drives the e2e tests and screenshots?**
+   Recommend Playwright as a dev dependency of `crates/web/ui` only,
+   run by `cargo xtask web e2e`, Chromium first. It is the only way to
+   check keys, focus and the clipboard for real, and it gives the
+   screenshots. Cost: a large dev download and a CI job. Alternative:
+   vitest's browser mode (also Playwright underneath).
+2. **Do page keys mirror rlord's tmux keys (Option-D, Option-O,
+   Option-T) or get their own?** Recommend mirror, read from the
+   config: one habit for both. Risk: Option-D can never be sent to an
+   agent from the page, the same as in the terminal.
+3. **History: tmux copy mode, or the page's own scrollback?** Recommend
+   keeping tmux's (one history, the same on every screen, no extra
+   bytes) and fixing what hurts around it: copy reaching the clipboard,
+   a visible "scrolling" mark, `esc` to leave. A native scrollbar and
+   find would need the pane's history sent to the page and kept in step
+   with tmux: a large, risky change for a later effort if still wanted.
+4. **The overlord as a drawer over a session?** It means the page holds
+   two panes at once (a session and the overlord), which Control allows
+   (they are different panes) but the page has never done. Recommend
+   yes, in round 2, since it is how the terminal works; fall back to
+   "the overlord key toggles between the overlord and where you were"
+   if two live panes prove fiddly.
+5. **More than one session on screen (splits)?** A browser could; the
+   terminal can't without the user's own tmux. Recommend no for this
+   effort: two browser windows already do it, each a page of its own.
+6. **Notifications and the installed app window: in scope?** Recommend
+   yes to both (round 4): they are what makes a browser tab feel like
+   an app you can leave open. Both opt-in.
+7. **The page's theme from `theme` in `config.toml`, or its own
+   setting?** Recommend follow `config.toml`, with the terminal font and
+   size as page settings (they differ per screen).
+8. **Round order.** Recommend as written (keys, layout, terminal
+   quality, alerts, details). If copy and paste hurt most in the user's
+   own use, round 3's clipboard part can move ahead of round 2.
+9. **One PR for all rounds, or two?** Recommend one PR into
+   `feature/web` (the user's preference for fewer, larger PRs), opened
+   after round 2 with the user's go-ahead and grown from there.
+
+## Progress
+
+- Plan written from the code and docs; nothing built.
+
+## Owed
+
+- A live look at the page (round 0's screenshots) to confirm or correct
+  the gap list, the ranking of gaps 4, 5 and 13 in particular.
