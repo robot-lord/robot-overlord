@@ -21,7 +21,6 @@
 //! bridge, answered by `<name>.done`). After the run the fake model's log
 //! must have no `BLOCKED` line.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,6 +30,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::app_dev::{build_device, DeviceBridge};
 use crate::cmd::{self, run};
+use crate::demo::{free_port, Demo};
 use crate::web;
 
 const UI: &str = "crates/web/ui";
@@ -53,7 +53,13 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         "rlord-relay",
     ]))?;
     // A short folder: the daemon's unix socket lives under it.
-    let demo = Demo::start(root)?;
+    let demo = Demo::start(
+        root,
+        "rlord-term",
+        &["--real-claude"],
+        // Answers slow enough to interrupt one with Esc.
+        &[("RLORD_FAKE_MODEL_DELAY_MS", "250")],
+    )?;
     let relay = Relay::start(root, &demo.dir.join("relay"))?;
     let env = demo.env()?;
     let mut rlord = |args: &[&str]| -> Command {
@@ -199,91 +205,6 @@ fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
-/// The demo rlord, stopped (and its folder removed) when dropped.
-struct Demo {
-    root: PathBuf,
-    dir: PathBuf,
-    socket: String,
-}
-
-impl Demo {
-    fn start(root: &Path) -> Result<Demo> {
-        let id = std::process::id();
-        let dir = PathBuf::from(format!("/tmp/rlord-term-{id}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        let socket = format!("rlord-term-{id}");
-        let d = Demo {
-            root: root.to_path_buf(),
-            dir: dir.clone(),
-            socket: socket.clone(),
-        };
-        run(Command::new(root.join("scripts/demo/demo.sh"))
-            .args(["--real-claude", "--web"])
-            .arg(&dir)
-            .env("RLORD_DEMO_SOCKET", &socket)
-            // Answers slow enough to interrupt one with Esc.
-            .env("RLORD_FAKE_MODEL_DELAY_MS", "250"))?;
-        // The plugin on a free port of its own (another demo or a real
-        // install may have the default one).
-        let cfg = dir.join("config/robot-overlord/config.toml");
-        let mut text = std::fs::read_to_string(&cfg)?;
-        text.push_str(&format!("\n[web]\nport = {}\n", free_port()?));
-        std::fs::write(&cfg, text)?;
-        Ok(d)
-    }
-
-    /// The demo's environment (`env.sh`'s exports).
-    fn env(&self) -> Result<BTreeMap<String, String>> {
-        let text = std::fs::read_to_string(self.dir.join("env.sh"))?;
-        Ok(parse_env(&text, &std::env::var("PATH").unwrap_or_default()))
-    }
-}
-
-impl Drop for Demo {
-    fn drop(&mut self) {
-        // (RLORD_TERM_KEEP=1: leave it running, to look at after a failure.)
-        if std::env::var("RLORD_TERM_KEEP").as_deref() == Ok("1") {
-            eprintln!(
-                "kept the demo: scripts/demo/demo.sh --stop {}",
-                self.dir.display()
-            );
-            return;
-        }
-        let _ = Command::new(self.root.join("scripts/demo/demo.sh"))
-            .arg("--stop")
-            .arg(&self.dir)
-            .status();
-        // (Claude Code's processes may write its home once more on the
-        // way out: remove again after a moment.)
-        for _ in 0..3 {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// `export A=1 B=2` lines as a map (`$PATH` as given).
-fn parse_env(text: &str, path: &str) -> BTreeMap<String, String> {
-    let mut m = BTreeMap::new();
-    for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("export ") else {
-            continue;
-        };
-        for kv in rest.split_whitespace() {
-            if let Some((k, v)) = kv.split_once('=') {
-                m.insert(k.to_string(), v.replace("$PATH", path));
-            }
-        }
-    }
-    m
-}
-
-fn free_port() -> Result<u16> {
-    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free port")?;
-    Ok(l.local_addr()?.port())
-}
-
 /// The real relay on 127.0.0.1, killed when dropped.
 struct Relay {
     child: Child,
@@ -351,16 +272,6 @@ impl Drop for Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_demos_env_is_read() {
-        let text = "export XDG_DATA_HOME=/tmp/d/data XDG_CONFIG_HOME=/tmp/d/config\n\
-                    # a comment\nexport PATH=/tmp/d/bin:$PATH\n";
-        let m = parse_env(text, "/usr/bin");
-        assert_eq!(m["XDG_DATA_HOME"], "/tmp/d/data");
-        assert_eq!(m["PATH"], "/tmp/d/bin:/usr/bin");
-        assert_eq!(m.len(), 3);
-    }
 
     #[test]
     fn only_other_destinations_are_blocked_lines() {

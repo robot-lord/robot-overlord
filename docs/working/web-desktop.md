@@ -425,6 +425,25 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
 
 - Plan written from the code and docs.
 - 2026-12-01: the user's decisions recorded (above).
+- Round 0 built: `cargo xtask web e2e` (`xtask/src/web_e2e.rs`; the demo
+  harness shared with `app test-term` in `xtask/src/demo.rs`), Playwright
+  1.65.1 and `@types/node` as dev dependencies, tests in
+  `crates/web/ui/test/web-e2e/` (their own tsconfig, Node's types kept out
+  of the page's; `web check` typechecks them), a CI step in the `web` job
+  with the browser cached. Tests: the list loads, a pane opens, typing
+  reaches the stand-in agent (read back from the demo's tmux), `n` opens
+  the form, screenshots of every screen and form at 1440×900 and
+  1280×720. Passes locally; CI not yet run (nothing pushed).
+  - Seen in the screenshots: a pane another page held minutes ago (30 s
+    away grace) opens as a viewer, scaled small: the e2e takes over
+    first (`hold`). Confirms gap 4 (the pane is small beside a 440 px
+    list and three header rows).
+  - The new-session form ignores Escape until its defaults load, and a
+    modal's first focus is its close button (the header's, first in the
+    document), not its first field. Round 1 fixes focus on the desktop.
+  - The demo's form defaults show a real folder of this machine (the
+    daemon's code-folder guess): harmless locally; screenshots aren't
+    shared.
 
 ## Owed
 

@@ -15,6 +15,7 @@ mod build;
 mod bump;
 mod check_deps;
 mod cmd;
+mod demo;
 mod demo_claude;
 mod demo_wrap;
 mod dev_daemon;
@@ -32,6 +33,7 @@ mod tools;
 mod version;
 mod web;
 mod web_app;
+mod web_e2e;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -52,9 +54,9 @@ usage: cargo xtask <task>
       the relay's container image (amd64, arm64) from a release's relay tarballs
   check-deps
       fail if the rlord binary depends on network code (the web plugin's)
-  web install|check|build [--app]|check-app|watch
+  web install|check|build [--app]|check-app|watch|e2e
       the web plugin's page (crates/web/ui) and the phone app's (--app): install its
-      pinned tools, check, build
+      pinned tools, check, build; e2e: the desktop page in a browser against a demo
   e2e vectors [--check] | wasm | test-wasm
       the end-to-end crypto core's test vectors and WASM build (crates/e2e)
   app bindings | core-ios | ios [--sim [NAME] | --device ID] | test-ios [--unit]
@@ -121,7 +123,7 @@ fn main() -> ExitCode {
         "dev-daemon" => dev_daemon::main(rest),
         "check-version-bump" => bump::main(rest),
         "check-deps" => check_deps::main(rest),
-        "web" => web::main(rest),
+        "web" => web::main(rest, &invoked_from),
         "e2e" => e2e::main(rest),
         "app" => app::main(rest),
         "update-tap" => tap::main(rest, &invoked_from),

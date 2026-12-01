@@ -41,7 +41,15 @@ export default defineConfig(({ mode }) => {
       // end-to-end tests need a host and the bridge (`cargo xtask app
       // test-e2e`, vitest.app-e2e.config.ts), and its terminal tests a
       // real-Claude demo too (`app test-term`, vitest.app-term.config.ts).
-      exclude: ["test/e2e/**", "test/app-e2e/**", "test/app-term/**", "node_modules/**"],
+      // The desktop page's browser tests are Playwright's (`cargo xtask web
+      // e2e`, playwright.config.ts).
+      exclude: [
+        "test/e2e/**",
+        "test/app-e2e/**",
+        "test/app-term/**",
+        "test/web-e2e/**",
+        "node_modules/**",
+      ],
       environment: "node",
     },
   };

@@ -1,0 +1,152 @@
+//! `cargo xtask web e2e`: the desktop page in a real browser (Playwright,
+//! Chromium, headless) against a scratch rlord. It starts:
+//!
+//! - a demo rlord with stand-in agents (`scripts/demo/demo.sh --web`: its
+//!   own data, config and tmux socket, `RLORD_NO_LOGIN_SHELL=1`, a
+//!   stand-in login shell, the plugin on a free port of `127.0.0.1`);
+//! - its web plugin (`rlord web url`, which prints the page's address);
+//! - the Playwright project `playwright.config.ts` (`test/web-e2e/`).
+//!
+//! The tests are told (environment): `RLORD_E2E_URL` (the page, with its
+//! token), `RLORD_E2E_SHOTS` (where screenshots go), `RLORD_E2E_TMUX` and
+//! `RLORD_E2E_SOCKET` (to look at the demo's tmux: `tmux -L`), and
+//! `RLORD_E2E_DAEMON` (the demo daemon's socket) with `RLORD_E2E_CONFIG`
+//! (its `config.toml`), to change a key and reload. Never `tmux -L rlord`
+//! or the default server, no real agent, no model.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+use crate::cmd::{self, run};
+use crate::demo::Demo;
+use crate::web;
+
+const CONFIG: &str = "playwright.config.ts";
+
+const USAGE: &str = "usage: cargo xtask web e2e [--shots DIR] [--grep PATTERN] [--headed]
+
+  the desktop page in headless Chromium (Playwright) against a demo rlord with stand-in
+  agents; screenshots into --shots (default target/web-e2e/shots).
+  RLORD_WEB_E2E_KEEP=1 leaves the demo running afterwards.";
+
+/// The task's options.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Opts {
+    shots: Option<PathBuf>,
+    grep: Option<String>,
+    headed: bool,
+}
+
+fn parse(args: &[String]) -> Result<Opts> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--shots" => o.shots = Some(it.next().context("--shots needs a folder")?.into()),
+            "--grep" => o.grep = Some(it.next().context("--grep needs a pattern")?.clone()),
+            "--headed" => o.headed = true,
+            _ => return cmd::usage(USAGE),
+        }
+    }
+    Ok(o)
+}
+
+pub fn main(root: &Path, ui: &Path, args: &[String], invoked_from: &Path) -> Result<()> {
+    let opts = parse(args)?;
+    for tool in ["tmux", "sqlite3", "python3"] {
+        if which(tool).is_none() {
+            bail!("web e2e needs {tool} (the demo uses it)");
+        }
+    }
+    let tmux = which("tmux").context("tmux")?;
+    web::ensure_installed(ui)?;
+    install_browser(ui)?;
+    let shots = match opts.shots {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => invoked_from.join(p),
+        None => root.join("target/web-e2e/shots"),
+    };
+    std::fs::create_dir_all(&shots)?;
+
+    let demo = Demo::start(root, "rlord-web-e2e", &[], &[])?;
+    let out = cmd::output(&mut demo.rlord(&["web", "url"])?)?;
+    let url = page_url(&out).with_context(|| format!("`rlord web url` printed no URL:\n{out}"))?;
+
+    let mut c = web::tool(ui, "playwright")?;
+    c.args(["test", "--config", CONFIG]);
+    if let Some(g) = &opts.grep {
+        c.args(["--grep", g]);
+    }
+    if opts.headed {
+        c.arg("--headed");
+    }
+    c.env("RLORD_E2E_URL", &url)
+        .env("RLORD_E2E_SHOTS", &shots)
+        .env("RLORD_E2E_TMUX", &tmux)
+        .env("RLORD_E2E_SOCKET", &demo.socket)
+        .env("RLORD_E2E_DAEMON", demo.daemon_socket())
+        .env("RLORD_E2E_CONFIG", demo.config_path());
+    let r = run(&mut c);
+    drop(demo);
+    r.context("the desktop page's browser tests failed")?;
+    println!("screenshots in {}", shots.display());
+    Ok(())
+}
+
+/// Playwright's Chromium, if it isn't cached yet (`--with-deps` on CI,
+/// whose runner may lack the libraries; it uses sudo there).
+fn install_browser(ui: &Path) -> Result<()> {
+    let mut c = web::tool(ui, "playwright")?;
+    c.arg("install");
+    if std::env::var_os("CI").is_some() {
+        c.arg("--with-deps");
+    }
+    c.arg("chromium");
+    run(&mut c)
+}
+
+/// The page's address in `rlord web url`'s output: the first
+/// `http://127.0.0.1:…` word.
+fn page_url(out: &str) -> Option<String> {
+    out.split_whitespace()
+        .find(|w| w.starts_with("http://127.0.0.1:"))
+        .map(str::to_string)
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join(program))
+            .find(|f| f.is_file())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_url_is_found() {
+        let out = "rlord-web is running\n  http://127.0.0.1:47999/#t=abc123\n";
+        assert_eq!(
+            page_url(out).as_deref(),
+            Some("http://127.0.0.1:47999/#t=abc123")
+        );
+        assert_eq!(page_url("not running"), None);
+        // Only loopback.
+        assert_eq!(page_url("http://localhost:1/#t=x"), None);
+    }
+
+    #[test]
+    fn options() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse(&a(&[])).unwrap(), Opts::default());
+        let o = parse(&a(&["--shots", "x", "--grep", "keys", "--headed"])).unwrap();
+        assert_eq!(o.shots, Some(PathBuf::from("x")));
+        assert_eq!(o.grep.as_deref(), Some("keys"));
+        assert!(o.headed);
+        assert!(parse(&a(&["--nope"])).is_err());
+        assert!(parse(&a(&["--shots"])).is_err());
+    }
+}

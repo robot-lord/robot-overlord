@@ -193,7 +193,7 @@ fn web_page() -> Result<()> {
             // (`from/.`: its contents, hidden files too.)
             cmd::run(Command::new("cp").arg("-R").arg(from.join(".")).arg(dist))?;
         }
-        None => crate::web::main(&["build".to_string()])?,
+        None => crate::web::main(&["build".to_string()], Path::new("."))?,
     }
     for f in ["index.html", WEB_LICENSES] {
         if !dist.join(f).is_file() {

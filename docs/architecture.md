@@ -1221,7 +1221,11 @@ xterm.js 6, built by Vite into `dist/`, which `crates/web/build.rs` embeds
 (a placeholder page without it; `RLORD_WEB_REQUIRE_ASSETS=1` makes that an
 error). Node is needed to build the page, never to install or run rlord.
 `cargo xtask web install|check|build|watch` runs the pinned tools from
-`node_modules/.bin` (`npm ci --ignore-scripts`). The page's types are
+`node_modules/.bin` (`npm ci --ignore-scripts`). `cargo xtask web e2e`
+drives the desktop page in headless Chromium (Playwright, a dev
+dependency only) against a demo rlord with stand-in agents (its own tmux
+socket, data and port; `test/web-e2e/`, `xtask/src/web_e2e.rs`) and
+writes screenshots to `target/web-e2e/shots`; CI's `web` job runs it. The page's types are
 hand-written in `src/proto.ts` and held to the daemon by tests: a snapshot
 fixture (`test/fixtures/snapshot.json`, checked by `web_api.rs`) and the
 ops list. The release workflow builds the page once in its own job

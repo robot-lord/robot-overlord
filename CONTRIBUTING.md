@@ -53,6 +53,7 @@ The page (`crates/web/ui/`, TypeScript) needs Node (the major in
 cargo xtask web check      # types, lint, format, unit tests (installs the pinned tools first)
 cargo xtask web build      # the page into crates/web/ui/dist/; rebuild rlord-web to embed it
 cargo xtask web watch      # rebuild on change; run a debug rlord-web with RLORD_WEB_ASSETS=crates/web/ui/dist
+cargo xtask web e2e        # the desktop page in headless Chromium against a demo; screenshots in target/web-e2e/shots
 cargo build -p robot-overlord-web && rlord web   # a checkout's rlord runs the rlord-web beside it
 ```
 

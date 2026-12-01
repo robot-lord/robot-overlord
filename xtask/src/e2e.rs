@@ -111,7 +111,7 @@ fn test_wasm() -> Result<()> {
     let device = std::fs::canonicalize("target/debug/rlord-device")?;
     let ui = Path::new(UI);
     if !ui.join("node_modules").exists() {
-        crate::web::main(&["install".to_string()])?;
+        crate::web::main(&["install".to_string()], std::path::Path::new("."))?;
     }
     // (Relative to the child's folder, `ui`.)
     cmd::run(
