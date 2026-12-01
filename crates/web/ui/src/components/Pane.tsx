@@ -129,6 +129,9 @@ export function Pane({
   const open: PaneOpen | null = state.kind === "open" ? state : null;
   const snapControl = store.controlOf(open?.id ?? null);
   const snapKey = controlKey(snapControl);
+  // The latest, for a take's answer (a snapshot may land while it's out).
+  const snapKeyNow = useRef(snapKey);
+  snapKeyNow.current = snapKey;
   const input = store.input.value && (open?.input ?? true);
   const view: ControlView = controlView({
     control: snapControl,
@@ -174,7 +177,9 @@ export function Pane({
     const size = h.fitSize();
     try {
       const r = await store.request<PaneTaken>("pane.take", { target: open.id, ...size });
-      if (r.control) setTook(snapKey);
+      // The snapshot as it is now, not at the tap: one that landed while
+      // the take was out would never match an older key.
+      if (r.control) setTook(snapKeyNow.current);
       setBlocked(false);
     } catch (e) {
       setTakeError(e instanceof Error ? e.message : String(e));
