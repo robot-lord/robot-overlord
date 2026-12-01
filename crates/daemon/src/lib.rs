@@ -622,7 +622,8 @@ impl Daemon {
     /// all of them were `changed_relay`), and the UI commands
     /// addressed to web pages (`{"notify":"ui","page","cmd"}`), never
     /// folded or dropped by the folding. A lagged receiver counts as a
-    /// change (and may lose a command: `page.pending` has the last one).
+    /// change (and may lose a command: `page.pending` has the last one)
+    /// and is sent the control map again.
     async fn push_loop(
         &self,
         mut from: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
@@ -649,9 +650,14 @@ impl Daemon {
                     Ok(None) | Err(_) => break Ok(()), // client gone
                 },
             };
+            // (Lagged: lines were lost, a control map perhaps among them.)
+            let mut lagged = false;
             let line = match got {
                 Ok(line) => line,
-                Err(RecvError::Lagged(_)) => CHANGED.to_string(),
+                Err(RecvError::Lagged(_)) => {
+                    lagged = true;
+                    CHANGED.to_string()
+                }
                 Err(RecvError::Closed) => break Ok(()),
             };
             // (A relay command, and the control map, are for the plugin
@@ -690,7 +696,10 @@ impl Daemon {
                                     out.push(l);
                                 }
                             }
-                            Err(TryRecvError::Lagged(_)) => relay_only = false,
+                            Err(TryRecvError::Lagged(_)) => {
+                                relay_only = false;
+                                lagged = true;
+                            }
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
                     }
@@ -700,6 +709,11 @@ impl Daemon {
                     }
                     out[0] = changed.to_string();
                     last_web = Some(std::time::Instant::now());
+                }
+                // A lost control map would leave the plugin's stale: it
+                // gets who holds what now (the map is whole each time).
+                if lagged {
+                    out.push(self.control.notify_line());
                 }
             }
             let mut buf = String::new();
@@ -1946,6 +1960,37 @@ mod tests {
             assert!(c.get("to").is_none(), "{c}");
         }
         assert_eq!(got[0]["notify"], "changed");
+    }
+
+    /// A stream that lags may have lost a control map: it gets the
+    /// current one again, so the plugin's isn't left stale.
+    #[test]
+    fn a_lagged_web_stream_gets_the_control_map_again() {
+        // (One thread: the loop doesn't read until the test waits, so the
+        // burst below overruns the channel's 64.)
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        let mut lines = web_stream(&d, &rt);
+        for _ in 0..200 {
+            d.changed();
+        }
+        let mut got = vec![];
+        rt.block_on(async {
+            while let Ok(Ok(Some(l))) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), lines.next_line()).await
+            {
+                got.push(serde_json::from_str::<Value>(&l).unwrap());
+            }
+        });
+        assert_eq!(got[0]["notify"], "changed", "{got:?}");
+        assert!(
+            got.iter()
+                .any(|v| v == &json!({"notify": "control", "sessions": {}})),
+            "{got:?}"
+        );
     }
 
     /// The user's relay commands are reached only from the socket: never
