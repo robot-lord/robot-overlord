@@ -6001,6 +6001,13 @@ the reopen time on mobile wants it (not built).
   that stopped showing a session while one of its `pane.open`s was on
   its way waits for its opens to come back. Unit-tested
   (`panes.rs`); the reconnect race itself isn't driven end to end.
+- PR #96 review, batch 2 (fixed): a page reload holds a stream whose
+  `pane.open` is still in flight (the engine); a lagged `web.subscribe`
+  stream gets the control map again (the daemon); a device made
+  view-only lets go of what it holds at once, and isn't the holder
+  again on reopening. Untested: the lag found inside the 100 ms folding
+  (`try_recv`); its test covers a lag on the first `recv` only (the same
+  line is appended either way).
 
 ### Slice 5 calls (user, 2026-11-24)
 
