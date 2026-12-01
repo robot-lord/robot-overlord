@@ -1764,6 +1764,14 @@ impl Machine {
         for stream in open {
             self.send_json(&json!({"event": "pane", "stream": stream, "type": "close"}));
         }
+        // An open still in flight is the old page's too: its stream is held
+        // the same way until its answer (closed when it opened, released at
+        // once when it failed).
+        for stream in self.pane_opening.values() {
+            self.panes
+                .entry(*stream)
+                .or_insert(Pane::Closing { tell_page: false });
+        }
         self.emit_conn(true);
         if let Some(p) = self.pairing_event.clone() {
             self.send_page(p);
@@ -1853,22 +1861,51 @@ impl Machine {
 
     /// The answer to a `pane.open` the engine sent (`page`: the page that
     /// asked is still there to hear it).
-    fn pane_opened(&mut self, stream: u8, v: &Value, page: bool) {
+    fn pane_opened(&mut self, asked: u8, v: &Value, page: bool) {
         if v.get("ok").is_none() {
+            // Nothing opened: a stream held for this open (a reload while
+            // it was in flight) is free now.
+            if !page {
+                self.pane_free(asked);
+            }
             return;
         }
         let stream = v["ok"]["stream"]
             .as_u64()
             .and_then(|s| u8::try_from(s).ok())
             .filter(|s| stream::is_pane(*s))
-            .unwrap_or(stream);
+            .unwrap_or(asked);
         if page {
             self.panes.insert(stream, Pane::Open);
         } else {
             // Opened for a page that has gone since: nobody shows it.
+            if stream != asked {
+                self.pane_free(asked);
+            }
             self.panes
                 .insert(stream, Pane::Closing { tell_page: false });
             self.send_json(&json!({"event": "pane", "stream": stream, "type": "close"}));
+        }
+    }
+
+    /// A stream held only for an old page's open that opened nothing:
+    /// forgotten, and the new page's `pane.open`s of it go now.
+    fn pane_free(&mut self, stream: u8) {
+        if self.panes.get(&stream) == Some(&Pane::Closing { tell_page: false }) {
+            self.panes.remove(&stream);
+            self.release_held(stream);
+        }
+    }
+
+    /// The page's held `pane.open`s of `stream` go to the host.
+    fn release_held(&mut self, stream: u8) {
+        let held: Vec<(Value, Value, u8)> = std::mem::take(&mut self.pane_held);
+        for (pid, args, s) in held {
+            if s == stream {
+                self.request(pid, "pane.open", args);
+            } else {
+                self.pane_held.push((pid, args, s));
+            }
         }
     }
 
@@ -1895,14 +1932,7 @@ impl Machine {
         if was != Some(Pane::Closing { tell_page: false }) {
             self.send_page(v);
         }
-        let held: Vec<(Value, Value, u8)> = std::mem::take(&mut self.pane_held);
-        for (pid, args, s) in held {
-            if s == stream {
-                self.request(pid, "pane.open", args);
-            } else {
-                self.pane_held.push((pid, args, s));
-            }
-        }
+        self.release_held(stream);
     }
 
     /// `{"pane": "input"|"resize"|"ack"|"close", "stream", …}` from the

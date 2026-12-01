@@ -521,7 +521,10 @@ never outlives a lost frame, so nothing may be lost quietly.
     full redraw); nothing is resumed. A page that reloads (`ready`)
     loses its streams: the engine closes them at the host and drops what
     they still send; the new page's `pane.open` of one of those stream
-    ids waits for the host's `closed` of the old one.
+    ids waits for the host's `closed` of the old one. An old page's
+    `pane.open` still in flight holds its stream id the same way: its
+    answer closes the stream it opened, or, if it failed, lets the new
+    page's open go at once.
   - *The mailbox.* Keyed on the first live session and whenever there is
     none, and again when the `hello`'s `mailbox` isn't the one it holds
     (§3, step 4). One frame out at a time, sealed and saved before it

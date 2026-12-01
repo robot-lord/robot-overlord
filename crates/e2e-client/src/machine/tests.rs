@@ -2271,6 +2271,65 @@ fn a_reloaded_page_closes_the_old_panes() {
 }
 
 #[test]
+fn a_reload_holds_a_stream_whose_open_is_in_flight() {
+    let open = |id: u64| {
+        json!({"id": id, "op": "pane.open",
+            "args": {"stream": 1, "target": "overlord", "cols": 54, "rows": 20}})
+    };
+    // The old page's open opens: the new page's open of the same stream
+    // waits for the close that answer brings.
+    let mut w = World::live();
+    w.page_says(open(1));
+    let old = w.requests().last().unwrap()["id"].clone();
+    w.page_says(json!({"app": "ready"}));
+    let before = w.requests().len();
+    w.page_says(open(1));
+    assert_eq!(w.requests().len(), before, "held, not sent to be refused");
+    w.host_says(json!({"id": old, "ok": {"stream": 1}}));
+    assert_eq!(
+        w.host_pane_events().last().unwrap(),
+        &json!({"event": "pane", "stream": 1, "type": "close"})
+    );
+    assert_eq!(w.requests().len(), before, "still held");
+    assert!(w.reply(1).is_none());
+    w.host_says(
+        json!({"event": "pane", "stream": 1, "type": "closed", "reason": "closed",
+        "message": ""}),
+    );
+    assert!(w.pane_events("closed").is_empty());
+    assert_eq!(w.requests().len(), before + 1);
+    let rid = w.requests().last().unwrap()["id"].clone();
+    w.host_says(json!({"id": rid, "ok": {"stream": 1}}));
+    assert_eq!(w.reply(1).unwrap()["ok"]["stream"], 1);
+    w.host_pane(1, b"new");
+    assert_eq!(w.pane_events("data")[0]["b"], std_b64(b"new"));
+    // The old page's open fails: nothing to close, the held open goes at
+    // once.
+    let mut w = World::live();
+    w.page_says(open(1));
+    let old = w.requests().last().unwrap()["id"].clone();
+    w.page_says(json!({"app": "ready"}));
+    let before = w.requests().len();
+    w.page_says(open(1));
+    assert_eq!(w.requests().len(), before, "held");
+    w.host_says(json!({"id": old, "error": {"code": "not_found", "message": "gone"}}));
+    assert_eq!(
+        w.requests().len(),
+        before + 1,
+        "sent once the old one failed"
+    );
+    assert!(
+        w.reply(1).is_none(),
+        "the old page's error isn't the new one's"
+    );
+    let rid = w.requests().last().unwrap()["id"].clone();
+    w.host_says(json!({"id": rid, "ok": {"stream": 1}}));
+    assert_eq!(w.reply(1).unwrap()["ok"]["stream"], 1);
+    w.host_pane(1, b"x");
+    assert_eq!(w.pane_events("data").len(), 1);
+}
+
+#[test]
 fn a_stalled_link_under_input_redials() {
     let mut w = World::live();
     w.open_pane(1, 1);
