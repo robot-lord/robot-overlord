@@ -1211,7 +1211,8 @@ holder (the `{"notify":"control"}` line on `web.subscribe`) and draws
 viewers at the holder's size. A free pane goes to the screen that opens
 it (not a view-only device); a holder that leaves keeps control 30 s
 (away), then it passes to the terminal if it shows the pane, else the
-screen used last (`ui::target`'s order), else the pane is free. Every
+screen used last (`ui::target`'s order), else the pane is free. A
+holder made view-only lets go at once, with no grace. Every
 session in the snapshot carries `control` (`null` or `{holder, by,
 name, away, cols, rows}`). The overlord sees none of it.
 

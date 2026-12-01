@@ -768,6 +768,35 @@ fn pane_open(dir: &tempfile::TempDir, page: &str, cols: u16, rows: u16) -> serde
     )
 }
 
+/// A device made view-only (the plugin's report) lets go of the pane it
+/// holds at once, not after a grace: the window follows the page viewing
+/// it. Opening again, it is only a viewer.
+#[test]
+fn a_device_made_view_only_lets_go() {
+    use serde_json::json;
+    let Some(_g) = setup() else { return };
+    tmux::new_session("rlord_s1", "/tmp", "cat").unwrap();
+    let (_d, dir) = daemon(Default::default());
+    let devices = |input: bool| json!({"devices": [{"id": "ab12", "name": "pocket", "linked": true, "input": input}]});
+    ok_call(&dir, "web.remote_state", devices(true));
+    let phone = |dir: &tempfile::TempDir| {
+        ok_call(
+            dir,
+            "web.pane_open",
+            json!({"target": "s1", "surface": "device:ab12", "cols": 54, "rows": 20}),
+        )
+    };
+    assert_eq!(phone(&dir)["control"], true);
+    assert_eq!(pane_open(&dir, "p1", 80, 30)["control"], false);
+    assert_eq!(window_of("rlord_s1"), (54, 20));
+    ok_call(&dir, "web.remote_state", devices(false));
+    wait_for("the page to hold it", || window_of("rlord_s1") == (80, 30));
+    assert_eq!(phone(&dir)["control"], false);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(window_of("rlord_s1"), (80, 30));
+    tx(&["kill-server"]);
+}
+
 /// A page holding a pane pins its window to the page's size; view clients
 /// (attached `ignore-size`) never size it, whatever their size, and a
 /// terminal coming to it doesn't either. The session's keys are held.

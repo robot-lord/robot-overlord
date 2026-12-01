@@ -16,7 +16,8 @@
 //!   control for `GRACE`. Then control passes to the terminal if it shows
 //!   the pane, else to the screen used last (`ui::target`'s order), else
 //!   the pane is free and keeps its size.
-//! - A view-only device (`input: false`) is only ever a viewer.
+//! - A view-only device (`input: false`) is only ever a viewer: one made
+//!   view-only while it holds a pane lets go at once (`view_only`).
 //! - In memory only: a daemon restart forgets it, and lets go of what the
 //!   last daemon held in tmux (`sweep`).
 //!
@@ -229,6 +230,12 @@ impl Control {
             });
         }
         match &mut p.holder {
+            // A holder made view-only since: not back; control passes on at
+            // the next tick, as if its grace ran out.
+            Some(h) if h.surface == who.surface && !who.input => {
+                h.away = Some(h.away.map_or(now - GRACE_MS, |a| a.min(now - GRACE_MS)));
+                false
+            }
             Some(h) if h.surface == who.surface => {
                 h.away = None;
                 if who.surface != Surface::Terminal {
@@ -341,6 +348,20 @@ impl Control {
         let ids: Vec<String> = self.panes.keys().cloned().collect();
         for id in ids {
             self.closed(&id, who, now);
+        }
+    }
+
+    /// `who` may not type any more (a device made view-only): it is only a
+    /// viewer, and a pane it holds passes on at the next tick, as if its
+    /// grace ran out.
+    pub fn view_only(&mut self, who: &Surface, now: i64) {
+        for p in self.panes.values_mut() {
+            for v in p.viewers.iter_mut().filter(|v| &v.who == who) {
+                v.input = false;
+            }
+            if let Some(h) = p.holder.as_mut().filter(|h| &h.surface == who) {
+                h.away = Some(h.away.map_or(now - GRACE_MS, |a| a.min(now - GRACE_MS)));
+            }
         }
     }
 
@@ -1042,6 +1063,31 @@ pub(crate) fn keep_devices(d: &Daemon, paired: &[String]) {
     });
 }
 
+/// These devices are view-only (the plugin's report): a pane one holds is
+/// let go of at once (its window unpinned or passed on at the next tick),
+/// not after the grace of the stream the plugin closed.
+pub(crate) fn view_only_devices(d: &Daemon, ids: &[String]) {
+    let now = rlord_core::types::now_ms();
+    let surfaces: Vec<Surface> = ids.iter().map(|id| Surface::Device(id.clone())).collect();
+    // (Most reports change nothing here: only then is the state touched.)
+    let busy = d.control.lock().control.panes.values().any(|p| {
+        let holds = p.holder.as_ref().is_some_and(|h| {
+            surfaces.contains(&h.surface) && h.away.is_none_or(|a| a > now - GRACE_MS)
+        });
+        holds
+            || p.viewers
+                .iter()
+                .any(|v| v.input && surfaces.contains(&v.who))
+    });
+    if busy {
+        with(d, |c| {
+            for s in &surfaces {
+                c.view_only(s, now);
+            }
+        });
+    }
+}
+
 /// At daemon start: what a previous daemon held in tmux is let go of (a
 /// restart forgets who held what: every pane is free again).
 pub fn sweep() {
@@ -1282,6 +1328,41 @@ mod tests {
         // Nobody used either: the newest.
         c.tick(10 + GRACE_MS, &never, &no_use);
         assert_eq!(holder(&c, "s1").as_deref(), Some("page:p2"));
+    }
+
+    #[test]
+    fn a_holder_made_view_only_lets_go() {
+        let a = Surface::Device("a".into());
+        let mut c = Control::default();
+        c.open("s1", "t1", false, &phone("a", true), 50, 30, false, 0);
+        c.open("s1", "t1", false, &page("p1"), 80, 24, false, 1);
+        assert_eq!(holder(&c, "s1").as_deref(), Some("device:a"));
+        // Made view-only while it shows the pane: let go of at the next
+        // tick, not after a grace; the window follows the next holder.
+        c.view_only(&a, 100);
+        c.tick(101, &never, &no_use);
+        assert_eq!(holder(&c, "s1").as_deref(), Some("page:p1"));
+        assert_eq!(c.wants()["s1"].size, Size::Pin(80, 24));
+        // Nor is it chosen later: it is only a viewer now.
+        c.closed("s1", &Surface::Page("p1".into()), 200);
+        c.tick(200 + GRACE_MS, &never, &no_use);
+        assert_eq!(holder(&c, "s1"), None);
+        // The plugin closed its stream first, and it opens again within the
+        // grace, view-only: it isn't back, the pane passes on.
+        let mut c = Control::default();
+        c.open("s1", "t1", false, &phone("a", true), 50, 30, false, 0);
+        c.open("s1", "t1", false, &page("p1"), 80, 24, false, 1);
+        c.closed("s1", &a, 100);
+        assert!(!c.open("s1", "t1", false, &phone("a", false), 50, 30, false, 200));
+        c.tick(201, &never, &no_use);
+        assert_eq!(holder(&c, "s1").as_deref(), Some("page:p1"));
+        // The terminal showing it: the terminal's, the window unpinned.
+        let mut c = Control::default();
+        c.open("s1", "t1", false, &phone("a", true), 50, 30, false, 0);
+        c.view_only(&a, 10);
+        c.tick(11, &|_| true, &no_use);
+        assert_eq!(holder(&c, "s1").as_deref(), Some("terminal"));
+        assert_eq!(c.wants()["s1"].size, Size::Unpin);
     }
 
     #[test]

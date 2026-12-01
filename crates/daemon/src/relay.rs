@@ -379,10 +379,20 @@ pub fn remote_state(d: &Daemon, p: &Value) -> Result<Value> {
         .expect("relay mutex")
         .replace(new.clone());
     // A device no longer paired is no surface any more.
-    let paired: Vec<String> = paired(d).into_iter().map(|p| p.id).collect();
+    let devices = paired(d);
+    let paired: Vec<String> = devices.iter().map(|p| p.id.clone()).collect();
     d.web_ui().keep_devices(&paired);
     // (Nor does it hold a pane.)
     crate::control::keep_devices(d, &paired);
+    // A device made view-only lets go of what it holds at once.
+    let view_only: Vec<String> = devices
+        .into_iter()
+        .filter(|p| !p.input)
+        .map(|p| p.id)
+        .collect();
+    if !view_only.is_empty() {
+        crate::control::view_only_devices(d, &view_only);
+    }
     let key = |m: &Value| -> Option<(String, String)> {
         let p = &m["pending"];
         p.is_object().then(|| {
