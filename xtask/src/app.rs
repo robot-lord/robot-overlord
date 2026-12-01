@@ -18,18 +18,26 @@ usage: cargo xtask app <task>
 
   bindings              UniFFI's Swift (and Kotlin, once apps/android exists) for the engine
   core-ios              the engine for iOS devices and the simulator, as an xcframework
+  model                 the on-device dictation model (Parakeet TDT 0.6B v3, Core ML,
+                        about 483 MB): fetched at a pinned revision, SHA-256 checked,
+                        cached in target/, bundled into the app
   ios [--sim [NAME|UDID] | --device ID]
-                        page, bindings, engine, a Debug build; install and launch
-                        (the simulator by default)
-  test-ios [--sim NAME|UDID] [--unit]
-                        the app's XCTest and XCUITest on a simulator (--unit: XCTest only)
+                        page, bindings, engine, dictation model, a Debug build;
+                        install and launch (the simulator by default)
+  test-ios [--sim NAME|UDID] [--unit] [--only CLASS/TEST]
+                        the app's XCTest and XCUITest on a simulator (--unit: XCTest only;
+                        --only: one UI test, e.g. PairAndAskUITests/testShowsTheScreens;
+                        the dictation model only if already cached)
   dev [--port N]        the phone page in a desktop browser: a loopback host (fixture
                         sessions, a fake overlord, the real relay and plugin), the
                         engine behind `rlord-device bridge`, paired, and the page served
                         on 127.0.0.1 (rebuilt on change); prints its URL
   test-e2e              the phone page's store and RemoteTransport in Node over the
                         bridge against that host: pair, list, ask, the relay and the
-                        plugin restarted, unpair (no simulator, no Xcode)";
+                        plugin restarted, unpair (no simulator, no Xcode)
+  test-term             the real Claude Code's terminal through the phone's pane link
+                        in Node (headless xterm.js), over the real relay, on the
+                        demo's fake model (needs tmux and npm; no model calls)";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";
@@ -47,10 +55,12 @@ pub fn main(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("bindings") => bindings(&root),
         Some("core-ios") => core_ios(&root),
+        Some("model") => crate::app_model::main(&root),
         Some("ios") => ios(&root, &args[1..]),
         Some("test-ios") => test_ios(&root, &args[1..]),
         Some("dev") => crate::app_dev::dev(&root, &args[1..]),
         Some("test-e2e") => crate::app_dev::test_e2e(&root, &args[1..]),
+        Some("test-term") => crate::app_term::test_term(&root, &args[1..]),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -66,7 +76,7 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn ios_dir(root: &Path) -> PathBuf {
+pub(crate) fn ios_dir(root: &Path) -> PathBuf {
     root.join("apps/ios")
 }
 
@@ -270,6 +280,11 @@ fn parse_dest(args: &[String]) -> Result<Dest> {
                 dest = Dest::Device(id.clone())
             }
             "--unit" => {}
+            "--only" => {
+                if it.next().is_none() {
+                    return cmd::usage("--only needs a test (CLASS/TEST)");
+                }
+            }
             s if s.starts_with("--") => return cmd::usage(format!("unknown option {s}\n{USAGE}")),
             _ => {}
         }
@@ -291,10 +306,12 @@ fn workspace_version(root: &Path) -> Result<String> {
     crate::version::workspace_version(&toml).context("no version in Cargo.toml")
 }
 
-/// Everything the Xcode build consumes.
-fn prepare(root: &Path) -> Result<()> {
+/// Everything the Xcode build consumes. `fetch_model`: fetch the
+/// dictation model if it isn't cached (else a build without one).
+fn prepare(root: &Path, fetch_model: bool) -> Result<()> {
     page(root)?;
     bindings(root)?;
+    crate::app_model::bundle(root, fetch_model)?;
     core_ios(root)
 }
 
@@ -340,7 +357,7 @@ fn ensure_macos() -> Result<()> {
 fn ios(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
     let dest = parse_dest(args)?;
-    prepare(root)?;
+    prepare(root, true)?;
     match dest {
         Dest::Sim(name) => {
             let udid = simulator(name.as_deref())?;
@@ -388,13 +405,19 @@ fn ios(root: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `--only CLASS/TEST`: the one UI test to run.
+fn only_test(args: &[String]) -> Option<&str> {
+    let i = args.iter().position(|a| a == "--only")?;
+    args.get(i + 1).map(String::as_str)
+}
+
 fn test_ios(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
     let unit_only = args.iter().any(|a| a == "--unit");
     let Dest::Sim(name) = parse_dest(args)? else {
         return cmd::usage("test-ios runs on a simulator only");
     };
-    prepare(root)?;
+    prepare(root, false)?;
     let udid = simulator(name.as_deref())?;
     boot(&udid)?;
     let mut c = xcodebuild(root, &["test"], &format!("id={udid}"), false)?;
@@ -405,6 +428,9 @@ fn test_ios(root: &Path, args: &[String]) -> Result<()> {
     // The UI test pairs with a real host: the loopback stack, which the
     // simulator reaches on the Mac's 127.0.0.1. Its pairing code and
     // control folder reach the test runner as TEST_RUNNER_ variables.
+    if let Some(only) = only_test(args) {
+        c.arg(format!("-only-testing:rlordUITests/{only}"));
+    }
     let mut stack = Stack::start(root, true)?;
     let qr = stack.pairing_code()?;
     c.env("TEST_RUNNER_RLORD_QR", &qr)
@@ -644,6 +670,16 @@ mod tests {
             parse_dest(&s(&["--sim", "iPhone 17"])).unwrap(),
             Dest::Sim(Some("iPhone 17".into()))
         );
+        assert_eq!(
+            parse_dest(&s(&["--only", "A/testB", "--sim", "X"])).unwrap(),
+            Dest::Sim(Some("X".into()))
+        );
+        assert_eq!(
+            only_test(&s(&["--unit", "--only", "A/testB"])),
+            Some("A/testB")
+        );
+        assert_eq!(only_test(&s(&["--unit"])), None);
+        assert!(parse_dest(&s(&["--only"])).is_err());
         assert_eq!(
             parse_dest(&s(&["--sim", "--unit"])).unwrap(),
             Dest::Sim(None)

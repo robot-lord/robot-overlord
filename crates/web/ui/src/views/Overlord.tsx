@@ -1,14 +1,14 @@
 // The overlord (`#/overlord`): its status, its agents and its buttons,
 // then what the entry puts below them: the local page's pane
-// (views/panes.tsx), the phone's chat (views/Chat.tsx).
+// (views/panes.tsx on the local page, views/phonePanes.tsx on the phone).
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { OverlordActions, useRunner } from "../components/Actions";
+import { OverlordActions, OverlordDetails, useRunner } from "../components/Actions";
 import { Status, Work } from "../components/Status";
 import type { Overlord as OverlordRow } from "../proto";
 import type { Store } from "../store";
-import { Back } from "./Session";
+import { Back, NavBar } from "./Session";
 
 /** Start the overlord (`overlord.ensure`), saying how it went. */
 export function StartOverlord({ store }: { store: Store }) {
@@ -22,7 +22,7 @@ export function StartOverlord({ store }: { store: Store }) {
   };
   return (
     <>
-      <button type="button" onClick={start} disabled={starting === "starting…"}>
+      <button type="button" class="tinted" onClick={start} disabled={starting === "starting…"}>
         Start it
       </button>
       {starting && <p class="dim">{starting}</p>}
@@ -33,10 +33,22 @@ export function StartOverlord({ store }: { store: Store }) {
 export function Overlord({
   store,
   body,
+  compact = false,
+  trail,
+  none,
 }: {
   store: Store;
-  /** Below the buttons: the pane or the chat. */
-  body: (o: OverlordRow) => ComponentChildren;
+  /**
+   * Below the buttons: the pane (and on the phone the transcript).
+   * `details`: a compact view's buttons and agents, for it to place.
+   */
+  body: (o: OverlordRow, details: ComponentChildren) => ComponentChildren;
+  /** Only the bar on top; the buttons and agents go to `details` (the phone). */
+  compact?: boolean;
+  /** A compact view's bar ends with this. */
+  trail?: ComponentChildren;
+  /** A compact view's body when there is no overlord yet. */
+  none?: ComponentChildren;
 }) {
   const o = store.snapshot.value?.overlord ?? null;
   const r = useRunner(store);
@@ -44,15 +56,44 @@ export function Overlord({
   if (!o) {
     return (
       <section class="view">
-        <header class="view-head">
-          <Back />
-          <h1>overlord</h1>
-        </header>
-        <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
+        {compact ? (
+          <NavBar title="overlord" trail={trail} />
+        ) : (
+          <header class="view-head">
+            <Back />
+            <h1>overlord</h1>
+          </header>
+        )}
+        {compact && none ? (
+          none
+        ) : (
+          <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
+        )}
       </section>
     );
   }
   const active = o.overlords.find((a) => a.active);
+  if (compact) {
+    const sub = (
+      <>
+        <Status s={o} full />
+        <span class="dim">{active?.label ?? o.agent}</span>
+        {o.model && <span class="dim">{o.model}</span>}
+      </>
+    );
+    const details = (
+      <div class="details">
+        <Work s={o} />
+        <OverlordDetails o={o} r={r} />
+      </div>
+    );
+    return (
+      <section class="view">
+        <NavBar title="overlord" sub={sub} trail={trail} />
+        {body(o, details)}
+      </section>
+    );
+  }
   return (
     <section class="view">
       <header class="view-head">
@@ -64,7 +105,7 @@ export function Overlord({
         <Work s={o} />
       </header>
       <OverlordActions o={o} r={r} />
-      {body(o)}
+      {body(o, null)}
     </section>
   );
 }

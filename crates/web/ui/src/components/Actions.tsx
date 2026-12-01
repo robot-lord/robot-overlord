@@ -7,6 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { type Edit, editOf, editRequests, isRunning, type Request } from "../actions";
 import type { Overlord, SessionBase } from "../proto";
+import { Icon, ICON } from "./icons";
 import type { Store } from "../store";
 
 export interface Runner {
@@ -44,17 +45,25 @@ export function ConfirmButton({
   label,
   ask,
   disabled,
+  danger = false,
   onConfirm,
 }: {
   label: string;
   ask: string;
   disabled?: boolean;
+  /** Destructive (archive, unpair): the first button says so by its class. */
+  danger?: boolean;
   onConfirm: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button type="button" disabled={disabled} onClick={() => setAsking(true)}>
+      <button
+        type="button"
+        class={danger ? "destructive" : undefined}
+        disabled={disabled}
+        onClick={() => setAsking(true)}
+      >
         {label}
       </button>
     );
@@ -92,6 +101,7 @@ export function ResumeButton({ s, r }: { s: SessionBase; r: Runner }) {
     return (
       <button
         type="button"
+        class="tinted"
         disabled={r.busy !== null}
         onClick={() =>
           void r.run("unarchiving…", [{ op: "session.unarchive", args: { ref: s.id } }])
@@ -104,6 +114,7 @@ export function ResumeButton({ s, r }: { s: SessionBase; r: Runner }) {
   return (
     <button
       type="button"
+      class="tinted"
       disabled={r.busy !== null}
       onClick={() => void r.run("resuming…", [{ op: "session.resume", args: { ref: s.id } }])}
     >
@@ -154,6 +165,7 @@ export function SessionActions({
         <ConfirmButton
           label="Archive"
           ask="Archive it (its agent stops)?"
+          danger
           disabled={busy}
           onConfirm={() => one("archiving…", "session.archive")}
         />
@@ -314,6 +326,70 @@ export function OverlordActions({ o, r }: { o: Overlord; r: Runner }) {
       </span>
       <RunnerNote r={r} />
     </div>
+  );
+}
+
+/**
+ * The overlord's agents and buttons on the phone (its Details tab): a
+ * card of agents (the active one checked, the others to switch to, as
+ * OverlordActions' chips), then Restart and Stop.
+ */
+export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
+  const busy = r.busy !== null;
+  const ref = o.id;
+  return (
+    <>
+      <p class="card-head-line">Agents</p>
+      <div class="roster-card" title="the overlord's agents: pick one to make it the overlord">
+        {o.overlords.map((a) => (
+          <button
+            type="button"
+            class={`roster-row${a.active ? " on" : ""}`}
+            aria-pressed={a.active}
+            disabled={a.active || busy || !a.installed}
+            title={
+              a.active
+                ? `${a.label} is the overlord`
+                : a.installed
+                  ? `switch the overlord to ${a.label}`
+                  : `${a.label} isn't installed`
+            }
+            onClick={() =>
+              void r.run(`switching to ${a.label}…`, [
+                { op: "overlord.switch", args: { agent: a.agent } },
+              ])
+            }
+          >
+            <span class="roster-label">{a.label}</span>
+            <span class="roster-state">
+              {!a.installed ? "not installed" : a.exists && a.status_label ? a.status_label : ""}
+            </span>
+            {a.active && <Icon d={ICON.check} size={18} />}
+          </button>
+        ))}
+      </div>
+      <div class="actions">
+        {isRunning(o) && (
+          <>
+            <ConfirmButton
+              label="Restart"
+              ask="Restart the overlord?"
+              disabled={busy}
+              onConfirm={() =>
+                void r.run("restarting…", [{ op: "session.restart", args: { ref } }])
+              }
+            />
+            <ConfirmButton
+              label="Stop"
+              ask="Stop the overlord?"
+              disabled={busy}
+              onConfirm={() => void r.run("stopping…", [{ op: "session.stop", args: { ref } }])}
+            />
+          </>
+        )}
+        <RunnerNote r={r} />
+      </div>
+    </>
   );
 }
 

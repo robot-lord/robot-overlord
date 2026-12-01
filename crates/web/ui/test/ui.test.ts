@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UiCmd } from "../src/proto";
-import { decide, INPUT_EVERY_MS, type OpenForm, Reporter } from "../src/ui";
+import { decide, formKey, INPUT_EVERY_MS, type OpenForm, Reporter } from "../src/ui";
 import cmds from "./fixtures/ui_cmds.json";
 
 const fx = cmds as unknown as Record<string, UiCmd>;
@@ -101,5 +101,19 @@ describe("page.report", () => {
     t += 1;
     r.input();
     expect(sent).toHaveLength(2);
+  });
+});
+
+describe("a form's key", () => {
+  it("stays while the user types, and changes for a form opened from another command", () => {
+    const own: OpenForm = { kind: "describe", cmd: null, touched: false };
+    expect(formKey({ ...own, touched: true })).toBe(formKey(own));
+    const parked = cmd("confirm_new_session");
+    const opened: OpenForm = { kind: "confirm", cmd: parked, touched: false };
+    expect(formKey(opened)).not.toBe(formKey(own));
+    expect(formKey({ ...opened, touched: true })).toBe(formKey(opened));
+    // The same kind from a new command (the overlord proposing again): a new form.
+    const again: OpenForm = { kind: "confirm", cmd: { ...parked }, touched: false };
+    expect(formKey(again)).not.toBe(formKey(opened));
   });
 });

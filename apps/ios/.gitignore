@@ -7,3 +7,5 @@
 /Local.xcconfig
 xcuserdata/
 *.xcuserstate
+# SwiftPM's own folder, if the dictation package is built by itself.
+.build/

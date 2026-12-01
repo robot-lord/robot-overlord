@@ -37,6 +37,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
+            Color("PageBackground").ignoresSafeArea()
             if let error = shell.startError {
                 Message(title: "rlord can't start", text: error)
             } else {
@@ -49,7 +50,46 @@ struct RootView: View {
         }
         .sheet(isPresented: $shell.scanning) {
             ScannerSheet(onCode: { shell.scanned($0) }, onCancel: { shell.scanning = false })
+                .preferredColorScheme(Look.debugScheme)
         }
+        .tint(Color("AccentColor"))
+        .preferredColorScheme(Look.debugScheme)
+    }
+}
+
+/// The page's look in the shell's own views (phone.css's tokens).
+enum Look {
+    /// `--t-title`: 17 pt semibold.
+    static let title = Font.system(size: 17, weight: .semibold)
+    /// `--t-sub`: 14 pt.
+    static let sub = Font.system(size: 14)
+
+    /// Screenshots: `-rlordAppearance dark|light` (debug builds), as the
+    /// web view takes it.
+    static var debugScheme: ColorScheme? {
+        #if DEBUG
+        switch UserDefaults.standard.string(forKey: "rlordAppearance") {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+}
+
+/// The page's main button: filled violet, 50 high, radius 12.
+struct FilledButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: 320, minHeight: 50)
+            .background(
+                Color("AccentSolid").opacity(configuration.isPressed ? 0.85 : 1),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
     }
 }
 
@@ -60,20 +100,33 @@ struct Cover: View {
 
     var body: some View {
         ZStack {
-            Color(.systemBackground).ignoresSafeArea()
+            Color("PageBackground").ignoresSafeArea()
             VStack(spacing: 16) {
-                Image(systemName: "lock.fill").font(.largeTitle)
+                Image("Robot")
+                    .resizable()
+                    .frame(width: 72, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .shadow(color: .black.opacity(0.25), radius: 14, y: 8)
+                    .accessibilityHidden(true)
+                if shell.locked {
+                    Text("rlord is locked").font(Look.title)
+                }
                 if shell.needsPasscode {
                     Text("Set a passcode on this phone to use rlord: the app locks itself with it.")
+                        .font(Look.sub)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal)
+                        .frame(maxWidth: 280)
                 }
                 if shell.locked {
                     Button("Unlock") { shell.unlock() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(FilledButtonStyle())
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                         .accessibilityIdentifier("unlock")
                 }
             }
+            .padding(.bottom, 64)
         }
     }
 }
@@ -84,8 +137,8 @@ struct Message: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text(title).font(.headline)
-            Text(text).multilineTextAlignment(.center)
+            Text(title).font(Look.title)
+            Text(text).font(Look.sub).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
     }

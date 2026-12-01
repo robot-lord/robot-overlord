@@ -2,6 +2,7 @@
 
 import { useEffect } from "preact/hooks";
 import type { Store } from "../store";
+import { Icon, ICON } from "./icons";
 
 /** How long a notice stays. */
 export const TOAST_MS = 6000;
@@ -20,7 +21,7 @@ export function Toast({ store }: { store: Store }) {
     <div class="toast" role="status">
       <span>{text}</span>
       <button type="button" aria-label="dismiss" onClick={() => (store.toast.value = null)}>
-        ×
+        <Icon d={ICON.close} size={16} />
       </button>
     </div>
   );

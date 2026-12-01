@@ -1,10 +1,12 @@
 // A session (`#/s/<id>`): its header and its buttons, then what the entry
-// puts below them: the local page's pane (views/panes.tsx), the phone's
-// notes and recent messages (views/Chat.tsx).
+// puts below them: the local page's pane (views/panes.tsx). The phone's
+// view is compact (views/phonePanes.tsx): a short header, then tabs, its
+// details and buttons in one of them.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { type Runner, SessionActions, useRunner } from "../components/Actions";
+import { Icon, ICON } from "../components/icons";
 import { Status, Work } from "../components/Status";
 import type { Row, SessionBase } from "../proto";
 import type { Store } from "../store";
@@ -19,8 +21,33 @@ export function openFork(store: Store, s: SessionBase): void {
 export function Back() {
   return (
     <a class="back" href="#/" aria-label="back to the list">
-      ‹
+      <Icon d={ICON.back} />
     </a>
+  );
+}
+
+/**
+ * A compact view's bar (the phone's): back, the title with a line under
+ * it, then `trail` (the phone's connection dot and overlord pill).
+ */
+export function NavBar({
+  title,
+  sub,
+  trail,
+}: {
+  title: string;
+  sub?: ComponentChildren;
+  trail?: ComponentChildren;
+}) {
+  return (
+    <header class="view-head nav-bar">
+      <Back />
+      <div class="nav-title">
+        <h1>{title}</h1>
+        {sub && <div class="nav-sub">{sub}</div>}
+      </div>
+      {trail && <span class="nav-trail">{trail}</span>}
+    </header>
   );
 }
 
@@ -28,11 +55,20 @@ export function Session({
   store,
   id,
   body,
+  compact = false,
+  trail,
 }: {
   store: Store;
   id: string;
-  /** Below the buttons: the pane, or the session's text. */
-  body: (s: SessionBase, act: Runner) => ComponentChildren;
+  /**
+   * Below the buttons: the pane. `details` is the session's facts and
+   * buttons, for a compact view to place (else they are above).
+   */
+  body: (s: SessionBase, act: Runner, details: ComponentChildren) => ComponentChildren;
+  /** Only the name and status on top. */
+  compact?: boolean;
+  /** A compact view's bar ends with this (the phone's connection and overlord). */
+  trail?: ComponentChildren;
 }) {
   const listed: SessionBase | undefined = store.row(id);
   // Not in the list's view (archived, filtered out): asked for once.
@@ -60,10 +96,46 @@ export function Session({
   if (!s) {
     return (
       <section class="view">
-        <header class="view-head">
-          <Back />
-        </header>
+        {compact ? (
+          <NavBar title="" trail={trail} />
+        ) : (
+          <header class="view-head">
+            <Back />
+          </header>
+        )}
         <p class="hint">{missing ?? "loading…"}</p>
+      </section>
+    );
+  }
+  const facts = (
+    <>
+      <span class="dim">{store.agentLabel(s.agent)}</span>
+      {s.model && <span class="dim">{s.model}</span>}
+      {s.branch && (
+        <span class="dim branch">
+          <Icon d={ICON.branch} size={12} /> {s.branch}
+        </span>
+      )}
+      {s.tags.map((t) => (
+        <span class="tag">#{t}</span>
+      ))}
+      {s.description && <p class="desc-line">{s.description}</p>}
+      <Work s={s} />
+    </>
+  );
+  const actions = <SessionActions s={s} r={act} onFork={() => openFork(store, s)} />;
+  if (compact) {
+    const details = (
+      <div class="details">
+        <div class="view-head">{facts}</div>
+        {s.notes && <p class="notes">{s.notes}</p>}
+        {actions}
+      </div>
+    );
+    return (
+      <section class="view">
+        <NavBar title={s.name} sub={<Status s={s} full />} trail={trail} />
+        {body(s, act, details)}
       </section>
     );
   }
@@ -73,17 +145,10 @@ export function Session({
         <Back />
         <h1>{s.name}</h1>
         <Status s={s} full />
-        <span class="dim">{store.agentLabel(s.agent)}</span>
-        {s.model && <span class="dim">{s.model}</span>}
-        {s.branch && <span class="dim">⎇ {s.branch}</span>}
-        {s.tags.map((t) => (
-          <span class="tag">#{t}</span>
-        ))}
-        {s.description && <p class="desc-line">{s.description}</p>}
-        <Work s={s} />
+        {facts}
       </header>
-      <SessionActions s={s} r={act} onFork={() => openFork(store, s)} />
-      {body(s, act)}
+      {actions}
+      {body(s, act, null)}
     </section>
   );
 }

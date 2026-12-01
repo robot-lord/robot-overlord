@@ -86,7 +86,14 @@ pub const DENIED: &[&str] = &[
 /// build folders aren't sources.
 const APPS: &str = "apps";
 const APP_SOURCE_EXTENSIONS: &[&str] = &["swift", "kt", "kts", "java", "m", "mm", "c", "h"];
-const APP_SKIP_DIRS: &[&str] = &["Generated", "Frameworks", "build", ".gradle", "xcuserdata"];
+const APP_SKIP_DIRS: &[&str] = &[
+    "Generated",
+    "Frameworks",
+    "build",
+    ".build",
+    ".gradle",
+    "xcuserdata",
+];
 const APP_DENIED: &[&str] = &[
     "URLSession",
     "NSURLConnection",

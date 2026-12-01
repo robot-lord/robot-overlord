@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { Fork } from "../forms/Fork";
 import { NewSession } from "../forms/NewSession";
 import type { Store } from "../store";
-import { formOf, type OpenForm } from "../ui";
+import { formKey, formOf, type OpenForm } from "../ui";
 
 const NAMES: Record<string, string> = {
   describe: "new session",
@@ -55,9 +55,17 @@ export function FormHost({
         </div>
       )}
       {form && (form.kind === "describe" || form.kind === "confirm") && (
-        <NewSession store={store} kind="describe" cmd={form.cmd} manualInside={manualInside} />
+        <NewSession
+          key={formKey(form)}
+          store={store}
+          kind="describe"
+          cmd={form.cmd}
+          manualInside={manualInside}
+        />
       )}
-      {form?.kind === "manual" && <NewSession store={store} kind="manual" cmd={form.cmd} />}
+      {form?.kind === "manual" && (
+        <NewSession key={formKey(form)} store={store} kind="manual" cmd={form.cmd} />
+      )}
       {form?.kind === "fork" && form.session && <Fork store={store} s={form.session} />}
       {form && local?.(form)}
     </>

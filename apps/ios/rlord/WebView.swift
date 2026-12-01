@@ -6,6 +6,7 @@
 // detectors or media). The page has no network path: the engine's relay
 // link is the app's only one.
 
+import ObjectiveC
 import SwiftUI
 import WebKit
 
@@ -118,7 +119,9 @@ let contentRules = """
 
 /// Owns the WebView; passes JSON between the page and the shell.
 @MainActor
-final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
+final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate,
+    UIGestureRecognizerDelegate
+{
     let webView: WKWebView
     private var loaded = false
     /// Messages from the page, for the shell.
@@ -152,10 +155,106 @@ final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
         webView.isOpaque = false
-        webView.backgroundColor = .systemBackground
+        // The page's own background (phone.css --bg), so nothing flashes
+        // at launch or at the edges of the swipe back.
+        webView.backgroundColor = UIColor(named: "PageBackground") ?? .systemBackground
         #if DEBUG
         webView.isInspectable = true
+        // Screenshots: `-rlordAppearance dark|light` sets the page's look
+        // (a simulator's own appearance setting may not reach the app).
+        switch UserDefaults.standard.string(forKey: "rlordAppearance") {
+        case "dark": webView.overrideUserInterfaceStyle = .dark
+        case "light": webView.overrideUserInterfaceStyle = .light
+        default: break
+        }
         #endif
+        TerminalInput.apply(to: webView)
+        addEdgeSwipe()
+    }
+
+    // MARK: The back swipe from the left edge
+
+    /// How the edge swipe was set up (the tests read it).
+    static var edgeSwipeNote = ""
+
+    /// What the page hears when the user swipes right from the left edge.
+    nonisolated static let backEvent = #"{"event":"back"}"#
+
+    /// Whether an edge swipe that ended with this translation and velocity
+    /// (points, points per second, rightwards positive) goes back.
+    nonisolated static func edgeSwipeGoesBack(translation: CGFloat, velocity: CGFloat) -> Bool {
+        translation > 80 || (translation > 24 && velocity > 300)
+    }
+
+    /// Where a touch must begin to be the back swipe's (points from the
+    /// left edge; the page's terminal ignores the same strip).
+    nonisolated static let edgeWidth: CGFloat = 20
+
+    /// The left edge's own swipe, beside WebKit's back-forward swipe: on
+    /// the terminal, the page's touch handling kept WebKit's from starting,
+    /// and the touch reached tmux as a drag. A pan whose touch begins in
+    /// the edge strip (not iOS's edge gesture: that one needs a touch iOS
+    /// saw arrive from the bezel, which neither WebKit's touch handling
+    /// on a terminal nor a UI test's drag gives reliably). It waits for
+    /// WebKit's to fail (so the two never both go back), takes the touch
+    /// from the page when it starts, and tells the page to go back when
+    /// the finger lifts far or fast enough. Not interactive: the screen
+    /// changes on lift.
+    private func addEdgeSwipe() {
+        let edge = UIPanGestureRecognizer(target: self, action: #selector(edgeSwiped(_:)))
+        edge.maximumNumberOfTouches = 1
+        edge.cancelsTouchesInView = true
+        edge.delegate = self
+        edgeSwipe = edge
+        var webKits = 0
+        for g in webView.gestureRecognizers ?? [] {
+            if let other = g as? UIScreenEdgePanGestureRecognizer, other.edges.contains(.left) {
+                edge.require(toFail: other)
+                webKits += 1
+            }
+        }
+        // WebKit's not found (a WebKit that names it otherwise): this one
+        // alone, so a swipe never goes back twice.
+        if webKits == 0 { webView.allowsBackForwardNavigationGestures = false }
+        Self.edgeSwipeNote = webKits == 0 ? "alone" : "after WebKit's"
+        webView.addGestureRecognizer(edge)
+    }
+
+    private var edgeSwipe: UIPanGestureRecognizer?
+
+    @objc private func edgeSwiped(_ g: UIPanGestureRecognizer) {
+        guard g.state == .ended else { return }
+        let view = g.view ?? webView
+        if Self.edgeSwipeGoesBack(
+            translation: g.translation(in: view).x, velocity: g.velocity(in: view).x)
+        {
+            send(Self.backEvent)
+        }
+    }
+
+    /// Only a touch that begins in the edge strip is the back swipe's.
+    nonisolated func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        MainActor.assumeIsolated {
+            guard g === edgeSwipe else { return true }
+            return touch.location(in: g.view).x < Self.edgeWidth
+        }
+    }
+
+    /// And only a swipe to the right (a vertical drag from the edge is the
+    /// terminal's, which the page then ignores anyway).
+    nonisolated func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        MainActor.assumeIsolated {
+            guard g === edgeSwipe, let pan = g as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return v.x > 0 && abs(v.x) > abs(v.y)
+        }
+    }
+
+    /// (Beside the page's touches and WebKit's own recognizers.)
+    nonisolated func gestureRecognizer(
+        _ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 
     /// Compile the content rules, then load the page.
@@ -244,6 +343,47 @@ final class WebController: NSObject, WKNavigationDelegate, WKScriptMessageHandle
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? { nil }
+}
+
+/// The terminal types into xterm.js's hidden text area: the web view's
+/// accessory bar (previous, next, Done) is removed, and smart quotes,
+/// dashes and insert-delete are off, so what the keyboard sends is what
+/// the pane gets. Done by giving the web view's content view (WebKit's
+/// private `WKContentView`, the first responder for text input) a subclass
+/// of rlord's with those few getters; nothing else changes.
+enum TerminalInput {
+    static let suffix = "_rlordTerminal"
+
+    static func contentView(of webView: WKWebView) -> UIView? {
+        webView.scrollView.subviews.first { NSStringFromClass(type(of: $0)).hasPrefix("WKContent") }
+    }
+
+    static func apply(to webView: WKWebView) {
+        guard let content = contentView(of: webView) else { return }
+        let base: AnyClass = type(of: content)
+        let baseName = NSStringFromClass(base)
+        if baseName.hasSuffix(suffix) { return }
+        let name = baseName + suffix
+        let cls: AnyClass
+        if let existing = NSClassFromString(name) {
+            cls = existing
+        } else {
+            guard let made = objc_allocateClassPair(base, name, 0) else { return }
+            let noView: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
+            class_addMethod(
+                made, NSSelectorFromString("inputAccessoryView"),
+                imp_implementationWithBlock(noView), "@@:")
+            // UITextSmartQuotesType.no, UITextSmartDashesType.no and
+            // UITextSmartInsertDeleteType.no are all 1.
+            let no: @convention(block) (AnyObject) -> Int = { _ in 1 }
+            for getter in ["smartQuotesType", "smartDashesType", "smartInsertDeleteType"] {
+                class_addMethod(made, NSSelectorFromString(getter), imp_implementationWithBlock(no), "q@:")
+            }
+            objc_registerClassPair(made)
+            cls = made
+        }
+        object_setClass(content, cls)
+    }
 }
 
 /// The WebView in SwiftUI.

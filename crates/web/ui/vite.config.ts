@@ -6,7 +6,7 @@
 // `--mode app` builds the phone app's page instead (app.html, src/app.tsx)
 // into dist-app/, which the app bundles and serves itself: `cargo xtask
 // web build --app` names it index.html, writes its asset table and runs
-// the checks on it (no network, no xterm.js, no LocalTransport).
+// the checks on it (no network, xterm.js for its terminal, no LocalTransport).
 //
 // `--mode app-dev` builds the same page for a desktop browser
 // (app-dev.html, src/appDev.ts) into dist-app-dev/, with the dev bridge
@@ -39,8 +39,9 @@ export default defineConfig(({ mode }) => {
       // The WASM crypto core's tests need its build (`cargo xtask e2e
       // test-wasm` runs them with vitest.e2e.config.ts); the phone page's
       // end-to-end tests need a host and the bridge (`cargo xtask app
-      // test-e2e`, vitest.app-e2e.config.ts).
-      exclude: ["test/e2e/**", "test/app-e2e/**", "node_modules/**"],
+      // test-e2e`, vitest.app-e2e.config.ts), and its terminal tests a
+      // real-Claude demo too (`app test-term`, vitest.app-term.config.ts).
+      exclude: ["test/e2e/**", "test/app-e2e/**", "test/app-term/**", "node_modules/**"],
       environment: "node",
     },
   };

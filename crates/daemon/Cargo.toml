@@ -26,3 +26,11 @@ rusqlite.workspace = true
 [dev-dependencies]
 tempfile = "3"
 rlord-core = { package = "robot-overlord-core", path = "../core", features = ["test-util"] }
+# The integration tests use the test helpers (`control::test_open`).
+robot-overlord-daemon = { path = ".", features = ["test-helpers"] }
+
+[features]
+# Helpers that skip the daemon's checks (`control::test_open`, `test_take`):
+# only for tests and the web crate's `remote_stack` example, never in the
+# rlord binary.
+test-helpers = []

@@ -8,11 +8,13 @@ import type {
   AppEvent,
   ConnEvent,
   ConnKind,
+  DictationEvent,
   Hello,
   OutboxItem,
   PairingEvent,
   SettingsEvent,
   StatusEvent,
+  VoiceModel,
 } from "./proto";
 
 /** What the pairing screens show. */
@@ -124,6 +126,21 @@ export function connBad(k: ConnKind): boolean {
   );
 }
 
+/**
+ * How the connection looks (a class only, never behaviour): `ok` live;
+ * `wait` still trying (no event yet, connecting, at the relay); `down`
+ * nothing works until something outside the app changes (no network,
+ * the computer offline); `bad` what `connBad` is (pair again, update).
+ */
+export type ConnTone = "ok" | "wait" | "down" | "bad";
+
+export function connTone(c: ConnEvent | null): ConnTone {
+  if (!c) return "wait";
+  if (connBad(c.state)) return "bad";
+  if (c.state === "live") return "ok";
+  return c.state === "offline" || c.state === "host_offline" ? "down" : "wait";
+}
+
 /** Where the keys are, in words. */
 export function keysWords(k: StatusEvent["keys"]): string {
   return k === "hardware"
@@ -133,7 +150,7 @@ export function keysWords(k: StatusEvent["keys"]): string {
 
 /**
  * The page's box, from the visual viewport: the part of the screen the
- * keyboard leaves. phone.css lays the app over it, so the composer stays
+ * keyboard leaves. phone.css lays the app over it, so the key row stays
  * above the keyboard.
  */
 export function viewportVars(vv: { height: number; offsetTop: number }): Record<string, string> {
@@ -141,6 +158,94 @@ export function viewportVars(vv: { height: number; offsetTop: number }): Record<
     "--vvh": `${Math.max(0, Math.round(vv.height))}px`,
     "--vvtop": `${Math.max(0, Math.round(vv.offsetTop))}px`,
   };
+}
+
+/**
+ * The keyboard is up: it takes more of the screen than the browser's own
+ * bars could (the app sits over what it leaves; the dock drops its
+ * home-indicator padding then).
+ */
+export function keyboardUp(inner: number, visible: number): boolean {
+  return inner - visible > 120;
+}
+
+/** A request waiting in the outbox, as the list's line says it. */
+export function waitingWords(i: OutboxItem): string {
+  const what = i.op === "overlord.new_session" ? "New session" : i.op;
+  const text = i.text ? `: ${i.text}` : "";
+  switch (i.state) {
+    case "waiting":
+      return `${what}${text} · waiting to be sent`;
+    case "sent":
+      return `${what}${text} · sent, waiting for your computer`;
+    case "running":
+      return `${what}${text} · your computer has it`;
+    case "interrupted":
+      return `${what}${text} · may not have reached your computer`;
+    case "failed":
+      return `${what}${text} · ${i.error?.message ?? "failed"}`;
+  }
+}
+
+/** The speech model's state, as the input dock shows it. */
+export interface VoiceStatus {
+  model: VoiceModel;
+  /** The first load of this install (it takes longer). */
+  first: boolean;
+}
+
+/** The shell can dictate on the phone (its speech model is bundled). */
+export function canDictate(s: SettingsEvent | null): boolean {
+  return s?.dictation === true;
+}
+
+/**
+ * The shell plays haptics (`{app: "haptic"}`): the iOS app. Not the
+ * desktop bridge, nor a browser.
+ */
+export function canHaptic(s: SettingsEvent | null): boolean {
+  return s?.platform === "ios";
+}
+
+/** How much of the text so far the listening strip shows: its end. */
+export const DICTATION_TAIL = 140;
+
+/** The end of `text`, cut at a word, for the two-line listening strip. */
+export function dictationTail(text: string, max = DICTATION_TAIL): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(text.length - max);
+  const space = cut.indexOf(" ");
+  return `…${space >= 0 && space < max / 4 ? cut.slice(space + 1) : cut}`;
+}
+
+/** Dictated text after what the draft card already holds. */
+export function appendDictated(have: string, said: string): string {
+  const t = said.trim();
+  if (!t) return have;
+  if (!have) return t;
+  return /\s$/.test(have) ? have + t : `${have} ${t}`;
+}
+
+/** What the listening strip says while nothing has been heard yet. */
+export function dictationWords(ev: DictationEvent): string {
+  switch (ev.state) {
+    case "listening":
+      if (ev.text) return dictationTail(ev.text);
+      return ev.model === "loading" ? "Listening (voice is getting ready)…" : "Listening…";
+    case "working":
+      return ev.text ? `${dictationTail(ev.text)} …` : "Making text…";
+    case "error":
+      return ev.message;
+    case "done":
+    case "idle":
+    case "model":
+      return "";
+  }
+}
+
+/** A debug build of the app (or the desktop bridge): panes mirror their text for UI tests. */
+export function debugBuild(s: SettingsEvent | null): boolean {
+  return s?.debug === true || s?.platform === "bridge";
 }
 
 /** The phone's own state, as signals. */
@@ -152,6 +257,13 @@ export class Phone {
   readonly settings = signal<SettingsEvent | null>(null);
   /** The host's last hello (its version, for the status screen). */
   readonly hello = signal<Hello | null>(null);
+  /** On-device dictation's last event (null: nothing under way or to show). */
+  readonly dictation = signal<DictationEvent | null>(null);
+  /** The shell's speech model, from the last event that said (null: not yet heard). */
+  readonly voice = signal<VoiceStatus | null>(null);
+
+  /** The shell's back swipe (`back`): set by the page to go back. */
+  onBack: (() => void) | null = null;
 
   apply(ev: AppEvent): void {
     switch (ev.event) {
@@ -180,6 +292,17 @@ export class Phone {
         return;
       case "settings":
         this.settings.value = ev;
+        return;
+      case "paste":
+        // (RemoteTransport answers its `paste()` with it.)
+        return;
+      case "back":
+        this.onBack?.();
+        return;
+      case "dictation":
+        if (ev.model) this.voice.value = { model: ev.model, first: ev.first === true };
+        // (A model event changes nothing under way.)
+        if (ev.state !== "model") this.dictation.value = ev.state === "idle" ? null : ev;
         return;
     }
   }

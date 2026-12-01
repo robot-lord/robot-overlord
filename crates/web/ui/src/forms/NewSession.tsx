@@ -24,6 +24,7 @@ import {
   type NewForm,
   owner,
   picked,
+  pickerNote,
   prefill,
   prefillConfirm,
   request,
@@ -194,13 +195,7 @@ export function NewSession({
           <Picker
             items={repoChoices(repos)}
             placeholder="find a repo, or type a path"
-            note={
-              repos?.scanning
-                ? "still scanning your code folder…"
-                : repos && repos.skipped.length > 0
-                  ? `skipped: ${repos.skipped.join(", ")}`
-                  : null
-            }
+            note={pickerNote(repos)}
             typed={typedPath}
             onPick={(c) => {
               setFinding(false);

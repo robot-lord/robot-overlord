@@ -1,4 +1,4 @@
-**Status:** in progress (slices 1 to 3, the local web UI, the web as a UI target, and the e2e core and the relay, are built and merged into `feature/web`; slice 4, the phone app, is built for iOS on `feat/web-ui-4` (local commits) with Android deferred. The feature branch stays dark: no releases, TestFlight or store builds until the final merge to `main`; the app is built and installed locally only)
+**Status:** in progress (slices 1 to 3, the local web UI, the web as a UI target, and the e2e core and the relay, are built and merged into `feature/web`; slice 4, the phone app, is built for iOS on `feat/web-ui-4` (local commits) with Android deferred; slice 5, live terminals on the phone, is built on `feat/web-ui-5` (local commits; "Slice 5 plan" and "Slice 5 build" at the end), with the by-hand iPhone pass owed. The feature branch stays dark: no releases, TestFlight or store builds until the final merge to `main`; the app is built and installed locally only)
 
 # rlord web UI and end-to-end encrypted relay
 
@@ -1514,6 +1514,38 @@ Decided 2026-11-17 (user):
     `sctx.call`. The page doesn't use `attention_reason` or
     `last_viewed_at` yet (in `proto.ts`, not drawn). Add any the page
     needs, each with a test.
+- Slice 5 planned ("Slice 5 plan: live terminals on the phone" at the
+  end; Fable planning agent, 2026-11-24, branch `feat/web-ui-5`): pane
+  streams inside the device's Noise session (opened by a new remote op
+  `pane.open`, credit flow control, tmux coalescing for a slow phone,
+  reopen and redraw on reconnect), xterm.js with WebGL in the phone
+  page, a phone-sized view under explicit control, a key
+  row and a compose line, a per-device view-only switch, `web::API` 2
+  (`overlord.ask` and `overlord.messages` leave the remote API; the
+  transcript stays), and a real-Claude-Code test through the relay
+  (`cargo xtask app test-term`). Nothing built. The user answered the
+  nine questions the same day ("Slice 5 answers"): the size rule became
+  an explicit control handoff (one screen controls a pane; the others
+  show "Controlled by <location>" and Take over), which raises five
+  new questions.
+- Slice 5 build (Opus implementer, from 2026-11-24, `feat/web-ui-5`):
+  gates and the contract in "Slice 5 build: gates and the contract
+  between the parts" at the end. Gate 1a failed as stated (an unread
+  tmux client's server memory grows with a flood); the plan's fallback
+  is taken (the host always reads, holds at most 256 KiB, and past that
+  reattaches a fresh view client behind a reset). 1b passes with
+  `assume-paste-time 0` on a held session; a bracketed paste from the
+  held terminal still reaches the pane (accepted). 1c to 1f pass in the
+  simulator. Step 2 done: `stream.rs` pane frames (1 to 250, standing
+  alone, 251 to 255 refused), the vectors (and the WASM runner) and
+  `e2e-protocol.md` §3.
+  Steps 3 to 8 and 10 built (4, 5 and 6 side by side in worktrees, then
+  merged); step 9 measured where no phone is needed. Every automated
+  check passes: `cargo test --workspace` with `RLORD_TMUX_TESTS=1` (1211),
+  `web check` (149), `app test-e2e` (6), `app test-term` (10), `app
+  test-ios` (18 XCTest, the XCUITest), `check-deps`. Deviations and owed
+  items: "Slice 5 build" (gates, each step's entry, "Step 9", and "Owed
+  after slice 5" at the end).
 
 ## Slice 1 plan: local web UI, as an opt-in plugin
 
@@ -4637,7 +4669,15 @@ and 8. Steps 12 and 13 can move to a later PR.
 
 `xcode-select` now points at Xcode (the user ran `sudo xcode-select -s`).
 
-## Slice 5: live terminals on the phone (decided, not planned yet)
+## Slice 5 plan: live terminals on the phone
+
+Planned 2026-11-24 (Fable planning agent), on `feat/web-ui-5`. Nothing
+below is built. Goal: on the phone, every session and the overlord is
+reached through its live tmux pane, over the relay, in a terminal view
+with the phone's keyboard and a row of special keys; the phone's chat
+path to the overlord is removed.
+
+### What the user decided (2026-11-24, binding)
 
 User, 2026-11-24, after the first real-iPhone run (paired through the
 Tailscale Serve dev relay, CONTRIBUTING.md): the phone's core job is
@@ -4656,6 +4696,14 @@ good communication with the terminals, the overlord's included.
   shows today instead of a pane; whether it stays (as an offline or
   slow-link fallback) is a planning question.
 - Slice 4 merges first, as built; slice 5 is its own PR.
+- Test setup built for it (`feat/web-ui-5`): `scripts/demo/demo.sh
+  --real-claude [--web] DIR` runs the real Claude Code (pinned) on a fake
+  local model (`cargo xtask fake-model`, `cargo xtask demo-claude`), so
+  live panes can be tried against a real Claude terminal with no model
+  calls. CONTRIBUTING.md "Demo and screenshots".
+- Testing uses real terminals: automated tests around the real-Claude
+  demo mode where feasible, plus by-hand phone checks through the
+  Tailscale Serve dev relay.
 
 Found on the real phone, fixed on `feat/web-ui-4`: the first device
 install needs `-allowProvisioningDeviceRegistration`; the pairing screen
@@ -4664,3 +4712,1525 @@ the whole app past a list's end. The demo gotcha: a `rlord-demo` tmux
 server left by an older demo keeps that demo's environment, so a new
 demo's stand-ins write transcripts into the old folder (stop old demos
 with `scripts/demo/demo.sh --stop DIR` first).
+
+Invariants this plan takes as fixed: the host never accepts an incoming
+connection; one pinned relay per host, no redirects or fallbacks; no
+network code in `rlord`; post-quantum hybrid handshakes; one websocket
+link is one Noise session with implicit nonces, so delivery in a link is
+lossless and in order and a reconnect is a fresh handshake; pairing,
+confirming and revoking are user-only; the feature branch stays dark (no
+release of any kind; the PR bumps the `-dev.N` version only).
+
+No push-back on the decisions. Two consequences worth knowing, both
+accepted by this plan: with `overlord.ask` gone from the remote API the
+phone can no longer leave the overlord a message while the computer is
+unreachable (only a described new session still waits in the outbox);
+and the spike's worry that a terminal is cramped at phone width is now
+ours to solve (font size, landscape, a compose line, under "Input").
+
+What exists today (read from the code, for the implementer):
+
+- **The local pane** (`crates/web/src/pane.rs`): one tmux client on a PTY
+  per `/pane` websocket, attached to a throwaway view session grouped
+  with the target (`tmux::view_command`: `status off`, key table
+  `rlord-web`, `destroy-unattached on`). Binary frames are bytes both
+  ways; text frames are `open`, `resize`, `close` in and `opened`,
+  `closed {reason}` out. `Bridge` and `Pty` are private to that file.
+- **The desktop terminal is xterm.js** (`@xterm/xterm` 6.0.0 with the fit
+  and WebGL addons; `crates/web/ui/src/pane.ts`). `PaneSocket` already
+  knows nothing of xterm.js: it writes to a `Screen` and is fed input.
+  `mountPane` builds the terminal. Only `main.tsx` (through
+  `views/panes.tsx`) imports it, and a bundle test checks the phone's
+  bundle has no xterm.js.
+- **Streams** (`crates/e2e/src/stream.rs`): a frame's plaintext is
+  `stream id | flags | bytes`; stream 0 is control, flag bit 0 is "more
+  follows", at most 16 KiB of plaintext per frame. The host
+  (`remote/session.rs`) drops a link that uses another stream ("panes are
+  not served yet"); the engine (`e2e-client/src/machine`, `open`) treats
+  one as an error.
+- **The host's queues** (`remote/outq.rs`): control first, then mailbox,
+  then one frame per link in turn; 4 MiB per link, overflow drops that
+  link; the writer paces at 90% of the relay's rate and burst (256 KiB/s
+  and 1 MiB by default, times one plus the host's links). **Frames are
+  encrypted when queued**, so a link's queue is strictly first in, first
+  out: nothing can overtake inside it.
+- **The relay** buffers 128 frames per device (`hub.rs`,
+  `DEVICE_FRAMES`); a device that falls further behind is closed (4205)
+  and the host told `undeliverable`. A binary frame is at most 20 KiB.
+- **The bridge to the page** is JSON text both ways
+  (`Engine::page_message`, `Listener::to_page`; iOS
+  `callAsyncJavaScript` of one fixed function). The phone page's CSP:
+  `script-src 'self'; style-src 'self'; connect-src 'none';
+  require-trusted-types-for 'script'; trusted-types 'none'`.
+- **Remote ops**: `web::OPS` with `remote` and `idempotent`; `web::API`
+  is 1, pinned by `tests/fixtures/remote_api.json`; the engine supports
+  `API_MIN..=API_MAX` (1..=1). Only `overlord.ask` and
+  `overlord.new_session` wait in the outbox and travel by mailbox
+  (`outbox::may_wait`, `mailbox::MAILBOX_OPS`).
+- **Window size**: tmux's `window-size latest`. The TUI's overlord
+  overlay pins the overlord's window to its popup (`tmux::resize_window`,
+  which sets `window-size manual`) and hands it back on close
+  (`auto_size_window`). The overlay is not a tmux client (it draws
+  `capture_frame` and sends keys).
+
+### Decisions
+
+#### 1. Framing: pane streams inside the device's Noise session
+
+A pane is a stream in the live session the device already has. No second
+websocket, no second handshake, no relay change.
+
+| | Streams in the one session (chosen) | A second relay link per pane | A relay-level "pane lane" |
+| --- | --- | --- | --- |
+| Relay | unchanged: it can't tell a keystroke from a snapshot | a device identity holds one link today (4409 replaces the older); needs a new role | new lane, new relay code and limits |
+| Handshakes | none extra | one hybrid `KKpsk2` per pane open | none extra |
+| Order between a pane's bytes and its `opened` / `closed` | given by the session: one ordered sequence | two sequences to reconcile | two |
+| Fairness between devices | `outq`'s turn-taking and pacing as they are | more links per device, the host's rate scales with links | new rules |
+| Cost | flow control and priority inside the link are ours | a busy pane can't delay control at all | the relay learns which traffic is a terminal |
+
+- **Data frames.** Plaintext `stream | 0 | bytes`, stream 1 to 250 (251
+  to 255 stay reserved), at most 16 382 bytes. Each frame stands alone:
+  the "more" flag on a pane stream is a protocol error (the link is
+  closed). Host to device the bytes are the view client's output; device
+  to host they are input. A data frame for a stream that isn't open is
+  decrypted and discarded (input in flight when the pane ended), never an
+  error.
+- **Opening is an op**, so the daemon's one allow-list decides it:
+  `{"id","op":"pane.open","args":{"stream","target","cols","rows"}}`
+  (`target`: `overlord` or a session reference; sizes 2 to 1000, the
+  local socket's bounds). Answer `{"id","ok":{"stream","id","name",
+  "overlord","input","control","cols","rows","window"}}` (`control`: this
+  device holds the pane; `cols`, `rows`: the size its view is attached
+  at, the window's when it only views; decision 3) or an error: `not_running`,
+  `not_found`, `too_many`, `bad_request` (a stream already open, a bad
+  size). Opening never starts anything, as locally.
+- **The rest are events on the control stream** (they need no answer and
+  must not spend the 20 ops per second):
+  - device to host: `{"event":"pane","stream","type":"resize","cols",
+    "rows"}`, `{…"type":"ack","bytes","frames"}` (cumulative totals the
+    page has consumed), `{…"type":"close"}`.
+  - host to device: `{"event":"pane","stream","type":"closed","reason",
+    "message"}` with reason `ended` (the client exited: the session
+    stopped, the overlord restarted), `closed` (the device asked),
+    `revoked`, `overflow` (input the PTY didn't take) or `failed`.
+- **Order does the hard part.** Control and data share the session's one
+  sequence, so `opened` (the op's answer) is before the stream's first
+  byte and `closed` is after its last. A device reuses a stream id only
+  after it has seen that id's `closed`.
+- **Flow control, end to end, by credit.** The host sends on a stream
+  only while what it has sent and the device hasn't acknowledged is under
+  **64 KiB and 48 frames** (`hello` says so: `"panes":{"max":2,
+  "window":65536,"frames":48}`, additive). The page acknowledges what
+  xterm.js has parsed (its write callback), every 16 KiB or 50 ms. Both
+  limits matter: the relay closes a device that is 128 frames behind, and
+  a stalled phone must never get there because of a pane. An `ack` past
+  what was sent closes the stream.
+- **Backpressure reaches tmux, and tmux coalesces.** A pane's PTY is read
+  only when all three allow it: the device's credit, the link's queue
+  being short (below), and the pane's own rate (decision 5). While they
+  don't, the bytes stay in tmux. A tmux client that isn't being read
+  stops being sent incremental output and gets one redraw of the current
+  screen when it is readable again (`tty_block_maybe` in tmux's `tty.c`;
+  checked in gate 1a). So a slow phone sees fewer, whole screens, the
+  host buffers almost nothing, and nothing the host has read is ever
+  dropped: the in-link rule holds without a queue that can overflow.
+- **Priority: a busy pane never delays control by more than two frames.**
+  Because frames are encrypted when queued, priority can't be done inside
+  the link's queue. It is done before it: the actor encrypts a pane frame
+  only while that link's queue holds under **32 KiB**
+  (`OutQ::link_bytes`, and a wake when a link's queue falls below the
+  mark). An answer, an `ack`-driven grant or a `changed` therefore waits
+  behind at most 32 KiB, well under a tenth of a second at the paced
+  rate. Between links the writer's turn-taking and pacing are unchanged,
+  so one device's pane can't stall another device.
+- **Input** needs no credit: it is small. The host keeps at most 64
+  frames of input per pane for the PTY; more than that closes the stream
+  (`overflow`), not the link. The page refuses a paste over 64 KiB (the
+  local socket's frame limit).
+- **Limits**: 2 open panes per device (one on screen, one overlapping a
+  navigation), 8 remote panes in all, counted apart from the 32 local
+  pane sockets.
+
+**Reconnect: reopen, never resume.** A stream lives in one session and a
+session in one link. When the link goes, the host ends that link's view
+clients (their view sessions vanish, `destroy-unattached`); when the
+device is live again the page opens the pane anew, with a new view
+client, and tmux draws the whole screen for it before anything else. The
+page resets its terminal at `opened`, as the local page does.
+
+- No gaps and no duplicates are possible: nothing of a stream crosses
+  sessions, and tmux serialises "the full screen, then what follows" for
+  its own client.
+- A `capture-pane -e` snapshot followed by a separately started byte
+  stream was considered and rejected: the two are taken at different
+  moments, so the seam needs sequence numbers we would have to invent,
+  and the stream is a client's drawing, not the pane's output, so there
+  is no offset to resume from. Attaching is the snapshot.
+- To save a round trip after `hello`, the engine remembers the page's
+  wanted pane and sends its `pane.open` right behind its own `hello`
+  frame (the host handles them in order). Built last, measured in step 9.
+- **A link that died silently** is the case a terminal makes painful
+  (keys go nowhere for up to 45 s). New rule in the machine: when the
+  page sent input and the link heard nothing for 5 s, ping at once; no
+  message within 5 s more, redial. This also settles the "no answer
+  watchdog" owed from slice 4 for the case that matters.
+
+**Compression: none on pane streams in this slice.** tmux's output for a
+client is already a diff of the screen; credit and tmux's coalescing
+bound the volume; a keystroke's frame is dominated by the 32-byte
+padding and the tag, not its content. Should measurements (step 9: bytes
+per second of a real Claude Code pane idle, streaming and scrolling, and
+what lz4 and zstd would save on a recorded stream) argue for it later,
+it would be a flag bit on the frame (bit 1, rejected today), offered in
+`hello`, with a fresh context per frame. A context that lives across
+frames would work on a lossless link but is exactly the arrangement
+where a size side channel is strongest, and it adds state to reset at
+every open. A pane mixes secrets with text others wrote more than any
+other content rlord carries, so if anything is compressed first it
+should be snapshots, not panes. Stays provisional; the numbers are
+recorded for that decision.
+
+#### 2. The terminal on the phone: xterm.js, the desktop's
+
+| | xterm.js 6 in the page (chosen) | Our own renderer | An emulator in the engine (Rust), a grid drawn by the page | A native terminal view (SwiftTerm) |
+| --- | --- | --- | --- | --- |
+| Fidelity for Claude Code's redraws | the emulator the desktop page already runs against the same view clients | a new emulator to get right | good emulators exist, but input encoding, mouse and modes are ours again | good |
+| Shared with the desktop page | all of it | none | none | none; Android needs another |
+| Third-party code in the app | `@xterm/xterm`, `addon-fit`, `addon-webgl`: already dependencies, bundled, no network | none | a Rust crate in the engine | a Swift package |
+| CSP and Trusted Types | no `innerHTML` or other HTML sink in the 6.0.0 builds (searched); three `<style>` elements and one `style` attribute, all in the DOM renderer and the scrollbar, are refused by `style-src 'self'`; the WebGL renderer draws to a canvas and needs none | ours | fine | outside the page |
+| Size | about 475 KB of script before compression, in the app bundle | small | bridge traffic per cell | none in the page |
+
+- The phone page gains xterm.js with the **WebGL renderer only**. A lost
+  WebGL context (iOS takes them from a backgrounded app) is answered by
+  making a new addon, not by the DOM renderer. The CSP is unchanged.
+- If gate 1c shows WebGL can't be relied on in WKWebView, the fallback is
+  the DOM renderer with `style-src 'self' 'unsafe-inline'` (the local
+  page's policy). The user agreed to that, for the phone page and only if
+  WebGL proves unreliable (answer 4); the page still has no network and
+  no HTML sink.
+- Not loaded: the clipboard addon (a session must not write the phone's
+  clipboard through OSC 52), link handling (the web view cancels every
+  navigation anyway).
+- Code shape: `pane.ts` splits. `term.ts` holds the xterm.js mounting
+  (`mountTerm(el, link, opts)`, the theme, fit, WebGL with re-creation)
+  against a small `PaneLink` interface (`connect`, `input`, `resize`,
+  `visible`, `stop`, `state`); `pane.ts` keeps `PaneSocket` (the
+  websocket, local only); `remotePane.ts` is the bridge's `PaneLink`.
+  The local bundle still has no remote code and the phone's no websocket.
+- Font: `ui-monospace, Menlo, monospace` at 12 px by default (about 54
+  columns on a 390-point phone), with smaller and larger steps (10 to 16
+  px) in the pane's menu, kept per device. If Claude Code's glyphs are
+  missing in WKWebView (gate 1c), a monospace font is bundled
+  (`font-src 'self'` already allows it).
+
+#### 3. Control: one screen holds a pane, and the handoff is explicit
+
+Revised after the user's answer 1 ("a 'take over from <location>' and a
+corresponding 'currently controlled by <location>' view that basically
+makes the bind explicit on both sides"). tmux's silent `window-size
+latest` is replaced, for every surface, by a holder rlord keeps and
+shows.
+
+**The model.** Each running session's pane (the overlord's included) has
+at most one **controller**: the screen it is laid out for and the only
+one whose keys reach it. Every other screen showing it is a **viewer**:
+it sees the pane as the controller sees it, with "Controlled by
+<location>" and a **Take over** action. Taking over is one tap or key,
+no confirmation; the pane is resized to the taker, and the previous
+holder's screen turns into the viewer's, naming the taker.
+
+| Surface | Its name on other screens | As controller | As viewer | Take over |
+| --- | --- | --- | --- | --- |
+| The terminal (rlord's TUI and its tmux client on the computer; the overlord overlay) | "<host name>'s terminal" | the window follows the terminal's size, as today | tmux shows the window padded or cropped; rlord's status row says "Controlled by <name> · <key> to take over"; keys don't reach the pane | a key (rlord's status row, and the overlay's own line) |
+| A local page | "a browser on <host name>" | the window is pinned to the page's terminal size | the terminal is drawn at the window's size, scaled to fit; a bar above it | a button in the bar |
+| A paired phone | the name given at pairing | pinned to the phone's size | as a page: the whole screen, scaled down, with the bar | a button in the bar |
+
+**Where it lives: the daemon** (`crates/daemon/src/control.rs`, new). In
+memory, per session id: the holder (`terminal`, `page:<id>` or
+`device:<id>`), the holder's size, since when, and whether the holder is
+away. A daemon restart forgets it (every pane is free again). Plain
+code: no agent decides anything.
+
+- Device names come from the plugin (the daemon holds no device list):
+  the mirror the plugin already sends (`web.remote_state`) gains each
+  paired device's id and name. Names only; no keys.
+- **How each surface learns it.** Every session in the snapshot (and the
+  overlord) gains `control`: `null`, or `{holder, by, name, away, cols,
+  rows}` (`by`: `terminal`, `web` or `phone`). A change moves `rev`, so
+  pages and phones hear `changed` as for anything else and compare
+  `holder` with their own id from `hello`. The TUI reads the same field
+  from the daemon as it reads the rest of a session: the list marks a
+  session held elsewhere, the overlay and the status row show the line.
+  The plugin is told on its `web.subscribe` stream (`{"control":{…}}`),
+  because it enforces typing and sizes the viewers' clients.
+- **Ops**: `pane.take {target, cols, rows}` (local and remote; running it
+  twice is the same as once). The terminal's key runs `rlord control
+  take <session>` (a daemon method over the socket, `control.take`).
+  A view-only device (decision 6) is refused (`not_allowed`).
+- Plugin-only daemon methods, replacing `web.pane_target`:
+  `web.pane_open {target, surface, cols, rows}` (resolves the target,
+  says whether this surface controls, and the size to attach at; **a
+  free pane is taken by the surface that opens it**, since there is
+  nobody to take it from), `web.pane_size {target, surface, cols, rows}`
+  (the controller's terminal changed size: pin again) and
+  `web.pane_closed {target, surface}`.
+
+**How it is enforced in tmux.**
+
+- **Every view client attaches with `ignore-size`** (local pages' too),
+  so no browser or phone ever sizes a window by itself. Size comes only
+  from the daemon: holder a page or a phone, the window is pinned to its
+  size (`tmux::resize_window`, as the overlay does today); holder the
+  terminal or nobody, it is unpinned (`auto_size_window`) and follows
+  the terminal's own client, the only kind left that tmux counts.
+- **Typing.** The plugin passes a pane's input on only for the
+  controller's stream or socket; a viewer's input is discarded and its
+  page doesn't send any (a key press there points at Take over). The
+  terminal isn't in rlord's path (the user's tmux client types straight
+  into the pane), and tmux can't make a client read-only and back. So
+  while another surface holds a session, the daemon sets that session's
+  `key-table` option to a table of rlord's (`rlord-held`): rlord's
+  navigation keys, the take-over key, and `Any` bound to a message. View
+  sessions have their own table, so only real terminals are affected.
+  Gate 1b; the fallback is under "Risks".
+- **The overlay** is the terminal surface. Holding the overlord, it pins
+  the window to its popup as today. Not holding it, it pins nothing,
+  draws the frame it captured as it is, shows the line, and sends no
+  keys but its own (close, take over). `web.pane_claim`, the `fit` event
+  and the bound no-op key of the first plan are gone.
+- **The keyboard never resizes the terminal.** Rows are computed for the
+  full view with the keyboard down. When the keyboard comes up the
+  terminal slides up, its bottom rows above the key row (Claude Code's
+  prompt is at the bottom); a drag shows the top. A new size is sent
+  (`resize`, which pins again) only for a rotation or a font-size
+  change, 200 ms after it settles.
+
+**Opening, leaving, coming back.**
+
+- Opening a pane another live surface holds opens it as a viewer. It
+  never takes by itself.
+- **When the holder leaves** (its stream or socket closes, the link
+  drops, the phone goes to the background, the terminal moves to another
+  session or closes the overlay) it is marked **away** and keeps control
+  for 30 s: a network blip, or a look at the list and back, changes
+  nothing and redraws nothing. Viewers see "Controlled by <name>
+  (away)". After that it is released: if other surfaces are showing the
+  pane, control passes to the terminal if it is one of them, else to the
+  one used last (`ui::target`'s order); if none is, the pane is free and
+  keeps its size until someone opens it. Explicit where two screens
+  compete; automatic where nobody is left to ask. Open question 2.
+- What rlord types by itself (the overlord's tools sending to a session,
+  the desktop page's "tell the overlord" box) isn't a surface and is
+  never held back.
+
+**The overlord and the input rule.** The overlord sees and does nothing
+here: no MCP tool, nothing in `get_ui_state`, so `overlord.md` is
+unchanged (if a later change shows control to it, that change updates
+it). "Describe, then confirm" doesn't apply: this is a one-tap action on
+a pane, not config-style input.
+
+#### 4. Input
+
+- **Direct keys.** xterm.js's own hidden textarea takes the phone's
+  keyboard (it sets `autocorrect`, `autocapitalize` and `spellcheck`
+  off); a tap on the terminal focuses it. Every key goes to the pane at
+  once.
+- **The key row** (in the page, above the keyboard, one scrolling row,
+  44-point targets): `Esc`, `Tab`, `⇧Tab` (`ESC [ Z`: Claude Code's mode
+  switch), `Ctrl` and `Alt` (sticky for the next key), `←` `↓` `↑` `→`
+  (application cursor mode respected), `⏎`, `^C`, Paste, the compose
+  toggle, hide keyboard. The byte sequences are pure functions
+  (`term/keys.ts`: `keyBytes(key, {ctrl, alt, appCursor})`,
+  `withCtrl(data)`), unit-tested.
+- **A compose line** (the toggle): an ordinary text field with the
+  phone's autocorrect, dictation and emoji, sent as one paste
+  (`term.paste`, bracketed when the pane asked for it) followed by Enter;
+  a second button pastes without Enter. Direct keys suit `y`, arrows and
+  `Esc`; a paragraph for an agent is typed far better in a real text
+  field. Default: direct keys, the compose line one tap away.
+- **Paste and copy.** The Paste key asks the shell (`{"app":"paste"}`,
+  answered `{"event":"paste","text"}` from `UIPasteboard`, which shows
+  iOS's own paste notice); the page then pastes it. "Copy screen" sends
+  the visible buffer's text to the shell (`{"app":"copy","text"}`). The
+  shell reads the pasteboard only for that message. Selecting text by
+  touch inside a canvas terminal is poor: the transcript (decision 8) is
+  the place to select and copy. If `navigator.clipboard` works on the
+  page's scheme (gate 1d), the shell messages aren't built.
+- **Scrolling back.** A vertical drag on the terminal becomes wheel
+  reports (SGR `64` / `65`, one per row of drag) when the view client
+  asked for the mouse, which rlord's tmux does by default (`[tmux]
+  mouse`); the `rlord-web` table's copy of root's wheel binding scrolls
+  the pane's history, as the desktop's wheel does. With the mouse off
+  there is no scroll-back in the terminal; the transcript covers it.
+- **The shell** (iOS): the web view's own accessory bar (previous, next,
+  Done) is removed and smart quotes, dashes and autocorrection are turned
+  off for the page's text input, both by overriding the content view's
+  input traits (gate 1d decides how much is needed). Nothing else native.
+- **Latency.** Target, key to echo on screen: half of presses under 100
+  ms and nearly all under 250 ms on wifi with a nearby relay; half under
+  250 ms on a mobile network. It is two round trips through the relay
+  plus at most 15 ms of the host's coalescing, and an echo after a pause
+  isn't delayed at all (below). No local echo or prediction in this
+  slice. A debug read-out in the pane's menu shows the last key-to-echo
+  time; step 9 records the numbers.
+
+#### 5. Bandwidth and battery
+
+- **Coalescing on the host.** The pane's task reads up to one frame
+  (16 382 bytes). A read after 15 ms of quiet is sent at once; otherwise
+  bytes gather until the frame is full or 15 ms have passed. A spinner
+  becomes one small frame per tick, not one per write.
+- **A rate per pane**: 64 KiB/s sustained, 256 KiB burst (constants in
+  `remote/panes.rs`). A spinner is a few hundred bytes a tick and a
+  streaming answer a few KiB/s; only a flood meets the limit, and what
+  waits stays in tmux and arrives as one redraw.
+- **Only what is on screen streams.** One pane per view; the page closes
+  the stream when the view goes or the app is hidden. In the background
+  the engine closes the link (as today), the host ends that link's view
+  clients, and nothing runs. Back in front: dial, handshake, `hello`,
+  open, one redraw.
+- **Budget**: at most 2 streams of 64 KiB/s per device, against the
+  relay's default 256 KiB/s per device. Control traffic keeps the rest.
+
+#### 6. Security: typing in a pane is running code on the computer
+
+That is already what a paired phone has (slice 4: "pairing a phone is
+granting it a shell"; `overlord.ask` and `session.new` with a prompt both
+run code). A pane makes it direct, so:
+
+- **Any paired device may type, by default.** The gate is the pairing
+  (the six digits confirmed on the computer), the app lock, hardware keys
+  and revocation. No confirmation on the computer per pane or per key:
+  the user isn't there.
+- **View only, per device**: a flag on the device's record (`input:
+  false`), set by the user on the computer: `rlord relay input <device>
+  on|off`, the TUI's Devices screen, and the local page's Devices modal
+  (a local-only op `device.input`). Never an MCP tool, never a remote op.
+  Such a device is only ever a viewer: it can't take a pane (decision
+  3), the host attaches its view client read-only, discards any input
+  frame, answers `"input": false` in `pane.open`, and the page shows no
+  keyboard and no Take over. New devices may type (answer 2).
+- **`remote` flags**: `pane.open` is remote (and refused from a local
+  page, which has its socket); `pane.take` is remote and local. `overlord.ask` becomes local-only;
+  `overlord.messages` is removed. The local-only list is otherwise
+  unchanged.
+- **A device can reach only what the daemon resolves.** The target is
+  `overlord` or a session reference, resolved by the daemon on every
+  open; no tmux name comes from a device. The view session's key table
+  has no keyboard bindings, so tmux's prefix, other windows and the
+  user's profile are out of reach, as for a local page.
+- **Audit** (`remote.log`): `pane open <session id> <cols>x<rows>
+  rw|ro`, `pane take <session id>`, `pane input <session id>` (the first input of a stream), `pane
+  close <session id> in=<bytes> out=<bytes>`. Never the bytes, as today's
+  rule says.
+- **Revoking a device ends its panes at once** (the link is dropped; its
+  view clients are killed). So does the 90-day expiry.
+- **What the phone keeps**: nothing. Screen contents live in the page's
+  memory; the app switcher cover and app lock are slice 4's.
+- Terminal output is untrusted text drawn to a canvas: no markup reaches
+  the DOM, titles and OSC 52 are ignored, links open nothing.
+
+#### 7. Remote API and protocol changes
+
+- **`web::API` becomes 2** (a removal): `overlord.ask` and
+  `overlord.messages` leave the remote API; `pane.open` and `pane.take` join it, and the
+  snapshot's sessions gain `control`.
+  `tests/fixtures/remote_api.json` is regenerated on purpose. The engine
+  supports 2 only (`API_MIN` = `API_MAX` = 2): an older host gets
+  `update_host`, an older app `update_app`. The app and the host are the
+  user's own two builds; no compatibility code.
+- `hello` gains `panes` (limits) and `input` (this device may type).
+  Additive.
+- **Mailbox**: `MAILBOX_OPS` and `outbox::may_wait` shrink to
+  `overlord.new_session`. The outbox's 24-hour ask rule goes with the
+  asks.
+- `plugin::WEB_PROTOCOL` becomes 5 (`web.pane_open`, `web.pane_size`
+  and `web.pane_closed` in place of `web.pane_target`, the `control`
+  line on `web.subscribe`, device names in `web.remote_state`).
+- **`e2e-protocol.md`**: §3 "Frames" (streams 1 to 250, no "more" on a
+  pane stream, frames for a closed stream discarded) and a new "Panes"
+  part (the ops, the events, credit, the limits, order, reopen on
+  reconnect, controller and viewer); §3 "Requests by mailbox" (one op); §4 (the host reads a PTY
+  only under credit, queue mark and rate; the input-stall rule on the
+  device; panes end with their session); §5 (the pane methods and control).
+- **Vectors** (`cargo xtask e2e vectors`): pane frame headers; a pane
+  frame between two fragments of a control message; "more" on a pane
+  stream refused; a reserved stream id refused. The crypto is untouched.
+- `relay-proto` and the relay: no change.
+
+#### 8. What the phone shows; what goes
+
+- **The overlord keeps its place**: the first row of the list, and a
+  button in the header from every screen, marked when it waits for
+  input. It opens `#/overlord`: status and agent in the header, Start
+  when it isn't running (`overlord.ensure`), and its terminal. The pane
+  follows a switch to another agent's overlord, as the desktop's does.
+- **A session** (`#/s/<id>`): three tabs. *Terminal* (first when it is
+  running; with the control bar when another screen holds it), *Transcript*, *Details* (description, notes, tags, the
+  action buttons). Not running: Resume, and the transcript.
+- **The transcript stays: `session.messages`, read-only.** Recommended,
+  for what a terminal on a phone does badly rather than as an offline
+  fallback (it needs the same live session; the phone stores nothing):
+  a stopped session has no pane to show; long history reads better as
+  scrolling text than as tmux's copy mode under a thumb; text can be
+  selected and copied; and it costs one bounded look-up, no stream. The
+  overlord's transcript uses the same op with the overlord's id.
+- **Removed**: the chat view (`OverlordChat`, the composer, the pending
+  and failed bubbles), `overlord.ask` and `overlord.messages` as remote
+  ops, and the daemon's `overlord_messages`. `views/Chat.tsx` shrinks to
+  `views/Transcript.tsx` (the message list and `SessionText`); `chat.ts`
+  to `transcript.ts` (`MessageLog`). A described new session still waits
+  in the outbox when the computer is away: shown as one line on the list
+  with Cancel, not as a chat bubble.
+- **The desktop page's overlord is unchanged**: the pane and the "tell
+  the overlord" box (`overlord.ask`, local). Its panes do gain the
+  control bar of decision 3, as every surface does.
+- **`overlord.md`**: the overlord sees nothing new (no tool, no state);
+  what the phone types arrives as typing. Its lines about the phone as a
+  surface stay true. Checked in step 4; the tests on its tool list cover
+  the rest.
+
+### Tests
+
+Never `tmux -L rlord` or the default server; every relay is the real
+`rlord-relay` on loopback; no model is ever called.
+
+| Layer | Needs | Runs in CI |
+| --- | --- | --- |
+| Core, engine, page units | nothing | yes |
+| Host, daemon, relay, engine with a stand-in terminal | tmux | yes (`RLORD_TMUX_TESTS=1`, as `web/tests/pane.rs`) |
+| The real Claude Code through the relay | tmux, Node, the pinned CLI from npm (2.1.331, cached) | yes (answer 3) |
+| iOS simulator | Xcode | no (local, as slice 4) |
+| A real iPhone | the phone, the Tailscale Serve dev relay | by hand |
+
+- **`crates/e2e`** (`stream.rs`): `pane_frames_stand_alone`,
+  `pane_more_is_refused`, `reserved_streams_refused`,
+  `control_fragments_and_pane_frames_interleave`; the vectors.
+- **`remote/outq.rs`**: `a_links_queue_reports_its_bytes`,
+  `the_low_mark_wakes_once`; **`remote/panes.rs`** (units, a fake PTY):
+  `credit_stops_reading`, `ack_past_sent_closes_the_stream`,
+  `a_quiet_pane_sends_at_once_and_a_busy_one_gathers`,
+  `the_rate_bounds_a_flood`, `input_overflow_closes_the_stream_only`.
+- **`crates/web/tests/remote_pane.rs`** (new; the real plugin, daemon and
+  relay, the engine through `e2e-device`'s `phone.rs`, a scratch tmux
+  server, the "agent" a small script): `a_pane_opens_and_carries_bytes`,
+  `opening_starts_nothing`, `resize_reaches_the_agent`,
+  `close_leaves_no_view`, `a_dropped_link_leaves_no_view`,
+  `reopen_after_reconnect_draws_the_screen` (the screen parsed after a
+  reconnect equals a fresh open's), `a_flood_never_drops_the_link` (a
+  device that stops acknowledging: the host's queue stays under the mark,
+  the link lives, the pane catches up with one redraw),
+  `a_flood_never_delays_control` (a snapshot is answered promptly while a
+  pane floods), `a_flooding_pane_never_stalls_another_device`,
+  `a_view_only_device_cannot_type`, `a_view_only_device_cannot_take`,
+  `a_second_surface_opens_as_a_viewer`,
+  `take_over_resizes_and_swaps_typing`, `a_viewers_input_goes_nowhere`,
+  `a_blip_keeps_control`, `control_passes_on_after_the_holder_leaves`,
+  `revoking_ends_its_panes`,
+  `two_devices_one_pane`, `too_many_panes`, `a_relay_restart_reopens`,
+  `the_audit_log_names_no_bytes`.
+- **`crates/web/tests/hostile.rs`**: a relay that replays, drops or
+  reorders a pane frame ends the session (no bytes reach the PTY out of
+  order); a relay that withholds a device's acks only slows that pane.
+- **Daemon** (`web_api.rs`): `pane_open_from_a_device`,
+  `pane_open_is_refused_locally`, `pane_take_from_a_device_and_a_page`,
+  `overlord_ask_is_local_only`, `overlord_messages_is_gone`,
+  `device_input_is_local_only`, the snapshot's `control` keys and the
+  fixture at `api` 2. `control.rs` units (a fake clock, no tmux):
+  `a_free_pane_goes_to_its_opener`, `an_opener_never_takes`,
+  `take_swaps_the_holder`, `away_keeps_control_for_the_grace`,
+  `release_prefers_the_terminal_then_the_last_used`,
+  `nobody_left_means_free`, `a_restart_forgets`. `web_tmux.rs`:
+  `a_held_window_is_pinned_and_views_never_size_it`,
+  `the_terminal_holding_unpins`, `a_held_sessions_keys_reach_no_pane`,
+  `the_take_key_takes`. `crates/web/tests/pane.rs`: a local page as
+  viewer and as taker. **TUI**: the overlay as viewer (no pin, the line,
+  the take key), the list's mark.
+- **Engine** (`machine/tests.rs`): `pane_frames_go_to_the_page`,
+  `page_input_becomes_stream_frames`, `long_input_is_split`,
+  `pane_open_is_never_kept`, `a_stalled_link_under_input_redials`,
+  `the_wanted_pane_follows_hello`, `api_1_host_says_update_host`,
+  `only_a_new_session_waits`.
+- **Page** (Vitest): `keys.test.ts`; `remotePane.test.ts` (a fake
+  bridge: open, bytes, acknowledging at 16 KiB and 50 ms, `closed`,
+  reopen on `hello`, a stream id reused only after its `closed`);
+  `pane.test.ts` unchanged; the transcript's tests in place of the
+  chat's; the bundle test turned round (xterm.js present, still no
+  websocket and no `LocalTransport`); the control bar's states (holder,
+  viewer, away) from snapshots.
+- **The real terminal, automated** (`cargo xtask app test-term`, new,
+  beside `test-e2e`): a demo with `demo-claude`, the loopback relay, a
+  dev daemon with the plugin, `rlord-device bridge`, and a Vitest project
+  that feeds a headless xterm.js (`@xterm/headless` 6.0.0, a dev
+  dependency) through `RemotePaneLink` and reads the screen as text:
+  - Claude Code's prompt is drawn at 54 columns;
+  - a typed line and Enter bring the fake model's echo;
+  - a prompt with "tool" brings the permission dialog; arrows and Enter
+    through the key row's sequences accept it; `fake-model-hello.txt`
+    exists;
+  - `⇧Tab` changes the mode line;
+  - `Esc` stops a slow answer (`--delay-ms`);
+  - a resize, then a second fresh open, show the same screen;
+  - the link cut mid-answer (`testing::Flaky`), then reopened, shows the
+    same screen as a fresh open once the answer ended;
+  - the compose line's paste arrives as one bracketed paste;
+  - opened while the terminal holds the session, it is a viewer at the
+    window's size; after `pane.take` Claude Code is laid out at 54
+    columns and typing works.
+  The fake model logs every request; the test fails on a `BLOCKED` line.
+- **iOS** (`app test-ios`): `LivePageTests` gains the terminal mounting
+  under the page's CSP with WebGL (and that the only policy violations
+  are xterm.js's refused style elements); the XCUITest opens the
+  overlord's terminal on the loopback stack, types through the key row,
+  sees the echo (the page mirrors the screen's text into a hidden element
+  in debug builds), goes to the background and back.
+- **By hand, on the iPhone through the Tailscale Serve relay**, against
+  `demo.sh --real-claude --web DIR`: a working session and the overlord;
+  the keyboard (autocorrect, smart punctuation, dictation, a hardware
+  keyboard); every key of the row; the compose line; paste and copy;
+  scroll-back; rotation; font sizes; the desktop TUI and page on the same
+  session (controlled-by and take over, each way, the overlay included;
+  the phone leaving and coming back inside and after the 30 s); wifi to mobile and
+  back, a tunnel, a long lock, background and foreground mid-answer; a
+  flood (`cat` of a large file) on a slow network; view-only; revoke
+  while a pane is open; key-to-echo times and bytes per second, recorded
+  here.
+
+### Implementation steps
+
+For an Opus implementer at high effort. One commit each; the PR bumps
+the version to the next `-dev.N`; nothing is released. Record each step
+in "Progress".
+
+1. **Gates** (scratch code, not kept; a failed gate goes to the user with
+   its fallback before anything is built on it).
+   - (a) tmux and an unread client: a view client whose PTY isn't read
+     while the pane floods; tmux's memory stays bounded and the client
+     gets one redraw when read again. On this Mac's tmux and CI's.
+   - (b) control in tmux 3.2: view clients attached with `ignore-size`
+     never size the window; `resize-window` pins it with views attached
+     and unpinning hands it to the terminal's client; a session's
+     `key-table` set to a table with `Any` bound keeps a real client's
+     keys from the pane, keeps rlord's navigation, and the take key
+     works; `read-only` for a view-only device's client.
+   - (c) xterm.js 6 with WebGL in WKWebView under the phone's CSP, in the
+     simulator and on the phone: draws, survives a lost context, Claude
+     Code's glyphs.
+   - (d) the iOS keyboard on xterm.js's textarea: letters, Enter,
+     backspace, smart punctuation, the accessory bar, dictation; the
+     clipboard path.
+   - (e) the real Claude Code in a pane at 45 to 60 columns: usable, and
+     what a change of size does to its screen.
+   - (f) the bridge: 64 KiB/s of base64 through `callAsyncJavaScript`
+     without dropped frames in the page.
+2. **Core**: `stream.rs` (pane frames, the reserved ids), the vectors,
+   the WASM vector runner, `e2e-protocol.md` §3. Proves the framing.
+3. **Host**: `crates/web/src/bridge.rs` (`Bridge` and `Pty` moved out of
+   `pane.rs`, `ignore-size` on every view, the read-only attach, input
+   only for the controller; `pane.rs` on it); `remote/panes.rs` (a task per
+   stream, credit, the queue mark, the rate, coalescing, input);
+   `outq.rs` (`link_bytes`, the low mark); `session.rs` (data frames,
+   the `pane` events, `pane.open` passed to the daemon and answered);
+   `devices.rs` (`input`); `audit.rs` lines; `rlord-device pane` (a
+   by-hand client: raw mode in a terminal). `remote_pane.rs` passes with
+   the low-level device. Proves panes over the relay, flow control and
+   priority, with no phone.
+4. **Daemon and TUI**: `control.rs` and its tmux side (`rlord-held`,
+   pin and unpin), `web.pane_open` / `pane_size` / `pane_closed`, the
+   `control` line to the plugin and the snapshot field, `rlord control
+   take`, the status row's line and key, the overlay as holder and as
+   viewer, the list's mark; `web::OPS` (`pane.open`, `pane.take`,
+   `overlord.ask` local, `overlord.messages` gone, `device.input`),
+   `API` 2 and the fixture, `relay.rs` and the CLI's `rlord relay
+   input`, the Devices screens, `MAILBOX_OPS`, `WEB_PROTOCOL` 5,
+   `proto.ts` `OPS`. `overlord.md` checked (expected: no change). Proves
+   the allow-list and the handoff with no phone. Steps 3 and 4 meet at
+   the plugin's calls, so 3 starts against `web.pane_open` answering
+   "you control".
+5. **Engine**: the machine's pane passthrough, the input-stall rule, API
+   2, `may_wait`; `rlord-device bridge` carries the new messages.
+   `crates/e2e-ffi` and the Swift bindings don't change. Proves the
+   device's side natively.
+6. **Page**: `term.ts`, `remotePane.ts`, `term/keys.ts`, the key row and
+   the compose line, the overlord and session terminal views, the control bar and viewer
+   scaling (the local page's panes too), the tabs,
+   `Transcript.tsx`, the chat's removal, the outbox line on the list,
+   `REMOTE_CAPS.panes`, the bundle test. `app test-e2e` updated (its ask
+   step becomes typing in the fake overlord's pane).
+7. **The real terminal test**: `cargo xtask app test-term`, the headless
+   xterm.js project, and CI's `web` job with the pinned CLI cached
+   (answer 3).
+8. **iOS shell**: the input traits and accessory bar, `paste` and `copy`
+   if gate 1d needs them, `app test-ios` additions. Install on the phone.
+9. **By hand and measured**: the list under "Tests"; key-to-echo times,
+   bytes per second, the compression figures; the `pane.open`-behind-
+   `hello` shortcut if the reopen time wants it.
+10. **Docs**: `docs/architecture.md` ("Web UI" and "Remote access": panes, flow
+    control, control and take over; "The phone app": the terminal, what went),
+    `docs/guide.md` (the phone's terminal, the key row, "controlled by"
+    and Take over on each screen, view-only devices), `SECURITY.md` (a paired phone types into any session;
+    view-only; the audit lines), `CLAUDE.md` (the phone page has a
+    terminal; `pane.open`), `CONTRIBUTING.md` (`app test-term`),
+    `e2e-protocol.md` §4 and §5 as built, `e2e-crypto.md`'s compression
+    note with the measurements, this doc.
+
+Step 2 needs gate 1a; 3 needs 2; 4 can run beside 3; 5 needs 2; 6 needs
+gates 1c and 1d and can start beside 3 against a fake bridge; 7 needs 3,
+5 and 6; 8 needs 6. Android stays owed from slice 4; nothing here is
+iOS-only but step 8.
+
+### Risks
+
+- **tmux's coalescing is the design's keystone.** If an unread client
+  makes tmux buffer without bound, or close the client, on a tmux rlord
+  supports (3.2 and up), the host must read and coalesce itself, which
+  means a terminal emulator on the host or dropping bytes it has read.
+  Gate 1a, first. Fallback: the host keeps reading and, past a mark,
+  discards and asks tmux for a redraw (`refresh-client`) when the device
+  catches up: lossless on the wire still, since only unsent bytes go.
+- **WebGL in WKWebView** (lost contexts, memory on old phones). Gate 1c;
+  the fallback loosens the phone page's CSP, as the user allowed.
+- **The iOS keyboard on a hidden textarea**: smart punctuation,
+  dictation and composition can send what the terminal doesn't expect.
+  Gate 1d, the shell's input traits, and the compose line as the place
+  for prose.
+- **Claude Code at phone width.** It works narrow but wraps hard; its
+  dialogs assume more columns. Gate 1e; font steps and landscape.
+- **Control touches every surface.** The TUI, its overlay, rlord's
+  status row, the local page and the phone all change, and local web
+  views stop sizing windows by themselves (a visible change to slice 1's
+  behaviour: a page opened beside a terminal is a viewer until it takes
+  over). The state machine is plain code with unit tests; the tmux side
+  is gate 1b.
+- **Holding back a terminal's keys** rests on a session `key-table` with
+  `Any`. If tmux 3.2 can't do that cleanly (mouse events, the prefix,
+  rlord's own bindings), the fallback is honest rather than strict: the
+  terminal always can type, the status row still says who controls, and
+  the take key still takes. Pages and phones are held back by the plugin
+  either way.
+- **A terminal can't be scaled.** A viewer in a terminal sees a
+  phone-sized pane padded, or a larger one cropped; only pages and
+  phones get the whole screen scaled.
+- **A take-over redraws** the agent at the taker's size. Once per
+  handoff, on purpose.
+- **Latency on mobile networks** is two relay round trips; no prediction
+  softens it. Measured in step 9; local echo is a later slice if needed.
+- **A raw terminal is a bigger grant than a chat box.** It was a shell
+  already; now it is plainly one. View-only devices, the audit lines and
+  revocation.
+- **The relay's 128-frame buffer** is a cliff for a device: the frame
+  credit keeps panes away from it, but a 1 MiB snapshot is 64 frames by
+  itself. Unchanged from today; noted in case panes make it visible.
+- **The pinned Claude Code in CI** pulls an npm package on every cache
+  miss, and a new release can add a first-run dialog (the pin exists for
+  that). The fake model refuses and logs anything sent elsewhere.
+- **`pane.open` as an "idempotent" op** stretches the word (it opens
+  something in the plugin, though it changes nothing in rlord). It keeps
+  the op out of the request store and the outbox, which is what is
+  wanted; said in its comment.
+- **The protocol is still unreviewed** and now carries keystrokes. Only
+  the user's own relay and phone until the review (slice 3 answer 8).
+
+### Open questions for the user
+
+The first nine are answered below. New, from the explicit control model:
+
+1. **Viewers can't type.** Planned: only the controller's keys reach a
+   pane; on any other screen a key press points at Take over (one tap or
+   key, no confirmation). Alternative: every screen may always type and
+   control only decides the size. Recommended: as planned; it is what
+   makes the bind explicit on both sides, and typing into a layout made
+   for another screen is the confusion this removes.
+2. **When the controller leaves.** Planned: it keeps control for 30 s
+   (a blip or a look at the list changes nothing), then control passes
+   to the terminal if it shows the pane, else to the screen used last,
+   else the pane is free. Alternative: control stays with the phone
+   until someone takes it, however long it has been gone. Recommended:
+   as planned; otherwise every return to the desk starts with a take
+   over from a phone in a pocket.
+3. **A free pane goes to whoever opens it**, with no tap (there is
+   nobody to take it from); a pane held by a screen that is present is
+   never taken without one. Agreed?
+4. **The desktop page follows the same rule**: opened beside a terminal
+   that holds the session, its pane is a viewer until Take over (today
+   two views silently take turns). Planned: yes, one rule everywhere.
+5. **Names**: "<host name>'s terminal", "a browser on <host name>", and
+   the phone's pairing name. Two browser tabs are both "a browser".
+   Good enough?
+
+### Slice 5 answers (user, 2026-11-24)
+
+To the first plan's nine questions:
+
+1. Size: "last typed wins" in spirit, but explicit. The user's words: "A
+   'take over from <location>' and a corresponding 'currently controlled
+   by <location>' view that basically makes the bind explicit on both
+   sides would be the best user experience." Decision 3 is rewritten as
+   an explicit control handoff on every surface (the TUI, the desktop
+   page, a named phone).
+2. Typing: every paired device may type by default, with a host-only
+   per-device view-only switch, as planned.
+3. CI: yes, install the pinned Claude Code in CI (cached) for `app
+   test-term`. (Was question 5.)
+4. CSP: yes, allow `style-src 'unsafe-inline'` on the phone page, only
+   if WebGL proves unreliable. (Was question 6.)
+5. to 9. No objection, so the recommendations stand: the compose line
+   beside direct keys; the Transcript tab stays (`session.messages`);
+   losing notes for the overlord while the computer is unreachable is
+   accepted; scroll-back by touch needs `[tmux] mouse`; no local echo
+   for now.
+
+Control follow-ups (user, 2026-11-24), all as recommended: only the
+controller types (viewers are pointed at Take over); a holder that leaves
+keeps control 30 s, then it returns to the terminal if it shows the pane,
+else the last-used screen, else free; a free pane goes to whoever opens it
+without a tap; the desktop page follows the same rule. Two browser tabs
+both named "a browser on <host>" was not raised; kept as planned.
+
+### Slice 5 build: gates and the contract between the parts
+
+Implementer's record (Opus, 2026-11-24, `feat/web-ui-5`). The gates ran
+first (scratch code, not kept); then the contract below was fixed so
+the host, the daemon, the engine and the page could be built side by
+side. Where this differs from the plan, the gate result is why.
+
+#### Gate results
+
+- **1a, tmux and an unread client: fails as stated; the plan's fallback
+  is taken.** A view client whose PTY is never read gets one redraw when
+  read again (3.5 KB after a 200 MB flood on 3.8; about 24 KB on 3.2a and
+  3.4), but tmux's memory grows with the flood while it isn't read: 880
+  MB for an 800 MB `yes` flood on tmux 3.8 (macOS), 290 MB on 3.2a and
+  3.4 (Ubuntu 22.04 and 24.04). The reason is in tmux (`tty.c`,
+  `server-client.c`): after a redraw tmux stops discarding for a client
+  until that redraw's bytes are written (`c->redraw > 0`), and an unread
+  client never writes them. A client that is read, even slowly, stays
+  bounded and coalesced: read at 64 KiB/s (or 16 KiB/s) through a 200 MB
+  flood, the server stayed at 4 to 10 MB and the client got 54 to 400 KB
+  in all. So the host never leaves a view client unread: when a pane
+  can't send (no credit, the link's queue over its mark, or the pane's
+  rate), its task keeps reading into a hold of at most 256 KiB, sent
+  first when it can send again; if the hold would overflow, the task
+  drops it and ends that view client, and when the pane can send again
+  attaches a fresh one at the same size, its first frame starting with
+  `CAN ESC c` (abort any sequence, full reset) ahead of tmux's full
+  redraw. A fresh client rather than `refresh-client`: after discarded
+  bytes tmux's idea of the terminal's state (modes, attributes) is wrong,
+  and a new client starts from none. Lossless on the wire still (only
+  bytes never sent are dropped); a slow phone sees fewer, whole screens,
+  as planned. Measured by hand only in the gate; `a_flood_never_drops_the_link`
+  covers it.
+- **1b, control in tmux: passes on 3.2a, 3.4 and 3.8, with one gap.**
+  `new-session -f ignore-size` (and `refresh-client -f ignore-size`)
+  works on all three: views never size the window; `resize-window` pins
+  it with a terminal and views attached, and a terminal's resize doesn't
+  unpin it; unsetting `window-size` hands it back to the terminal's size
+  (with only ignore-size views left it takes a view's size, so a free
+  pane is never unpinned). A `read-only` view client can't type. A
+  session `key-table` of rlord's with `Any` bound holds a real terminal's
+  keys (letters, Enter, arrows, C-c, mouse wheel) while rlord's own
+  bindings in that table (navigation, take) still run, **only with
+  `assume-paste-time 0` on the held session**: otherwise keys typed
+  faster than 1 ms apart count as a paste and skip the table (3.2a and
+  3.4 leaked a fast burst and a C-c). The gap: a **bracketed paste** from
+  the held terminal reaches the pane on 3.4 and 3.8 (tmux forwards
+  pastes past key tables; not on 3.2a). Taken as the plan's "honest
+  rather than strict" for pastes only: typed keys are held, a paste from
+  the computer's own terminal still lands. `Any` runs `display-message`
+  (not `-N`: with `-N` a held message swallows the take key too). The
+  table's name: `rlord-held`.
+- **1c, xterm.js with WebGL in WKWebView under the phone's CSP: passes
+  (simulator).** The WebGL renderer loads and draws; the only policy
+  violations are xterm.js's refused `<style>` elements
+  (`style-src-elem`); a lost context (`WEBGL_lose_context`, no restore)
+  fires `onContextLoss` and a new addon draws again. A context that is
+  restored within xterm.js's own 3 s window is handled by the addon
+  itself. Claude Code's glyphs are all present in `ui-monospace`;
+  `⏺` and `⏸` draw as colour emoji (Apple's emoji presentation), a
+  cosmetic difference, so no font is bundled. 12 px fits 52 columns on
+  an iPhone 18 Pro. On the real phone: owed to the by-hand pass.
+- **1d, the iOS keyboard on xterm.js's textarea: passes (simulator).**
+  Letters, quotes, `--`, `...`, Enter (`\r`) and delete (`\x7f`) arrive
+  as typed (no smart punctuation through XCUITest's typing; the real
+  keyboard's smart punctuation and dictation are owed to the by-hand
+  pass, and the shell turns them off in step 8). The web view's
+  accessory bar (up, down, Done) is there, so step 8 removes it. The
+  page is a secure context (`isSecureContext` true) and
+  `navigator.clipboard.readText`/`writeText` exist on `rlord-app://`;
+  but whether `readText` works was
+  inconclusive (the test couldn't find iOS's paste callout and hung on
+  it), so the shell's `paste` and `copy` messages (`UIPasteboard`) are
+  built as planned.
+- **1e, the real Claude Code at 45 to 60 columns: passes.** At 54, 45 and
+  60 columns its prompt, answers, the mode line and the permission
+  dialog (four options, wrapped) are all usable; a resize redraws its
+  whole screen at the new width at once (rows already in tmux's history
+  keep their old wrapping).
+- **1f, the bridge: passes (simulator).** 16 KiB frames base64 in JSON
+  through `callAsyncJavaScript`: 64 KiB/s paced for 5 s with nothing
+  dropped; a burst of 200 frames (3.2 MB) queued in 10 ms and written
+  into xterm.js in 0.15 s (about 21 MB/s), in order.
+
+#### The contract
+
+Names and shapes the parts build against. The plan's decisions hold;
+this fills in what they left open.
+
+**Device and host (control stream, JSON).**
+
+- `pane.open` is a remote op: `{"id","op":"pane.open","args":{"stream",
+  "target","cols","rows"}}`. The host checks `stream` (1 to 250, not
+  open on this link), the size (2 to 1000) and its limits (2 per device,
+  8 remote in all: `too_many`), then asks the daemon (`web.call` with the
+  op, `via: "remote"`, `device`), which resolves the target and applies
+  the control rules, and attaches the view client. Answer `{"id","ok":
+  {"stream","id","name","overlord","input","control","cols","rows",
+  "window":{"cols","rows"}}}`: `cols`, `rows` the size the view client is
+  attached at (the device's own when it controls, else the window's),
+  `window` the window's size now. Errors: `not_running`, `not_found`,
+  `too_many`, `bad_request`, `not_allowed`, `failed`.
+- `pane.take` is a remote and local op: `{"target","cols","rows"}`,
+  answered `{"control":true,"cols","rows"}`; refused `not_allowed` for a
+  view-only device.
+- Events, device to host: `{"event":"pane","stream","type":"resize",
+  "cols","rows"}`, `{"event":"pane","stream","type":"ack","bytes",
+  "frames"}` (cumulative), `{"event":"pane","stream","type":"close"}`.
+  Host to device: `{"event":"pane","stream","type":"closed","reason",
+  "message"}`, reason `ended`, `closed`, `revoked`, `overflow` or
+  `failed`. Data frames: `stream | 0 | bytes`.
+- `hello` gains `"panes":{"max":2,"window":65536,"frames":48}` and
+  `"input": true|false`.
+
+**Engine and page (the bridge).**
+
+- Page to engine: `pane.open` and `pane.take` as ordinary requests
+  (`{"id","op","args"}`; never kept in the outbox, refused
+  `disconnected`/`host_offline` with no live session);
+  `{"pane":"input","stream","b":"<base64>"}`,
+  `{"pane":"resize","stream","cols","rows"}`,
+  `{"pane":"ack","stream","bytes","frames"}`,
+  `{"pane":"close","stream"}`. The engine turns them into the events
+  above and data frames (input split into frames of at most 16 382
+  bytes); `ack` and `resize` are events, not ops (no rate limit).
+- Engine to page: `{"event":"pane","stream","type":"data","b":
+  "<base64>"}` (one per host frame, so the page counts frames by
+  messages), `{"event":"pane","stream","type":"closed","reason",
+  "message"}` (the host's, and `reason: "link"` for every stream the
+  engine saw opened when the session ends). Base64 is standard with
+  padding (`atob`).
+
+**Plugin and daemon.**
+
+- `web.call {op: "pane.open", args, via: "remote", device}`: answered
+  `{"id","name","overlord","tmux_session","running","control","cols",
+  "rows","window":{"cols","rows"}}` (the plugin keeps `tmux_session`
+  and drops it from the device's answer). `web.pane_open {target,
+  surface, cols, rows}` (local pages; `surface` `page:<id>`) answers the
+  same. Both: a free pane is taken by the opener, unless the opener is
+  a view-only device; `running: false` with no control change for a
+  target that isn't running.
+- `web.pane_size {target, surface, cols, rows}`: the surface's terminal
+  changed size; if it holds the pane, pin again. Answer `{"control"}`.
+- `web.pane_closed {target, surface}`: the surface stopped showing the
+  pane (holder: away for 30 s).
+- `target` after an open is the session id the open returned.
+- `web.subscribe` gains `{"notify":"control","sessions":{"<session id>":
+  {"holder","by","name","away","cols","rows","tmux_session"}}}`, the
+  whole map of held panes, on every change (the plugin decides typing
+  and viewers' sizes from it).
+- `web.remote_state` gains `devices: [{"id","name","input"}]` (names
+  and the view-only flag; no keys).
+- Snapshot sessions and the overlord gain `control`: `null` or
+  `{"holder","by","name","away","cols","rows"}`; `holder` is `terminal`,
+  `page:<id>` or `device:<id>`, `by` is `terminal`, `web` or `phone`.
+- `device.input {device, input}` is a local-only op; the daemon passes
+  it to the plugin as a relay command (`{"cmd":"input","device",
+  "input"}`), as it does a revoke. `rlord relay input <device> on|off`
+  is the same.
+- `control.take {target}` (daemon method, `rlord control take
+  <session>`): the terminal takes.
+- The local pane socket's `open` gains `"page"` (the page id from the
+  control socket's `hello`); `opened` gains `control`, `cols`, `rows`,
+  `window`.
+- `tmux::view_command(target, view, read_only)` attaches with `-f
+  ignore-size` (and `read-only` for a view-only device).
+- `plugin::WEB_PROTOCOL` 5; `web::API` 2.
+
+#### Step 5 (engine)
+
+Built on `s5/engine` (Opus, 2026-11-24), against the contract above.
+
+- **Machine** (`crates/e2e-client/src/machine`): pane passthrough as
+  the contract says (page `{"pane":…}` to data frames and `pane` events,
+  input split at 16 382 bytes; host frames to one `data` message each,
+  standard base64; the host's `closed` passed on; `closed` `link` for
+  every open stream when the session ends, on every path that ends it).
+  A stream is open from `pane.open`'s `ok`; frames and input for any
+  other stream are dropped. The input-stall rule (`Tuning::stall_ms`,
+  5 s). API 2 only. `pane.open` and `pane.take` are look-ups (never kept;
+  `disconnected`/`host_offline` without a session); `overlord.messages`
+  left the look-ups; only `overlord.new_session` may wait.
+- **Device**: `Phone` pane helpers (`pane_open`, `pane_take`,
+  `pane_input`, `pane_resize`, `pane_ack`, `pane_ack_all`, `pane_close`,
+  `pane`, `pane_until`, `pane_text`, `pane_closed`; `PaneLog` per
+  stream since its last open). `rlord-device bridge` already passed
+  every message on (now tested); it also serves the shell's `copy` and
+  `paste` with an in-memory clipboard, so the page's Paste key works
+  under `app dev` and `test-e2e`.
+- Proved: 68 engine unit tests (the plan's names, but
+  `the_wanted_pane_follows_hello`, step 9's optional shortcut, not
+  built), plus `a_session_ending_any_way_closes_its_panes`,
+  `a_reloaded_page_closes_the_old_panes`,
+  `the_hello_carries_panes_and_input`. FFI and Swift unchanged.
+- Beyond the contract: a page that reloads (`ready`, e.g. WKWebView's
+  content process killed) loses its streams; the engine closes them at
+  the host and drops their output, and the new page's `pane.open` of a
+  stream id still closing waits for the host's `closed` (else
+  `bad_request` from the host). The outbox's `text` item falls back to
+  `args.description`, so a waiting new session shows its description.
+- Kept: the 24-hour expiry, now for a waiting new session (removing it
+  would leave one waiting forever or ending after 2 minutes).
+- Expected failures on this branch alone (host still at api 1): every
+  engine-driven test in `crates/web/tests/{engine,engine_surface,
+  hostile}.rs` (never `live`), and
+  `the_engines_lookups_are_the_daemons_idempotent_ops` until the daemon
+  marks `pane.open`/`pane.take` idempotent and drops `overlord.messages`.
+- Owed: `e2e-protocol.md` §3 "Requests by mailbox" still names
+  `overlord.ask` (host part); the general answer watchdog stays owed.
+
+#### Step 6 (page)
+
+Built on `s5/page` (Opus, 2026-11-24), against a fake bridge; not run
+against a host or the engine yet.
+
+- **Links.** `paneLink.ts` holds `PaneLink` (`connect`, `input`,
+  `resize`, `visible`, `stop`, `state`), `PaneState` and `Screen`
+  (`write(bytes, parsed)`: xterm.js's write callback). `pane.ts` keeps
+  `PaneSocket` (local only): `open` gains `page`, `opened`'s `control`,
+  `cols`, `rows`, `window` land in the open state (absent: `control:
+  null`, read as "this page holds it", the old behaviour).
+  `remotePane.ts` is `RemotePaneLink`: `pane.open {stream, target, cols,
+  rows}` as a request; the stream id is the lowest free of 1 to 250,
+  freed at its `closed` (or when the open is refused, or at a new
+  session's `hello`, where nothing of the old one lives); the screen is
+  reset at the answer; `data` is base64-decoded into xterm.js and
+  acknowledged (cumulative `bytes` and `frames`) once parsed, at 16 KiB
+  at once, else 50 ms after; `closed` `link` waits for the next `hello`,
+  `ended` and `failed`/`overflow` retry with backoff, `revoked` stops;
+  every `hello` reopens. `RemoteTransport` routes `{"event":"pane"}` by
+  stream and owns the ids (`claim`, `unclaim`, `mute`, `onHello`), and
+  `paste()`/`copy()` for the shell's messages.
+- **Terminal.** `term.ts` mounts xterm.js on any link: WebGL only, a new
+  `WebglAddon` per lost context (at most 5 in a row); holder fit to the
+  box, viewer resized to the window's size and CSS-scaled down; on the
+  phone the rows are laid out for the box plus what the keyboard takes
+  (`innerHeight - visualViewport.height`), the terminal anchored at the
+  bottom and slid by a drag, the rest of the drag one SGR wheel report
+  per row when the pane asked for the mouse; a new size only after a
+  width change or a font step, 200 ms after. `term/keys.ts` and
+  `term/layout.ts` are the pure parts. 12 px `ui-monospace` by default,
+  10 to 16 kept in `localStorage`.
+- **Control.** `control.ts`: `surfaceOf(hello)`, `controlView` (the
+  snapshot's `control` against this surface; the open's `control` while
+  the snapshot is behind or says nobody; a take counts until the
+  snapshot's `control` changes; view-only is always a viewer with no
+  Take over). The bar is in `components/Pane.tsx`, so the local page's
+  panes have it too; a key typed as a viewer marks Take over.
+- **Phone views.** `#/overlord`: Terminal and Transcript tabs; a session:
+  Terminal (while running) / Transcript / Details (a compact `Session`
+  hands its facts and buttons to the tab); not running: Transcript (with
+  Resume) and Details. The header has an `overlord` link marked while it
+  waits for input. The key row (and compose line, Paste, Copy screen,
+  font steps, the key-to-echo read-out) is there from the first render
+  so the terminal is laid out above it. `views/Chat.tsx` became
+  `views/Transcript.tsx`, `chat.ts` `transcript.ts`; the outbox shows as
+  lines under the overlord's row with Cancel. `caps.tell` keeps the
+  "tell the overlord" box to the local page.
+- **Proved** (Vitest, 149 tests, no jsdom): the key bytes, the sizing
+  maths, the control bar's states from the snapshot fixture, the pane
+  link against `RemoteTransport` on a fake bridge (open, bytes, acks at
+  16 KiB and 50 ms, `closed`, reopen at `hello`, id reuse only after
+  `closed`, hidden, revoked, view only), the transport's stream routing
+  and paste. `web build --app` passes with xterm.js in the bundle.
+- **Deviations.** (1) The phone bundle's checks: xterm.js is now
+  required (`xterm-helper-textarea` in a script); the licenses notice is
+  exempt from the URL check (xterm.js's copyright lines name its
+  authors' sites; it is never loaded as code); `importScripts` is matched
+  as a call (`importScripts(`), since xterm.js feature-tests it with
+  `typeof`. (2) `SettingsEvent` gains `debug` (the shell's debug build),
+  which turns on the screen mirror; `platform: "bridge"` does too.
+  (3) `SessionBase.control` is optional until the snapshot fixture
+  carries it. (4) The overlord view has a Transcript tab too
+  (`session.messages` with its id, as decision 8 says it can).
+- **Owed.** Make `control` required in `proto.ts` once the daemon's
+  fixture has it (`fixture.test.ts` fails on the key check until then).
+  The shell sends `"debug": true` in `settings` in debug builds, and
+  answers `paste` and `copy` (step 8). The engine could name a new
+  session's description as an outbox item's `text` (the line shows only
+  "New session" without it). `apps/ios`'s UI test still asks through the
+  chat (step 8). Not seen in a browser or on a phone yet: the layout,
+  the slide, the scale and the key row are by-hand items for step 9.
+  `app test-e2e` updated, not run (needs the host's panes).
+
+#### Step 4 (daemon and TUI)
+
+Built on `s5/daemon` (Opus, 2026-11-24), to the contract above.
+
+- **`crates/daemon/src/control.rs`**: the state machine as plain code
+  (`Control`: per session the holder, its size, since when, away since
+  when, and the pages and devices showing it), unit-tested with a fake
+  clock and no tmux (the seven tests the plan names, plus the plugin's
+  line and surface parsing). Its tmux side applies only what changed
+  (`Want`: pin, unpin or keep; held or not) under the state's lock, so
+  two changes reach tmux and the plugin in order. A ticker (1 s) runs
+  only while some pane is held or viewed: the grace, the terminal
+  arriving or leaving (`list_clients`, the overlay), a terminal holder's
+  window size. The overlay opening or closing and tmux's presence hooks
+  (`attention.poke`) look at once.
+- **The terminal** shows a session when a person's client is on it, or
+  (the overlord) when the overlay is open. An entry exists only while a
+  page or device shows or holds the pane; the terminal alone needs none
+  (its window simply follows it), so a free pane with nobody left is
+  dropped and unpinned, which keeps its size (no client sizes it) until
+  a terminal attaches. With only a view-only device left it stays
+  pinned (`Keep`), per gate 1b.
+- **tmux** (`core/src/tmux.rs`): `view_command(target, view,
+  read_only)` attaches `-f ignore-size[,read-only]`; `bind_held_table`
+  (the nav keys and the take key as `run-shell -b`, root's status click,
+  `Any` → `display-message "#{@rlord-held}"`); `hold_keys` /
+  `release_keys` save the session's own `key-table` and
+  `assume-paste-time` in `@rlord_held_table` / `@rlord_held_paste` (so a
+  profile session gets its table back, and a daemon restart can let go:
+  `control::sweep` at start); `window_size`; the hint bar gains the held
+  line ahead of the hints (`#{?@rlord-held,…}`), which is rlord's status
+  row "Controlled by <name> · ⌥t to take over".
+- **The take key**: `[tmux] take = "M-t"` (a key-screen slot, overlay
+  scope). Bound only in `rlord-held` and read by the overlay; it runs
+  `rlord control take '#{session_name}'` (`control.take`, which
+  resolves a tmux name as any reference).
+- **Ops and API**: as the contract, `web::API` 2, the fixture
+  regenerated, `WEB_PROTOCOL` 5. Both `pane.open` and `pane.take` are
+  `.idempotent()` (the integrator's word: the engine treats both as
+  look-ups). `pane.open` is passive (a reopen after a reconnect isn't
+  the user's use); `pane.take` counts as use. `control.` is a forbidden
+  family. `relay.input` is the user's command behind `device.input` and
+  `rlord relay input`; `web.remote_state`'s devices keep `input`
+  (true unless the plugin says false).
+- **TUI**: the list's `◧` mark (a browser or phone controls it); the
+  overlay as viewer (polls `control.get` every 500 ms; no pin, the
+  captured frame as is, the line in its bottom bar, only close, switch
+  and take; it leaves copy mode and the size alone when it closes as a
+  viewer); the Devices screen's `v` (view-only, and back).
+
+Proved: `cargo test -p robot-overlord-daemon` (lib 368, web_api 30 with
+the new six and the snapshot's `control`), and the gated
+`RLORD_TMUX_TESTS=1` web_tmux tests: a held window is pinned and views
+(one read-only) never size it, nor does a terminal arriving; the
+terminal taking unpins it and restores the session's own key table; a
+held terminal's keys (a burst, C-c) reach no pane and show the line; the
+take key runs `control take <session>`.
+
+Deviations, and what the contract left open:
+
+- `pane.open`'s daemon answer is exactly the contract's (no `input`;
+  the plugin knows the device's flag). Viewers get the window's size in
+  `cols`/`rows`; `window` is null when the session isn't running.
+- `control` gives a terminal holder's `cols`/`rows` as its window's
+  (seen by the ticker), null until seen.
+- `web.subscribe` sends the control line once right after the ack (the
+  whole map, `{}` when nothing is held), then on every change; it is
+  never on `events.subscribe`. The plugin's `web.pane_size` answer is
+  `{"control"}`, `web.pane_closed`'s `{"ok": true}`.
+- Unpaired devices are let go of at once (marked away a grace ago, so
+  the next tick passes control on); the plugin's stream ending marks
+  every page and device holder away.
+- A debug build's `RLORD_TEST_HELD_BIN` points the held keys at a
+  stand-in (the test binary isn't `rlord`).
+
+Owed:
+
+- `docs/architecture.md` still describes `web.pane_target`,
+  `overlord.messages` and `window-size latest` for views (step 10).
+- `crates/web` (other agents): `pane.rs` still calls `web.pane_target`
+  (now gone) and must move to `web.pane_open`/`pane_size`/`pane_closed`
+  with `page:<id>`; the plugin's tests that send `overlord.ask` from a
+  device fail until the engine and plugin parts land; the page's
+  `chat.test.ts` fixture (`overlord_messages.json`) is no longer
+  written. The page's fixtures `snapshot.json` (rows and overlord gain
+  `control: null`) and `device_list.json` (`input`) were regenerated:
+  `proto.ts`'s types need the fields.
+- Not tested: a session's profile turned on or off while another screen
+  holds it (`profile::sync_ref` / `sync_all` then hold it again,
+  `control::reassert`, keeping the newly set table as the one to
+  restore).
+
+#### Steps 2, 3, 7, 8 and 10 (integrator), and the merge
+
+Built on `feat/web-ui-5` (Opus); steps 4, 5 and 6 were built side by
+side in worktrees (`s5/daemon`, `s5/engine`, `s5/page`) against the
+contract above and merged here.
+
+- **Step 2, core**: `stream.rs` (pane streams 1 to 250 stand alone,
+  "more" on one refused, 251 to 255 refused), the vectors
+  (`pane_frames`, `stream_pane_more`, `stream_reserved_id`), the WASM
+  runner reproducing them, `e2e-protocol.md` §3.
+- **Step 3, host** (`crates/web`): `bridge.rs` (the view client on a PTY,
+  out of `pane.rs`; `ignore-size`, read-only for a view-only device);
+  `remote/panes.rs` (a task per stream; credit; the queue's low mark,
+  `OutQ::below_mark` and a wake from the writer; the per-pane rate;
+  15 ms coalescing; input only for the holder, 64 frames then
+  `overflow`; gate 1a's always-read hold of 256 KiB and the fresh client
+  behind `CAN ESC c`); `session.rs` (pane frames in, `pane` events, the
+  hello's `panes` and `input`, `pane.open` handled by the host and passed
+  to the daemon); devices' `input` (relay command `input`); audit lines;
+  the local pane socket as a surface (`web.pane_open` with `page:<id>`,
+  input only for the holder, viewers drawn at the holder's size, its
+  resizes pin through `web.pane_size`); the mailbox carries only
+  `overlord.new_session`. `rlord-device pane <target>` (raw mode, through
+  the engine) replaces `rlord-device ask`; the low-level device gains
+  pane helpers for the host's tests. Tests: `outq` (2 new), `panes.rs`
+  (6 units), `remote_pane.rs` (9, gated), `hostile.rs` (3 pane tests,
+  gated), `pane.rs` (the local page as holder and as viewer).
+- **Step 7**: `cargo xtask app test-term` (`xtask/src/app_term.rs`): a
+  real-Claude demo under `/tmp/rlord-term-<pid>` (its own tmux socket and
+  web port; the fake model at 250 ms a step so an answer can be
+  interrupted, `RLORD_FAKE_MODEL_DELAY_MS`), the real `rlord-relay` on
+  127.0.0.1, the demo set up and paired with `rlord-device bridge` (the
+  harness confirms with `rlord relay confirm` once the tests continued
+  the pairing), the Vitest project `vitest.app-term.config.ts`
+  (`@xterm/headless` 6.0.0 through `RemotePaneLink`), and a `BLOCKED`
+  check of the fake model's log. CI's `web` job runs it with
+  `target/demo-claude` cached (`actions/cache`, GitHub-owned, allowed).
+  `demo.sh`'s `sqlite3` calls now wait for a busy database (the real
+  Claude's hooks write it too: a run failed on "database is locked").
+- **Step 8, iOS shell**: the web view's content view gets a subclass of
+  rlord's (no input accessory view; smart quotes, dashes and
+  insert-delete off), `paste` and `copy` shell messages (`UIPasteboard`),
+  `debug: true` in a debug build's settings (the page's hidden text
+  mirror); `ShellTests` (2 new); the XCUITest now types into the fake
+  overlord's pane with the keyboard and the key row's Enter, and checks
+  the redraw after the background.
+- **Step 10, docs**: `docs/architecture.md` ("Control: one screen holds
+  a pane", "Panes on a device", the phone's terminal and bridge
+  messages), `docs/guide.md` (the phone's tabs and key row, "Controlled
+  by" and Take over, view only), `SECURITY.md` (typing is running code;
+  view only; the audit lines), `CLAUDE.md` (the phone page's terminal),
+  `CONTRIBUTING.md` (`app test-term`, the fake model's delay),
+  `e2e-protocol.md` ("Panes", §4's host side, §5's methods).
+- **Merging**: the page's bundle check now requires xterm.js and exempts
+  only `/THIRD-PARTY-LICENSES.md` from the URL check (xterm.js's
+  copyright lines name its sites); `proto.ts`'s `control` is required;
+  every test that used `overlord.ask` as the op that runs once or waits
+  uses `overlord.new_session`.
+
+#### Step 9: measured here; the phone by hand is owed
+
+What could be measured without the phone (2026-11-24, this Mac, tmux
+3.8, the real Claude Code 2.1.331 on the fake model in a demo, a view
+client at 54x30 read as fast as it writes, reads grouped into frames as
+the host's 15 ms coalescing would):
+
+| Phase | Bytes | Bytes/s | Frames |
+| --- | --- | --- | --- |
+| Attach (the first whole redraw) | 4 292 | | 1 |
+| Idle, 10 s | 1 816 | 181 | 1 |
+| A streamed answer, 12 s | 6 294 | 523 | 18 (350 B each) |
+| A tool call and its permission dialog, 8 s | 4 840 | 602 | 11 |
+| The dialog dismissed | 652 | | 1 |
+| 21 keys typed by hand, their echo | 290 | | 1 |
+
+All of it is far under a pane's 64 KiB/s; a reconnect's redraw is about
+4 KiB. **Compression** of that recording (18 184 bytes, 33 frames):
+zstd -3 with a fresh context per frame 7 196 bytes (60% saved), lz4 per
+frame 8 675 (52%); across the whole stream (a context living across
+frames, the arrangement decision 1 argues against) zstd 2 836 (84%),
+lz4 3 936. At these rates the saving is a few hundred bytes a second
+per open pane; nothing argues for compressing panes in this slice.
+Recorded for the provisional decision (`e2e-crypto.md`'s note).
+
+`test-term` (10 steps) passes twice in a row; the link cut mid-answer
+reopens to the same screen as a fresh open; Esc interrupts a streamed
+answer through the key row's byte.
+
+**Owed by hand, on the iPhone through the Tailscale Serve relay**
+(`demo.sh --real-claude --web`): key-to-echo times on wifi and mobile
+(the page's debug read-out shows the last one), the real keyboard
+(autocorrect, smart punctuation now off by the shell, dictation, a
+hardware keyboard), every key of the row, the compose line, paste and
+copy (iOS's paste notice), scroll-back by drag, rotation, the font
+steps, the viewer's scaled view, control each way with the desktop TUI
+(the overlay too) and the desktop page (inside and after the 30 s),
+wifi to mobile, a tunnel, a long lock, background and foreground
+mid-answer, a flood (`cat` of a large file) on a slow network,
+view-only, revoke while a pane is open, WebGL after a long background
+(gate 1c on the phone), and the `pane.open`-behind-`hello` shortcut if
+the reopen time on mobile wants it (not built).
+
+#### Owed after slice 5
+
+- **By hand on the iPhone** (Step 9's list): latency, the real keyboard,
+  every key, control each way, network changes, a flood on a slow
+  network, view-only, revoke, WebGL after a long background.
+- **Gate 1b's gap**: a bracketed paste from a held terminal still reaches
+  the pane (tmux forwards pastes past key tables). Typed keys are held.
+  Closing it would mean holding the terminal's client some other way
+  (not known in tmux 3.2 to 3.8).
+- **The page bundle check** exempts `/THIRD-PARTY-LICENSES.md` from the
+  URL check (xterm.js's copyright lines name its sites); the file is
+  never loaded as code. The user may want to confirm.
+- A session's profile turned on or off while another screen holds it is
+  untested (the daemon re-holds the keys after a profile sync; the
+  restore may keep the old table).
+- `LivePageTests` doesn't mount a terminal by itself (the page mounts
+  one only in a pane view); gate 1c and the XCUITest (typing into the
+  overlord's pane under the real CSP) cover it.
+- The plan's `a_blip_keeps_control` and
+  `control_passes_on_after_the_holder_leaves` are the daemon's
+  `control.rs` units (a fake clock), not end-to-end tests (30 s each).
+- Not built: `the_wanted_pane_follows_hello` (the `pane.open` behind
+  `hello` shortcut; step 9 left it for the phone's reopen times).
+- Still owed from slice 4: Android, the general answer watchdog (the
+  input-stall rule covers typing), the protocol review.
+- `RemotePaneLink.refused` (`remotePane.ts`) frees the stream id
+  (`unclaim`) before checking the open is still the current one. Not
+  reachable today: the transport frees an id only at its `closed` or
+  this `unclaim`, so nothing else can hold it meanwhile. Reorder (check,
+  then free only its own) if ids are ever freed another way. (PR #96
+  review, deferred.)
+- The plugin's deferred `web.pane_closed` (`Panes::release`): a device
+  that stopped showing a session while one of its `pane.open`s was on
+  its way waits for its opens to come back. Unit-tested
+  (`panes.rs`); the reconnect race itself isn't driven end to end.
+- PR #96 review, batch 2 (fixed): a page reload holds a stream whose
+  `pane.open` is still in flight (the engine); a lagged `web.subscribe`
+  stream gets the control map again (the daemon); a device made
+  view-only lets go of what it holds at once, and isn't the holder
+  again on reopening. Untested: the lag found inside the 100 ms folding
+  (`try_recv`); its test covers a lag on the first `recv` only (the same
+  line is appended either way).
+
+### Slice 5 calls (user, 2026-11-24)
+
+- The gate-1b gap is accepted for now: a bracketed paste from a held
+  terminal still reaches the pane (tmux forwards pastes past key tables).
+  Owed: close it if tmux grows a way.
+- The phone bundle's URL check exempting only `/THIRD-PARTY-LICENSES.md`
+  is accepted.
+
+## Compose-first input (the user's call, 2026-11-25)
+
+Supersedes the Voice/Keys split below where they differ.
+
+- **One dock** for voice and typing (`components/InputDock.tsx`):
+  Esc, ↑, ↓, the microphone (only where the app dictates; the dock is
+  otherwise the same without it), ⏎, ⋯, and ⌨. ⌨ opens the compose card
+  focused on the iOS keyboard: a plain text area, so third-party
+  keyboards (Wispr Flow) work. Focus comes in ⌨'s own tap through a
+  hidden proxy text area (`.focus-proxy`), then moves to the card's
+  field, so iOS keeps the keyboard up. Dictation and typing fill the
+  same draft. Send = one paste, then Enter; Paste = no Enter; Clear.
+- **Terminal typing** is "Type in terminal" in the ⋯ sheet: today's Keys
+  row (keyboard into xterm.js), with a "Dock" pill first to go back. A
+  tap on the terminal brings the keyboard up only there. The kept mode
+  is `dock` or `terminal` (default dock), in the shell's `input_mode`
+  and localStorage; the older `voice` and `keys` both read as the dock
+  (`parseMode`), and the shell accepts all four. The speech model warms
+  unless the mode is `terminal`.
+- **Send hardening** (`term/compose.ts`, `deliver`): Enter goes at
+  least `PASTE_ENTER_GAP_MS` (40 ms) after the paste, so a TUI that
+  tells a paste from typing by timing (Codex) doesn't take the Enter as
+  a newline (`TermHandle.paste`'s own Enter takes the same gap), and
+  only once the screen shows the paste and has stopped changing (up to
+  `ECHO_MS`, 1.5 s; then it goes anyway). That screen is the baseline:
+  arrival means the Enter submitted the text, not that it echoed into
+  the input box. What is looked for is the text's first non-blank line
+  (white space removed, its first 24 characters), and the agent's
+  placeholder if the paste showed as one (Claude Code `[Pasted text #1
+  +39 lines]`, OpenCode `[Pasted ~30 lines]`, Codex `[Pasted Content
+  1234 chars]`). It arrived when, at least 300 ms after the Enter (an
+  echo the program then clears doesn't count) and within 6 s, the
+  screen shows more copies than the baseline, or the baseline's copy
+  still there with something else after it (the box it sat in emptied,
+  the answer starting; an Enter taken as a newline adds only white
+  space), or a placeholder gone (the real Claude Code shows the text
+  itself in the history, its first line pushed off the screen). The
+  screen is the pane's bottom page (`TermHandle.bottomText`), however
+  far back the user has scrolled. Otherwise, or if the link drops, the
+  card says "Not sure it arrived" with Send again and Clear. A pane
+  another screen holds refuses the paste and keeps the text.
+- **Drafts per session**, in memory only (a `Map` by the pane's session
+  id): they survive leaving and reopening the pane, not quitting the
+  app (the page's storage ends with the app, and a shell round trip per
+  key isn't worth it).
+- Tests: `compose.test.ts` (arrival, an echo not submitted, the
+  placeholder, the bottom page, refusal, not sure, drafts),
+  `inputMode.test.ts` (modes and the old values), `test-term` (to the
+  real Claude Code on the fake model: a two-line compose Send arrives in
+  one turn; a 40-line one shows as the placeholder and arrives; a paste
+  whose Enter is lost is not sure), the iOS UI tests (Send and Paste through ⌨, one
+  run through Type in terminal, the not-sure card from a line the fake
+  overlord swallows).
+- **Owed:** compose Send into Codex and OpenCode panes, by hand (only
+  Claude Code is tested, by `test-term`; the 40 ms gap is for Codex's
+  paste-burst detection and is unproven there, as is what their
+  history shows for a submitted placeholder: the check counts the
+  placeholder going from the input, which needs no history).
+
+## On-device dictation (test)
+
+A test build to see how it feels, on `feat/web-ui-5` (local commits).
+The full iOS keyboard covers half the terminal; this dictates without it.
+
+**What it is.** Two input modes below a pane (`components/InputDock.tsx`,
+the pure part in `term/inputMode.ts`), kept per device: by the shell
+(`input_mode` in the `settings` message and event, in UserDefaults),
+since the app's page store is non-persistent and its localStorage ends
+with the app; localStorage (`rlord.inputMode`) too, for the bridge. Voice exists only when the shell says
+`dictation: true` in `settings` (the model is bundled; never on the
+desktop page or the bridge) and is the default there; elsewhere it is
+Keys only.
+
+- **Voice:** the keyboard stays down and a tap on the terminal does
+  nothing (`setTapToType(false)` in `term.ts` stops xterm.js's
+  focus-on-mousedown). A dock (panel, rounded top, 72 px plus the safe
+  area): Esc, ↑, ↓, the round accent microphone, ⏎, ⋯, and the switch to
+  Keys. The microphone turns into a pulsing stop button; a draft card
+  above the dock shows the draft so far and the live words (Cancel,
+  Done). On Done the text stays in the card: tap to edit (the keyboard
+  comes up for that edit only, and the dock row steps aside), Send
+  (paste + Enter), Paste, Clear. Dictating again appends. No draft, not
+  listening: no card. ⋯ opens a sheet: Tab, ⇧Tab, ←, →, Ctrl, Alt, ^C,
+  Del (DEL, for a slip without the keyboard), Paste, *Write a line* (the old compose line: the card, empty and
+  focused), Copy screen, text size.
+- **Keys:** the keyboard types straight into the terminal; a key row
+  over it: a "Voice" pill first, then (scrolling) Esc, Tab, ⇧Tab, Ctrl,
+  Alt, the arrows, ⏎, ^C, then ⋯ (Paste, Write a line, Copy screen, text
+  size) and hide/show the keyboard. With the keyboard down the row is
+  72 px, like Voice's, so a switch doesn't move the terminal; with it
+  up it is 52 px and drops the safe-area padding (`kb-up` on the root,
+  `keyboardUp` in `phone.ts`).
+- **Viewer:** while another screen holds the pane, the dock shows "Controlled
+  by …" and Take over in the same place (`ControlDock`); the desktop page
+  keeps its bar on top.
+
+Leaving the pane while listening cancels. The app going to the
+background stops and keeps the text: the last pass runs in a background
+task (`beginBackgroundTask`), so it finishes instead of waiting for the
+app to come back. The microphone taken away while listening (an
+interruption such as a call, the engine stopping itself on a route or
+configuration change, the media services reset: `AudioLost`) stops the
+same way, keeping what was said, felt as at the limit: the engine has
+stopped by then, so carrying on would record nothing, and a cancel
+would drop speech the user can't say again. Debug builds take
+`-rlordFakeDictation "<text>"` (a stand-in model and microphone, a word
+per quarter second, through the same states; `-rlordFakeModelSeconds N`
+makes its load take N seconds; the walk-through uses it for
+`voice-warming-dark` and `voice-listening-warming-dark`) for the UI test's screenshot walk-through
+(`testShowsTheInputDock`, run when `TEST_RUNNER_RLORD_SHOTS` names a
+folder), with the stack's `hold-overlord` for the viewer's dock and
+`-rlordAppearance dark|light` (debug) for the look, since the
+simulator's own appearance setting didn't reach the app.
+
+Owed: the font size (`rlord.termFont`) is still only in localStorage, so
+on the phone it resets when the app quits; it could ride the same
+`settings` field. (The draft is per session now, in memory: see
+"Compose-first input".)
+
+**Engine.** NVIDIA Parakeet TDT 0.6B v3 as Core ML
+(`FluidInference/parakeet-tdt-0.6b-v3-coreml` at revision
+`7dd20fe6b1797d35f5e3307e8b1732d9a178edfe`, CC-BY-4.0, model card bundled
+beside it), run by FluidAudio 0.18.4 (Apache-2.0, revision
+`e0c6103bc87a88d25276cad491c86e757f58c865` in `Package.resolved`).
+FluidAudio comes in through a local package (`apps/ios/Dictation`,
+`RlordDictation`) with **no traits**: no TTS, no diarizer, and not its
+prebuilt NeMo text-normalization library (a second Rust runtime beside
+the engine's). The files are the default v3 set: Preprocessor, the
+6-bit-palettized Encoder, Decoder, JointDecisionv3 and the vocabulary,
+483 MB. Loaded with `AsrModels.loadLocal` (no download path)
+from the app bundle, ahead of the first tap (below). Partial text: the whole recording so far is
+transcribed again every 0.6 s after the last pass ends (Parakeet isn't
+streaming here); the final pass runs on stop. A recording stops by
+itself at 5 minutes. No silence auto-stop.
+
+**Warm-up.** On the phone the first dictation after launch was much
+slower than later ones and had no preview: the model loaded lazily on
+the first tap, and the partial loop waits for it. The first load after
+an install or update also has Core ML compile the model for the Neural
+Engine (the OS caches that until the app is reinstalled or updated, or
+the cache is evicted); every launch still reads the weights in, and the
+first prediction sets itself up. So the shell loads it early
+(`Dictation.warm`): when the app comes to the front with the mode
+Voice (or none picked yet), and when the page switches to Voice
+(`settings` with `input_mode: "voice"`); never in Keys until a switch
+or a tap. Then one pass over a second of silence
+(`Transcriber.warmUp`). One load at a time: a warm-up, a tap and a stop
+share it. It stays loaded while the app runs, the background included,
+and is let go only on `didReceiveMemoryWarningNotification` (when
+nothing uses it). No timed release in the background: a suspended app
+runs no code, so a timer can't fire there; the OS's memory warning, or
+ending the app, gives the memory back, and the next warm-up loads it
+again. In the dock: while it loads the microphone wears a turning ring
+(still tappable) and a line above the dock says "Getting voice ready…",
+plus "First time on this phone takes a little longer." on the first
+load of this install (`first`: a UserDefaults key holding the bundle's
+path and build, new on every install and update); "Voice ready" for a
+moment after; on a failed load "Voice didn't load." and Retry
+(`dictate_warm`). A tap while it loads records at once; the card says
+"Listening — preview starts when voice is ready" and shows text once it
+is. The load times are in the log (`rlord: speech model loaded in …,
+warmed up in …`).
+
+Measured in the simulator (iPhone 18 Pro, iOS 27.2, on the Mac's CPU:
+no Neural Engine, so the phone's first-load compile is not what it
+measures): first launch after install, load 2.2 s + warm-up 1.0 s
+(3.2 s to ready); later launches, load 0.09 s + warm-up 1.0 s (1.1 s).
+So even cached, the first pass costs about a second; the warm-up takes
+it off the user's first tap. On the phone: by hand (the log line).
+
+**Bridge.** Page to shell: `{"app":"dictate_start"}`, `dictate_stop`,
+`dictate_cancel`, `dictate_warm` (load the model now: Retry). Shell to
+page: `{"event":"dictation","state":…}` with `listening` (`text`; none
+until the model is ready), `working` (`text`), `done` (`text`), `idle`
+(after a cancel), `error` (`error`: `denied`, `no_model`, `failed`;
+`message`), and `model` when only the model's state changed (a fresh
+page hears it in answer to `settings`). Every one carries `model`
+(`cold`, `loading`, `ready`, `failed`) and `first: true` while the
+first load of this install runs. Audio is 16 kHz mono in memory only and is dropped
+once the text is made. `NSMicrophoneUsageDescription`: "rlord turns what
+you say into text on this phone. The audio never leaves it."
+
+**Delivery.** `cargo xtask app model` (`xtask/src/app_model.rs`) fetches
+the pinned files from Hugging Face on the Mac, checks each SHA-256
+against its table, caches them in `target/dictation-model/` and
+hard-links them into `apps/ios/Generated/dictation/` (a folder
+reference in the project). `app ios` always does it; `app test-ios`
+bundles it only if cached (the tests never need the model or the mic).
+The app makes no request for the model.
+
+**Owed, for the user's call:**
+
+- **Bundle or download in the app.** The test bundles the model: the
+  app is about half a gigabyte bigger. A shipped app would rather fetch
+  it on first use, which needs a network path besides the relay (today
+  the app's only one) and its own decision. FluidAudio **links download
+  code we never call** (its Hugging Face client in
+  `Shared/Download/`, `URLSession`); `check-deps` scans only the app's
+  own sources, so it passes. Choosing in-app download would also mean
+  either using that code or writing our own.
+- **The encoder.** The default encoder (6-bit palettized, 445 MB) has a
+  known token corruption in some contexts (FluidAudio issue #760); the
+  int8 rebuild (`Encoder_v2`, 594 MB) avoids it at +150 MB. Try the
+  default first.
+- **How it feels on the phone** (latency of the first load and of the
+  passes, accuracy on code words and commands, battery): by hand. The
+  first load after install on the phone and a later launch's, from the
+  log line, would firm up the warm-up note above.
+- **The model kept in memory in the background.** Chosen: kept, let go
+  only on a memory warning. If the phone's memory use in the background
+  turns out to cost (rlord ended by the OS more often), letting it go on
+  entering the background is the alternative, at the price of a reload
+  (about a second, more on the phone) on every return.
+- Not built: silence auto-stop, Android, a language choice (v3 detects
+  among 25 European languages), the model's licence notice in the app's
+  own about screen (CC-BY-4.0 asks for attribution; the model card is in
+  the bundle).

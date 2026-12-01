@@ -4,15 +4,24 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  appendDictated,
+  canDictate,
+  canHaptic,
   connBad,
+  connTone,
   connWords,
+  debugBuild,
   deviceName,
+  dictationTail,
+  dictationWords,
+  keyboardUp,
   keysWords,
   Phone,
   relayName,
   screen,
   spaced,
   viewportVars,
+  waitingWords,
 } from "../src/phone";
 import type { AppEvent, ConnKind } from "../src/proto";
 
@@ -131,6 +140,28 @@ describe("the connection in words", () => {
   });
 });
 
+describe("the connection's tone", () => {
+  it("is one of four looks for every state", () => {
+    expect(connTone(null)).toBe("wait");
+    const want: Record<ConnKind, string> = {
+      unpaired: "wait",
+      offline: "down",
+      connecting: "wait",
+      relay: "wait",
+      host_offline: "down",
+      live: "ok",
+      wrong_relay: "bad",
+      revoked: "bad",
+      update_app: "bad",
+      update_host: "bad",
+      suspended: "bad",
+    };
+    for (const [k, v] of Object.entries(want)) {
+      expect(connTone({ event: "conn", state: k as ConnKind })).toBe(v);
+    }
+  });
+});
+
 describe("the status screen", () => {
   it("keeps the engine's status and the shell's settings", () => {
     const p = run([
@@ -160,5 +191,129 @@ describe("the status screen", () => {
       "--vvtop": "0px",
     });
     expect(viewportVars({ height: 300, offsetTop: -3 })["--vvtop"]).toBe("0px");
+  });
+
+  it("tells the keyboard from the browser's own bars", () => {
+    expect(keyboardUp(844, 844)).toBe(false);
+    expect(keyboardUp(844, 790)).toBe(false);
+    expect(keyboardUp(844, 508)).toBe(true);
+  });
+});
+
+describe("the outbox's line and debug builds", () => {
+  it("a described new session waiting says where it is", () => {
+    const at = 1;
+    expect(waitingWords({ id: "a", op: "overlord.new_session", at, state: "waiting" })).toBe(
+      "New session · waiting to be sent",
+    );
+    expect(
+      waitingWords({ id: "b", op: "overlord.new_session", text: "fix it", at, state: "running" }),
+    ).toBe("New session: fix it · your computer has it");
+    expect(
+      waitingWords({
+        id: "c",
+        op: "overlord.new_session",
+        at,
+        state: "failed",
+        error: { code: "expired", message: "not answered in 24 hours" },
+      }),
+    ).toBe("New session · not answered in 24 hours");
+  });
+
+  it("panes mirror their text only in a debug build or the desktop bridge", () => {
+    const s = { event: "settings", app_lock: false, notifications: false } as const;
+    expect(debugBuild(null)).toBe(false);
+    expect(debugBuild({ ...s, platform: "ios" })).toBe(false);
+    expect(debugBuild({ ...s, platform: "ios", debug: true })).toBe(true);
+    expect(debugBuild({ ...s, platform: "bridge" })).toBe(true);
+  });
+
+  it("shows the microphone only when the shell says it can dictate", () => {
+    const s = { event: "settings", app_lock: false, notifications: false } as const;
+    expect(canDictate(null)).toBe(false);
+    expect(canDictate({ ...s, platform: "ios" })).toBe(false);
+    expect(canDictate({ ...s, platform: "bridge" })).toBe(false);
+    expect(canDictate({ ...s, platform: "ios", dictation: true })).toBe(true);
+  });
+
+  it("asks for haptics only in the iOS app (not the desktop bridge)", () => {
+    const s = { event: "settings", app_lock: false, notifications: false } as const;
+    expect(canHaptic(null)).toBe(false);
+    expect(canHaptic({ ...s, platform: "bridge" })).toBe(false);
+    expect(canHaptic({ ...s, platform: "android" })).toBe(false);
+    expect(canHaptic({ ...s, platform: "ios" })).toBe(true);
+  });
+});
+
+describe("dictation", () => {
+  it("keeps the shell's last event, and nothing after a cancel", () => {
+    const p = run([{ event: "dictation", state: "listening", text: "", model: "loading" }]);
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe(
+      "Listening (voice is getting ready)…",
+    );
+    p.apply({ event: "dictation", state: "listening", text: "run the tests", model: "ready" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests");
+    p.apply({ event: "dictation", state: "working", text: "run the tests" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("run the tests …");
+    p.apply({ event: "dictation", state: "idle" });
+    expect(p.dictation.value).toBeNull();
+    p.apply({ event: "dictation", state: "error", error: "denied", message: "no mic" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("no mic");
+  });
+
+  it("keeps the model's state apart from what is under way", () => {
+    const p = run([]);
+    expect(p.voice.value).toBeNull();
+    p.apply({ event: "dictation", state: "model", model: "loading", first: true });
+    expect(p.voice.value).toEqual({ model: "loading", first: true });
+    expect(p.dictation.value).toBeNull();
+    // Tapped while it loads: listening at once, the model still loading.
+    p.apply({ event: "dictation", state: "listening", text: "", model: "loading", first: true });
+    expect(p.dictation.value?.state).toBe("listening");
+    // Ready mid-recording: the recording carries on.
+    p.apply({ event: "dictation", state: "model", model: "ready" });
+    expect(p.voice.value).toEqual({ model: "ready", first: false });
+    expect(p.dictation.value?.state).toBe("listening");
+    p.apply({ event: "dictation", state: "listening", text: "hi", model: "ready" });
+    expect(p.dictation.value && dictationWords(p.dictation.value)).toBe("hi");
+    // A failed load (then a cancel): the model says failed, nothing under way.
+    p.apply({ event: "dictation", state: "model", model: "failed" });
+    p.apply({ event: "dictation", state: "idle", model: "failed" });
+    expect(p.voice.value).toEqual({ model: "failed", first: false });
+    expect(p.dictation.value).toBeNull();
+    // An event without the field leaves the model's state as it was.
+    p.apply({ event: "dictation", state: "idle" });
+    expect(p.voice.value?.model).toBe("failed");
+  });
+
+  it("shows the end of a long text, cut at a word", () => {
+    expect(dictationTail("short")).toBe("short");
+    const long = `${"word ".repeat(60)}the end`;
+    const t = dictationTail(long, 40);
+    expect(t.startsWith("…")).toBe(true);
+    expect(t.endsWith("the end")).toBe(true);
+    expect(t.length).toBeLessThanOrEqual(41);
+    expect(t.slice(1).startsWith("word")).toBe(true);
+  });
+
+  it("adds dictated text after what the draft holds", () => {
+    expect(appendDictated("", " hello ")).toBe("hello");
+    expect(appendDictated("git", "status")).toBe("git status");
+    expect(appendDictated("git ", "status")).toBe("git status");
+    expect(appendDictated("keep", "  ")).toBe("keep");
+  });
+});
+
+describe("the shell's back swipe", () => {
+  it("calls the page's back, and nothing else changes", () => {
+    const p = new Phone();
+    let backs = 0;
+    p.apply({ event: "back" });
+    p.onBack = () => {
+      backs += 1;
+    };
+    p.apply({ event: "back" });
+    expect(backs).toBe(1);
+    expect(p.conn.value).toBeNull();
   });
 });

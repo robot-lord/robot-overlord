@@ -1,8 +1,9 @@
 // The shell's whole job: start the engine, pass JSON between the page and
 // the engine, open the scanner, report lifecycle and network changes, lock
 // the app, run the OS's background refresh and post local notifications.
-// It reads only the two page messages it serves itself (`scan` and
-// `settings`); everything else goes to the engine as it is.
+// It reads only the page messages it serves itself (`scan`, `settings`,
+// the clipboard's, dictation's and `haptic`); everything else goes to the
+// engine as it is.
 
 import Foundation
 import LocalAuthentication
@@ -15,6 +16,9 @@ import UserNotifications
 enum Setting {
     static let appLock = "appLock"
     static let notifications = "notifications"
+    /// The page's input mode under a pane ("voice" or "keys"): the page's
+    /// own storage is gone when the app quits (a non-persistent store).
+    static let inputMode = "inputMode"
 }
 
 /// Away this long, the app asks to unlock again.
@@ -69,6 +73,7 @@ final class Shell: ObservableObject {
     static let shared = Shell()
 
     let web = WebController()
+    let dictation = Dictation()
     private(set) var engine: Engine?
     @Published var startError: String?
     @Published var scanning = false
@@ -77,16 +82,19 @@ final class Shell: ObservableObject {
     @Published var covered = false
     @Published var needsPasscode = false
     private let listener = PageListener()
+    private let notice = UINotificationFeedbackGenerator()
     private let monitor = NWPathMonitor()
     private var lastPath: String?
     private var leftAt: Date?
     private var launched = false
 
     init() {
+        Timings.log("launch: \(DictationModel.install()), input mode \(UserDefaults.standard.string(forKey: Setting.inputMode) ?? "none")")
         UserDefaults.standard.register(defaults: [Setting.appLock: true, Setting.notifications: false])
         locked = UserDefaults.standard.bool(forKey: Setting.appLock)
         listener.shell = self
         web.onMessage = { [weak self] text in self?.fromPage(text) }
+        dictation.send = { [weak self] obj in self?.sendEvent(obj) }
         startEngine()
         web.start()
         monitor.pathUpdateHandler = { [weak self] path in
@@ -96,6 +104,13 @@ final class Shell: ObservableObject {
             Task { @MainActor in self?.network(online: online, key: key) }
         }
         monitor.start(queue: DispatchQueue(label: "rlord.path"))
+        // The speech model is let go on a memory warning (and loaded again
+        // on the next warm-up or tap).
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dictation.release() }
+        }
     }
 
     private func startEngine() {
@@ -146,9 +161,33 @@ final class Shell: ObservableObject {
         switch Self.shellMessage(text) {
         case .scan:
             scanning = true
-        case .settings(let appLock, let notifications):
+        case .settings(let appLock, let notifications, let inputMode):
             if let appLock { UserDefaults.standard.set(appLock, forKey: Setting.appLock) }
+            if let inputMode { UserDefaults.standard.set(inputMode, forKey: Setting.inputMode) }
             if let notifications { setNotifications(notifications) } else { sendSettings() }
+            // Switched to the dock (its microphone): the model loads before
+            // the first tap. A fresh page asks with `settings`, and hears
+            // the model's state.
+            if let inputMode, Self.warmsDictation(inputMode: inputMode) { dictation.warm() }
+            dictation.announce()
+        case .paste:
+            // Read only when the page asks (its Paste key); iOS shows its
+            // own paste notice.
+            sendEvent(["event": "paste", "text": UIPasteboard.general.string ?? ""])
+        case .copy(let text):
+            UIPasteboard.general.string = text
+        case .dictateStart:
+            dictation.start()
+        case .dictateStop:
+            dictation.stop()
+        case .dictateCancel:
+            dictation.cancel()
+        case .dictateWarm:
+            dictation.warm()
+        case .haptic(let h):
+            // (An unknown kind is dropped; none in the background.)
+            guard let h, UIApplication.shared.applicationState == .active else { return }
+            notice.notificationOccurred(h.feedback)
         case nil:
             engine?.pageMessage(json: text)
         }
@@ -156,7 +195,31 @@ final class Shell: ObservableObject {
 
     enum ShellMessage: Equatable {
         case scan
-        case settings(appLock: Bool?, notifications: Bool?)
+        case settings(appLock: Bool?, notifications: Bool?, inputMode: String? = nil)
+        /// The terminal's Paste key: the pasteboard's text, to the page.
+        case paste
+        /// "Copy screen": the page's text, to the pasteboard.
+        case copy(String)
+        /// The input dock's microphone: on-device dictation (`dictateWarm`:
+        /// load the model now, the page's Retry).
+        case dictateStart, dictateStop, dictateCancel, dictateWarm
+        /// A result the user may have missed (a Send that didn't get
+        /// through, the pane taken by another screen); nil: a kind this
+        /// shell doesn't know, dropped.
+        case haptic(Haptic?)
+    }
+
+    /// The page's haptics: outcomes, not gestures, so the page can't grow a
+    /// key click through them.
+    enum Haptic: String {
+        case warning, error
+
+        var feedback: UINotificationFeedbackGenerator.FeedbackType {
+            switch self {
+            case .warning: .warning
+            case .error: .error
+            }
+        }
     }
 
     /// The page messages the shell serves itself; nil for the engine's.
@@ -168,17 +231,45 @@ final class Shell: ObservableObject {
         switch app {
         case "scan": return .scan
         case "settings":
-            return .settings(appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool)
+            // (The dock or terminal typing; the page reads the older Voice
+            // and Keys as the dock.)
+            let mode = (obj["input_mode"] as? String).flatMap {
+                ["dock", "terminal", "voice", "keys"].contains($0) ? $0 : nil
+            }
+            return .settings(
+                appLock: obj["app_lock"] as? Bool, notifications: obj["notifications"] as? Bool,
+                inputMode: mode)
+        case "paste": return .paste
+        case "copy": return (obj["text"] as? String).map { .copy($0) }
+        case "dictate_start": return .dictateStart
+        case "dictate_stop": return .dictateStop
+        case "dictate_cancel": return .dictateCancel
+        case "dictate_warm": return .dictateWarm
+        case "haptic": return .haptic((obj["kind"] as? String).flatMap(Haptic.init(rawValue:)))
         default: return nil
+        }
+    }
+
+    private func sendEvent(_ obj: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: data, encoding: .utf8) {
+            web.send(s)
         }
     }
 
     func sendSettings() {
         let d = UserDefaults.standard
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "event": "settings", "app_lock": d.bool(forKey: Setting.appLock),
             "notifications": d.bool(forKey: Setting.notifications), "platform": "ios",
+            // The page offers Voice input only when the model is bundled.
+            "dictation": DictationModel.bundled() != nil || Dictation.fakeText != nil,
         ]
+        if let mode = d.string(forKey: Setting.inputMode) { obj["input_mode"] = mode }
+        #if DEBUG
+        // The page mirrors a terminal's text into a hidden element, for
+        // the UI tests.
+        obj["debug"] = true
+        #endif
         if let data = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: data, encoding: .utf8) {
             web.send(s)
         }
@@ -199,6 +290,14 @@ final class Shell: ObservableObject {
         }
     }
 
+    /// Whether the speech model loads as the app comes to the front: with
+    /// the dock (the default, the microphone in it; the older Voice and
+    /// Keys are the dock now), not in terminal typing, where it waits for
+    /// a switch back or a tap on the microphone.
+    nonisolated static func warmsDictation(inputMode: String?) -> Bool {
+        inputMode != "terminal"
+    }
+
     // MARK: The scanner
 
     func scanned(_ qr: String) {
@@ -209,6 +308,7 @@ final class Shell: ObservableObject {
     // MARK: Lifecycle, network
 
     func phase(_ phase: ScenePhase) {
+        Timings.log("app: \(phase)")
         switch phase {
         case .active:
             covered = false
@@ -225,11 +325,23 @@ final class Shell: ObservableObject {
             leftAt = nil
             if locked && arriving { unlock() }
             engine?.lifecycle(foreground: true)
+            if Self.warmsDictation(inputMode: UserDefaults.standard.string(forKey: Setting.inputMode)) {
+                dictation.warm()
+            }
         case .inactive:
             // Covered in the app switcher too.
             covered = true
         case .background:
             covered = true
+            // The microphone stops in the background: what was said becomes
+            // text, in the time the OS gives (the page hears once back).
+            let last = FlushTask()
+            last.id = UIApplication.shared.beginBackgroundTask(withName: "rlord.dictation") { last.end() }
+            if let pass = dictation.stop() {
+                Task { await pass.value; last.end() }
+            } else {
+                last.end()
+            }
             leftAt = leftAt ?? Date()
             goingToBackground()
         @unknown default:

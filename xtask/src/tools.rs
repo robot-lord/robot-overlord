@@ -309,7 +309,7 @@ fn fetch(d: &Download, dir: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
-fn sha256(file: &Path) -> Result<String> {
+pub(crate) fn sha256(file: &Path) -> Result<String> {
     let mut c = if cmd::on_path("sha256sum") {
         Command::new("sha256sum")
     } else {

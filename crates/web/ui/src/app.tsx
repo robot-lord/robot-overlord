@@ -1,25 +1,40 @@
 // The phone app's page (app.html, built into dist-app/ by `cargo xtask
 // web build --app`). The same store, list, forms and session buttons as
-// the local page, over `RemoteTransport` to the app's engine: no panes
-// (a chat and a session's text instead), no local-only screens, and the
-// app's own pairing and status screens. It has no network of its own.
+// the local page, over `RemoteTransport` to the app's engine: live panes
+// as streams over the bridge (with the input dock), the read-only
+// transcript, no local-only screens, and the app's own pairing and
+// status screens. It has no network of its own.
 
 import { effect, signal } from "@preact/signals";
 import { render } from "preact";
 import { FormHost } from "./components/FormHost";
+import { Icon, ICON } from "./components/icons";
 import { Toast } from "./components/Toast";
 import { tick } from "./components/time";
-import { Phone, screen, viewportVars } from "./phone";
+import type { PhoneExtras } from "./components/Pane";
+import {
+  canDictate,
+  canHaptic,
+  connWords,
+  debugBuild,
+  keyboardUp,
+  Phone,
+  screen,
+  viewportVars,
+  waitingWords,
+} from "./phone";
 import { wirePhone } from "./phoneApp";
 import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
 import { followHash, parse, route } from "./route";
+import { parseMode } from "./term/inputMode";
 import { listView, Store } from "./store";
 import { Reporter } from "./ui";
-import { Chat, OverlordChat, SessionText } from "./views/Chat";
-import { List } from "./views/List";
+import { type EmptyWhy, List, open as openForm } from "./views/List";
 import { Overlord } from "./views/Overlord";
-import { ConnLine, Pairing, StatusScreen } from "./views/Phone";
-import { Back, Session } from "./views/Session";
+import { ConnDot, ConnLine, ConnStrip, Empty, Pairing, StatusScreen } from "./views/Phone";
+import { OverlordBody, SessionBody } from "./views/phonePanes";
+import { NavBar, Session } from "./views/Session";
+import robot from "./assets/robot.png";
 import "./app.css";
 import "./phone.css";
 
@@ -33,6 +48,11 @@ function safeStorage(): Storage | null {
 
 const store = new Store(safeStorage(), { defaultView: true });
 const phone = new Phone();
+// The shell's back swipe from the screen's left edge (it wins over the
+// terminal's touches): back to the list, as an inner screen's back link.
+phone.onBack = () => {
+  if (location.hash !== "" && location.hash !== "#/") location.hash = "#/";
+};
 /** The status screen (`#/status`): the phone's own, not a route the daemon knows. */
 const statusOpen = signal(location.hash === "#/status");
 
@@ -50,6 +70,7 @@ if (vv) {
     for (const [k, v] of Object.entries(viewportVars(vv))) {
       document.documentElement.style.setProperty(k, v);
     }
+    document.documentElement.classList.toggle("kb-up", keyboardUp(window.innerHeight, vv.height));
   };
   vv.addEventListener("resize", fit);
   vv.addEventListener("scroll", fit);
@@ -87,6 +108,8 @@ const transport: RemoteTransport | null = bridge
     })
   : null;
 if (!transport) store.conn.value = "closed";
+// The shell's settings (a debug build mirrors panes' text for UI tests).
+transport?.send({ app: "settings" });
 
 effect(report);
 document.addEventListener("visibilitychange", report);
@@ -94,13 +117,92 @@ for (const ev of ["pointerdown", "keydown"] as const) {
   document.addEventListener(ev, () => reporter.input(), { capture: true, passive: true });
 }
 
+/** The overlord's button in the header, marked when it waits for you. */
+function OverlordLink() {
+  const o = store.snapshot.value?.overlord;
+  const waits = o?.status === "waiting_input";
+  return (
+    <a
+      class={`overlord-link${waits ? " attention" : ""}`}
+      href="#/overlord"
+      title={waits ? "the overlord waits for you" : "the overlord"}
+    >
+      overlord
+    </a>
+  );
+}
+
+/** The list with no rows: none yet, none that match, or no computer yet. */
+function ListEmpty({ why }: { why: EmptyWhy }) {
+  if (why === "nomatch") {
+    const q = store.view.value.search;
+    return (
+      <Empty
+        title="Nothing matches"
+        line={`“${q}”`}
+        action={
+          <button type="button" class="ghost" onClick={() => store.setView({ search: "" })}>
+            Clear filter
+          </button>
+        }
+      />
+    );
+  }
+  if (why === "none") {
+    return <Empty robot title="No sessions yet" line="Tap + to describe one to the overlord." />;
+  }
+  return <Empty robot title="Waiting for your computer" line={connWords(phone.conn.value)} />;
+}
+
+/** What waits in the outbox (a described new session): one line each, with Cancel. */
+function Waiting({ cancel }: { cancel: (id: string) => void }) {
+  const items = phone.outbox.value;
+  if (items.length === 0) return null;
+  return (
+    <ul class="waiting">
+      {items.map((i) => (
+        <li key={i.id} class={`waiting-line${i.state === "failed" ? " failed" : ""}`}>
+          <span class="waiting-text">{waitingWords(i)}</span>
+          <button type="button" class="dim" onClick={() => cancel(i.id)}>
+            {i.state === "failed" || i.state === "interrupted" ? "Dismiss" : "Cancel"}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function App({ t }: { t: RemoteTransport }) {
   const send = (m: Parameters<RemoteTransport["send"]>[0]) => t.send(m);
+  const extras: PhoneExtras = {
+    paste: () => t.paste(),
+    copy: (text) => t.copy(text),
+    debug: debugBuild(phone.settings.value),
+    inputMode: parseMode(phone.settings.value?.input_mode),
+    keepInputMode: (m) => send({ app: "settings", input_mode: m }),
+    haptic: canHaptic(phone.settings.value) ? (kind) => t.haptic(kind) : null,
+    dictate: canDictate(phone.settings.value)
+      ? {
+          state: phone.dictation.value,
+          voice: phone.voice.value,
+          start: () => t.dictate("start"),
+          stop: () => t.dictate("stop"),
+          cancel: () => t.dictate("cancel"),
+          clear: () => {
+            phone.dictation.value = null;
+          },
+          warm: () => t.dictate("warm"),
+        }
+      : null,
+  };
   const sc = screen(phone.conn.value, phone.pairing.value);
   if (sc === "starting") {
     return (
       <div class="app">
-        <p class="hint">starting…</p>
+        <section class="pair starting">
+          <img class="pair-robot" src={robot} alt="" width={112} height={112} />
+          <p class="hint">starting…</p>
+        </section>
       </div>
     );
   }
@@ -115,6 +217,14 @@ function App({ t }: { t: RemoteTransport }) {
   const status = statusOpen.value;
   const snap = store.snapshot.value;
   const cancel = (id: string) => send({ app: "cancel", request: id });
+  // An inner screen's bar: the connection as a dot (and its words in a
+  // strip while it isn't live).
+  const dot = (
+    <>
+      <ConnDot phone={phone} />
+      <ConnStrip phone={phone} />
+    </>
+  );
   return (
     <div class={`app at-${status ? "status" : r.kind}`}>
       <header class="bar">
@@ -125,57 +235,61 @@ function App({ t }: { t: RemoteTransport }) {
         {store.error.value && store.conn.value === "open" && (
           <span class="err">{store.error.value}</span>
         )}
+        <OverlordLink />
+        <button
+          type="button"
+          class="new-button"
+          aria-label="New session"
+          title="describe it; the overlord sets it up"
+          onClick={() => openForm(store, "describe")}
+        >
+          <Icon d={ICON.plus} size={20} />
+        </button>
         <a class="menu-link" href="#/status" aria-label="this phone">
-          ⋯
+          <Icon d={ICON.gear} size={22} />
         </a>
       </header>
       <FormHost store={store} manualInside />
       <Toast store={store} />
       <div class="body">
         <aside class="side">
-          {!snap && (
-            <a class="row overlord" href="#/overlord">
-              <span class="name">overlord</span>
-              <span class="dim">leave it a message</span>
-            </a>
-          )}
-          <List store={store} route={r} oneNew />
+          <List
+            store={store}
+            route={r}
+            caps={t.caps}
+            oneNew
+            hideNew
+            compact
+            empty={(why) => <ListEmpty why={why} />}
+            waiting={<Waiting cancel={cancel} />}
+          />
         </aside>
         <main class="main">
           {status ? (
-            <StatusScreen phone={phone} send={send} />
+            <StatusScreen phone={phone} send={send} trail={dot} />
           ) : r.kind === "list" ? (
             <p class="hint">Pick the overlord or a session.</p>
           ) : r.kind === "overlord" ? (
             snap ? (
               <Overlord
                 store={store}
-                body={(o) => (
-                  <OverlordChat
-                    store={store}
-                    api={t}
-                    caps={t.caps}
-                    o={o}
-                    outbox={phone.outbox.value}
-                    cancel={cancel}
+                compact
+                trail={dot}
+                none={
+                  <Empty
+                    robot
+                    title="No overlord yet"
+                    line="Run rlord in a terminal to set one up."
                   />
+                }
+                body={(o, details) => (
+                  <OverlordBody store={store} t={t} o={o} details={details} extras={extras} />
                 )}
               />
             ) : (
-              // Not connected: the chat still takes an ask (it waits in the outbox).
               <section class="view">
-                <header class="view-head">
-                  <Back />
-                  <h1>overlord</h1>
-                </header>
-                <Chat
-                  store={store}
-                  api={t}
-                  caps={t.caps}
-                  outbox={phone.outbox.value}
-                  cancel={cancel}
-                  status={null}
-                />
+                <NavBar title="overlord" trail={dot} />
+                <Empty robot title="Waiting for your computer" line={connWords(phone.conn.value)} />
               </section>
             )
           ) : (
@@ -183,7 +297,23 @@ function App({ t }: { t: RemoteTransport }) {
               key={r.id}
               store={store}
               id={r.id}
-              body={(s, act) => <SessionText store={store} api={t} s={s} act={act} />}
+              compact
+              trail={
+                <>
+                  {dot}
+                  <OverlordLink />
+                </>
+              }
+              body={(s, act, details) => (
+                <SessionBody
+                  store={store}
+                  t={t}
+                  s={s}
+                  act={act}
+                  details={details}
+                  extras={extras}
+                />
+              )}
             />
           )}
         </main>
@@ -195,7 +325,14 @@ function App({ t }: { t: RemoteTransport }) {
 const root = document.getElementById("app");
 if (root) {
   render(
-    transport ? <App t={transport} /> : <p class="hint">This page runs inside the rlord app.</p>,
+    transport ? (
+      <App t={transport} />
+    ) : (
+      <section class="pair starting">
+        <img class="pair-robot" src={robot} alt="" width={112} height={112} />
+        <p class="hint">This page runs inside the rlord app.</p>
+      </section>
+    ),
     root,
   );
 }

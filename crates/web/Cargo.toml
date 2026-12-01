@@ -45,5 +45,6 @@ base64 = "0.22"
 rlord-relay = { package = "robot-overlord-relay", path = "../relay" }
 rlord-e2e-device = { package = "robot-overlord-e2e-device", path = "../e2e-device" }
 rlord-e2e-client = { package = "robot-overlord-e2e-client", path = "../e2e-client" }
-rlord-daemon = { package = "robot-overlord-daemon", path = "../daemon" }
+# (`remote_stack`'s `hold-overlord` takes the overlord's pane by `control::test_take`.)
+rlord-daemon = { package = "robot-overlord-daemon", path = "../daemon", features = ["test-helpers"] }
 tempfile = "3"

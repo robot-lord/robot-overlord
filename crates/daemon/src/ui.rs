@@ -249,6 +249,26 @@ fn where_(t: &Target) -> &'static str {
     }
 }
 
+/// Each screen's last use (ms; None: never), as `target` weighs them:
+/// for control's "the screen used last" (`control.rs`).
+pub(crate) fn surface_uses(
+    d: &Daemon,
+) -> std::collections::HashMap<crate::control::Surface, Option<i64>> {
+    use crate::control::Surface;
+    let clients = tmux::list_clients();
+    let home = tmux::home();
+    let term = tmux::user_client(&clients, home.as_deref()).map(|c| c.activity * 1000);
+    let mut out: std::collections::HashMap<Surface, Option<i64>> = Default::default();
+    out.insert(Surface::Terminal, term);
+    for (id, at, _) in page_uses(d) {
+        out.insert(Surface::Page(id), at);
+    }
+    for (id, at, _) in device_uses(d) {
+        out.insert(Surface::Device(id), at);
+    }
+    out
+}
+
 /// The id of the most recently used open page, if any.
 pub(crate) fn latest_page(d: &Daemon) -> Option<String> {
     page_uses(d)
@@ -1207,6 +1227,23 @@ pub fn keys_open(d: &Daemon, params: &Value) -> Result<Value> {
         _ => "the user presses the new key there; it's tested and saved to config.toml when they confirm",
     };
     Ok(json!({"shown": "key screen", "on": to.name(), "note": note}))
+}
+
+/// Tests: a one-line notice (a toast) on the most recently used paired
+/// device, as a command for it carries one. Whether there was one to send
+/// it to. Only with the `test-helpers` feature (the web crate's
+/// `remote_stack`, for the phone app's screenshots).
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn test_notice(d: &Daemon, text: &str) -> bool {
+    let Some(device) = latest_device(d) else {
+        return false;
+    };
+    d.ui_cmd_to(
+        &Target::Device(device),
+        json!({"cmd": "notice", "text": text}),
+    );
+    true
 }
 
 #[cfg(test)]
