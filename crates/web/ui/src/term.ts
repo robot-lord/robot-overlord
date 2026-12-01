@@ -25,7 +25,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { ControlView } from "./control";
 import type { MakeLink, PaneLink, PaneState } from "./paneLink";
-import { PASTE_ENTER_GAP_MS } from "./term/compose";
+import { PASTE_ENTER_GAP_MS, pageText } from "./term/compose";
 import { applyMods, type Mods, tooLong, wheel } from "./term/keys";
 import { atEdge, Drag, EdgeGuard, fitScale, fullHeight } from "./term/layout";
 
@@ -117,6 +117,11 @@ export interface TermHandle {
   appCursor(): boolean;
   /** The text on screen, one line per row. */
   text(): string;
+  /**
+   * The bottom page's text, one line per row: what the pane shows now,
+   * however far back the user has scrolled (Send's arrival check).
+   */
+  bottomText(): string;
   /** A view-only device: no keyboard at all. */
   setReadOnly(ro: boolean): void;
   /** The phone: whether a tap on the terminal brings the keyboard up (the Keys mode). */
@@ -342,14 +347,11 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
   ];
 
   let mirrorTimer: ReturnType<typeof setTimeout> | null = null;
-  const text = (): string => {
-    const b = term.buffer.active;
-    const lines: string[] = [];
-    for (let i = 0; i < term.rows; i++) {
-      lines.push(b.getLine(b.viewportY + i)?.translateToString(true) ?? "");
-    }
-    return lines.join("\n");
-  };
+  /** What the user sees (scrolled back or not). */
+  const text = (): string => pageText(term.buffer.active, term.buffer.active.viewportY, term.rows);
+  /** The pane's own screen: the bottom page, wherever the view is. */
+  const bottomText = (): string =>
+    pageText(term.buffer.active, term.buffer.active.baseY, term.rows);
   if (opts.mirror) {
     const mirror = opts.mirror;
     subs.push(
@@ -518,6 +520,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     },
     appCursor: () => term.modes.applicationCursorKeysMode,
     text,
+    bottomText,
     setReadOnly: (only) => {
       term.options.disableStdin = only;
       if (term.textarea) term.textarea.readOnly = only;

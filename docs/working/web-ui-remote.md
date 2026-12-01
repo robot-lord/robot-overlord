@@ -6019,29 +6019,45 @@ Supersedes the Voice/Keys split below where they differ.
   and localStorage; the older `voice` and `keys` both read as the dock
   (`parseMode`), and the shell accepts all four. The speech model warms
   unless the mode is `terminal`.
-- **Send hardening** (`term/compose.ts`, `deliver`): Enter goes
-  `PASTE_ENTER_GAP_MS` (40 ms) after the paste, so a TUI that tells a
-  paste from typing by timing (Codex) doesn't take the Enter as a
-  newline (`TermHandle.paste`'s own Enter takes the same gap). The draft
-  stays until the screen shows the text's first non-blank line (white
-  space removed, its first 24 characters) more often than before the
-  Send, read at least 300 ms after the Enter (an echo the program then
-  clears doesn't count), within 6 s. Otherwise, or if the link drops,
-  the card says "Not sure it arrived" with Send again and Clear. A pane
+- **Send hardening** (`term/compose.ts`, `deliver`): Enter goes at
+  least `PASTE_ENTER_GAP_MS` (40 ms) after the paste, so a TUI that
+  tells a paste from typing by timing (Codex) doesn't take the Enter as
+  a newline (`TermHandle.paste`'s own Enter takes the same gap), and
+  only once the screen shows the paste and has stopped changing (up to
+  `ECHO_MS`, 1.5 s; then it goes anyway). That screen is the baseline:
+  arrival means the Enter submitted the text, not that it echoed into
+  the input box. What is looked for is the text's first non-blank line
+  (white space removed, its first 24 characters), and the agent's
+  placeholder if the paste showed as one (Claude Code `[Pasted text #1
+  +39 lines]`, OpenCode `[Pasted ~30 lines]`, Codex `[Pasted Content
+  1234 chars]`). It arrived when, at least 300 ms after the Enter (an
+  echo the program then clears doesn't count) and within 6 s, the
+  screen shows more copies than the baseline, or the baseline's copy
+  still there with something else after it (the box it sat in emptied,
+  the answer starting; an Enter taken as a newline adds only white
+  space), or a placeholder gone (the real Claude Code shows the text
+  itself in the history, its first line pushed off the screen). The
+  screen is the pane's bottom page (`TermHandle.bottomText`), however
+  far back the user has scrolled. Otherwise, or if the link drops, the
+  card says "Not sure it arrived" with Send again and Clear. A pane
   another screen holds refuses the paste and keeps the text.
 - **Drafts per session**, in memory only (a `Map` by the pane's session
   id): they survive leaving and reopening the pane, not quitting the
   app (the page's storage ends with the app, and a shell round trip per
   key isn't worth it).
-- Tests: `compose.test.ts` (arrival, refusal, not sure, drafts),
-  `inputMode.test.ts` (modes and the old values), `test-term` (a
-  two-line compose Send to the real Claude Code on the fake model:
-  arrives, one turn), the iOS UI tests (Send and Paste through ⌨, one
+- Tests: `compose.test.ts` (arrival, an echo not submitted, the
+  placeholder, the bottom page, refusal, not sure, drafts),
+  `inputMode.test.ts` (modes and the old values), `test-term` (to the
+  real Claude Code on the fake model: a two-line compose Send arrives in
+  one turn; a 40-line one shows as the placeholder and arrives; a paste
+  whose Enter is lost is not sure), the iOS UI tests (Send and Paste through ⌨, one
   run through Type in terminal, the not-sure card from a line the fake
   overlord swallows).
 - **Owed:** compose Send into Codex and OpenCode panes, by hand (only
   Claude Code is tested, by `test-term`; the 40 ms gap is for Codex's
-  paste-burst detection and is unproven there).
+  paste-burst detection and is unproven there, as is what their
+  history shows for a submitted placeholder: the check counts the
+  placeholder going from the input, which needs no history).
 
 ## On-device dictation (test)
 

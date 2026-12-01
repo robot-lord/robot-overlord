@@ -292,7 +292,7 @@ export function InputDock({
       {
         paste: (x) => t.paste(x, false),
         enter: () => t.send("\r"),
-        screen: () => t.text(),
+        screen: () => t.bottomText(),
         linked: () => t.link.state.kind === "open",
       },
       haptic,

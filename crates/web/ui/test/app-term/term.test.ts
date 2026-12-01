@@ -391,6 +391,64 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     expect(screen.has('You said: "compose check two"')).toBe(false);
   });
 
+  it("isn't sure of a paste that sits in the input box unsubmitted", async () => {
+    const { link, screen } = await open(MAIN);
+    t = link;
+    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the last answer ended", () => !screen.has("esc to interrupt"));
+    // The Enter is lost: the echo in the input box alone isn't arrival.
+    const r = await deliver(
+      "never submitted line",
+      {
+        paste: (x) => {
+          link.input(screen.term.modes.bracketedPasteMode ? `\x1b[200~${x}\x1b[201~` : x);
+          return true;
+        },
+        enter: () => true,
+        screen: () => screen.text(),
+        linked: () => link.state.kind === "open",
+      },
+      { timeoutMs: 2000 },
+    );
+    expect(screen.has("never submitted line")).toBe(true);
+    expect(r).toBe("unsure");
+    // Clear the input box (Ctrl-U) for the tests after.
+    link.input("\x15");
+    await until("the input box cleared", () => !screen.has("never submitted line"));
+  });
+
+  it("sends a long compose draft (Claude Code's placeholder) and sees it arrive", async () => {
+    const { link, screen } = await open(MAIN);
+    t = link;
+    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the last answer ended", () => !screen.has("esc to interrupt"));
+    const text = Array.from({ length: 40 }, (_, i) => `long draft line ${i} with some words`).join(
+      "\n",
+    );
+    let echo = "";
+    const r = await deliver(text, {
+      paste: (x) => {
+        const body = x.replaceAll(/\r?\n/g, "\r");
+        link.input(screen.term.modes.bracketedPasteMode ? `\x1b[200~${body}\x1b[201~` : body);
+        return true;
+      },
+      enter: () => {
+        echo = screen.text();
+        link.input(keyBytes("enter", keys));
+        return true;
+      },
+      screen: () => screen.text(),
+      linked: () => link.state.kind === "open",
+    });
+    // Claude Code held it as a placeholder; submitted, the history shows
+    // the text itself, its first line pushed off the screen.
+    expect(echo).toContain("[Pasted text #1 +39 lines]");
+    expect(r).toBe("arrived");
+    await until("the long draft in the history", () =>
+      screen.has("long draft line 39 with some words"),
+    );
+  });
+
   it("opens as a viewer while the terminal holds it, and takes over", async () => {
     // A terminal on the computer: a real tmux client at 100x30, holding
     // the session.

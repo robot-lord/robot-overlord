@@ -2,8 +2,10 @@
 // draft kept until the screen shows the text arrived; the drafts per
 // session.
 
+import { Terminal } from "@xterm/headless";
 import { describe, expect, it } from "vitest";
 import {
+  after,
   type DeliverIo,
   deliver,
   deliverFelt,
@@ -12,6 +14,8 @@ import {
   keepDraft,
   occurrences,
   PASTE_ENTER_GAP_MS,
+  pageText,
+  placeholder,
   probeOf,
 } from "../src/term/compose";
 
@@ -71,6 +75,51 @@ describe("what Send looks for", () => {
   });
 });
 
+/** A Claude Code-like screen: history, an input box holding `input`, a footer. */
+function tui(history: string[], input: string[], busy = false): string {
+  return [
+    ...history,
+    ...(busy ? ["", "* Thinking... (esc to interrupt)"] : []),
+    "",
+    "-".repeat(40),
+    ...input.map((l, i) => `${i === 0 ? ">" : " "} ${l}`),
+    "-".repeat(40),
+    "  ? for shortcuts",
+  ].join("\n");
+}
+
+describe("the echo and the Enter", () => {
+  it("reads what follows the last copy, white space ignored", () => {
+    expect(after("a run it b\nrun it\n  c d", "runit")).toBe("cd");
+    expect(after("nothing", "runit")).toBeNull();
+  });
+
+  it("finds the placeholder the paste added, not one already in the history", () => {
+    const before = tui(["> [Pasted text #1 +30 lines]"], [""]);
+    const box = tui(["> [Pasted text #1 +30 lines]"], ["[Pasted text #1 +12 lines]"]);
+    expect(placeholder(before, box)).toBe("[Pastedtext#1+12lines]");
+    expect(placeholder(before, before)).toBeNull();
+    expect(placeholder("", "[Pasted Content 1234 chars]")).toBe("[PastedContent1234chars]");
+  });
+
+  it("reads the pane's bottom page however far back the view is", async () => {
+    const t = new Terminal({ cols: 20, rows: 4, scrollback: 100, allowProposedApi: true });
+    await new Promise<void>((r) =>
+      t.write(Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n"), r),
+    );
+    t.scrollLines(-10);
+    const b = t.buffer.active;
+    expect(pageText(b, b.viewportY, t.rows)).not.toContain("line 29");
+    expect(pageText(b, b.baseY, t.rows).split("\n")).toEqual([
+      "line 26",
+      "line 27",
+      "line 28",
+      "line 29",
+    ]);
+    t.dispose();
+  });
+});
+
 describe("Send", () => {
   it("pastes, waits the gap, presses Enter, and says arrived once the text shows", async () => {
     const p = pane({ screen: "> " });
@@ -96,6 +145,97 @@ describe("Send", () => {
       enter: () => (q.show(""), q.io.enter()),
     };
     expect(await deliver("cleared at once", io, q.opts)).toBe("unsure");
+  });
+
+  it("presses Enter once the paste shows and has stopped changing", async () => {
+    const p = pane({ screen: tui(["earlier"], [""]) });
+    let polls = 0;
+    const io = {
+      ...p.io,
+      // The echo comes in two draws, a poll apart.
+      screen: () => {
+        polls += 1;
+        if (p.sent.length === 1 && polls === 3) p.show(tui(["earlier"], ["run the"]));
+        if (p.sent.length === 1 && polls === 4) p.show(tui(["earlier"], ["run the tests"]));
+        return p.io.screen();
+      },
+      enter: () => {
+        expect(p.io.screen()).toBe(tui(["earlier"], ["run the tests"]));
+        p.show(tui(["earlier", "> run the tests"], [""], true));
+        return p.io.enter();
+      },
+    };
+    expect(await deliver("run the tests", io, p.opts)).toBe("arrived");
+  });
+
+  it("says arrived when the Enter moves the echo into the history (no second copy)", async () => {
+    const p = pane({ screen: tui(["earlier"], [""]) });
+    const io = {
+      ...p.io,
+      paste: (t: string) => (
+        p.show(tui(["earlier"], ["run the tests", "and fix them"])), p.io.paste(t)
+      ),
+      enter: () => (
+        p.show(tui(["earlier", "> run the tests", "  and fix them"], [""], true)), p.io.enter()
+      ),
+    };
+    expect(await deliver("run the tests\nand fix them", io, p.opts)).toBe("arrived");
+  });
+
+  it("isn't sure when the paste echoed but the Enter didn't submit it", async () => {
+    // Taken as a newline: the box grows by an empty line, nothing else.
+    const p = pane({ screen: tui(["earlier"], [""]) });
+    const io = {
+      ...p.io,
+      paste: (t: string) => (p.show(tui(["earlier"], ["run the tests"])), p.io.paste(t)),
+      enter: () => (p.show(tui(["earlier"], ["run the tests", ""])), p.io.enter()),
+    };
+    expect(await deliver("run the tests", io, p.opts)).toBe("unsure");
+    // Or lost: the box still holds it as it was.
+    const q = pane({ screen: tui(["earlier"], [""]) });
+    const io2 = {
+      ...q.io,
+      paste: (t: string) => (q.show(tui(["earlier"], ["run the tests"])), q.io.paste(t)),
+    };
+    expect(await deliver("run the tests", io2, q.opts)).toBe("unsure");
+  });
+
+  it("follows the agent's placeholder for a long paste", async () => {
+    const text = Array.from({ length: 12 }, (_, i) => `line ${i} of the plan`).join("\n");
+    const box = tui(["earlier"], ["[Pasted text #1 +12 lines]"]);
+    // Submitted, the history shows the placeholder too...
+    const p = pane({ screen: tui(["earlier"], [""]) });
+    const io = {
+      ...p.io,
+      paste: (t: string) => (p.show(box), p.io.paste(t)),
+      enter: () => (
+        p.show(tui(["earlier", "> [Pasted text #1 +12 lines]"], [""], true)), p.io.enter()
+      ),
+    };
+    expect(await deliver(text, io, p.opts)).toBe("arrived");
+    // ...or the text itself.
+    const q = pane({ screen: tui(["earlier"], [""]) });
+    const io2 = {
+      ...q.io,
+      paste: (t: string) => (q.show(box), q.io.paste(t)),
+      enter: () => (q.show(tui(["earlier", "> line 0 of the plan"], [""], true)), q.io.enter()),
+    };
+    expect(await deliver(text, io2, q.opts)).toBe("arrived");
+    // ...or the text itself, its first line already off the screen (the
+    // real Claude Code with a long paste: test/app-term).
+    const u = pane({ screen: tui(["earlier"], [""]) });
+    const io4 = {
+      ...u.io,
+      paste: (t: string) => (u.show(box), u.io.paste(t)),
+      enter: () => (
+        u.show(tui(["  line 10 of the plan", "  line 11 of the plan"], [""], true)), u.io.enter()
+      ),
+    };
+    expect(await deliver(text, io4, u.opts)).toBe("arrived");
+    // Not submitted: the placeholder stays in the box.
+    const r = pane({ screen: tui(["earlier"], [""]) });
+    const io3 = { ...r.io, paste: (t: string) => (r.show(box), r.io.paste(t)) };
+    expect(await deliver(text, io3, r.opts)).toBe("unsure");
   });
 
   it("isn't sure when the link drops or the Enter is refused", async () => {

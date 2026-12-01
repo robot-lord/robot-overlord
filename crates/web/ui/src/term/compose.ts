@@ -1,17 +1,23 @@
 // The compose card's Send, pure but for the pane it talks to: one paste,
-// a short gap, then Enter, and the draft kept until the pane's screen
-// shows the text arrived. Also the drafts themselves, one per session.
+// its echo, then Enter, and the draft kept until the pane's screen shows
+// the Enter submitted it. Also the drafts themselves, one per session.
 // components/InputDock.tsx uses it; compose.test.ts and the real Claude
 // Code (test/app-term) check it.
 
 import type { HapticKind } from "../proto";
 
 /**
- * Between the paste and the Enter. A TUI that tells a paste from typing by
- * timing (Codex counts keys arriving in a burst as a paste) would take an
- * Enter in the same burst as a newline in the pasted text.
+ * Between the paste and the Enter, at least. A TUI that tells a paste from
+ * typing by timing (Codex counts keys arriving in a burst as a paste)
+ * would take an Enter in the same burst as a newline in the pasted text.
  */
 export const PASTE_ENTER_GAP_MS = 40;
+/**
+ * How long the paste has to show (its echo in the input box) before the
+ * Enter goes anyway. The screen is read again once it stops changing, and
+ * that is what the Enter has to change.
+ */
+export const ECHO_MS = 1500;
 /** After the Enter, before the screen counts: the text must still be there (not just echoed). */
 export const SETTLE_MS = 300;
 /** How long the screen has to show the text before Send says it isn't sure. */
@@ -33,10 +39,54 @@ export function probeOf(text: string): string | null {
 
 /** How often `probe` shows on `screen` (white space ignored). */
 export function occurrences(screen: string, probe: string): number {
-  const s = screen.replaceAll(/\s+/g, "");
+  const s = squeeze(screen);
   let n = 0;
   for (let i = s.indexOf(probe); i !== -1; i = s.indexOf(probe, i + probe.length)) n += 1;
   return n;
+}
+
+const squeeze = (s: string): string => s.replaceAll(/\s+/g, "");
+
+/**
+ * What the screen shows after the last `probe` (white space ignored), or
+ * null if it isn't there. Text sitting in a TUI's input box is followed by
+ * the box's edge and its footer; once submitted, the same text is in the
+ * history, followed by the answer starting and an empty box. An Enter
+ * taken as a newline adds only white space.
+ */
+export function after(screen: string, probe: string): string | null {
+  const s = squeeze(screen);
+  const i = s.lastIndexOf(probe);
+  return i === -1 ? null : s.slice(i + probe.length);
+}
+
+/**
+ * The placeholder an agent shows in its input for a large or multi-line
+ * paste: Claude Code `[Pasted text #1 +30 lines]`, OpenCode `[Pasted ~30
+ * lines]`, Codex `[Pasted Content 1234 chars]` (white space removed). The
+ * last one on `screen` that `before` shows fewer of, or null.
+ */
+export function placeholder(before: string, screen: string): string | null {
+  const found = squeeze(screen).match(/\[Pasted[^\]]{0,40}\]/g) ?? [];
+  for (let i = found.length - 1; i >= 0; i--) {
+    const p = found[i] as string;
+    if (occurrences(screen, p) > occurrences(before, p)) return p;
+  }
+  return null;
+}
+
+/**
+ * The rows from `top` down, one page, one line per row. term.ts reads the
+ * page the user sees (`viewportY`) or the pane's own (`baseY`).
+ */
+export function pageText(
+  b: { getLine(y: number): { translateToString(trimRight: boolean): string } | undefined },
+  top: number,
+  rows: number,
+): string {
+  const lines: string[] = [];
+  for (let i = 0; i < rows; i++) lines.push(b.getLine(top + i)?.translateToString(true) ?? "");
+  return lines.join("\n");
 }
 
 /** How a Send went: on screen, not sure (timed out, the link dropped), or not sent at all. */
@@ -64,7 +114,7 @@ export interface DeliverIo {
   paste(text: string): boolean;
   /** Enter. False: not sent. */
   enter(): boolean;
-  /** The screen's text now. */
+  /** The pane's screen now (its bottom page, wherever the user scrolled). */
   screen(): string;
   /** The pane's link is open. */
   linked(): boolean;
@@ -72,6 +122,7 @@ export interface DeliverIo {
 
 export interface DeliverOpts {
   gapMs?: number;
+  echoMs?: number;
   settleMs?: number;
   timeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -80,27 +131,84 @@ export interface DeliverOpts {
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** One thing Send looks for, counted before the paste and once it has shown. */
+interface Mark {
+  probe: string;
+  before: number;
+  echoed: number;
+  tail: string | null;
+  /** A placeholder: its going counts (only a submit takes it from the input). */
+  held: boolean;
+}
+
 /**
- * Send `text`: paste, wait the gap, Enter, then watch the screen until the
- * text's first line shows more often than before (still there after the
- * settle: an echo the program then clears doesn't count). Refused when the
- * paste is; not sure when the Enter is refused, the link drops or the
+ * Whether the screen shows the Enter submitted what `m` looks for: a copy
+ * more than the paste's echo left, or the echoed copy still there with
+ * something else after it (the input box it sat in cleared, the answer
+ * starting). A placeholder also counts when it's gone: Claude Code shows
+ * the text itself in the history, whose first line a long paste pushes
+ * off the screen.
+ */
+function submitted(screen: string, m: Mark): boolean {
+  const n = occurrences(screen, m.probe);
+  if (n > m.echoed) return true;
+  if (m.echoed <= m.before) return false;
+  if (m.held && n < m.echoed) return true;
+  return n > 0 && after(screen, m.probe) !== m.tail;
+}
+
+/**
+ * Send `text`: paste, wait at least the gap and until the screen shows the
+ * paste and stops changing (up to `ECHO_MS`), Enter, then watch the screen
+ * until it shows the Enter submitted it (`submitted`, for the text's first
+ * line and, if one showed, the agent's placeholder for it), read from the
+ * settle on (an echo the program then clears doesn't count). Refused when
+ * the paste is; not sure when the Enter is refused, the link drops or the
  * time runs out.
  */
 export async function deliver(text: string, io: DeliverIo, o: DeliverOpts = {}): Promise<Delivery> {
   const sleep = o.sleep ?? realSleep;
   const now = o.now ?? Date.now;
   const probe = probeOf(text);
-  const before = probe === null ? 0 : occurrences(io.screen(), probe);
+  const first = io.screen();
   if (!io.paste(text)) return "refused";
   await sleep(o.gapMs ?? PASTE_ENTER_GAP_MS);
+  let echoed = first;
+  if (probe !== null) {
+    // The paste's echo, settled: changed from before, then the same twice.
+    const end = now() + (o.echoMs ?? ECHO_MS);
+    let last = io.screen();
+    for (;;) {
+      if (!io.linked()) return "unsure";
+      if (now() >= end) break;
+      await sleep(POLL_MS);
+      const s = io.screen();
+      if (s !== first && s === last) break;
+      last = s;
+    }
+    echoed = last;
+  }
   if (!io.enter()) return "unsure";
   if (probe === null) return "arrived";
+  const marks: Mark[] = [];
+  const mark = (p: string, held: boolean): void => {
+    marks.push({
+      probe: p,
+      before: occurrences(first, p),
+      echoed: occurrences(echoed, p),
+      tail: after(echoed, p),
+      held,
+    });
+  };
+  mark(probe, false);
+  const held = placeholder(first, echoed);
+  if (held !== null) mark(held, true);
   const end = now() + (o.timeoutMs ?? ARRIVAL_MS);
   await sleep(o.settleMs ?? SETTLE_MS);
   for (;;) {
     if (!io.linked()) return "unsure";
-    if (occurrences(io.screen(), probe) > before) return "arrived";
+    const s = io.screen();
+    if (marks.some((m) => submitted(s, m))) return "arrived";
     if (now() >= end) return "unsure";
     await sleep(POLL_MS);
   }
