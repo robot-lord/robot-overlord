@@ -463,6 +463,10 @@ pub struct Panes {
     pub control: Value,
     /// Each device's last `pane.take` target, until it is answered.
     pub taking: HashMap<String, String>,
+    /// `(device, session)`s this plugin stopped showing while the device
+    /// had a `pane.open` on its way (it may be for the same session): told
+    /// to the daemon once the device has none, unless shown again.
+    pub release: Vec<(String, String)>,
     next_gen: u64,
 }
 
@@ -471,6 +475,53 @@ impl Panes {
         let of = |d: &str| device.is_none_or(|x| x == d);
         self.open.values().filter(|p| of(&p.device)).count()
             + self.opening.values().filter(|o| of(&o.device)).count()
+    }
+
+    /// A stream of `device` shows `session`.
+    fn shows(&self, device: &str, session: &str) -> bool {
+        self.open
+            .values()
+            .any(|o| o.device == device && o.session == session)
+    }
+
+    /// `device` has a `pane.open` on its way.
+    fn opening_for(&self, device: &str) -> bool {
+        self.opening.values().any(|o| o.device == device)
+    }
+
+    /// `device` stopped showing `session` here: whether to tell the daemon
+    /// now. Not while another stream of it shows the session (a reconnect
+    /// opened it again); deferred to `released` while it has an open on
+    /// its way (that may be the same session: the daemon already counts
+    /// it, and closing would undo it).
+    fn release(&mut self, device: &str, session: &str) -> bool {
+        if session.is_empty() || self.shows(device, session) {
+            return false;
+        }
+        if self.opening_for(device) {
+            let r = (device.to_string(), session.to_string());
+            if !self.release.contains(&r) {
+                self.release.push(r);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// `device`'s opens are all back: the deferred releases it may now
+    /// tell the daemon (those not shown again).
+    fn released(&mut self, device: &str) -> Vec<String> {
+        if self.opening_for(device) {
+            return Vec::new();
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.release)
+            .into_iter()
+            .partition(|(d, _)| d == device);
+        self.release = rest;
+        mine.into_iter()
+            .map(|(_, s)| s)
+            .filter(|s| !self.shows(device, s))
+            .collect()
     }
 
     fn streams_of(&self, link: u32) -> Vec<u8> {
@@ -547,21 +598,31 @@ impl Actor {
                         "failed" => "not_found",
                         c => c,
                     };
-                    Err((code, e.message))
+                    Err(OpenFailed::opened(code, e.message, None))
                 }
-                Ok(v) if v["running"] != true => Err(("not_running", "it isn't running".into())),
+                // (The daemon changed nothing: it starts nothing.)
+                Ok(v) if v["running"] != true => Err(OpenFailed::opened(
+                    "not_running",
+                    "it isn't running".into(),
+                    None,
+                )),
                 Ok(v) => {
                     let t = v["tmux_session"].as_str().unwrap_or("").to_string();
                     let (c, r) = size(&v).unwrap_or((cols, rows));
                     let view = view_name();
                     let ro = !may_type;
                     let tt = t.clone();
+                    // The daemon counts this device as showing it now: a
+                    // client that can't attach must be closed there.
+                    let opened = v["id"].as_str().map(str::to_string);
                     match tokio::task::spawn_blocking(move || Bridge::attach(&tt, &view, c, r, ro))
                         .await
                     {
                         Ok(Ok(b)) => Ok((b, v, t, c, r)),
-                        Ok(Err(e)) => Err(("not_running", format!("{e:#}"))),
-                        Err(e) => Err(("failed", e.to_string())),
+                        Ok(Err(e)) => {
+                            Err(OpenFailed::opened("not_running", format!("{e:#}"), opened))
+                        }
+                        Err(e) => Err(OpenFailed::opened("failed", e.to_string(), opened)),
                     }
                 }
             };
@@ -591,14 +652,39 @@ impl Actor {
         result: OpenResult,
     ) {
         self.panes.opening.remove(&(link, stream));
+        self.pane_opened_inner(link, epoch, stream, id, &device, may_type, result);
+        // Its opens all back: what waited on them.
+        for s in self.panes.released(&device) {
+            self.pane_closed_daemon(&device, &s);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pane_opened_inner(
+        &mut self,
+        link: u32,
+        epoch: u64,
+        stream: u8,
+        id: Value,
+        device: &str,
+        may_type: bool,
+        result: OpenResult,
+    ) {
+        let device = device.to_string();
         let live = self
             .links
             .get(&link)
             .is_some_and(|l| l.epoch == epoch && l.is_live());
         let (bridge, v, tmux_session, cols, rows) = match result {
-            Err((code, message)) => {
+            Err(f) => {
                 if live {
-                    self.pane_error(link, &id, code, &message);
+                    self.pane_error(link, &id, f.code, &f.message);
+                }
+                // The daemon opened it, the client didn't attach.
+                if let Some(session) = f.opened {
+                    if self.panes.release(&device, &session) {
+                        self.pane_closed_daemon(&device, &session);
+                    }
                 }
                 return;
             }
@@ -609,7 +695,9 @@ impl Actor {
             // The link went meanwhile: no one to show it to.
             let mut b = bridge;
             tokio::task::spawn_blocking(move || b.end());
-            self.pane_closed_daemon(&device, &session);
+            if self.panes.release(&device, &session) {
+                self.pane_closed_daemon(&device, &session);
+            }
             return;
         }
         self.panes.next_gen += 1;
@@ -850,12 +938,7 @@ impl Actor {
                     "reason": reason, "message": message}),
             );
         }
-        let still = self
-            .panes
-            .open
-            .values()
-            .any(|o| o.device == p.device && o.session == p.session);
-        if !still {
+        if self.panes.release(&p.device, &p.session) {
             self.pane_closed_daemon(&p.device, &p.session);
         }
     }
@@ -918,7 +1001,26 @@ impl Actor {
 }
 
 /// What a `pane.open` attempt came to.
-pub type OpenResult = Result<(Bridge, Value, String, u16, u16), (&'static str, String)>;
+pub type OpenResult = Result<(Bridge, Value, String, u16, u16), OpenFailed>;
+
+/// A `pane.open` that failed: the device's error, and the session if the
+/// daemon opened it (only the view client failed), to close there.
+#[derive(Debug)]
+pub struct OpenFailed {
+    pub code: &'static str,
+    pub message: String,
+    pub opened: Option<String>,
+}
+
+impl OpenFailed {
+    fn opened(code: &'static str, message: String, opened: Option<String>) -> OpenFailed {
+        OpenFailed {
+            code,
+            message,
+            opened,
+        }
+    }
+}
 
 impl Actor {
     /// A device's `pane.take` is on its way to the daemon.
@@ -1076,6 +1178,49 @@ mod tests {
         assert!(tx.try_send(vec![1]).is_err());
         rx.recv().await.unwrap();
         assert!(tx.try_send(vec![1]).is_ok());
+    }
+
+    fn pane(device: &str, session: &str) -> Pane {
+        let (cmds, _) = mpsc::unbounded_channel();
+        let (input, _) = mpsc::channel(1);
+        Pane {
+            gen: 1,
+            device: device.into(),
+            session: session.into(),
+            cmds,
+            input,
+            credit: Credit::default(),
+            go_out: false,
+            control: true,
+            may_type: true,
+            cols: 80,
+            rows: 24,
+            bytes_in: 0,
+            bytes_out: 0,
+            typed: false,
+        }
+    }
+
+    #[test]
+    fn a_release_waits_for_the_devices_opens_and_skips_what_is_shown() {
+        let mut p = Panes::default();
+        // Shown by another stream (a reconnect opened it again): kept.
+        p.open.insert((2, 1), pane("d", "s1"));
+        assert!(!p.release("d", "s1"));
+        assert!(p.release("d", "s2"));
+        assert!(!p.release("d", ""));
+        assert!(p.release.is_empty());
+        // An open of the device's on its way: deferred until it's back.
+        p.opening.insert((3, 1), Opening { device: "d".into() });
+        assert!(!p.release("d", "s2"));
+        assert!(!p.release("d", "s3"));
+        assert!(p.release("e", "s2"), "another device's opens don't hold it");
+        assert!(p.released("d").is_empty(), "still on its way");
+        p.opening.remove(&(3, 1));
+        // It came back showing s2: only s3 is told.
+        p.open.insert((3, 1), pane("d", "s2"));
+        assert_eq!(p.released("d"), vec!["s3".to_string()]);
+        assert!(p.release.is_empty());
     }
 
     #[test]

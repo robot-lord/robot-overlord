@@ -5991,6 +5991,16 @@ the reopen time on mobile wants it (not built).
   `hello` shortcut; step 9 left it for the phone's reopen times).
 - Still owed from slice 4: Android, the general answer watchdog (the
   input-stall rule covers typing), the protocol review.
+- `RemotePaneLink.refused` (`remotePane.ts`) frees the stream id
+  (`unclaim`) before checking the open is still the current one. Not
+  reachable today: the transport frees an id only at its `closed` or
+  this `unclaim`, so nothing else can hold it meanwhile. Reorder (check,
+  then free only its own) if ids are ever freed another way. (PR #96
+  review, deferred.)
+- The plugin's deferred `web.pane_closed` (`Panes::release`): a device
+  that stopped showing a session while one of its `pane.open`s was on
+  its way waits for its opens to come back. Unit-tested
+  (`panes.rs`); the reconnect race itself isn't driven end to end.
 
 ### Slice 5 calls (user, 2026-11-24)
 

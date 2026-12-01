@@ -39,10 +39,12 @@ pub(crate) fn view_name() -> String {
     )
 }
 
-/// A view's tmux client, running on a PTY.
+/// A view's tmux client, running on a PTY. Ended once: by `end`, or on
+/// drop (in a thread of its own, so a drop never blocks the runtime).
 pub(crate) struct Bridge {
     pub(crate) pty: Pty,
-    child: std::process::Child,
+    /// None once ended.
+    child: Option<std::process::Child>,
     view: String,
 }
 
@@ -62,12 +64,16 @@ impl Bridge {
         let (pty, child) = Pty::spawn(cmd, cols, rows)?;
         let mut b = Bridge {
             pty,
-            child,
+            child: Some(child),
             view: view.to_string(),
         };
         let start = Instant::now();
         while !tmux::view_shows(view, target) {
-            if start.elapsed() > VIEW_WAIT || b.child.try_wait().ok().flatten().is_some() {
+            let exited = b
+                .child
+                .as_mut()
+                .is_some_and(|c| c.try_wait().ok().flatten().is_some());
+            if start.elapsed() > VIEW_WAIT || exited {
                 b.end();
                 bail!("{target} went away");
             }
@@ -76,26 +82,45 @@ impl Bridge {
         Ok(b)
     }
 
-    /// Stop the client and make sure its view session is gone. Blocking.
+    /// Stop the client and make sure its view session is gone. Blocking;
+    /// a second call does nothing.
     pub(crate) fn end(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            signal(self.child.id(), libc::SIGTERM);
-            let start = Instant::now();
-            while self.child.try_wait().ok().flatten().is_none() {
-                if start.elapsed() > Duration::from_secs(1) {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
+        if let Some(child) = self.child.take() {
+            stop(child, &self.view);
+        }
+    }
+}
+
+impl Drop for Bridge {
+    /// Not ended (a result dropped on the way, a task cut short): end it
+    /// in a thread of its own, since this may run on the runtime.
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            let view = std::mem::take(&mut self.view);
+            std::thread::spawn(move || stop(child, &view));
+        }
+    }
+}
+
+/// Stop a view's client and make sure its view session is gone. Blocking.
+fn stop(mut child: std::process::Child, view: &str) {
+    if child.try_wait().ok().flatten().is_none() {
+        signal(child.id(), libc::SIGTERM);
+        let start = Instant::now();
+        while child.try_wait().ok().flatten().is_none() {
+            if start.elapsed() > Duration::from_secs(1) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        // (`destroy-unattached` should have done it.)
-        if tmux::has_session(&self.view) {
-            let _ = tmux::command()
-                .args(["kill-session", "-t", &format!("={}", self.view)])
-                .output();
-        }
+    }
+    // (`destroy-unattached` should have done it.)
+    if tmux::has_session(view) {
+        let _ = tmux::command()
+            .args(["kill-session", "-t", &format!("={view}")])
+            .output();
     }
 }
 
@@ -255,6 +280,67 @@ mod tests {
         let (a, b) = (view_name(), view_name());
         assert!(tmux::is_view(&a) && tmux::is_view(&b));
         assert_ne!(a, b);
+    }
+
+    /// A bridge dropped without `end` (a result nobody took) still stops
+    /// its client and leaves no view session; `end` twice is harmless. A
+    /// scratch tmux server (`rlord-test-bridge`). Gated:
+    /// `RLORD_TMUX_TESTS=1 cargo test`.
+    #[test]
+    fn a_dropped_bridge_leaves_no_view() {
+        if std::env::var("RLORD_TMUX_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        // (This test binary's only tmux test: nothing else reads it.)
+        std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-bridge");
+        // (The PTY registers with tokio's reactor.)
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
+        tx(&["kill-server"]);
+        tmux::new_session("bridge_target", "/tmp", "sleep 60").unwrap();
+        let views = || {
+            let out = tx(&["list-sessions", "-F", "#{session_name}"]);
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|s| tmux::is_view(s))
+                .count()
+        };
+        let wait_gone = |what: &str| {
+            let start = Instant::now();
+            while views() != 0 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{what}: a view is left"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let mut b = Bridge::attach("bridge_target", &view_name(), 80, 24, false).unwrap();
+        assert_eq!(views(), 1);
+        let pid = b.child.as_ref().unwrap().id();
+        b.end();
+        b.end();
+        wait_gone("ended");
+        drop(b);
+
+        let b = Bridge::attach("bridge_target", &view_name(), 80, 24, false).unwrap();
+        assert_eq!(views(), 1);
+        let pid2 = b.child.as_ref().unwrap().id();
+        assert_ne!(pid, pid2);
+        drop(b);
+        wait_gone("dropped");
+        // The client is gone too (reaped: no such process).
+        let start = Instant::now();
+        while unsafe { libc::kill(pid2 as libc::pid_t, 0) } == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the client still runs"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tx(&["kill-server"]);
     }
 
     #[tokio::test]
