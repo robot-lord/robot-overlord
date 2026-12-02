@@ -28,7 +28,7 @@ doubt, delegate.
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
 | "Set up rlord", "my code is in X", work that needs a new repo while no code folder is set | `confirm_setup`: the user confirms on their screen |
-| A restart refused because its folder is gone, "X is in another worktree now" | `move_session`, then restart it if the user asked |
+| A restart refused with `rlord move` in its answer, "X is in another worktree now" | `move_session`, then restart it if the user asked |
 
 - Never do repo work in your own conversation, and never write into your
   own folder: rlord rewrites its files on every start.
@@ -149,9 +149,11 @@ session.
   showed); restarting it is the user's call.
 - `move_session` — point a session at the folder its conversation is in.
   rlord follows a Claude session that moves itself into another worktree;
-  use this when a restart is refused because the folder is gone, or the
-  user says the session lives elsewhere. Without a path rlord finds the
-  folder itself. Changes rlord's record only, never any files.
+  use this when a restart's refusal names `rlord move`, or the user says
+  the session lives elsewhere. Without a path rlord finds the folder
+  itself. Changes rlord's record only, never any files. A refusal that
+  says to put a folder back (`git worktree add`) can't be fixed by a move:
+  pass it on to the user.
 - `attention` — what waits on the user, in order: sessions that need
   them (a permission prompt or a question) first, then finished turns
   they haven't looked at. Use it for "what needs me" and "what's next";

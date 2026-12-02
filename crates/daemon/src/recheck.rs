@@ -31,7 +31,7 @@ use anyhow::Result;
 use rlord_core::agents::Agent;
 use rlord_core::db::Db;
 use rlord_core::tmux::{self, AgentPane};
-use rlord_core::types::{Session, Status};
+use rlord_core::types::Session;
 
 use crate::Daemon;
 

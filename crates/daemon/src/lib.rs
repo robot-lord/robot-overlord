@@ -339,6 +339,43 @@ impl Daemon {
     /// reads the agent's settings files, so never under the lock.
     /// (Overlords, restarted by `overlord.rs` and `recall.rs`, have no
     /// background: nothing to ask.)
+    /// Before a restart of session `r`: where its conversation is
+    /// (`moves::prepare`: it reads the disk and may run git), never under
+    /// the DB lock. None for an overlord or an unknown session.
+    pub fn restart_look(&self, r: &str) -> Option<moves::Prepared> {
+        let (s, stored) = {
+            let db = self.db();
+            let s = db.resolve_ref(r).ok()?;
+            let stored = db.transcript_source(&s.id).ok().flatten();
+            (s, stored)
+        };
+        if overlord::is_overlord_role(&s.role) {
+            return None;
+        }
+        Some(moves::prepare(
+            &rlord_core::agents::claude::projects_dir(),
+            &s,
+            stored.as_deref(),
+        ))
+    }
+
+    /// `session.move`'s checks for `params` (`moves::plan_move`), never
+    /// under the DB lock.
+    fn plan_move(&self, params: &Value) -> Result<moves::MovePlan> {
+        let (s, stored) = {
+            let db = self.db();
+            let s = db.resolve_ref(methods::p_str(params, "ref")?)?;
+            let stored = db.transcript_source(&s.id)?;
+            (s, stored)
+        };
+        moves::plan_move(
+            &s,
+            stored.as_deref(),
+            params,
+            &rlord_core::agents::claude::projects_dir(),
+        )
+    }
+
     pub fn restart_hooks(&self, r: &str) -> Option<bool> {
         let agent = {
             let db = self.db();
@@ -601,6 +638,7 @@ impl Daemon {
                     params["hooks_work"] = json!(works);
                 }
             }
+            "session.move" => {}
             "session.context_add" => {
                 let r = params["ref"].as_str().unwrap_or("").to_string();
                 if let Some(works) = self.first_background_hooks(&r) {
@@ -629,35 +667,44 @@ impl Daemon {
         // A hook that may wake an idle session: its transcript is read
         // here, not under the DB lock (`methods::turn_open_for`). Only a
         // Claude tool hook can; the session is looked up only for one.
-        let mut turn_open = None;
-        if method == "hook.emit" && methods::wake_candidate(&params) {
-            let s = params["instance"]
-                .as_str()
-                .and_then(|i| self.db().resolve_ref(i).ok());
-            turn_open = s.and_then(|s| methods::turn_open_for(&s, &params));
-        }
         // A Claude session that moved itself into another folder (its
         // transcript filed under another project folder): where it went is
         // read from git here, not under the DB lock (`moves::from_hook`).
-        let mut moved = None;
-        if method == "hook.emit"
+        // (The hook's session is looked up once, only for either.)
+        let wakes = method == "hook.emit" && methods::wake_candidate(&params);
+        let may_move = method == "hook.emit"
             && params["agent"] == "claude"
             && matches!(
                 params["event"].as_str(),
                 Some("SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure")
-            )
-        {
-            let s = params["instance"]
-                .as_str()
-                .and_then(|i| self.db().resolve_ref(i).ok());
-            moved = s.and_then(|s| {
-                let to = moves::from_hook(&s, &params["payload"])?;
-                Some(moves::HookMove {
-                    from: s.project_path,
-                    to: moves::place_of(&to),
-                })
-            });
-        }
+            );
+        let hook_session = (wakes || may_move)
+            .then(|| {
+                params["instance"]
+                    .as_str()
+                    .and_then(|i| self.db().resolve_ref(i).ok())
+            })
+            .flatten();
+        let turn_open = hook_session
+            .as_ref()
+            .filter(|_| wakes)
+            .and_then(|s| methods::turn_open_for(s, &params));
+        let moved = hook_session.filter(|_| may_move).and_then(|s| {
+            let to = moves::from_hook(&s, &params["payload"])?;
+            Some(moves::HookMove {
+                from: s.project_path,
+                to: moves::place_of(&to),
+            })
+        });
+        // A restart's look at where the conversation is, and a move's
+        // checks (the disk, git): here, never under the DB lock.
+        let restart_look = (method == "session.restart")
+            .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
+            .flatten();
+        let move_plan = match method {
+            "session.move" => Some(self.plan_move(&params).map_err(MethodError::Internal)?),
+            _ => None,
+        };
         let db = self.db();
         let r = match method {
             "session.list" => methods::session_list(&db, &params),
@@ -679,13 +726,13 @@ impl Daemon {
                 // An overlord restarts with its folder and flags current.
                 let id = params["ref"].as_str().unwrap_or("");
                 overlord::refresh_if_overlord(&db, &self.config(), id);
-                methods::session_restart(&db, &params)
+                methods::session_restart_with(&db, &params, restart_look.as_ref())
             }
             "session.stop" => methods::session_stop(&db, &params),
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
-            "session.move" => moves::session_move(&db, &params),
+            "session.move" => moves::commit_move(&db, move_plan.as_ref().expect("planned")),
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),

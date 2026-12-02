@@ -25,7 +25,7 @@ use rlord_core::db::Db;
 use rlord_core::git;
 use rlord_core::types::{now_ms, Session, Status};
 
-use crate::methods::{p_str, refuse_overlord};
+use crate::methods::refuse_overlord;
 use crate::overlord::is_overlord_role;
 
 /// Where a session lives: its folder, and the repo, worktree and branch
@@ -131,31 +131,45 @@ fn filed_under(projects: &Path, folder: &str, id: &str) -> bool {
         .is_file()
 }
 
-/// Where conversation `id` is on disk, and the folder it is filed for
-/// (`import::claude_folder_of`): the stored transcript first (when it is
-/// there and named for this id), then every project directory, newest
-/// written first. The first with a folder wins. One `read_dir` and a stat
-/// per project directory; a transcript is read only to find its folder.
-fn find_conversation(projects: &Path, id: &str, stored: Option<&str>) -> Option<(PathBuf, String)> {
+/// Conversation `id`'s transcripts on disk, the likeliest current one
+/// first: the stored one (the path its hooks last named, when it is there
+/// and named for this id), then every project directory's copy, newest
+/// written first. One `read_dir` and a stat per project directory; no
+/// file is read.
+fn transcripts(projects: &Path, id: &str, stored: Option<&str>) -> Vec<PathBuf> {
     let name = format!("{id}.jsonl");
     let stored = stored
         .map(PathBuf::from)
         .filter(|p| p.file_name().is_some_and(|n| n == name.as_str()) && p.is_file());
     let mut found = claude::transcripts_of_id_in(projects, id);
     found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    stored
+    let rest = found
         .into_iter()
-        .chain(found.into_iter().map(|(_, p)| p))
+        .map(|(_, p)| p)
+        .filter(|p| stored.as_ref() != Some(p));
+    stored.clone().into_iter().chain(rest).collect()
+}
+
+/// Where conversation `id` is on disk (`transcripts`' order), and the
+/// folder it is filed for (`import::claude_folder_of`): the first whose
+/// folder can be read. A transcript is read only to find its folder.
+fn find_conversation(projects: &Path, id: &str, stored: Option<&str>) -> Option<(PathBuf, String)> {
+    transcripts(projects, id, stored)
+        .into_iter()
         .find_map(|p| rlord_core::import::claude_folder_of(&p).map(|f| (p, f)))
 }
 
 /// Before a restart of session `s` (not an overlord, not a fork still to
 /// be made): where its conversation is. `projects`: Claude's projects
-/// directory; `stored`: the transcript path its hooks last named.
+/// directory; `stored`: the transcript path its hooks last named. Reads
+/// the disk (and git, for a move): never under the DB lock (`prepare`).
 ///
-/// 1. Filed under the row's folder, and the folder is there: as is.
-/// 2. Else found elsewhere on disk: repoint to its folder, or refuse when
-///    that folder is gone.
+/// 1. Its current transcript (the stored one, else the newest copy) is
+///    under the row's folder, and the folder is there: as is. (Not just
+///    any copy there: after a move missed while rlord was down, an older
+///    one may be left under the old folder.)
+/// 2. Else found on disk: repoint to its folder, or refuse when that
+///    folder is gone.
 /// 3. Nowhere: a new conversation under the same id when the folder is
 ///    there; refused when it is gone.
 ///
@@ -173,18 +187,27 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
         return Restart::AsIs;
     };
     let here = Path::new(&s.project_path).is_dir();
-    if here && filed_under(projects, &s.project_path, id) {
+    let row_dir = projects.join(claude::project_slug(&resolved(&s.project_path)));
+    let current = transcripts(projects, id, stored);
+    if here
+        && current
+            .first()
+            .is_some_and(|t| t.parent() == Some(row_dir.as_path()))
+    {
         return Restart::AsIs;
     }
-    match find_conversation(projects, id, stored) {
-        Some((_, folder)) if Path::new(&folder).is_dir() => {
+    let found = current
+        .into_iter()
+        .find_map(|p| rlord_core::import::claude_folder_of(&p));
+    match found {
+        Some(folder) if Path::new(&folder).is_dir() => {
             if resolved(&folder) == resolved(&s.project_path) {
                 Restart::AsIs
             } else {
                 Restart::Moved(place_of(&folder))
             }
         }
-        Some((_, folder)) => Restart::Refuse(filed_under_gone(s, &folder)),
+        Some(folder) => Restart::Refuse(filed_under_gone(s, &folder)),
         None if here => Restart::NoConversation,
         None => Restart::Refuse(format!(
             "{}'s folder {} is gone and it has no conversation on disk: \
@@ -192,6 +215,84 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
             s.name, s.project_path, s.name
         )),
     }
+}
+
+/// A restart's look at the session's folder, made before the DB lock
+/// (`Daemon::restart_look`): taken only if the row is still where it was.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub id: String,
+    pub from: String,
+    pub outcome: Restart,
+}
+
+/// `restart_place` for session `s` as read (outside the DB lock).
+pub fn prepare(projects: &Path, s: &Session, stored: Option<&str>) -> Prepared {
+    Prepared {
+        id: s.id.clone(),
+        from: s.project_path.clone(),
+        outcome: restart_place(projects, s, stored),
+    }
+}
+
+/// Session `s` as a restart starts it: repointed in memory only, and the
+/// move to record once its pane is up (a restart that fails before
+/// changes nothing).
+#[derive(Debug)]
+pub struct Settled {
+    pub s: Session,
+    /// (from, to): `apply` it after the pane starts.
+    pub moved: Option<(String, Place)>,
+    /// No conversation on disk: a new one under the same id.
+    pub no_conversation: bool,
+}
+
+/// Where a restart of session `s` runs, under the DB lock, writing
+/// nothing: `look` when it was made for the row as it is (else the look
+/// is made here, the slow way), a refusal as an error, and every agent's
+/// missing-folder check. Overlords as they are (their folder is rlord's);
+/// a fork still to be made (`refork`) only gets the folder check.
+pub(crate) fn settle_restart(
+    db: &Db,
+    s: Session,
+    refork: bool,
+    look: Option<&Prepared>,
+    projects: &Path,
+) -> Result<Settled> {
+    let mut out = Settled {
+        s,
+        moved: None,
+        no_conversation: false,
+    };
+    if is_overlord_role(&out.s.role) {
+        return Ok(out);
+    }
+    if !refork {
+        let outcome = match look.filter(|l| l.id == out.s.id && l.from == out.s.project_path) {
+            Some(l) => l.outcome.clone(),
+            None => {
+                let stored = db.transcript_source(&out.s.id)?;
+                restart_place(projects, &out.s, stored.as_deref())
+            }
+        };
+        match outcome {
+            Restart::AsIs => {}
+            Restart::NoConversation => out.no_conversation = true,
+            Restart::Moved(place) => {
+                let from = out.s.project_path.clone();
+                out.s.project_path = place.project_path.clone();
+                out.s.repo_path = place.repo_path.clone();
+                out.s.workspace_path = place.workspace_path.clone();
+                out.s.branch = place.branch.clone();
+                out.moved = Some((from, place));
+            }
+            Restart::Refuse(why) => bail!(why),
+        }
+    }
+    if let Some(why) = missing_folder(&out.s) {
+        bail!(why);
+    }
+    Ok(out)
 }
 
 /// A conversation filed under `folder`, which is gone.
@@ -223,35 +324,53 @@ pub fn missing_folder(s: &Session) -> Option<String> {
     })
 }
 
-/// Repoint session `s` at `place` and log it (`moved`: from, to, and
-/// `by`: hook, restart, user or overlord).
-pub fn apply(db: &Db, s: &Session, place: &Place, by: &str) -> Result<()> {
+/// Repoint session `id` (at `from` until now) at `place` and log it
+/// (`moved`: from, to, and `by`: hook, restart, user or overlord).
+pub fn apply(db: &Db, id: &str, from: &str, place: &Place, by: &str) -> Result<()> {
     db.set_place(
-        &s.id,
+        id,
         &place.project_path,
         place.repo_path.as_deref(),
         place.workspace_path.as_deref(),
         place.branch.as_deref(),
     )?;
     db.insert_event(
-        &s.id,
+        id,
         now_ms(),
         "moved",
-        &json!({"from": s.project_path, "to": place.project_path, "by": by}).to_string(),
+        &json!({"from": from, "to": place.project_path, "by": by}).to_string(),
     )?;
-    tracing::info!(session = %s.id, from = %s.project_path, to = %place.project_path, by, "session moved");
+    tracing::info!(session = %id, from, to = %place.project_path, by, "session moved");
     Ok(())
 }
 
-/// `session.move {ref, path?, by?}`: repoint a session by hand.
-pub fn session_move(db: &Db, params: &Value) -> Result<Value> {
-    session_move_in(db, params, &claude::projects_dir())
+/// A `session.move` worked out before the DB lock (`plan_move`), applied
+/// under it (`commit_move`) only if the row is still as it was read.
+#[derive(Debug, Clone)]
+pub struct MovePlan {
+    id: String,
+    name: String,
+    from: String,
+    place: Place,
+    /// Its conversation is filed under the new folder.
+    here: bool,
+    by: String,
 }
 
-/// `session_move` with Claude's projects directory given (tests).
-pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Result<Value> {
-    let s = db.resolve_ref(p_str(params, "ref")?)?;
-    refuse_overlord(&s, "moved")?;
+/// `session.move {ref, path?, by?}`, its slow part (the disk, git), for
+/// session `s` as read with `stored` (its transcript path), outside the DB
+/// lock. Claude sessions only; never an overlord. A path must be an
+/// absolute folder; without one, the folder its conversation is filed
+/// under. Refused: a conversation filed under another folder (named, or,
+/// when that folder is gone, how to put it back), and a running session
+/// unless its conversation is under the new folder (a correction).
+pub fn plan_move(
+    s: &Session,
+    stored: Option<&str>,
+    params: &Value,
+    projects: &Path,
+) -> Result<MovePlan> {
+    refuse_overlord(s, "moved")?;
     let by = match params["by"].as_str() {
         None => "user",
         Some(b @ ("user" | "overlord")) => b,
@@ -270,8 +389,7 @@ pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Resul
         .agent_session
         .as_deref()
         .filter(|_| s.agent_session_trust != "scavenged");
-    let stored = db.transcript_source(&s.id)?;
-    let found = id.and_then(|id| find_conversation(projects, id, stored.as_deref()));
+    let found = id.and_then(|id| find_conversation(projects, id, stored));
     let path = match params["path"]
         .as_str()
         .map(str::trim)
@@ -288,7 +406,7 @@ pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Resul
         }
         None => match &found {
             Some((_, f)) if Path::new(f).is_dir() => resolved(f),
-            Some((_, f)) => bail!(filed_under_gone(&s, f)),
+            Some((_, f)) => bail!(filed_under_gone(s, f)),
             None => bail!(
                 "{}'s conversation isn't on disk: give its folder (rlord move {} <path>)",
                 s.name,
@@ -299,12 +417,16 @@ pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Resul
     let here = id.is_some_and(|id| filed_under(projects, &path, id))
         || found.as_ref().is_some_and(|(_, f)| resolved(f) == path);
     if !here {
-        if let Some((_, f)) = &found {
-            bail!(
+        match &found {
+            // (Claude resumes it only from that folder: moving the record
+            // elsewhere would strand it.)
+            Some((_, f)) if Path::new(f).is_dir() => bail!(
                 "{}'s conversation is filed under {f}: rlord move {} {f}",
                 s.name,
                 s.name
-            );
+            ),
+            Some((_, f)) => bail!(filed_under_gone(s, f)),
+            None => {}
         }
     }
     // A running session only has its record corrected: it can't be
@@ -312,17 +434,43 @@ pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Resul
     if !here && s.status != Status::Stopped {
         bail!("{} is running: stop it first", s.name);
     }
-    let place = place_of(&path);
-    apply(db, &s, &place, by)?;
+    Ok(MovePlan {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        from: s.project_path.clone(),
+        place: place_of(&path),
+        here,
+        by: by.to_string(),
+    })
+}
+
+/// Apply a `plan_move` under the DB lock, if the session is still where
+/// and as it was when planned.
+pub fn commit_move(db: &Db, plan: &MovePlan) -> Result<Value> {
+    let s = db.resolve_ref(&plan.id)?;
+    if s.project_path != plan.from || (!plan.here && s.status != Status::Stopped) {
+        bail!("{} changed meanwhile: try again", plan.name);
+    }
+    apply(db, &s.id, &plan.from, &plan.place, &plan.by)?;
     Ok(json!({
         "moved": s.id,
         "name": s.name,
-        "from": s.project_path,
-        "to": place.project_path,
-        "branch": place.branch,
+        "from": plan.from,
+        "to": plan.place.project_path,
+        "branch": plan.place.branch,
         // (none: its next start is a new conversation under the same id.)
-        "conversation": if here { "here" } else { "none" },
+        "conversation": if plan.here { "here" } else { "none" },
     }))
+}
+
+/// `plan_move` then `commit_move` in one go, with Claude's projects
+/// directory given (tests).
+#[cfg(test)]
+pub(crate) fn session_move_in(db: &Db, params: &Value, projects: &Path) -> Result<Value> {
+    let s = db.resolve_ref(crate::methods::p_str(params, "ref")?)?;
+    let stored = db.transcript_source(&s.id)?;
+    let plan = plan_move(&s, stored.as_deref(), params, projects)?;
+    commit_move(db, &plan)
 }
 
 #[cfg(test)]
@@ -456,6 +604,67 @@ mod tests {
         // Where the row says, with the folder there: as is.
         let here = mk(&db, "h", "claude", Some("c-1"), &d.b, "");
         assert_eq!(restart_place(&d.projects, &here, None), Restart::AsIs);
+    }
+
+    /// A move missed while rlord was down leaves an older copy under the
+    /// row's folder: the restart goes by the current transcript (the
+    /// stored one, else the newest), not by that stale copy.
+    #[test]
+    fn a_stale_copy_under_the_old_folder_is_not_resumed() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", Some("c-1"), &d.a, "");
+        let old = transcript(&d.projects, &d.a, "c-1");
+        let new = transcript(&d.projects, &d.b, "c-1");
+        let at = |p: &Path, secs: u64| {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        at(&old, 1_000);
+        at(&new, 2_000);
+        let to = |stored: Option<&str>| match restart_place(&d.projects, &s, stored) {
+            Restart::Moved(p) => p.project_path,
+            other => panic!("expected a move, got {other:?}"),
+        };
+        // The newest copy, or the one its hooks named last.
+        assert_eq!(to(None), d.b);
+        assert_eq!(to(new.to_str()), d.b);
+        // The hooks named the one under the row's folder: as is.
+        assert_eq!(restart_place(&d.projects, &s, old.to_str()), Restart::AsIs);
+    }
+
+    /// A restart writes nothing before its pane starts: a move is made in
+    /// memory and recorded only after (`Settled::moved`).
+    #[test]
+    fn a_restart_moves_the_record_only_once_its_pane_is_up() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        let deleted = format!("{}/.worktrees/deleted", d.a);
+        let s = mk(&db, "s", "claude", Some("c-1"), &deleted, "");
+        transcript(&d.projects, &d.b, "c-1");
+        let look = prepare(&d.projects, &s, None);
+        let settled = settle_restart(&db, s.clone(), false, Some(&look), &d.projects).unwrap();
+        assert_eq!(settled.s.project_path, d.b);
+        let (from, place) = settled.moved.unwrap();
+        assert_eq!(
+            (from.as_str(), place.project_path.as_str()),
+            (deleted.as_str(), d.b.as_str())
+        );
+        assert_eq!(db.resolve_ref("s").unwrap().project_path, deleted);
+        assert!(db.list_events("s", 10).unwrap().is_empty());
+        // A look made for another place (the row moved since): made again.
+        let mut stale = look.clone();
+        stale.from = "/elsewhere".into();
+        stale.outcome = Restart::AsIs;
+        let again = settle_restart(&db, s.clone(), false, Some(&stale), &d.projects).unwrap();
+        assert_eq!(again.s.project_path, d.b);
+        // A fork still to be made: not looked up, only its folder checked.
+        assert!(settle_restart(&db, s, true, None, &d.projects).is_err());
     }
 
     #[test]
@@ -658,6 +867,30 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("isn't on disk"));
+    }
+
+    /// A conversation filed under a folder that is gone: moving the
+    /// record elsewhere would strand it (Claude resumes it only from that
+    /// folder), and so would "move it there"; the answer says to put the
+    /// folder back.
+    #[test]
+    fn a_move_to_a_gone_folder_says_to_put_it_back() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        let gone = format!("{}/.worktrees/gone", d.a);
+        mk(&db, "s", "claude", Some("c-1"), &d.a, "");
+        db.set_status("s", Status::Stopped, 2).unwrap();
+        transcript(&d.projects, &gone, "c-1");
+        for path in [Some(d.b.as_str()), None] {
+            let e = session_move_in(&db, &json!({"ref": "s", "path": path}), &d.projects)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&format!("git worktree add {gone} feat/b")),
+                "{e}"
+            );
+            assert!(!e.contains("rlord move"), "{e}");
+        }
     }
 
     #[test]

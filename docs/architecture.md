@@ -342,21 +342,27 @@ shell is: that is where a resume finds it.
   place) on `SessionStart`, `UserPromptSubmit`, `Stop` and `StopFailure`,
   applied only if the row is still where it was read. Never from a
   replayed hook, another conversation, or a hook from outside the pane.
-- **At a restart** (`moves::restart_place`, before anything is
-  written): a Claude conversation not under the row's folder is looked
-  for on disk (the stored `transcripts.source_path`, then every project
-  directory: one `read_dir`, a stat each). Found: repoint to its folder
-  (a `cwd` in it matching its directory, `import::claude_folder_of`), or
-  refuse when that folder is gone, with the `git worktree add` line that
-  brings it back. Nowhere, folder there: a new conversation under the
-  same id, said in the `restarted` event (`conversation`). Every agent:
-  a folder that isn't a directory refuses the restart (tmux would start
-  the pane somewhere else).
+- **At a restart** (`moves::restart_place`, looked at before the DB lock:
+  `Daemon::restart_look`): a Claude conversation's current transcript is
+  the stored `transcripts.source_path`, else the newest copy in any
+  project directory (one `read_dir`, a stat each). Under the row's folder:
+  as is (not just any copy there: a move missed while rlord was down
+  leaves an older one behind). Elsewhere: repoint to its folder (a `cwd`
+  in it matching its directory, `import::claude_folder_of`), or refuse
+  when that folder is gone, with the `git worktree add` line that brings
+  it back. Nowhere, folder there: a new conversation under the same id,
+  said in the `restarted` event (`conversation`). Every agent: a folder
+  that isn't a directory refuses the restart (tmux would start the pane
+  somewhere else). Nothing is written before the pane starts: the move
+  is recorded once it is up (`moves::settle_restart`).
 - **By hand**: `rlord move <session> [path]`, MCP `move_session`
-  (`session.move`, under the session's lock). Claude sessions only.
-  Without a path, the folder its conversation is filed under. Refused:
-  a path that isn't a folder, a conversation filed elsewhere (named), and
-  a running session unless its conversation is under the path.
+  (`session.move`, under the session's lock; checked before the DB lock,
+  `moves::plan_move`, applied under it if the row is unchanged). Claude
+  sessions only. Without a path, the folder its conversation is filed
+  under. Refused: a path that isn't a folder, a conversation filed under
+  another folder (named; when that folder is gone, how to put it back:
+  Claude resumes it only from there), and a running session unless its
+  conversation is under the path.
 - A repoint writes the four columns and logs `moved` `{from, to, by:
   hook|restart|user|overlord}`. It changes rlord's record only: nothing
   in an agent's own storage is moved or written. Overlords are never
@@ -489,8 +495,8 @@ without its `SessionEnd` leaves a live status behind on a dead pane.
 Once at daemon start and then every minute, plain code looks at the
 sessions that follow hooks (Claude, and Codex with trusted hooks;
 `discover` and `opencode.rs` watch their own). In between, every 3s, a
-fast pass looks at the `starting` ones only (none: no tmux call), so a
-start that fails shows within seconds:
+fast pass looks only at the ones that went `starting` in the last minute
+(none: no tmux call), so a start that fails shows within seconds:
 
 - One `list-panes -a` a pass reads each tmux session's agent pane where
   it is certain: the pinned `@rlord_pane` when it is in the session;
@@ -515,14 +521,17 @@ start that fails shows within seconds:
   and any tmux failure, "no server running" included (the counts start
   again).
 - **A failed start.** A pane that died while its session was still
-  `starting` (this check's stop, `discover`'s or `opencode.rs`'s: one
-  `discover::stop_from_pane`) is stored `stopped` all the same, so Enter
+  `starting`, within a minute of the start (`discover::just_started`;
+  later, its hooks never came and its agent ran: an ordinary stop), from
+  this check's stop, `discover`'s or `opencode.rs`'s (one
+  `discover::stop_from_pane`), is stored `stopped` all the same, so Enter
   restarts it, but logged `start_failed` and kept under kv
   `start_failed:<id>` `{at, exit, text}` (the pane's exit status and last
   lines, clipped to 400 chars: `tmux::dead_pane_report`, read before the
   DB lock). The list shows it as `error` (`start_error` on the row, first
-  in `shown_status`'s precedence; `status:error` filters it). A start
-  drops the key. Storing `error` instead would break the many places that
+  in `shown_status`'s precedence; `status:error` filters it; the
+  overlord's rows carry it clipped, and triage counts it as news). Any
+  live status, or an archive, drops the key. Storing `error` instead would break the many places that
   read "not stopped" as running.
 
 ### Usage limits (`daemon/src/limits.rs`)

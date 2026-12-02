@@ -17,7 +17,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use rlord_core::agents::transcript;
-use rlord_core::db::Db;
+use rlord_core::db::{start_failed_key, Db};
 use rlord_core::timefmt::rel_age;
 use rlord_core::types::{now_ms, Session, Status};
 
@@ -44,6 +44,21 @@ pub fn updated_at(s: &Session) -> i64 {
         .into_iter()
         .flatten()
         .fold(s.created_at, i64::max)
+}
+
+/// When session `s`'s last start failed (it is stored stopped with a
+/// `start_failed` report: shown as `error`), if it did.
+fn start_failed_at(db: &Db, s: &Session) -> Option<i64> {
+    if s.status != Status::Stopped {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&db.kv_get(&start_failed_key(&s.id)).ok()??).ok()?;
+    v["at"].as_i64()
+}
+
+/// `updated_at`, with a failed start as news too.
+fn updated_or_failed(db: &Db, s: &Session) -> i64 {
+    updated_at(s).max(start_failed_at(db, s).unwrap_or(0))
 }
 
 /// What's missing from a session's meta-context.
@@ -95,12 +110,12 @@ fn collect(db: &Db, params: &Value) -> Result<Collected> {
         .into_iter()
         .filter(|s| s.role.is_empty())
         .collect();
-    live.sort_by_key(|s| std::cmp::Reverse(updated_at(s)));
+    live.sort_by_key(|s| std::cmp::Reverse(updated_or_failed(db, s)));
     let total = live.len();
     let mut pending = Vec::new();
     for s in &live {
         let reviewed = reviewed_at(db, &s.id);
-        let changed = reviewed.is_none_or(|r| updated_at(s) > r);
+        let changed = reviewed.is_none_or(|r| updated_or_failed(db, s) > r);
         if changed || all {
             pending.push((s, reviewed, changed));
         }
@@ -120,7 +135,7 @@ fn collect(db: &Db, params: &Value) -> Result<Collected> {
                 "dir": s.project_path, "branch": s.branch,
                 "description": s.description, "tags": s.tags,
                 "has_notes": !s.notes.trim().is_empty(),
-                "updated": rel_age(Some(updated_at(s))),
+                "updated": rel_age(Some(updated_or_failed(db, s))),
                 "reviewed": reviewed.map(|r| rel_age(Some(r))),
                 "changed_since_review": changed,
                 "flags": flags(s),
@@ -229,6 +244,15 @@ mod tests {
         assert_eq!(triage_db(&db, &json!({})).unwrap()["needing_review"], 0);
         // New activity after the review brings it back.
         db.touch_last_agent_msg(&s.id, now_ms() + 2000).unwrap();
+        assert_eq!(triage_db(&db, &json!({})).unwrap()["needing_review"], 1);
+        // So does a failed start (stored stopped, shown as error).
+        db.kv_set(&kv_key(&s.id), &(now_ms() + 3000).to_string())
+            .unwrap();
+        assert_eq!(triage_db(&db, &json!({})).unwrap()["needing_review"], 0);
+        db.set_status(&s.id, Status::Stopped, now_ms()).unwrap();
+        let at = now_ms() + 4000;
+        db.kv_set(&start_failed_key(&s.id), &json!({"at": at}).to_string())
+            .unwrap();
         assert_eq!(triage_db(&db, &json!({})).unwrap()["needing_review"], 1);
     }
 }

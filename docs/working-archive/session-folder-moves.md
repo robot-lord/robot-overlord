@@ -21,3 +21,6 @@ folder only; `move` is Claude-only.
 - Following Codex and OpenCode, if either grows a way to change folder.
 - Ask before a restart that would kill background agents or shells (the
   incident lost one agent and three shells).
+- The 3s fast re-check reads the DB every wake even when nothing is
+  starting (one `running_sessions` query); a flag or deadline set when a
+  session goes `starting` would skip it. Deferred from #97's review.

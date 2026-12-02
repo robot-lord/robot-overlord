@@ -1259,7 +1259,17 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
 }
 
 pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
-    let mut s = db.resolve_ref(p_str(params, "ref")?)?;
+    session_restart_with(db, params, None)
+}
+
+/// `session_restart` with the look at its folder made before the DB lock
+/// (`Daemon::restart_look`; None: made here, under the lock).
+pub fn session_restart_with(
+    db: &Db,
+    params: &Value,
+    look: Option<&crate::moves::Prepared>,
+) -> Result<Value> {
+    let s = db.resolve_ref(p_str(params, "ref")?)?;
     if s.archived_at.is_some() {
         bail!("{} is archived: unarchive it first", s.name);
     }
@@ -1276,28 +1286,15 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
     // once the pane is up, so a restart that fails changes nothing.
     let refork = crate::fork::pending(db, &s)?;
     // Its folder: where its conversation is filed (a Claude session that
-    // moved itself is repointed first), and never one that is gone (tmux
-    // would start the pane somewhere else). Not an overlord's (rlord's own
-    // folder, rebuilt before this), nor a fork still to be made (it has no
-    // conversation of its own yet). Nothing is written before this.
-    let mut no_conversation = false;
-    if !crate::overlord::is_overlord_role(&s.role) {
-        if refork.is_none() {
-            let stored = db.transcript_source(&s.id)?;
-            match crate::moves::restart_place(&claude::projects_dir(), &s, stored.as_deref()) {
-                crate::moves::Restart::AsIs => {}
-                crate::moves::Restart::NoConversation => no_conversation = true,
-                crate::moves::Restart::Moved(place) => {
-                    crate::moves::apply(db, &s, &place, "restart")?;
-                    s = db.resolve_ref(&s.id)?;
-                }
-                crate::moves::Restart::Refuse(why) => bail!(why),
-            }
-        }
-        if let Some(why) = crate::moves::missing_folder(&s) {
-            bail!(why);
-        }
-    }
+    // moved itself is repointed, in memory until its pane is up), and
+    // never one that is gone (tmux would start the pane somewhere else).
+    // Not an overlord's (rlord's own folder, rebuilt before this). Nothing
+    // is written before this.
+    let settled =
+        crate::moves::settle_restart(db, s, refork.is_some(), look, &claude::projects_dir())?;
+    let s = settled.s;
+    let no_conversation = settled.no_conversation;
+    let pending_move = settled.moved;
     let renewed_at = now_ms();
     let renewed = match &refork {
         Some(_) => crate::fork::renewed_note(db, &s, renewed_at)?,
@@ -1436,6 +1433,13 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
             None => crate::first_prompt::restamp(db, &s.id, now),
         },
     );
+    // Where it moved to (its pane runs there now).
+    if let Some((from, place)) = &pending_move {
+        logged(
+            "recording its new folder",
+            crate::moves::apply(db, &s.id, from, place, "restart"),
+        );
+    }
     if let Some(fallback) = fell_back {
         logged(
             "recording the mode",
@@ -1985,7 +1989,7 @@ fn hook_emit_in(
             if let Some(m) = moved
                 .filter(|m| m.from == s.project_path && !crate::overlord::is_overlord_role(&s.role))
             {
-                crate::moves::apply(db, &s, &m.to, "hook")?;
+                crate::moves::apply(db, &s.id, &s.project_path, &m.to, "hook")?;
             }
         }
         // Who this event is about, when it blocks or unblocks: a sub-agent
