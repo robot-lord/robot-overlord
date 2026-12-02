@@ -55,6 +55,42 @@ pub fn transcript_path(project_path: &str, session_uuid: &str) -> PathBuf {
         .join(format!("{session_uuid}.jsonl"))
 }
 
+/// `<config>/projects`: one directory per project folder, named by its slug.
+pub fn projects_dir() -> PathBuf {
+    config_dir().join("projects")
+}
+
+/// Every transcript of conversation `id` under `projects` (one per project
+/// folder Claude filed it under), with when each was last written. One
+/// `read_dir` and one stat per project directory; no file is read.
+pub fn transcripts_of_id_in(projects: &Path, id: &str) -> Vec<(std::time::SystemTime, PathBuf)> {
+    let Ok(dirs) = std::fs::read_dir(projects) else {
+        return Vec::new();
+    };
+    let name = format!("{id}.jsonl");
+    dirs.flatten()
+        .filter_map(|d| {
+            let p = d.path().join(&name);
+            let m = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+        })
+        .collect()
+}
+
+/// The folder Claude files a conversation under, given where its shell is
+/// (`cwd`) and the transcript directory's name (`slug`): the nearest
+/// ancestor of `cwd` (itself included) whose slug is `slug`. The slug is
+/// lossy, so it can't be turned back into a path; `cwd` gives the
+/// candidates. None when the shell is outside that folder right now.
+pub fn folder_for(cwd: &str, slug: &str) -> Option<String> {
+    Path::new(cwd)
+        .ancestors()
+        .filter_map(|a| a.to_str())
+        .filter(|a| !a.is_empty())
+        .find(|a| project_slug(a) == slug)
+        .map(str::to_string)
+}
+
 /// `extra` are adapter flags the session was created with (e.g. the
 /// overlord's `--mcp-config`); they ride in launch_spec so resume reuses them.
 pub fn launch_argv(
@@ -845,6 +881,54 @@ mod fork_tests {
         assert!(transcript_path("/nonexistent/rlord-x", "c-1")
             .to_string_lossy()
             .contains("-nonexistent-rlord-x"));
+    }
+
+    /// The same conversation filed under two project folders: both are
+    /// found, with when each was written; another id's file is not.
+    #[test]
+    fn a_transcript_is_found_under_any_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path();
+        for slug in ["-r-a", "-r-b"] {
+            std::fs::create_dir_all(projects.join(slug)).unwrap();
+            std::fs::write(projects.join(slug).join("c-1.jsonl"), "{}\n").unwrap();
+        }
+        std::fs::write(projects.join("-r-a").join("c-2.jsonl"), "{}\n").unwrap();
+        std::fs::write(projects.join("stray.txt"), "x").unwrap();
+        let mut found: Vec<PathBuf> = transcripts_of_id_in(projects, "c-1")
+            .into_iter()
+            .map(|(t, p)| {
+                assert!(t > std::time::UNIX_EPOCH);
+                p
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                projects.join("-r-a").join("c-1.jsonl"),
+                projects.join("-r-b").join("c-1.jsonl")
+            ]
+        );
+        assert!(transcripts_of_id_in(projects, "c-3").is_empty());
+        assert!(transcripts_of_id_in(&projects.join("none"), "c-1").is_empty());
+    }
+
+    /// The folder is the nearest ancestor of the shell's folder whose slug
+    /// is the transcript directory's name.
+    #[test]
+    fn the_folder_is_the_ancestor_whose_slug_matches() {
+        let slug = project_slug("/r/.worktrees/b");
+        assert_eq!(
+            folder_for("/r/.worktrees/b/src", &slug).as_deref(),
+            Some("/r/.worktrees/b")
+        );
+        assert_eq!(
+            folder_for("/r/.worktrees/b", &slug).as_deref(),
+            Some("/r/.worktrees/b")
+        );
+        assert_eq!(folder_for("/elsewhere/src", &slug), None);
+        assert_eq!(folder_for("/r", &slug), None);
     }
 
     #[test]

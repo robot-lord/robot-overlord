@@ -55,6 +55,14 @@ pub fn overlay_end_key(id: &str) -> String {
     format!("overlay_end:{id}")
 }
 
+/// kv key: session `id`'s last start failed (its pane died while it was
+/// still `starting`): `{at, exit, text}`, set by
+/// `rlord_daemon::discover::stop_from_pane`. It is shown as `error`
+/// while stored `stopped`. Dropped when it starts again or is deleted.
+pub fn start_failed_key(id: &str) -> String {
+    format!("start_failed:{id}")
+}
+
 /// An attention entry the log leaves open (`Db::open_attention_entries`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OpenEntry {
@@ -1093,6 +1101,24 @@ impl Db {
         Ok(())
     }
 
+    /// Repoint session `id` at another folder (it moved: its agent files
+    /// the conversation there now). `rlord_daemon::moves`.
+    pub fn set_place(
+        &self,
+        id: &str,
+        project_path: &str,
+        repo_path: Option<&str>,
+        workspace_path: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET project_path = ?2, repo_path = ?3, workspace_path = ?4, \
+               branch = ?5 WHERE id = ?1",
+            params![id, project_path, repo_path, workspace_path, branch],
+        )?;
+        Ok(())
+    }
+
     pub fn set_launch_spec(&self, id: &str, spec: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE sessions SET launch_spec = ?2 WHERE id = ?1",
@@ -1116,6 +1142,7 @@ impl Db {
         // process. Not a stop: a `/clear` stops it a moment.)
         if n > 0 && status == Status::Starting {
             self.kv_delete(&overlay_end_key(id))?;
+            self.kv_delete(&start_failed_key(id))?;
         }
         if n > 0 && status == Status::Stopped {
             // A sub-agent can't outlive its session's agent process.
@@ -2273,6 +2300,34 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         assert_eq!(found, ["overlay_end:a"]);
+    }
+
+    /// A failed start is forgotten when the session starts again, and kept
+    /// through anything else.
+    #[test]
+    fn a_start_clears_the_failed_start() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&NewSession {
+            id: "s",
+            name: "s",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/tmp",
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        db.set_status("s", Status::Stopped, 2).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_status("s", Status::Idle, 3).unwrap();
+        assert!(db.kv_get(&start_failed_key("s")).unwrap().is_some());
+        db.set_status("s", Status::Starting, 4).unwrap();
+        assert_eq!(db.kv_get(&start_failed_key("s")).unwrap(), None);
     }
 
     #[test]
