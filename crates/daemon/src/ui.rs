@@ -341,6 +341,10 @@ pub fn goto(d: &Daemon, params: &Value) -> Result<Value> {
     let hooks = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
         .then(|| d.restart_hooks(&id))
         .flatten();
+    // (Where its conversation is: looked at before the locks too.)
+    let look = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
+        .then(|| d.restart_look(&id))
+        .flatten();
     let s = {
         // (Its lock before the DB: a start or restart may follow.)
         let _session = d.sessions.lock(&id);
@@ -349,7 +353,11 @@ pub fn goto(d: &Daemon, params: &Value) -> Result<Value> {
         if overlord::is_overlord_role(&s.role) {
             overlord::ensure(&db, &d.config(), &json!({}))?;
         } else if needs_start(&s) {
-            methods::session_restart(&db, &json!({"ref": s.id, "hooks_work": hooks}))?;
+            methods::session_restart_with(
+                &db,
+                &json!({"ref": s.id, "hooks_work": hooks}),
+                look.as_ref(),
+            )?;
         }
         db.resolve_ref(&s.id)?
     };

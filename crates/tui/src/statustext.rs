@@ -23,7 +23,7 @@ const MEANINGS: [(&str, &str); 6] = [
     ("idle", "it finished; the next prompt is yours"),
     ("starting", "the agent is starting"),
     ("stopped", "not running (can be resumed)"),
-    ("error", "the agent failed"),
+    ("error", "it failed to start (Enter starts it again)"),
 ];
 
 /// Every status symbol the list shows, and what it means (the help
@@ -77,6 +77,27 @@ use rlord_core::timefmt::rel_age_at;
 pub fn status_sentence(s: &Value, now: i64) -> String {
     let l = &s["limit"];
     let shown = crate::shown(s);
+    // A failed start: what its pane showed when it died.
+    if shown == "error" && !s["start_error"].is_null() {
+        let e = &s["start_error"];
+        let exit = e["exit"]
+            .as_i64()
+            .map(|c| format!(" (exit {c})"))
+            .unwrap_or_default();
+        let said: Vec<&str> = e["text"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", said.join(" · "))
+        };
+        return format!("it failed to start{exit}{said}. Enter starts it again.");
+    }
     if shown == "limited" {
         let until = l["until"].as_str().unwrap_or("?");
         let resume = if l["resume"] == true {
@@ -432,6 +453,29 @@ mod tests {
         let l = legend();
         assert_eq!(l[0].0, "● working");
         assert!(l.iter().any(|(k, _)| k == "○ your turn"));
+    }
+
+    /// A failed start says what its pane showed, for `rlord show` and the
+    /// details card alike.
+    #[test]
+    fn a_failed_start_says_what_its_pane_showed() {
+        let s = json!({"status": "stopped", "shown_status": "error",
+                       "start_error": {"at": 1, "exit": 1,
+                                       "text": "Error: folder gone\n\nNo conversation found"}});
+        assert_eq!(
+            texts(&s, 0),
+            ["✕ error — it failed to start (exit 1): Error: folder gone · No conversation found. Enter starts it again."]
+        );
+        assert_eq!(
+            describe_status(&s, 0)[0].1,
+            "it failed to start (exit 1): Error: folder gone · No conversation found. Enter starts it again."
+        );
+        let bare = json!({"status": "stopped", "shown_status": "error",
+                          "start_error": {"at": 1, "exit": null, "text": ""}});
+        assert_eq!(
+            describe_status(&bare, 0)[0].1,
+            "it failed to start. Enter starts it again."
+        );
     }
 
     #[test]

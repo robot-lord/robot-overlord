@@ -229,6 +229,13 @@ enum Command {
         r#ref: String,
         name: String,
     },
+    /// Point a Claude session at the folder its conversation lives in
+    /// (rlord's record only; no files move). Without a path, rlord finds
+    /// the conversation on disk and uses its folder
+    Move {
+        r#ref: String,
+        path: Option<std::path::PathBuf>,
+    },
     /// Add tags to a session
     Tag {
         r#ref: String,
@@ -1157,6 +1164,31 @@ fn main() -> Result<()> {
                 r["renamed"].as_str().unwrap_or("?"),
                 name
             );
+            Ok(())
+        }
+        Command::Move { r#ref, path } => {
+            let path = path.map(std::path::absolute).transpose()?;
+            let r = call(
+                "session.move",
+                json!({"ref": r#ref, "path": path.map(|p| p.to_string_lossy().into_owned())}),
+            )?;
+            let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+            if r["already"] == true {
+                println!("{} is already at {}: nothing changed", g("name"), g("to"));
+                return Ok(());
+            }
+            println!(
+                "moved {}: {} → {} (branch {})",
+                g("name"),
+                g("from"),
+                g("to"),
+                g("branch")
+            );
+            if r["conversation"] == "none" {
+                println!("no conversation of it there yet: its next start begins a new one");
+            } else {
+                println!("its conversation is there: a restart resumes it");
+            }
             Ok(())
         }
         Command::Tag { r#ref, tags } => {

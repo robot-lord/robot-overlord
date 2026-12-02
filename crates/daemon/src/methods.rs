@@ -1259,6 +1259,16 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
 }
 
 pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
+    session_restart_with(db, params, None)
+}
+
+/// `session_restart` with the look at its folder made before the DB lock
+/// (`Daemon::restart_look`; None: made here, under the lock).
+pub fn session_restart_with(
+    db: &Db,
+    params: &Value,
+    look: Option<&crate::moves::Prepared>,
+) -> Result<Value> {
     let s = db.resolve_ref(p_str(params, "ref")?)?;
     if s.archived_at.is_some() {
         bail!("{} is archived: unarchive it first", s.name);
@@ -1275,6 +1285,16 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
     // the database takes the note (and the fork's other changes) only
     // once the pane is up, so a restart that fails changes nothing.
     let refork = crate::fork::pending(db, &s)?;
+    // Its folder: where its conversation is filed (a Claude session that
+    // moved itself is repointed, in memory until its pane is up), and
+    // never one that is gone (tmux would start the pane somewhere else).
+    // Not an overlord's (rlord's own folder, rebuilt before this). Nothing
+    // is written before this.
+    let settled =
+        crate::moves::settle_restart(db, s, refork.is_some(), look, &claude::projects_dir())?;
+    let s = settled.s;
+    let no_conversation = settled.no_conversation;
+    let pending_move = settled.moved;
     let renewed_at = now_ms();
     let renewed = match &refork {
         Some(_) => crate::fork::renewed_note(db, &s, renewed_at)?,
@@ -1413,6 +1433,13 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
             None => crate::first_prompt::restamp(db, &s.id, now),
         },
     );
+    // Where it moved to (its pane runs there now).
+    if let Some((from, place)) = &pending_move {
+        logged(
+            "recording its new folder",
+            crate::moves::apply(db, &s.id, from, place, "restart"),
+        );
+    }
     if let Some(fallback) = fell_back {
         logged(
             "recording the mode",
@@ -1455,7 +1482,8 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
     }
     logged(
         "setting its status",
-        db.set_status(&s.id, Status::Starting, now).map(|_| ()),
+        db.set_status(&s.id, Status::Starting, now)
+            .and_then(|_| db.restamp_start(&s.id, now)),
     );
     // Listed in the gate again (no longer stopped). (A resumed Codex runs
     // no hook before its next prompt.)
@@ -1471,14 +1499,22 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
                 (false, Some(_)) => "reforked",
                 (false, None) => "restarted",
             },
-            &match (resumed, agent.deferred(model.as_deref())) {
-                // (Resumed: whatever model the conversation has by now.)
-                (true, Some(d)) => json!({"argv": argv,
-                    "model": format!("the session keeps its own (launched with {})", d.model)}),
-                (_, _) if refork.is_some() => {
-                    json!({"argv": argv, "from": s.forked_from, "from_conversation": refork})
+            &{
+                let mut v = match (resumed, agent.deferred(model.as_deref())) {
+                    // (Resumed: whatever model the conversation has by now.)
+                    (true, Some(d)) => json!({"argv": argv,
+                        "model": format!("the session keeps its own (launched with {})", d.model)}),
+                    (_, _) if refork.is_some() => {
+                        json!({"argv": argv, "from": s.forked_from, "from_conversation": refork})
+                    }
+                    _ => json!({"argv": argv}),
+                };
+                // Its conversation wasn't on disk anywhere (never written,
+                // or Claude cleaned it up): a new one under the same id.
+                if no_conversation && !resumed {
+                    v["conversation"] = json!("none on disk: a new conversation under the same id");
                 }
-                _ => json!({"argv": argv}),
+                v
             }
             .to_string(),
         )
@@ -1689,14 +1725,28 @@ pub fn session_log(db: &Db, params: &Value) -> Result<Value> {
 
 /// Ingest one live agent hook event (from `rlord hook emit`).
 pub fn hook_emit(db: &Db, params: &Value) -> Result<Value> {
-    hook_emit_turn(db, params, None)
+    hook_emit_turn(db, params, None, None)
 }
 
 /// `hook_emit`, with whether the session's transcript shows a turn open
 /// since its last turn end (`turn_open_for`, read before the DB lock;
 /// None: not asked). Never taken from the request.
-pub(crate) fn hook_emit_turn(db: &Db, params: &Value, turn_open: Option<bool>) -> Result<Value> {
-    hook_emit_in(db, params, &|agent, id| agent.indexed(id), true, turn_open)
+/// `moved`: where a Claude session moved itself, as its hook shows
+/// (`moves::from_hook`, worked out before the DB lock; None: no move).
+pub(crate) fn hook_emit_turn(
+    db: &Db,
+    params: &Value,
+    turn_open: Option<bool>,
+    moved: Option<&crate::moves::HookMove>,
+) -> Result<Value> {
+    hook_emit_in(
+        db,
+        params,
+        &|agent, id| agent.indexed(id),
+        true,
+        turn_open,
+        moved,
+    )
 }
 
 /// `hook.ack`: the hook client printed the answer `ack` names.
@@ -1714,8 +1764,16 @@ pub fn hook_ack(db: &Db, params: &Value) -> Result<Value> {
 /// Ingest a hook event spooled while the daemon was down: as a live one,
 /// but its client is long gone, so it gets no answer (nothing is handed
 /// over, nothing marked).
+/// (Never repoints the session: a replayed hook is old news.)
 pub fn hook_replay(db: &Db, params: &Value) -> Result<Value> {
-    hook_emit_in(db, params, &|agent, id| agent.indexed(id), false, None)
+    hook_emit_in(
+        db,
+        params,
+        &|agent, id| agent.indexed(id),
+        false,
+        None,
+        None,
+    )
 }
 
 /// `hook_emit`, with how to ask an agent's own index whether a
@@ -1726,7 +1784,18 @@ pub(crate) fn hook_emit_with(
     params: &Value,
     indexed: &dyn Fn(Agent, &str) -> Indexed,
 ) -> Result<Value> {
-    hook_emit_in(db, params, indexed, true, None)
+    hook_emit_in(db, params, indexed, true, None, None)
+}
+
+/// `hook_emit_with`, with a move seen before the lock (tests).
+#[cfg(test)]
+pub(crate) fn hook_emit_moved(
+    db: &Db,
+    params: &Value,
+    indexed: &dyn Fn(Agent, &str) -> Indexed,
+    moved: &crate::moves::HookMove,
+) -> Result<Value> {
+    hook_emit_in(db, params, indexed, true, None, Some(moved))
 }
 
 /// `live`: its client waits for the answer (false: replayed).
@@ -1736,6 +1805,7 @@ fn hook_emit_in(
     indexed: &dyn Fn(Agent, &str) -> Indexed,
     live: bool,
     turn_open: Option<bool>,
+    moved: Option<&crate::moves::HookMove>,
 ) -> Result<Value> {
     // `instance`: the hook's RLORD_SESSION_ID. A hook Codex's background
     // server ran has none (`by: "thread"`): see `codex_daemon::route`.
@@ -1916,6 +1986,31 @@ fn hook_emit_in(
                 crate::fork::conversation_seen(db, &s.id, tp)?;
             }
         }
+        // Its agent moved it into another folder: the row follows (unless
+        // it changed since the move was worked out), last, once everything
+        // else of this hook went through; and the answer is a change.
+        let follow = moved.filter(|m| {
+            whose != Whose::Other
+                && m.from == s.project_path
+                && !crate::overlord::is_overlord_role(&s.role)
+        });
+        let follow_now = || -> Result<()> {
+            match follow {
+                Some(m) => crate::moves::apply(db, &s.id, &s.project_path, &m.to, "hook"),
+                None => Ok(()),
+            }
+        };
+        let said_moved = |v: Value| -> Value {
+            let Some(m) = follow else {
+                return v;
+            };
+            let mut v = v;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("unchanged");
+            }
+            v["moved"] = json!(m.to.project_path);
+            v
+        };
         // Who this event is about, when it blocks or unblocks: a sub-agent
         // (Claude names it; Codex's has its own thread), else the
         // session's own agent (""). Unknown when the payload was cut off.
@@ -1944,7 +2039,8 @@ fn hook_emit_in(
             if blocked != was {
                 db.kv_set(&needs_you_key(&s.id), &json!(blocked).to_string())?;
             }
-            return Ok(answer(json!({"ok": true, "unchanged": true})));
+            follow_now()?;
+            return Ok(said_moved(answer(json!({"ok": true, "unchanged": true}))));
         }
         // Kept only while the session needs someone.
         let waiting = status.unwrap_or(s.status) == Status::WaitingInput;
@@ -2031,6 +2127,7 @@ fn hook_emit_in(
             }
             db.insert_event(&s.id, now, kind, &detail.to_string())?;
         }
+        follow_now()?;
         // The session's own Stop while overlord messages wait for it: the
         // hook's answer carries them on (`send::stop_claim`). Last, after
         // every fallible step: an event that failed leaves no claim. The
@@ -2049,9 +2146,11 @@ fn hook_emit_in(
             }
         }
         if let Some(c) = claim {
-            return Ok(json!({"ok": true, "reply": c.output, "reply_ack": c.ack}));
+            return Ok(said_moved(
+                json!({"ok": true, "reply": c.output, "reply_ack": c.ack}),
+            ));
         }
-        return Ok(answer(json!({"ok": true})));
+        return Ok(said_moved(answer(json!({"ok": true}))));
     } else {
         db.insert_event(
             &s.id,

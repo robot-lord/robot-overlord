@@ -298,24 +298,14 @@ fn candidate(
     let (head, tail) = transcript::read_head_tail(path);
     let all = || head.iter().chain(tail.iter());
 
-    // `claude --resume` finds a conversation by the folder it runs in, so the
-    // cwd must be the one this transcript's directory is named after. Look
-    // in the head and tail first; a long or worktree-hopping session may only
-    // record it elsewhere, so then search the whole file.
-    let cwd = match all()
-        .filter_map(|v| v["cwd"].as_str())
-        .find(|c| claude::project_slug(c) == slug)
-    {
-        Some(c) => c.to_string(),
-        None => cwd_anywhere(path, slug).ok_or_else(|| {
-            let seen: Vec<&str> = all().filter_map(|v| v["cwd"].as_str()).collect();
-            format!(
-                "no working directory in the transcript matches its folder {slug} \
-                 (claude --resume couldn't find it); saw {:?}",
-                seen.first()
-            )
-        })?,
-    };
+    let cwd = folder_in(path, slug, &head, &tail).ok_or_else(|| {
+        let seen: Vec<&str> = all().filter_map(|v| v["cwd"].as_str()).collect();
+        format!(
+            "no working directory in the transcript matches its folder {slug} \
+             (claude --resume couldn't find it); saw {:?}",
+            seen.first()
+        )
+    })?;
     // rlord's own conversations (the overlord, test sandboxes of it) and
     // anything in a temp dir are never the user's work.
     if cwd.ends_with("/robot-overlord/overlord") {
@@ -407,6 +397,29 @@ fn candidate(
         maybe_held_by_codex_server: false,
         recently_written,
     })
+}
+
+/// The folder a Claude transcript is filed under: a `cwd` in it whose slug
+/// is its directory's name (`claude --resume` finds a conversation by the
+/// folder it runs in, so this is where it resumes). None when no `cwd`
+/// matches. Also how a restart or `rlord move` finds a session's folder
+/// (`rlord_daemon::moves`).
+pub fn claude_folder_of(transcript: &Path) -> Option<String> {
+    let slug = transcript.parent()?.file_name()?.to_str()?;
+    let (head, tail) = transcript::read_head_tail(transcript);
+    folder_in(transcript, slug, &head, &tail)
+}
+
+/// `claude_folder_of` on lines already read. Looks in the head and tail
+/// first; a long or worktree-hopping session may only record it elsewhere,
+/// so then searches the whole file.
+fn folder_in(path: &Path, slug: &str, head: &[Value], tail: &[Value]) -> Option<String> {
+    head.iter()
+        .chain(tail.iter())
+        .filter_map(|v| v["cwd"].as_str())
+        .find(|c| claude::project_slug(c) == slug)
+        .map(str::to_string)
+        .or_else(|| cwd_anywhere(path, slug))
 }
 
 /// The first `cwd` anywhere in the transcript whose slug is `slug` (only
@@ -1204,6 +1217,29 @@ mod tests {
         let found = scan_claude_in(&projects, &only, &|_| false, "", &[]);
         assert_eq!(found.len(), 1);
         assert!(!found[0].open_elsewhere);
+    }
+
+    /// A transcript's folder is the `cwd` in it whose slug is its
+    /// directory's name, wherever in the file it is.
+    #[test]
+    fn a_transcripts_folder_is_the_cwd_matching_its_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        // It started in A and moved to B: filed under B's slug.
+        let mut lines = convo("/r/a", "hi", "2026-11-05T12:00:00.000Z");
+        lines.push(json!({"type": "user", "cwd": "/r/.worktrees/b/src"}));
+        lines.push(json!({"type": "user", "cwd": "/r/.worktrees/b"}));
+        let p = write(&projects, "/r/.worktrees/b", ID_A, &lines);
+        assert_eq!(claude_folder_of(&p).as_deref(), Some("/r/.worktrees/b"));
+        // No cwd matches the directory: none.
+        let q = write(
+            &projects,
+            "/r/c",
+            ID_B,
+            &convo("/r/a", "hi", "2026-11-05T12:00:00.000Z"),
+        );
+        assert_eq!(claude_folder_of(&q), None);
+        assert_eq!(claude_folder_of(Path::new("/nonexistent/x.jsonl")), None);
     }
 
     #[test]

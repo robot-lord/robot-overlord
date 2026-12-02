@@ -338,6 +338,12 @@ pub fn tools() -> Value {
                 "session": s(SESSION_REF),
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
+        tool("move_session",
+            "Repoint a session at the folder its conversation lives in. rlord follows a Claude session that changes worktree by itself; use this when a restart's refusal names `rlord move`, or the user says a session lives elsewhere. Without `path`, rlord finds the conversation on disk. Changes rlord's record only. Claude sessions only; a running session only to where its conversation already is. A conversation filed under a folder that is gone can't be moved: the folder has to be put back (the answer says how).",
+            json!({
+                "session": s(SESSION_REF),
+                "path": s("Absolute folder to point it at. Omit to use the folder its conversation is filed under"),
+            }), &["session"]),
     ])
 }
 
@@ -392,8 +398,21 @@ fn status_fields(s: &Value) -> Vec<(&'static str, Value)> {
         out.push(("limit_reset", s["limit"]["reset"].clone()));
         out.push(("resume_scheduled", s["limit"]["resume"].clone()));
     }
+    // A failed start: what its pane showed, its last lines clipped.
+    if let Some(e) = s["start_error"].as_object() {
+        let text = e.get("text").and_then(Value::as_str).unwrap_or("");
+        let n = text.chars().count();
+        let tail: String = text
+            .chars()
+            .skip(n.saturating_sub(START_ERROR_MAX))
+            .collect();
+        out.push(("start_error", json!(tail)));
+    }
     out
 }
+
+/// How much of a failed start's pane text the overlord gets.
+const START_ERROR_MAX: usize = 200;
 
 /// An annotated row as the overlord gets it (`get_session`, `triage`):
 /// the `status_fields` in place of the raw annotations.
@@ -406,6 +425,7 @@ pub(crate) fn overlord_status(s: &mut Value) {
             "async_work",
             "async_shells",
             "limit",
+            "start_error",
         ] {
             o.remove(k);
         }
@@ -1102,6 +1122,13 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             }
             d.rpc(method, json!({"ref": s["id"]}))
         }
+        "move_session" => {
+            let r = session_ref(args)?;
+            d.rpc(
+                "session.move",
+                json!({"ref": r, "path": arg_str(args, "path"), "by": "overlord"}),
+            )
+        }
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -1126,6 +1153,22 @@ mod tests {
                 .get("live_forks")
                 .is_none()
         );
+    }
+
+    /// A failed start reaches the overlord as `error` with what its pane
+    /// showed, clipped.
+    #[test]
+    fn a_failed_start_says_why_to_the_overlord() {
+        let long = format!("{}boom", "x".repeat(500));
+        let row = json!({"id": "s", "status": "stopped", "shown_status": "error",
+                         "start_error": {"at": 1, "exit": 1, "text": long}});
+        let f: std::collections::HashMap<_, _> = status_fields(&row).into_iter().collect();
+        assert_eq!(f["status"], "error");
+        let e = f["start_error"].as_str().unwrap();
+        assert!(e.ends_with("boom") && e.chars().count() == START_ERROR_MAX);
+        let mut got = row.clone();
+        overlord_status(&mut got);
+        assert!(got["start_error"].is_string());
     }
 
     /// Every tool, classified. A new tool must be placed here: read-only
@@ -1156,6 +1199,7 @@ mod tests {
         "resume_after_limit",
         "set_auto_resume",
         "session_action",
+        "move_session",
         // (Fetches, and moves rlord's tree in the repo.)
         "repo_latest",
     ];

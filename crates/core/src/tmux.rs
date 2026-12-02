@@ -506,6 +506,43 @@ pub fn capture_pane_ansi(name: &str) -> Result<String> {
     run(&["capture-pane", "-p", "-e", "-t", &pane_id])
 }
 
+/// What a dead agent pane left: its program's exit status (when tmux knows
+/// it) and its last lines (`clip_report`). None when the session or its
+/// pane is gone, or the pane is still running.
+pub fn dead_pane_report(session: &str) -> Option<(Option<i32>, String)> {
+    let (_, pane) = window_pane_ids(session).ok()?;
+    let state = run(&[
+        "display-message",
+        "-p",
+        "-t",
+        &pane,
+        "#{pane_dead}\t#{pane_dead_status}",
+    ])
+    .ok()?;
+    let (dead, status) = state.split_once('\t').unwrap_or((state.as_str(), ""));
+    if dead != "1" {
+        return None;
+    }
+    let text = run(&["capture-pane", "-p", "-t", &pane]).unwrap_or_default();
+    Some((status.trim().parse().ok(), clip_report(&text)))
+}
+
+/// Most a failed start's report keeps of the pane's text.
+const REPORT_MAX: usize = 400;
+
+/// A dead pane's last lines: blank lines and trailing spaces dropped, then
+/// the last `REPORT_MAX` characters (the error is at the end).
+pub fn clip_report(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let joined = lines.join("\n");
+    let n = joined.chars().count();
+    joined.chars().skip(n.saturating_sub(REPORT_MAX)).collect()
+}
+
 pub fn kill_session(name: &str) -> Result<()> {
     if has_session(name) {
         run(&["kill-session", "-t", &exact(name)])?;
@@ -1655,6 +1692,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// A dead pane's report keeps its last lines, without the blank ones,
+    /// and at most `REPORT_MAX` characters from the end.
+    #[test]
+    fn a_dead_panes_report_is_clipped() {
+        let text = "\n\nclaude: error  \n\n  \nNo conversation found\n\n\n";
+        assert_eq!(clip_report(text), "claude: error\nNo conversation found");
+        let long = format!("{}é\nend", "x".repeat(1000));
+        let clipped = clip_report(&long);
+        assert_eq!(clipped.chars().count(), REPORT_MAX);
+        assert!(clipped.ends_with("é\nend"));
+        assert_eq!(clip_report(""), "");
+    }
 
     /// As tmux 3.8 answered on a scratch socket (2026-11-18): the pinned
     /// pane when it is in the session; no pin, the only pane; else left

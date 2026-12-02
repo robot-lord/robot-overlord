@@ -14,6 +14,7 @@ pub mod limits;
 pub mod locks;
 pub mod mcp;
 pub mod methods;
+pub mod moves;
 pub mod opencode;
 pub mod overlord;
 pub mod own;
@@ -331,6 +332,43 @@ impl Daemon {
         Ok(())
     }
 
+    /// Before a restart of session `r`: where its conversation is
+    /// (`moves::prepare`: it reads the disk and may run git), never under
+    /// the DB lock. None for an overlord or an unknown session.
+    pub fn restart_look(&self, r: &str) -> Option<moves::Prepared> {
+        let (s, stored) = {
+            let db = self.db();
+            let s = db.resolve_ref(r).ok()?;
+            let stored = db.transcript_source(&s.id).ok().flatten();
+            (s, stored)
+        };
+        if overlord::is_overlord_role(&s.role) {
+            return None;
+        }
+        Some(moves::prepare(
+            &rlord_core::agents::claude::projects_dir(),
+            &s,
+            stored.as_deref(),
+        ))
+    }
+
+    /// `session.move`'s checks for `params` (`moves::plan_move`), never
+    /// under the DB lock.
+    fn plan_move(&self, params: &Value) -> Result<moves::MovePlan> {
+        let (s, stored) = {
+            let db = self.db();
+            let s = db.resolve_ref(methods::p_str(params, "ref")?)?;
+            let stored = db.transcript_source(&s.id)?;
+            (s, stored)
+        };
+        moves::plan_move(
+            &s,
+            stored.as_deref(),
+            params,
+            &rlord_core::agents::claude::projects_dir(),
+        )
+    }
+
     /// For a restart of session `r` (every path that restarts one calls it
     /// before taking the DB lock and passes the answer as the restart's
     /// `hooks_work`): whether rlord's hooks still work for its agent, when
@@ -553,7 +591,7 @@ impl Daemon {
         // being typed into it (locks.rs: this lock before the DB's).
         let session_id = matches!(
             method,
-            "session.restart" | "session.stop" | "session.archive"
+            "session.restart" | "session.stop" | "session.archive" | "session.move"
         )
         .then(|| {
             let r = params["ref"].as_str().unwrap_or("");
@@ -600,6 +638,7 @@ impl Daemon {
                     params["hooks_work"] = json!(works);
                 }
             }
+            "session.move" => {}
             "session.context_add" => {
                 let r = params["ref"].as_str().unwrap_or("").to_string();
                 if let Some(works) = self.first_background_hooks(&r) {
@@ -628,13 +667,44 @@ impl Daemon {
         // A hook that may wake an idle session: its transcript is read
         // here, not under the DB lock (`methods::turn_open_for`). Only a
         // Claude tool hook can; the session is looked up only for one.
-        let mut turn_open = None;
-        if method == "hook.emit" && methods::wake_candidate(&params) {
-            let s = params["instance"]
-                .as_str()
-                .and_then(|i| self.db().resolve_ref(i).ok());
-            turn_open = s.and_then(|s| methods::turn_open_for(&s, &params));
-        }
+        // A Claude session that moved itself into another folder (its
+        // transcript filed under another project folder): where it went is
+        // read from git here, not under the DB lock (`moves::from_hook`).
+        // (The hook's session is looked up once, only for either.)
+        let wakes = method == "hook.emit" && methods::wake_candidate(&params);
+        let may_move = method == "hook.emit"
+            && params["agent"] == "claude"
+            && matches!(
+                params["event"].as_str(),
+                Some("SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure")
+            );
+        let hook_session = (wakes || may_move)
+            .then(|| {
+                params["instance"]
+                    .as_str()
+                    .and_then(|i| self.db().resolve_ref(i).ok())
+            })
+            .flatten();
+        let turn_open = hook_session
+            .as_ref()
+            .filter(|_| wakes)
+            .and_then(|s| methods::turn_open_for(s, &params));
+        let moved = hook_session.filter(|_| may_move).and_then(|s| {
+            let to = moves::from_hook(&s, &params["payload"])?;
+            Some(moves::HookMove {
+                from: s.project_path,
+                to: moves::place_of(&to),
+            })
+        });
+        // A restart's look at where the conversation is, and a move's
+        // checks (the disk, git): here, never under the DB lock.
+        let restart_look = (method == "session.restart")
+            .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
+            .flatten();
+        let move_plan = match method {
+            "session.move" => Some(self.plan_move(&params).map_err(MethodError::Internal)?),
+            _ => None,
+        };
         let db = self.db();
         let r = match method {
             "session.list" => methods::session_list(&db, &params),
@@ -656,12 +726,13 @@ impl Daemon {
                 // An overlord restarts with its folder and flags current.
                 let id = params["ref"].as_str().unwrap_or("");
                 overlord::refresh_if_overlord(&db, &self.config(), id);
-                methods::session_restart(&db, &params)
+                methods::session_restart_with(&db, &params, restart_look.as_ref())
             }
             "session.stop" => methods::session_stop(&db, &params),
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
+            "session.move" => moves::commit_move(&db, move_plan.as_ref().expect("planned")),
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),
@@ -677,7 +748,7 @@ impl Daemon {
             "session.group" => methods::session_group(&db, &params),
             "session.log" => methods::session_log(&db, &params),
             "hook.emit" => {
-                let r = methods::hook_emit_turn(&db, &params, turn_open);
+                let r = methods::hook_emit_turn(&db, &params, turn_open, moved.as_ref());
                 methods::save_cursors(&db);
                 r
             }
@@ -1418,6 +1489,8 @@ fn drain_spool() -> Result<Vec<Value>> {
 enum Overlay {
     Limited,
     Background,
+    /// A failed start (stored `stopped`, with `start_error`).
+    Error,
 }
 
 impl Overlay {
@@ -1425,6 +1498,7 @@ impl Overlay {
         match s {
             "limited" => Some(Overlay::Limited),
             "background" => Some(Overlay::Background),
+            "error" => Some(Overlay::Error),
             _ => None,
         }
     }
@@ -1442,7 +1516,36 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     limits::annotate(d, rows);
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    annotate_start_errors(d, rows);
     set_shown_status(rows);
+}
+
+/// `start_error` (`{at, exit, text}`) on the stopped rows whose last start
+/// failed (`discover::stop_from_pane`): shown as `error`. One kv read.
+fn annotate_start_errors(d: &Daemon, rows: &mut [Value]) {
+    let prefix = rlord_core::db::start_failed_key("");
+    let failed: std::collections::HashMap<String, Value> = match d.db().kv_prefix(&prefix) {
+        Ok(kv) => kv
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let id = k.strip_prefix(&prefix)?.to_string();
+                Some((id, serde_json::from_str(&v).ok()?))
+            })
+            .collect(),
+        Err(e) => {
+            tracing::debug!(error = %e, "reading failed starts");
+            return;
+        }
+    };
+    for r in rows {
+        let e = r["id"]
+            .as_str()
+            .filter(|_| r["status"] == "stopped")
+            .and_then(|id| failed.get(id));
+        if let Some(e) = e {
+            r["start_error"] = e.clone();
+        }
+    }
 }
 
 /// Set each row's `shown_status` once, after the annotations: what the
@@ -1453,11 +1556,13 @@ fn set_shown_status(rows: &mut [Value]) {
     }
 }
 
-/// The status a row shows: a usage limit over anything, then background
-/// work over your turn, else the stored status. The one place this
-/// precedence is decided.
+/// The status a row shows: a failed start first (stored `stopped`), then
+/// a usage limit over anything, then background work over your turn,
+/// else the stored status. The one place this precedence is decided.
 fn shown_status(r: &Value) -> &str {
-    if !r["limit"].is_null() {
+    if !r["start_error"].is_null() && r["status"] == "stopped" {
+        "error"
+    } else if !r["limit"].is_null() {
         "limited"
     } else if !r["async_tasks"].is_null() {
         "background"
@@ -1467,11 +1572,11 @@ fn shown_status(r: &Value) -> &str {
 }
 
 /// Whether a row matches a status filter. The overlays and the status they
-/// are drawn over (`idle`: your turn, `background`, `limited`) match the
-/// status the row shows, so `status:turn` leaves out a row shown as
-/// background work or limited. The other stored statuses (`stopped`,
-/// `working`, `error`, …) match the stored status: a limit drawn over a
-/// stopped session doesn't change that it is stopped.
+/// are drawn over (`idle`: your turn, `background`, `limited`, `error`)
+/// match the status the row shows, so `status:turn` leaves out a row shown
+/// as background work or limited. The other stored statuses (`stopped`,
+/// `working`, …) match the stored status: a limit drawn over a stopped
+/// session doesn't change that it is stopped, nor does a failed start.
 fn shown_status_matches(r: &Value, taken: &[Overlay], others: &[String]) -> bool {
     let shown = r["shown_status"]
         .as_str()
@@ -1517,6 +1622,61 @@ fn take_status_filter(params: &mut Value) -> Option<(Vec<Overlay>, Vec<String>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed start shows as `error` (first in precedence) while it is
+    /// stored stopped, and `status:error` finds it; `status:stopped` still
+    /// does too.
+    #[test]
+    fn a_failed_start_shows_as_error() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        {
+            let db = d.db();
+            for id in ["f", "ok"] {
+                db.insert_session(&rlord_core::db::NewSession {
+                    id,
+                    name: id,
+                    agent: "claude",
+                    agent_session: None,
+                    project_path: "/tmp",
+                    tmux_session: None,
+                    launch_spec: "{}",
+                    created_at: 1,
+                    repo_path: None,
+                    workspace_path: None,
+                    branch: None,
+                    role: "",
+                })
+                .unwrap();
+                db.set_status(id, rlord_core::types::Status::Stopped, 2)
+                    .unwrap();
+            }
+            db.kv_set(
+                &rlord_core::db::start_failed_key("f"),
+                r#"{"at":3,"exit":1,"text":"boom"}"#,
+            )
+            .unwrap();
+        }
+        let mut rows = vec![
+            json!({"id": "f", "status": "stopped", "limit": {"until": "3pm"}}),
+            json!({"id": "ok", "status": "stopped"}),
+        ];
+        annotate_status(&d, &mut rows, false);
+        assert_eq!(rows[0]["shown_status"], "error");
+        assert_eq!(rows[0]["start_error"]["text"], "boom");
+        assert_eq!(rows[1]["shown_status"], "stopped");
+        assert!(rows[1].get("start_error").is_none());
+        let mut p = json!({"status": ["error"]});
+        let (taken, others) = take_status_filter(&mut p).unwrap();
+        assert_eq!(p["status"], json!([]), "not a stored status");
+        assert!(shown_status_matches(&rows[0], &taken, &others));
+        assert!(!shown_status_matches(&rows[1], &taken, &others));
+        let stopped = ["stopped".to_string()];
+        assert!(shown_status_matches(&rows[0], &[], &stopped));
+        // Started again: no longer shown as an error.
+        let mut row = json!({"id": "f", "status": "starting"});
+        annotate_status(&d, std::slice::from_mut(&mut row), false);
+        assert_eq!(row["shown_status"], "starting");
+    }
 
     #[test]
     fn filters_match_the_status_shown() {
@@ -2604,7 +2764,7 @@ mod tests {
             // read, only past the cheap checks.)
             let s = db.resolve_ref("01cl").unwrap();
             let open = methods::turn_open_for(&s, &p);
-            methods::hook_emit_turn(&db, &p, open).unwrap()
+            methods::hook_emit_turn(&db, &p, open, None).unwrap()
         };
         let stopped_at = db.resolve_ref("01cl").unwrap().last_agent_msg_at.unwrap();
         // A client can't claim a turn open: only the typed argument counts.
@@ -2788,6 +2948,125 @@ mod tests {
         assert_eq!(o["role"], "overlord");
         assert_eq!(o["conversations"]["earlier"], 2);
         assert_eq!(o["conversations"]["reason"], "switched");
+    }
+
+    /// A session in the test DB for the hook-move tests, idle at `/r/a`.
+    fn mover(db: &Db, id: &str, agent: &str, conv: &str) {
+        db.insert_session(&rlord_core::db::NewSession {
+            id,
+            name: id,
+            agent,
+            agent_session: Some(conv),
+            project_path: "/r/a",
+            tmux_session: Some("rlord_mover_absent"),
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: Some("/r"),
+            workspace_path: None,
+            branch: Some("main"),
+            role: "",
+        })
+        .unwrap();
+        db.set_status(id, rlord_core::types::Status::Idle, 1)
+            .unwrap();
+    }
+
+    fn to_b() -> moves::HookMove {
+        moves::HookMove {
+            from: "/r/a".into(),
+            to: moves::Place {
+                project_path: "/r/.worktrees/b".into(),
+                repo_path: Some("/r".into()),
+                workspace_path: Some("/r/.worktrees/b".into()),
+                branch: Some("feat/b".into()),
+            },
+        }
+    }
+
+    /// A Claude session that moved itself into another worktree: its next
+    /// hook repoints the row there (folder, worktree, branch) and logs it.
+    /// Not when the row changed since the move was worked out.
+    #[test]
+    fn a_hook_from_a_new_worktree_repoints_the_session() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m1", "claude", "c-1");
+        let stop = json!({"instance": "m1", "agent": "claude", "event": "Stop",
+                          "payload": {"session_id": "c-1", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b",
+                                      "transcript_path": "/p/-r--worktrees-b/c-1.jsonl"}});
+        let none = |_: rlord_core::agents::Agent, _: &str| rlord_core::agents::Indexed::NoIndex;
+        let r = methods::hook_emit_moved(&db, &stop, &none, &to_b()).unwrap();
+        // (A change: the list is told.)
+        assert_eq!(r["moved"], "/r/.worktrees/b");
+        assert!(r.get("unchanged").is_none());
+        let s = db.resolve_ref("m1").unwrap();
+        assert_eq!(
+            (
+                s.project_path.as_str(),
+                s.workspace_path.as_deref(),
+                s.branch.as_deref(),
+                s.repo_path.as_deref()
+            ),
+            (
+                "/r/.worktrees/b",
+                Some("/r/.worktrees/b"),
+                Some("feat/b"),
+                Some("/r")
+            )
+        );
+        let ev = db
+            .list_events("m1", 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "moved")
+            .unwrap();
+        assert_eq!(
+            ev.payload,
+            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook"})
+        );
+        // Worked out from a row that has moved on since: not applied.
+        let mut stale = to_b();
+        stale.from = "/r/a".into();
+        stale.to.project_path = "/elsewhere".into();
+        methods::hook_emit_moved(&db, &stop, &none, &stale).unwrap();
+        assert_eq!(
+            db.resolve_ref("m1").unwrap().project_path,
+            "/r/.worktrees/b"
+        );
+    }
+
+    /// Another conversation's hook in the pane (a sub-agent's thread)
+    /// never repoints the session.
+    #[test]
+    fn another_conversations_hook_never_repoints() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m2", "codex", "t-1");
+        let stop = json!({"instance": "m2", "agent": "codex", "event": "Stop",
+                          "payload": {"session_id": "t-2", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b"}});
+        let sub = |_: rlord_core::agents::Agent, _: &str| rlord_core::agents::Indexed::SubAgent;
+        methods::hook_emit_moved(&db, &stop, &sub, &to_b()).unwrap();
+        let s = db.resolve_ref("m2").unwrap();
+        assert_eq!(s.project_path, "/r/a");
+        assert!(db
+            .list_events("m2", 10)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != "moved"));
+    }
+
+    /// A hook replayed from the spool (the daemon was down) is old news:
+    /// it never repoints the session, whatever its transcript path says.
+    #[test]
+    fn a_replayed_hook_never_repoints() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m3", "claude", "c-1");
+        let stop = json!({"instance": "m3", "agent": "claude", "event": "Stop",
+                          "payload": {"session_id": "c-1", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b",
+                                      "transcript_path": "/p/-r--worktrees-b/c-1.jsonl"}});
+        methods::hook_replay(&db, &stop).unwrap();
+        assert_eq!(db.resolve_ref("m3").unwrap().project_path, "/r/a");
     }
 
     /// A session on Codex's daemon: its hooks arrive with no session named
