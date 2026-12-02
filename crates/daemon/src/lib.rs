@@ -1523,11 +1523,12 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
 /// `start_error` (`{at, exit, text}`) on the stopped rows whose last start
 /// failed (`discover::stop_from_pane`): shown as `error`. One kv read.
 fn annotate_start_errors(d: &Daemon, rows: &mut [Value]) {
-    let failed: std::collections::HashMap<String, Value> = match d.db().kv_prefix("start_failed:") {
+    let prefix = rlord_core::db::start_failed_key("");
+    let failed: std::collections::HashMap<String, Value> = match d.db().kv_prefix(&prefix) {
         Ok(kv) => kv
             .into_iter()
             .filter_map(|(k, v)| {
-                let id = k.strip_prefix("start_failed:")?.to_string();
+                let id = k.strip_prefix(&prefix)?.to_string();
                 Some((id, serde_json::from_str(&v).ok()?))
             })
             .collect(),
@@ -2994,7 +2995,10 @@ mod tests {
                                       "cwd": "/r/.worktrees/b",
                                       "transcript_path": "/p/-r--worktrees-b/c-1.jsonl"}});
         let none = |_: rlord_core::agents::Agent, _: &str| rlord_core::agents::Indexed::NoIndex;
-        methods::hook_emit_moved(&db, &stop, &none, &to_b()).unwrap();
+        let r = methods::hook_emit_moved(&db, &stop, &none, &to_b()).unwrap();
+        // (A change: the list is told.)
+        assert_eq!(r["moved"], "/r/.worktrees/b");
+        assert!(r.get("unchanged").is_none());
         let s = db.resolve_ref("m1").unwrap();
         assert_eq!(
             (

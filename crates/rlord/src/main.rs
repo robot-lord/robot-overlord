@@ -1173,6 +1173,10 @@ fn main() -> Result<()> {
                 json!({"ref": r#ref, "path": path.map(|p| p.to_string_lossy().into_owned())}),
             )?;
             let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+            if r["already"] == true {
+                println!("{} is already at {}: nothing changed", g("name"), g("to"));
+                return Ok(());
+            }
             println!(
                 "moved {}: {} → {} (branch {})",
                 g("name"),

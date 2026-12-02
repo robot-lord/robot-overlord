@@ -142,13 +142,38 @@ fn transcripts(projects: &Path, id: &str, stored: Option<&str>) -> Vec<PathBuf> 
     stored.clone().into_iter().chain(rest).collect()
 }
 
-/// Where conversation `id` is on disk (`transcripts`' order), and the
-/// folder it is filed for (`import::claude_folder_of`): the first whose
-/// folder can be read. A transcript is read only to find its folder.
-fn find_conversation(projects: &Path, id: &str, stored: Option<&str>) -> Option<(PathBuf, String)> {
-    transcripts(projects, id, stored)
-        .into_iter()
-        .find_map(|p| rlord_core::import::claude_folder_of(&p).map(|f| (p, f)))
+/// Conversation `id`'s current transcript (`transcripts`' first: the
+/// stored one, else the newest copy) and the folder it is filed for, if
+/// that can be told: a `cwd` in it matching its directory
+/// (`import::claude_folder_of`), else an ancestor of one of its `cwd`s
+/// that does (`claude::folder_for`). Never an older copy: its folder
+/// would be a stale one. A transcript is read only to find its folder.
+fn find_conversation(
+    projects: &Path,
+    id: &str,
+    stored: Option<&str>,
+) -> Option<(PathBuf, Option<String>)> {
+    let t = transcripts(projects, id, stored).into_iter().next()?;
+    let folder = rlord_core::import::claude_folder_of(&t).or_else(|| {
+        let slug = t.parent()?.file_name()?.to_str()?;
+        let (head, tail) = rlord_core::agents::transcript::read_head_tail(&t);
+        head.iter()
+            .chain(tail.iter())
+            .filter_map(|v| v["cwd"].as_str())
+            .find_map(|c| claude::folder_for(c, slug))
+    });
+    Some((t, folder))
+}
+
+/// A current transcript whose folder can't be told.
+fn unknown_folder(s: &Session, t: &Path) -> String {
+    format!(
+        "{}'s conversation {} doesn't say which folder it belongs to: \
+         rlord move {} <its folder>",
+        s.name,
+        t.display(),
+        s.name
+    )
 }
 
 /// Before a restart of session `s` (not an overlord, not a fork still to
@@ -193,13 +218,15 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
     if here && stored_here {
         return Restart::AsIs;
     }
-    let current = transcripts(projects, id, stored);
-    if here && current.first().is_some_and(in_row) {
+    let found = find_conversation(projects, id, stored);
+    if here && found.as_ref().is_some_and(|(t, _)| in_row(t)) {
         return Restart::AsIs;
     }
-    let found = current
-        .into_iter()
-        .find_map(|p| rlord_core::import::claude_folder_of(&p).map(|f| (p, f)));
+    let found = match found {
+        Some((t, None)) => return Restart::Refuse(unknown_folder(s, &t)),
+        Some((t, Some(f))) => Some((t, f)),
+        None => None,
+    };
     match found {
         Some((_, folder)) if Path::new(&folder).is_dir() => {
             if resolved(&folder) == resolved(&s.project_path) {
@@ -375,6 +402,8 @@ pub struct MovePlan {
     place: Place,
     /// Its conversation is filed under the new folder.
     here: bool,
+    /// It is in that folder already: nothing is written.
+    already: bool,
     by: String,
 }
 
@@ -426,8 +455,9 @@ pub fn plan_move(
             resolved(p)
         }
         None => match &found {
-            Some((_, f)) if Path::new(f).is_dir() => resolved(f),
-            Some((t, f)) => bail!(filed_under_gone(s, t, f)),
+            Some((_, Some(f))) if Path::new(f).is_dir() => resolved(f),
+            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, None)) => bail!(unknown_folder(s, t)),
             None => bail!(
                 "{}'s conversation isn't on disk: give its folder (rlord move {} <path>)",
                 s.name,
@@ -438,21 +468,39 @@ pub fn plan_move(
     // (By its current transcript, as a restart goes: an older copy under
     // the path doesn't count.)
     let path_dir = projects.join(claude::project_slug(&path));
-    let here = found
-        .as_ref()
-        .is_some_and(|(t, f)| resolved(f) == path || t.parent() == Some(path_dir.as_path()));
+    let here = found.as_ref().is_some_and(|(t, f)| {
+        f.as_deref().is_some_and(|f| resolved(f) == path) || t.parent() == Some(path_dir.as_path())
+    });
     if !here {
         match &found {
             // (Claude resumes it only from that folder: moving the record
             // elsewhere would strand it.)
-            Some((_, f)) if Path::new(f).is_dir() => bail!(
+            Some((_, Some(f))) if Path::new(f).is_dir() => bail!(
                 "{}'s conversation is filed under {f}: rlord move {} {f}",
                 s.name,
                 s.name
             ),
-            Some((t, f)) => bail!(filed_under_gone(s, t, f)),
+            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, None)) => bail!(unknown_folder(s, t)),
             None => {}
         }
+    }
+    // Already there: nothing to write.
+    if path == resolved(&s.project_path) {
+        return Ok(MovePlan {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            from: s.project_path.clone(),
+            place: Place {
+                project_path: path,
+                repo_path: s.repo_path.clone(),
+                workspace_path: s.workspace_path.clone(),
+                branch: s.branch.clone(),
+            },
+            here,
+            already: true,
+            by: by.to_string(),
+        });
     }
     // A running session only has its record corrected: it can't be
     // pointed where its conversation isn't.
@@ -465,6 +513,7 @@ pub fn plan_move(
         from: s.project_path.clone(),
         place: place_of(&path),
         here,
+        already: false,
         by: by.to_string(),
     })
 }
@@ -473,6 +522,15 @@ pub fn plan_move(
 /// and as it was when planned.
 pub fn commit_move(db: &Db, plan: &MovePlan) -> Result<Value> {
     let s = db.resolve_ref(&plan.id)?;
+    if plan.already {
+        return Ok(json!({
+            "already": true,
+            "name": s.name,
+            "to": s.project_path,
+            "branch": s.branch,
+            "conversation": if plan.here { "here" } else { "none" },
+        }));
+    }
     if s.project_path != plan.from || (!plan.here && s.status != Status::Stopped) {
         bail!("{} changed meanwhile: try again", plan.name);
     }
@@ -533,6 +591,17 @@ mod tests {
         let line = json!({"type": "user", "cwd": cwd, "message": {"content": "hi"}});
         std::fs::write(&p, format!("{line}\n")).unwrap();
         p
+    }
+
+    /// Set file `p`'s last-written time to `secs` after the epoch.
+    fn at(p: &Path, secs: u64) {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
     }
 
     /// Temp folders: `a` and `b` (both there), and Claude's projects dir.
@@ -641,15 +710,6 @@ mod tests {
         let s = mk(&db, "s", "claude", Some("c-1"), &d.a, "");
         let old = transcript(&d.projects, &d.a, "c-1");
         let new = transcript(&d.projects, &d.b, "c-1");
-        let at = |p: &Path, secs: u64| {
-            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-            std::fs::File::options()
-                .write(true)
-                .open(p)
-                .unwrap()
-                .set_modified(t)
-                .unwrap();
-        };
         at(&old, 1_000);
         at(&new, 2_000);
         let to = |stored: Option<&str>| match restart_place(&d.projects, &s, stored) {
@@ -763,15 +823,6 @@ mod tests {
         let stored = transcript(&d.projects, &d.b, "c-1");
         // Written later: newer, but not the one the hooks named.
         let newer = transcript(&d.projects, &c, "c-1");
-        let at = |p: &Path, secs: u64| {
-            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-            std::fs::File::options()
-                .write(true)
-                .open(p)
-                .unwrap()
-                .set_modified(t)
-                .unwrap();
-        };
         at(&stored, 1_000);
         at(&newer, 2_000);
         let to = |stored: Option<&str>| match restart_place(&d.projects, &s, stored) {
@@ -941,15 +992,6 @@ mod tests {
         db.set_status("s", Status::Idle, 2).unwrap();
         let old = transcript(&d.projects, &c, "c-1");
         let new = transcript(&d.projects, &d.b, "c-1");
-        let at = |p: &Path, secs: u64| {
-            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-            std::fs::File::options()
-                .write(true)
-                .open(p)
-                .unwrap()
-                .set_modified(t)
-                .unwrap();
-        };
         at(&old, 1_000);
         at(&new, 2_000);
         let e = session_move_in(&db, &json!({"ref": "s", "path": c}), &d.projects)
@@ -957,6 +999,50 @@ mod tests {
             .to_string();
         assert!(e.contains(&format!("filed under {}", d.b)), "{e}");
         assert_eq!(db.resolve_ref("s").unwrap().project_path, d.a);
+    }
+
+    /// The current copy's folder can't be told (no `cwd` in it under its
+    /// folder): refused, never an older copy's folder instead.
+    #[test]
+    fn an_unreadable_current_copy_never_falls_back_to_an_older_one() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "claude", Some("c-1"), &d.a, "");
+        db.set_status("s", Status::Stopped, 2).unwrap();
+        let old = transcript(&d.projects, &d.b, "c-1");
+        let dir = d
+            .projects
+            .join(claude::project_slug("/nonexistent/rlord-x"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = dir.join("c-1.jsonl");
+        let line = json!({"type": "user", "cwd": "/elsewhere/entirely"});
+        std::fs::write(&new, format!("{line}\n")).unwrap();
+        at(&old, 1_000);
+        at(&new, 2_000);
+        let s = db.resolve_ref("s").unwrap();
+        match restart_place(&d.projects, &s, None) {
+            Restart::Refuse(m) => assert!(m.contains("doesn't say which folder"), "{m}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let e = session_move_in(&db, &json!({"ref": "s"}), &d.projects)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("doesn't say which folder"), "{e}");
+        assert_eq!(db.resolve_ref("s").unwrap().project_path, d.a);
+    }
+
+    /// A move to the folder it is in already says so and writes nothing.
+    #[test]
+    fn a_move_to_where_it_is_writes_nothing() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "claude", Some("c-1"), &d.b, "");
+        transcript(&d.projects, &d.b, "c-1");
+        let v = session_move_in(&db, &json!({"ref": "s", "path": d.b}), &d.projects).unwrap();
+        assert_eq!(v["already"], true);
+        assert!(db.list_events("s", 10).unwrap().is_empty());
+        let s = db.resolve_ref("s").unwrap();
+        assert_eq!(s.branch.as_deref(), Some("feat/b"), "row untouched");
     }
 
     #[test]

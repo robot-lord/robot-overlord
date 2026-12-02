@@ -1985,14 +1985,32 @@ fn hook_emit_in(
                 // to make again at a restart.
                 crate::fork::conversation_seen(db, &s.id, tp)?;
             }
-            // Its agent moved it into another folder: the row follows,
-            // unless it changed since the move was worked out.
-            if let Some(m) = moved
-                .filter(|m| m.from == s.project_path && !crate::overlord::is_overlord_role(&s.role))
-            {
-                crate::moves::apply(db, &s.id, &s.project_path, &m.to, "hook")?;
-            }
         }
+        // Its agent moved it into another folder: the row follows (unless
+        // it changed since the move was worked out), last, once everything
+        // else of this hook went through; and the answer is a change.
+        let follow = moved.filter(|m| {
+            whose != Whose::Other
+                && m.from == s.project_path
+                && !crate::overlord::is_overlord_role(&s.role)
+        });
+        let follow_now = || -> Result<()> {
+            match follow {
+                Some(m) => crate::moves::apply(db, &s.id, &s.project_path, &m.to, "hook"),
+                None => Ok(()),
+            }
+        };
+        let said_moved = |v: Value| -> Value {
+            let Some(m) = follow else {
+                return v;
+            };
+            let mut v = v;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("unchanged");
+            }
+            v["moved"] = json!(m.to.project_path);
+            v
+        };
         // Who this event is about, when it blocks or unblocks: a sub-agent
         // (Claude names it; Codex's has its own thread), else the
         // session's own agent (""). Unknown when the payload was cut off.
@@ -2021,7 +2039,8 @@ fn hook_emit_in(
             if blocked != was {
                 db.kv_set(&needs_you_key(&s.id), &json!(blocked).to_string())?;
             }
-            return Ok(answer(json!({"ok": true, "unchanged": true})));
+            follow_now()?;
+            return Ok(said_moved(answer(json!({"ok": true, "unchanged": true}))));
         }
         // Kept only while the session needs someone.
         let waiting = status.unwrap_or(s.status) == Status::WaitingInput;
@@ -2108,6 +2127,7 @@ fn hook_emit_in(
             }
             db.insert_event(&s.id, now, kind, &detail.to_string())?;
         }
+        follow_now()?;
         // The session's own Stop while overlord messages wait for it: the
         // hook's answer carries them on (`send::stop_claim`). Last, after
         // every fallible step: an event that failed leaves no claim. The
@@ -2126,9 +2146,11 @@ fn hook_emit_in(
             }
         }
         if let Some(c) = claim {
-            return Ok(json!({"ok": true, "reply": c.output, "reply_ack": c.ack}));
+            return Ok(said_moved(
+                json!({"ok": true, "reply": c.output, "reply_ack": c.ack}),
+            ));
         }
-        return Ok(answer(json!({"ok": true})));
+        return Ok(said_moved(answer(json!({"ok": true}))));
     } else {
         db.insert_event(
             &s.id,

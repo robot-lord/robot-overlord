@@ -29,3 +29,7 @@ folder only; `move` is Claude-only.
   same as the block in `claude::transcript_path`, and builds slug paths
   by hand; one shared helper in `agents::claude` would do. Deferred from
   #97's review.
+- `moves::filed_under_gone` reads the transcript again for its branch
+  (after `find_conversation` read it for its folder); one read could give
+  both. And `mcp::status_fields` clips `start_error` with its own tail
+  clip, like `tmux::clip_report`: one helper. Deferred from #97's review.
