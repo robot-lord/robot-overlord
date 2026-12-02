@@ -58,7 +58,7 @@ pub fn start(d: &Arc<Daemon>) {
         let mut gone = Gone::new();
         let mut wakes: u32 = 0;
         loop {
-            let only_starting = wakes % FULL_EVERY != 0;
+            let only_starting = !wakes.is_multiple_of(FULL_EVERY);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pass(
                     &d,
