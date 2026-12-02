@@ -18,8 +18,12 @@ import { Reporter } from "./ui";
 import { List, open as openForm } from "./views/List";
 import { Overlord } from "./views/Overlord";
 import { OverlordPane, SessionPane } from "./views/panes";
-import { openFork, Session } from "./views/Session";
+import { Session } from "./views/Session";
+import { Ask } from "./desktop/Ask";
+import { Help } from "./desktop/Help";
+import { Nav } from "./desktop/nav";
 import "./app.css";
+import "./desktop/desktop.css";
 
 function safeStorage(): Storage | null {
   try {
@@ -31,6 +35,8 @@ function safeStorage(): Storage | null {
 
 const storage = safeStorage();
 const store = new Store(storage, { defaultView: true });
+const nav = new Nav(store);
+nav.install();
 let build: string | null = null;
 let version = "";
 
@@ -64,6 +70,7 @@ const control = token
         store.surface.value = surfaceOf(h);
         if (!control) return;
         store.connected(control);
+        void nav.load();
         // A new page id: tell the daemon everything again, and take any
         // command that was meant for this page before it reconnected.
         reporter.reset();
@@ -97,23 +104,7 @@ function report(): void {
 }
 effect(report);
 document.addEventListener("visibilitychange", report);
-// The list's keys: n (describe a new session), N (manual), f (fork the
-// session shown). Never while
-// typing in a field or a pane, or with a form open.
-document.addEventListener("keydown", (e) => {
-  const t = e.target instanceof HTMLElement ? e.target : null;
-  if (e.metaKey || e.ctrlKey || e.altKey || store.form.value) return;
-  if (t?.closest("input, textarea, select, [contenteditable], .pane")) return;
-  const r = route.value;
-  if (e.key === "n") openForm(store, "describe");
-  else if (e.key === "N") openForm(store, "manual");
-  else if (e.key === "f" && r.kind === "session") {
-    const s = store.row(r.id);
-    if (!s) return;
-    openFork(store, s);
-  } else return;
-  e.preventDefault();
-});
+// The keys (rlord's own, from the daemon's config) are desktop/nav.ts's.
 for (const ev of ["pointerdown", "keydown", "wheel"] as const) {
   document.addEventListener(ev, () => reporter.input(), { capture: true, passive: true });
 }
@@ -156,6 +147,10 @@ function App() {
         )}
       </header>
       <FormHost store={store} local={(f) => <LocalForms store={store} form={f} />} />
+      {nav.help.value && <Help keys={nav.keys.value} close={() => nav.closeHelp()} />}
+      {nav.ask.value && (
+        <Ask q={nav.ask.value} yes={() => nav.confirmAsk()} no={() => nav.cancelAsk()} />
+      )}
       <Toast store={store} />
       <div class="body">
         <aside class="side">
@@ -167,14 +162,17 @@ function App() {
           ) : r.kind === "overlord" ? (
             <Overlord
               store={store}
-              body={(o) => <OverlordPane store={store} o={o} token={token} />}
+              body={(o) => <OverlordPane store={store} o={o} token={token} nav={nav} />}
             />
           ) : (
             <Session
               key={r.id}
               store={store}
               id={r.id}
-              body={(s, act) => <SessionPane store={store} s={s} act={act} token={token} />}
+              edit={nav.edit.value?.id === r.id ? nav.edit.value.req : null}
+              body={(s, act) => (
+                <SessionPane store={store} s={s} act={act} token={token} nav={nav} />
+              )}
             />
           )}
         </main>

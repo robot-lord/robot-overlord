@@ -494,7 +494,10 @@ export interface KeyRow {
   id: string;
   does: string;
   where: string;
+  /** How it reads on this system (`⌥d`, `Alt-d`; "off"). */
   key: string;
+  /** The key in the list's spelling (`alt-d`, `R`, `enter`; "" when off). */
+  spec: string;
   default: string;
   findings: { level: string; text: string }[];
 }

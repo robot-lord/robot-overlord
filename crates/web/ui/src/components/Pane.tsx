@@ -41,6 +41,14 @@ function safeStorage(): Storage | null {
   }
 }
 
+/** What the desktop page's keys do to the pane on screen (desktop/nav.ts). */
+export interface PaneApi {
+  /** Give the terminal the keyboard. */
+  focus(): void;
+  /** Take over, when another screen holds the pane. False: nothing to take. */
+  take(): boolean;
+}
+
 /** How long "Take over to type" stays marked after a key press. */
 const BLOCKED_MS = 2500;
 
@@ -51,6 +59,9 @@ export function Pane({
   expectId,
   notRunning,
   phone,
+  pageKey,
+  bind,
+  onOpen,
 }: {
   store: Store;
   makeLink: MakeLink;
@@ -61,6 +72,12 @@ export function Pane({
   /** What to offer when the target isn't running. */
   notRunning: ComponentChildren;
   phone?: PhoneExtras;
+  /** The desktop page's keys, taken before the agent sees them (term.ts `pageKey`). */
+  pageKey?: (e: KeyboardEvent) => boolean;
+  /** The desktop page's handle on this pane while it is mounted (null when it goes). */
+  bind?: (api: PaneApi | null) => void;
+  /** The link opened (the desktop page may give the terminal the keyboard). */
+  onOpen?: (api: PaneApi) => void;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const handle = useRef<TermHandle | null>(null);
@@ -96,6 +113,7 @@ export function Pane({
       onEcho: phone ? setEcho : undefined,
       mirror: phone?.debug ? setMirror : undefined,
       onFocus: phone ? setTyping : undefined,
+      pageKey: phone ? undefined : pageKey,
     });
     handle.current = h;
     return () => {
@@ -168,6 +186,27 @@ export function Pane({
     lastView.current = { kind: view.kind, open };
     if (open && takenAway(was.kind, view, was.open === open)) phone?.haptic?.("warning");
   }, [view.kind, open]);
+
+  // The desktop page's handle: its calls read this render's state.
+  const latest = useRef<{ take: () => boolean }>({ take: () => false });
+  latest.current = {
+    take: () => {
+      if (!open || view.kind !== "viewer" || !view.canTake || taking) return false;
+      void take();
+      return true;
+    },
+  };
+  const api = useRef<PaneApi>({
+    focus: () => handle.current?.focus(),
+    take: () => latest.current.take(),
+  });
+  useEffect(() => {
+    bind?.(api.current);
+    return () => bind?.(null);
+  }, []);
+  useEffect(() => {
+    if (open) onOpen?.(api.current);
+  }, [open]);
 
   const take = async (): Promise<void> => {
     const h = handle.current;

@@ -90,6 +90,8 @@ export async function openPage(page: Page, hash = "#/"): Promise<void> {
   await page.goto(stack.url);
   await expect(page.locator(".conn")).toHaveText("connected");
   await expect(page.locator(".rows a.row").first()).toBeVisible();
+  // The keys come from the daemon just after the page connects.
+  await expect(page.locator("html[data-keys=on]")).toHaveCount(1);
   if (hash !== "#/") await page.evaluate((h) => (location.hash = h), hash);
 }
 

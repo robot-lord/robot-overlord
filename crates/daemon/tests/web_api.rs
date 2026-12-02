@@ -950,6 +950,8 @@ fn the_overlords_ui_tools_land_on_a_page() {
             .is_some_and(|a| !a.is_empty()),
         "{k}"
     );
+    // The page binds its keys from these (`keymap.ts`).
+    fixture("keys_list", &k["result"]);
 
     // get_ui_state names the screen.
     let t = tool(&r.sock, "get_ui_state", json!({}))["result"].clone();

@@ -1,4 +1,4 @@
-**Status:** in progress (questions decided 2026-12-01; rounds 0 and 1 being built)
+**Status:** in progress (questions decided 2026-12-01; rounds 0 and 1 built, round 2 next)
 
 # The desktop web page: as nice as the terminal
 
@@ -444,8 +444,65 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
   - The demo's form defaults show a real folder of this machine (the
     daemon's code-folder guess): harmless locally; screenshots aren't
     shared.
+- Round 1 built (keys). `ui/src/desktop/`: `keymap.ts` (pure, unit
+  tests in `test/keymap.test.ts` over the daemon's real `keys.list`,
+  fixture `keys_list.json` written by `web_api.rs`), `nav.ts` (the DOM
+  side), `Help.tsx` (`?`: keys from the same bindings, statuses drawn by
+  the page's own `Status`), `Ask.tsx` (archive's yes/no), `desktop.css`.
+  e2e `keys.spec.ts`: from load, open by filter, type, Option-D back,
+  filter, open another, archive by `x` `y`, `g`/`j`/`k`, a digit, all
+  without the pointer; the overlord key there and back; take over by key
+  against a second page; pin, describe (edit form on the field, Enter
+  saves), a form's first field and focus back on close, the help; a key
+  moved in a scratch config (`[tmux] back = "M-b"`, `[keys] archive =
+  "X"`, `config.reload`) moves on the page. Screenshots of the list's
+  cursor and the help added.
+  - Deviations from the plan: `keys.list` gained `spec` (the key in the
+    list's spelling) rather than the page parsing the per-OS label; no
+    keys built into the page: they work once `keys.list` answers, just
+    after connecting (`html[data-keys=on]`, which the e2e waits for).
+    `:` (launcher, round 2), `l` (event log, round 5) and `Q` aren't on
+    the page. `[tmux] next`/`prev` work when set (off by default). The
+    rename, describe, notes and tags keys open the session and its edit
+    form on that field (the form lives under the session's buttons). `a`
+    toggles live and archived (not "both"). On a narrow window the back
+    key goes to `#/`. Only archive asks (the TUI's rule); restart, stop,
+    pin and unarchive act at once with a one-line notice.
+  - Shared code touched, each behind a prop the phone doesn't pass:
+    `term.ts` `pageKey`; `Pane` `pageKey`, `bind`, `onOpen`; `Session` and
+    `SessionActions` `edit` (Escape cancels the edit form only then);
+    `Store.settled()` is new and unused by the phone. The shared `Modal`
+    is unchanged: the desktop moves its first focus from the close button
+    to the first field. The phone bundle gains those few lines of shared
+    code and no module (`web check-app` passes; no desktop string in
+    `dist-app`).
+  - Gaps the e2e found and fixed on the way: a quick Escape after `?`
+    arrived before the Modal's listener (Preact effects run after paint),
+    so nav.ts closes the help itself; a re-sorted list blurred the focused
+    row, so focus that falls to `body` for any reason goes back home.
 
 ## Owed
 
-- A live look at the page (round 0's screenshots) to confirm or correct
-  the gap list, the ranking of gaps 4, 5 and 13 in particular.
+- The user's look at round 0's screenshots to confirm or correct the gap
+  ranking (4, 5 and 13 in particular). Seen so far: gap 4 confirmed (the
+  pane is about two thirds of a 1440 px window, under three header rows;
+  a viewer's pane is drawn scaled down and small); the cards list (13)
+  shows nine sessions at 900 px high.
+
+- CI hasn't run `web e2e` (nothing pushed): the Linux runner's
+  `playwright install --with-deps chromium` and the cache path are
+  unverified.
+- `app test-term` not run locally (it runs the real Claude Code on the
+  fake model; this session ran no real agent): `term.ts` changed only on
+  the desktop branch (`!phone && opts.pageKey`), CI runs it.
+- No e2e for the Groups tab keys (Tab, `H`/`L`, `h`/`l` between the group
+  column and its sessions), `o`/`O`/`a`/`U`, `r`/`S`/`u`/`f`/`R`/`E`/`#`:
+  wired, exercised by hand only through the shared paths the tested keys
+  use.
+- Toggle keys act on the snapshot as drawn: two quick `p` presses pin
+  twice (the second before the snapshot shows the first). The e2e waits
+  for the mark; a pending-state guard would fix it for fast typists.
+- `nav.ts` assumes Preact unmounts the old pane (its `bind(null)`) before
+  the new one's effect binds it: true today; round 2's overlord drawer
+  (two panes) must give each pane its own slot.
+

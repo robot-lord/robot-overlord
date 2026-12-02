@@ -766,6 +766,19 @@ In the list, `:web` opens it too, once it's installed.
   and "Code folder" in the header. "Keys" shows every key rlord binds,
   read-only: change one in a terminal (`:keys`), where rlord can check it
   reaches it. Setting up the overlord the first time is in a terminal too.
+- **Keys, as in a terminal.** The page reads rlord's own keys from your
+  config, so a key you moved in `config.toml` moves here too. Anywhere,
+  a pane included: Option-D (Alt-D) back to the list, Option-O the
+  overlord and back again, Option-T take over a pane another screen
+  holds (`[tmux] back`, `overlord`, `take`; `next` and `prev` when you
+  set them). Every other key in a pane goes to the agent, Ctrl-G (the
+  agent's "edit the prompt in `$EDITOR`") included. In the list, the
+  TUI's keys: `j`/`k`, `g`/`G`, Enter, `1`–`9`, `/` to filter (Enter
+  opens the top match, Escape clears then leaves), `o`/`O`/`a`/`U`, Tab
+  and `H`/`L` for groups, and on the row with the ring: `r` restart, `S`
+  stop, `x` archive (asks: `y`), `u`, `p`, `f`, and `R`/`D`/`E`/`#` to
+  edit its name, description, notes or tags. `?` lists them all and what
+  each status means. Cmd and the browser's own keys stay the browser's.
 - **The overlord shows things on the screen you used last.** When it
   opens a session, the list, a view or a form for you, it goes to the
   terminal or the browser, whichever you typed or clicked in most

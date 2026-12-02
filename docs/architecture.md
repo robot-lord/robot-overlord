@@ -1231,6 +1231,24 @@ fixture (`test/fixtures/snapshot.json`, checked by `web_api.rs`) and the
 ops list. The release workflow builds the page once in its own job
 (`web-assets`) and hands it to the build jobs as `RLORD_WEB_DIST`.
 
+**The desktop page's keys** (`ui/src/desktop/`, imported only by
+`main.tsx`). The page binds rlord's keys, read from `keys.list` (each
+row's `spec`, the key in the list's spelling) on every `hello`, so a key
+moved in `config.toml` moves on the page after a reload. `keymap.ts`
+(pure) turns them into bindings; `nav.ts` acts on them. *Page keys* are
+`[tmux] back`, `overlord`, `take`, `next`, `prev`: they work anywhere,
+the pane included, taken in xterm.js's `attachCustomKeyEventHandler`
+before the agent sees them (term.ts `pageKey`, which only the desktop
+passes), as tmux takes them before an agent. A page key needs Ctrl or
+Alt (or is a function key) and is never Ctrl-G, the agent's own `$EDITOR`
+key; with Ctrl or Alt held the letter is read from `code`, since a Mac's
+Option-d types `∂`. *List keys* are `[keys]`, acted on only while focus is
+in the list or nowhere (never in a pane, a field or a form). Focus is
+never lost: when it falls to `body` (a form closed, a row went or moved)
+it goes back to the last list row, filter or pane that had it. Shared
+components take the desktop's hooks only through props the phone page
+doesn't pass (`Pane`'s `pageKey`, `bind`, `onOpen`; `Session`'s `edit`).
+
 **The web as a UI target.** The overlord's UI tools (`goto_session`,
 `show_list`, `set_list_view`, `propose_session`, `confirm_new_session`,
 `confirm_setup`, `open_keys`, `go` on a launch) land on one *surface*:

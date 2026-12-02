@@ -297,6 +297,17 @@ export class Store {
     }
   }
 
+  /**
+   * Resolves once no snapshot request is out, queued or waiting on its
+   * debounce: the rows then answer the current view (the desktop page's
+   * filter, before `enter` opens the top match).
+   */
+  async settled(): Promise<void> {
+    while (this.inFlight || this.again || this.timer) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
   /** Ask the daemon (an op on its allow-list); fails when not connected. */
   request<T = unknown>(op: PageOp, args: object = {}): Promise<T> {
     if (!this.api) return Promise.reject(new Error("not connected"));

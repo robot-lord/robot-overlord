@@ -82,6 +82,12 @@ export interface TermOpts {
   mirror?: ((text: string) => void) | undefined;
   /** The terminal took or lost the keyboard's focus (the phone's keyboard is up or down). */
   onFocus?: ((focused: boolean) => void) | undefined;
+  /**
+   * The desktop page's own keys (desktop/keymap.ts): a keydown it takes
+   * (true) never reaches xterm.js or the agent, as tmux takes rlord's
+   * keys before an agent sees them. The phone has none.
+   */
+  pageKey?: ((e: KeyboardEvent) => boolean) | undefined;
 }
 
 /** A mouse event (a tap's) at the left edge: the back swipe's, not the terminal's. */
@@ -174,6 +180,16 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       if (term.textarea) term.textarea.value = "";
     };
     el.addEventListener("input", onInput, true);
+  }
+
+  if (!phone && opts.pageKey) {
+    const pageKey = opts.pageKey;
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown" || !pageKey(ev)) return true;
+      ev.preventDefault();
+      ev.stopPropagation();
+      return false;
+    });
   }
 
   // The Voice mode: a tap reaches neither xterm.js's focus on mousedown

@@ -29,6 +29,15 @@ for (const size of SIZES) {
     await page.setViewportSize(size);
     await openPage(page);
     await shot(page, "list");
+    // The list's cursor (a key moved it), and the help.
+    await page.keyboard.press("j");
+    await page.keyboard.press("j");
+    await expect(page.locator(".side a.row:focus")).toHaveCount(1);
+    await shot(page, "list-cursor");
+    await page.keyboard.press("?");
+    await expect(page.getByRole("dialog", { name: "Keys and symbols" })).toBeVisible();
+    await shot(page, "help");
+    await page.keyboard.press("Escape");
 
     await row(page, "checkout-redesign").click();
     await hold(page);

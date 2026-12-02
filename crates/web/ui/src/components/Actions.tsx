@@ -4,8 +4,15 @@
 // `changed` that follows.
 
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
-import { type Edit, editOf, editRequests, isRunning, type Request } from "../actions";
+import { useEffect, useRef, useState } from "preact/hooks";
+import {
+  type Edit,
+  type EditRequest,
+  editOf,
+  editRequests,
+  isRunning,
+  type Request,
+} from "../actions";
 import type { Overlord, SessionBase } from "../proto";
 import { Icon, ICON } from "./icons";
 import type { Store } from "../store";
@@ -128,12 +135,24 @@ export function SessionActions({
   s,
   r,
   onFork,
+  edit,
 }: {
   s: SessionBase;
   r: Runner;
   onFork?: () => void;
+  /**
+   * Open the edit form on this field (the desktop page's keys; given at
+   * all, Escape in the form cancels it).
+   */
+  edit?: EditRequest | null | undefined;
 }) {
   const [editing, setEditing] = useState(false);
+  const [focusField, setFocusField] = useState<EditRequest | null>(null);
+  useEffect(() => {
+    if (!edit || s.archived_at) return;
+    setEditing(true);
+    setFocusField(edit);
+  }, [edit?.n]);
   const ref = s.id;
   const busy = r.busy !== null;
   const one = (label: string, op: Request["op"], args: Record<string, unknown> = {}) =>
@@ -206,6 +225,8 @@ export function SessionActions({
           key={s.id}
           s={s}
           busy={busy}
+          focus={focusField}
+          escapeCancels={edit !== undefined}
           onCancel={() => setEditing(false)}
           onSave={(e) => {
             const reqs = editRequests(s, e);
@@ -227,17 +248,32 @@ export function SessionActions({
 function EditForm({
   s,
   busy,
+  focus,
+  escapeCancels,
   onSave,
   onCancel,
 }: {
   s: SessionBase;
   busy: boolean;
+  escapeCancels: boolean;
+  /** The field to put the cursor in (a key opened the form for it). */
+  focus: EditRequest | null;
   onSave: (e: Edit) => void;
   onCancel: () => void;
 }) {
   // (From the session as it was when the form opened.)
   const [e, setE] = useState<Edit>(() => editOf(s));
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    const el = form.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[name="${focus.field}"]`,
+    );
+    el?.focus();
+    el?.select();
+  }, [focus?.n]);
   const field = (k: keyof Edit) => ({
+    name: k,
     value: e[k],
     onInput: (ev: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) =>
       setE({ ...e, [k]: ev.currentTarget.value }),
@@ -245,6 +281,15 @@ function EditForm({
   return (
     <form
       class="edit"
+      ref={form}
+      onKeyDown={(ev) => {
+        // Escape cancels (the desktop page returns focus where it was).
+        if (escapeCancels && ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onCancel();
+        }
+      }}
       onSubmit={(ev) => {
         ev.preventDefault();
         onSave(e);

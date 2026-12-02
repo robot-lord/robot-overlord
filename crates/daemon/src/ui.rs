@@ -1192,6 +1192,9 @@ pub fn keys_list(d: &Daemon) -> Result<Value> {
                 "does": s.does,
                 "where": s.scope.name(),
                 "key": key.as_ref().map(Key::label).unwrap_or_else(|| "off".into()),
+                // The key in the list's spelling (`alt-d`, `R`, `enter`;
+                // "" when off): the web page binds its keys from this.
+                "spec": key.as_ref().map(Key::list).unwrap_or_default(),
                 "default": s.default_spec(),
                 "findings": findings,
             })
