@@ -1442,6 +1442,8 @@ fn drain_spool() -> Result<Vec<Value>> {
 enum Overlay {
     Limited,
     Background,
+    /// A failed start (stored `stopped`, with `start_error`).
+    Error,
 }
 
 impl Overlay {
@@ -1449,6 +1451,7 @@ impl Overlay {
         match s {
             "limited" => Some(Overlay::Limited),
             "background" => Some(Overlay::Background),
+            "error" => Some(Overlay::Error),
             _ => None,
         }
     }
@@ -1466,7 +1469,35 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     limits::annotate(d, rows);
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    annotate_start_errors(d, rows);
     set_shown_status(rows);
+}
+
+/// `start_error` (`{at, exit, text}`) on the stopped rows whose last start
+/// failed (`discover::stop_from_pane`): shown as `error`. One kv read.
+fn annotate_start_errors(d: &Daemon, rows: &mut [Value]) {
+    let failed: std::collections::HashMap<String, Value> = match d.db().kv_prefix("start_failed:") {
+        Ok(kv) => kv
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let id = k.strip_prefix("start_failed:")?.to_string();
+                Some((id, serde_json::from_str(&v).ok()?))
+            })
+            .collect(),
+        Err(e) => {
+            tracing::debug!(error = %e, "reading failed starts");
+            return;
+        }
+    };
+    for r in rows {
+        let e = r["id"]
+            .as_str()
+            .filter(|_| r["status"] == "stopped")
+            .and_then(|id| failed.get(id));
+        if let Some(e) = e {
+            r["start_error"] = e.clone();
+        }
+    }
 }
 
 /// Set each row's `shown_status` once, after the annotations: what the
@@ -1477,11 +1508,13 @@ fn set_shown_status(rows: &mut [Value]) {
     }
 }
 
-/// The status a row shows: a usage limit over anything, then background
-/// work over your turn, else the stored status. The one place this
-/// precedence is decided.
+/// The status a row shows: a failed start first (stored `stopped`), then
+/// a usage limit over anything, then background work over your turn,
+/// else the stored status. The one place this precedence is decided.
 fn shown_status(r: &Value) -> &str {
-    if !r["limit"].is_null() {
+    if !r["start_error"].is_null() && r["status"] == "stopped" {
+        "error"
+    } else if !r["limit"].is_null() {
         "limited"
     } else if !r["async_tasks"].is_null() {
         "background"
@@ -1491,11 +1524,11 @@ fn shown_status(r: &Value) -> &str {
 }
 
 /// Whether a row matches a status filter. The overlays and the status they
-/// are drawn over (`idle`: your turn, `background`, `limited`) match the
-/// status the row shows, so `status:turn` leaves out a row shown as
-/// background work or limited. The other stored statuses (`stopped`,
-/// `working`, `error`, …) match the stored status: a limit drawn over a
-/// stopped session doesn't change that it is stopped.
+/// are drawn over (`idle`: your turn, `background`, `limited`, `error`)
+/// match the status the row shows, so `status:turn` leaves out a row shown
+/// as background work or limited. The other stored statuses (`stopped`,
+/// `working`, …) match the stored status: a limit drawn over a stopped
+/// session doesn't change that it is stopped, nor does a failed start.
 fn shown_status_matches(r: &Value, taken: &[Overlay], others: &[String]) -> bool {
     let shown = r["shown_status"]
         .as_str()
@@ -1541,6 +1574,61 @@ fn take_status_filter(params: &mut Value) -> Option<(Vec<Overlay>, Vec<String>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed start shows as `error` (first in precedence) while it is
+    /// stored stopped, and `status:error` finds it; `status:stopped` still
+    /// does too.
+    #[test]
+    fn a_failed_start_shows_as_error() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        {
+            let db = d.db();
+            for id in ["f", "ok"] {
+                db.insert_session(&rlord_core::db::NewSession {
+                    id,
+                    name: id,
+                    agent: "claude",
+                    agent_session: None,
+                    project_path: "/tmp",
+                    tmux_session: None,
+                    launch_spec: "{}",
+                    created_at: 1,
+                    repo_path: None,
+                    workspace_path: None,
+                    branch: None,
+                    role: "",
+                })
+                .unwrap();
+                db.set_status(id, rlord_core::types::Status::Stopped, 2)
+                    .unwrap();
+            }
+            db.kv_set(
+                &rlord_core::db::start_failed_key("f"),
+                r#"{"at":3,"exit":1,"text":"boom"}"#,
+            )
+            .unwrap();
+        }
+        let mut rows = vec![
+            json!({"id": "f", "status": "stopped", "limit": {"until": "3pm"}}),
+            json!({"id": "ok", "status": "stopped"}),
+        ];
+        annotate_status(&d, &mut rows, false);
+        assert_eq!(rows[0]["shown_status"], "error");
+        assert_eq!(rows[0]["start_error"]["text"], "boom");
+        assert_eq!(rows[1]["shown_status"], "stopped");
+        assert!(rows[1].get("start_error").is_none());
+        let mut p = json!({"status": ["error"]});
+        let (taken, others) = take_status_filter(&mut p).unwrap();
+        assert_eq!(p["status"], json!([]), "not a stored status");
+        assert!(shown_status_matches(&rows[0], &taken, &others));
+        assert!(!shown_status_matches(&rows[1], &taken, &others));
+        let stopped = ["stopped".to_string()];
+        assert!(shown_status_matches(&rows[0], &[], &stopped));
+        // Started again: no longer shown as an error.
+        let mut row = json!({"id": "f", "status": "starting"});
+        annotate_status(&d, std::slice::from_mut(&mut row), false);
+        assert_eq!(row["shown_status"], "starting");
+    }
 
     #[test]
     fn filters_match_the_status_shown() {

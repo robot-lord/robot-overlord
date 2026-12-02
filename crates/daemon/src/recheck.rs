@@ -12,9 +12,15 @@
 //! renamed outside rlord) is the startup reconcile's, and when tmux can't
 //! answer (no server running included) there is no verdict that pass.
 //!
-//! Bounded: one `tmux list-panes -a` a pass, and one more for each stop.
-//! No tmux call is made under the DB lock; a session is stopped only if
-//! it is still as it was read, under its session lock.
+//! A start that fails shows fast: every few seconds, while any session is
+//! `starting`, a pass looks at those only (the fast lane), so a pane that
+//! died while starting is a failed start (`discover::stop_from_pane`)
+//! within seconds, with the same two-looks rule.
+//!
+//! Bounded: one `tmux list-panes -a` a pass (a fast pass only while
+//! something is starting), and two more for each stop. No tmux call is
+//! made under the DB lock; a session is stopped only if it is still as
+//! it was read, under its session lock.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,33 +31,50 @@ use anyhow::Result;
 use rlord_core::agents::Agent;
 use rlord_core::db::Db;
 use rlord_core::tmux::{self, AgentPane};
-use rlord_core::types::Session;
+use rlord_core::types::{Session, Status};
 
 use crate::Daemon;
 
-/// Time between passes.
-const PASS: Duration = Duration::from_secs(60);
+/// Time between wakes: a fast pass (starting sessions only) each time.
+const WAKE: Duration = Duration::from_secs(3);
+
+/// Every this many wakes, a full pass (about once a minute).
+const FULL_EVERY: u32 = 20;
 
 /// Every tmux session's agent pane, by name (`tmux::agent_panes`; tests
 /// pass their own).
 pub(crate) type Panes<'a> = dyn Fn() -> Result<HashMap<String, AgentPane>> + 'a;
 
-/// Start the checker: a pass now (after `Daemon::startup`'s reconcile),
-/// then one every `PASS`.
+/// What a session's dead pane left, by tmux session name
+/// (`tmux::dead_pane_report`; tests pass their own).
+pub(crate) type Reports<'a> = dyn Fn(&str) -> crate::discover::Report + 'a;
+
+/// Start the checker: a full pass now (after `Daemon::startup`'s
+/// reconcile), then a fast one every `WAKE` and a full one every
+/// `FULL_EVERY` wakes.
 pub fn start(d: &Arc<Daemon>) {
     let d = Arc::clone(d);
     std::thread::spawn(move || {
         let mut gone = Gone::new();
+        let mut wakes: u32 = 0;
         loop {
+            let only_starting = wakes % FULL_EVERY != 0;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pass(&d, &mut gone, &tmux::agent_panes)
+                pass(
+                    &d,
+                    &mut gone,
+                    &tmux::agent_panes,
+                    &tmux::dead_pane_report,
+                    only_starting,
+                )
             }));
             match r {
                 Ok(Err(e)) => tracing::debug!(error = %e, "re-checking panes"),
                 Err(_) => tracing::warn!("re-checking panes panicked"),
                 Ok(Ok(_)) => {}
             }
-            std::thread::sleep(PASS);
+            wakes = wakes.wrapping_add(1);
+            std::thread::sleep(WAKE);
         }
     });
 }
@@ -121,18 +144,30 @@ fn count_look(s: &Session, gone: &mut Gone, dead: Option<String>) -> u8 {
     }
 }
 
-/// One pass. When tmux can't say, no verdict this pass, and the counts
+/// One pass (`only_starting`: a fast pass, over the sessions still
+/// starting; the others' counts are left as they are). When tmux can't
+/// say, no verdict this pass, and the counts of the sessions looked at
 /// start again (two looks in a row means two answered ones). One
 /// session's failure is logged and the pass goes on. Returns how many
 /// sessions were stopped.
-pub(crate) fn pass(d: &Daemon, gone: &mut Gone, panes: &Panes<'_>) -> Result<usize> {
-    let sessions: Vec<Session> = d
+pub(crate) fn pass(
+    d: &Daemon,
+    gone: &mut Gone,
+    panes: &Panes<'_>,
+    reports: &Reports<'_>,
+    only_starting: bool,
+) -> Result<usize> {
+    let running: Vec<Session> = d
         .db()
         .running_sessions()?
         .into_iter()
         .filter(checked)
         .collect();
-    gone.retain(|id, _| sessions.iter().any(|s| &s.id == id));
+    gone.retain(|id, _| running.iter().any(|s| &s.id == id));
+    let sessions: Vec<&Session> = running
+        .iter()
+        .filter(|s| !only_starting || s.status == Status::Starting)
+        .collect();
     // (Nothing to look at: no tmux call.)
     if sessions.is_empty() {
         return Ok(0);
@@ -141,7 +176,9 @@ pub(crate) fn pass(d: &Daemon, gone: &mut Gone, panes: &Panes<'_>) -> Result<usi
         Ok(p) => p,
         Err(e) => {
             tracing::debug!(error = %e, "tmux couldn't say: no verdict this pass");
-            gone.clear();
+            for s in &sessions {
+                gone.remove(&s.id);
+            }
             return Ok(0);
         }
     };
@@ -155,7 +192,7 @@ pub(crate) fn pass(d: &Daemon, gone: &mut Gone, panes: &Panes<'_>) -> Result<usi
         let Some(seen) = seen else {
             continue;
         };
-        match stop(d, s, &seen, panes) {
+        match stop(d, s, &seen, panes, reports) {
             Ok(true) => stopped += 1,
             Ok(false) => {}
             Err(e) => {
@@ -175,16 +212,27 @@ pub(crate) fn pass(d: &Daemon, gone: &mut Gone, panes: &Panes<'_>) -> Result<usi
 /// nothing. Then, under the DB lock with no tmux call, only if the
 /// session is still as it was read: its status, when that last changed,
 /// and its message times. Returns whether it was stopped.
-fn stop(d: &Daemon, s: &Session, seen: &str, panes: &Panes<'_>) -> Result<bool> {
+fn stop(
+    d: &Daemon,
+    s: &Session,
+    seen: &str,
+    panes: &Panes<'_>,
+    reports: &Reports<'_>,
+) -> Result<bool> {
     let _session = d.sessions.lock(&s.id);
     if dead_pane(s, &panes()?).as_deref() != Some(seen) {
         return Ok(false);
     }
+    // A failed start: what the pane said, read before the DB lock.
+    let report = match (s.status, s.tmux_session.as_deref()) {
+        (Status::Starting, Some(t)) => reports(t),
+        _ => None,
+    };
     let db = d.db();
     if !unchanged(&db, s) {
         return Ok(false);
     }
-    crate::discover::stop_from_pane(&db, s)
+    crate::discover::stop_from_pane(&db, s, report)
 }
 
 /// Whether session `s` is still as it was read: its status, when that
@@ -226,6 +274,46 @@ mod tests {
         .unwrap();
         db.set_status(id, Status::Starting, 1).unwrap();
         db.set_status(id, status, at).unwrap();
+    }
+
+    /// No dead pane's report (tests never ask tmux).
+    fn no_report(_: &str) -> crate::discover::Report {
+        None
+    }
+
+    /// A fast pass looks only at the sessions still starting: a pane that
+    /// died while starting is a failed start on two fast looks, with what
+    /// it said; another session's dead pane isn't counted.
+    #[test]
+    fn the_fast_lane_looks_only_at_starting_sessions() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        add(&d.db(), "st", "claude", Status::Starting, 5);
+        add(&d.db(), "id", "claude", Status::Idle, 5);
+        let t = Fake::default();
+        t.set("st", "%1", true);
+        t.set("id", "%2", true);
+        let panes = || t.look();
+        let said = |name: &str| Some((Some(127), format!("{name}: command not found")));
+        let mut gone = Gone::new();
+        assert_eq!(pass(&d, &mut gone, &panes, &said, true).unwrap(), 0);
+        assert_eq!(gone.get("st").map(|l| l.count), Some(1));
+        assert!(!gone.contains_key("id"), "not looked at");
+        assert_eq!(pass(&d, &mut gone, &panes, &said, true).unwrap(), 1);
+        let db = d.db();
+        assert_eq!(db.resolve_ref("st").unwrap().status, Status::Stopped);
+        assert_eq!(db.resolve_ref("id").unwrap().status, Status::Idle);
+        let ev = &db.list_events("st", 1).unwrap()[0];
+        assert_eq!(ev.kind, "start_failed");
+        assert_eq!(ev.payload["text"], "st: command not found");
+        // (Nothing starting: no tmux call.)
+        drop(db);
+        let asked = RefCell::new(false);
+        let look = || -> Result<HashMap<String, AgentPane>> {
+            *asked.borrow_mut() = true;
+            Ok(HashMap::new())
+        };
+        pass(&d, &mut gone, &look, &said, true).unwrap();
+        assert!(!*asked.borrow());
     }
 
     /// tmux as a table: session name to its agent pane; `down`: no server.
@@ -277,19 +365,19 @@ mod tests {
         let status = |id: &str| d.db().resolve_ref(id).unwrap().status;
         let mut gone = Gone::new();
         assert_eq!(
-            pass(&d, &mut gone, &panes).unwrap(),
+            pass(&d, &mut gone, &panes, &no_report, false).unwrap(),
             0,
             "one look isn't proof"
         );
         // A failed look in between: no verdict, and the count starts again.
         *t.down.borrow_mut() = true;
-        assert_eq!(pass(&d, &mut gone, &panes).unwrap(), 0);
+        assert_eq!(pass(&d, &mut gone, &panes, &no_report, false).unwrap(), 0);
         assert!(gone.is_empty());
         *t.down.borrow_mut() = false;
-        assert_eq!(pass(&d, &mut gone, &panes).unwrap(), 0);
-        assert_eq!(pass(&d, &mut gone, &panes).unwrap(), 1);
+        assert_eq!(pass(&d, &mut gone, &panes, &no_report, false).unwrap(), 0);
+        assert_eq!(pass(&d, &mut gone, &panes, &no_report, false).unwrap(), 1);
         for _ in 0..3 {
-            pass(&d, &mut gone, &panes).unwrap();
+            pass(&d, &mut gone, &panes, &no_report, false).unwrap();
         }
         assert_eq!(status("dead"), Status::Stopped);
         assert_eq!(status("alive"), Status::Working);
@@ -319,7 +407,10 @@ mod tests {
             *asked.borrow_mut() = true;
             Ok(HashMap::new())
         };
-        assert_eq!(pass(&d, &mut Gone::new(), &panes).unwrap(), 0);
+        assert_eq!(
+            pass(&d, &mut Gone::new(), &panes, &no_report, false).unwrap(),
+            0
+        );
         assert!(!*asked.borrow());
     }
 
@@ -334,7 +425,7 @@ mod tests {
         let panes = || t.look();
         let mut gone = Gone::new();
         for _ in 0..4 {
-            assert_eq!(pass(&d, &mut gone, &panes).unwrap(), 0);
+            assert_eq!(pass(&d, &mut gone, &panes, &no_report, false).unwrap(), 0);
         }
         assert_eq!(d.db().resolve_ref("s").unwrap().status, Status::Working);
     }
@@ -350,20 +441,20 @@ mod tests {
         t.set("s", "%1", true);
         let panes = || t.look();
         let mut gone = Gone::new();
-        pass(&d, &mut gone, &panes).unwrap();
+        pass(&d, &mut gone, &panes, &no_report, false).unwrap();
         t.set("s", "%7", true);
         assert_eq!(
-            pass(&d, &mut gone, &panes).unwrap(),
+            pass(&d, &mut gone, &panes, &no_report, false).unwrap(),
             0,
             "not the pane seen dead"
         );
         assert_eq!(gone["s"].count, 1);
         let s = d.db().resolve_ref("s").unwrap();
         t.set("s", "%7", false);
-        assert!(!stop(&d, &s, "%7", &panes).unwrap());
+        assert!(!stop(&d, &s, "%7", &panes, &no_report).unwrap());
         t.set("s", "%9", true);
-        assert!(!stop(&d, &s, "%7", &panes).unwrap());
-        assert!(stop(&d, &s, "%9", &panes).unwrap());
+        assert!(!stop(&d, &s, "%7", &panes, &no_report).unwrap());
+        assert!(stop(&d, &s, "%9", &panes, &no_report).unwrap());
     }
 
     /// The count starts again when the status changed since the first dead
@@ -394,10 +485,10 @@ mod tests {
         let panes = || t.look();
         let seen = d.db().resolve_ref("s").unwrap();
         d.db().touch_last_user_msg("s", 7).unwrap();
-        assert!(!stop(&d, &seen, "%1", &panes).unwrap());
+        assert!(!stop(&d, &seen, "%1", &panes, &no_report).unwrap());
         assert_eq!(d.db().resolve_ref("s").unwrap().status, Status::Working);
         let fresh = d.db().resolve_ref("s").unwrap();
-        assert!(stop(&d, &fresh, "%1", &panes).unwrap());
+        assert!(stop(&d, &fresh, "%1", &panes, &no_report).unwrap());
         assert_eq!(d.db().resolve_ref("s").unwrap().status, Status::Stopped);
     }
 }
