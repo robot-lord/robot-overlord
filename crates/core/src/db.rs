@@ -58,7 +58,8 @@ pub fn overlay_end_key(id: &str) -> String {
 /// kv key: session `id`'s last start failed (its pane died while it was
 /// still `starting`): `{at, exit, text}`, set by
 /// `rlord_daemon::discover::stop_from_pane`. It is shown as `error`
-/// while stored `stopped`. Dropped when it starts again or is deleted.
+/// while stored `stopped`. Dropped when it takes any live status again,
+/// is archived, or is deleted.
 pub fn start_failed_key(id: &str) -> String {
     format!("start_failed:{id}")
 }
@@ -1142,6 +1143,9 @@ impl Db {
         // process. Not a stop: a `/clear` stops it a moment.)
         if n > 0 && status == Status::Starting {
             self.kv_delete(&overlay_end_key(id))?;
+        }
+        // A failed start is over once it runs again (any live status).
+        if n > 0 && status != Status::Stopped {
             self.kv_delete(&start_failed_key(id))?;
         }
         if n > 0 && status == Status::Stopped {
@@ -1208,6 +1212,7 @@ impl Db {
         )?;
         if ts.is_some() {
             self.kv_delete(&overlay_end_key(id))?;
+            self.kv_delete(&start_failed_key(id))?;
         }
         Ok(())
     }
@@ -2302,8 +2307,8 @@ mod tests {
         assert_eq!(found, ["overlay_end:a"]);
     }
 
-    /// A failed start is forgotten when the session starts again, and kept
-    /// through anything else.
+    /// A failed start is forgotten when the session runs again (any live
+    /// status) or is archived; kept while it stays stopped.
     #[test]
     fn a_start_clears_the_failed_start() {
         let db = Db::open_in_memory().unwrap();
@@ -2322,12 +2327,23 @@ mod tests {
             role: "",
         })
         .unwrap();
+        let failed = || db.kv_get(&start_failed_key("s")).unwrap();
         db.set_status("s", Status::Stopped, 2).unwrap();
         db.kv_set(&start_failed_key("s"), "{}").unwrap();
-        db.set_status("s", Status::Idle, 3).unwrap();
-        assert!(db.kv_get(&start_failed_key("s")).unwrap().is_some());
+        db.set_status("s", Status::Stopped, 3).unwrap();
+        assert!(failed().is_some(), "still stopped");
         db.set_status("s", Status::Starting, 4).unwrap();
-        assert_eq!(db.kv_get(&start_failed_key("s")).unwrap(), None);
+        assert_eq!(failed(), None);
+        // Came up without passing through `starting` (a hook first).
+        db.set_status("s", Status::Stopped, 5).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_status("s", Status::Idle, 6).unwrap();
+        assert_eq!(failed(), None);
+        // Archived.
+        db.set_status("s", Status::Stopped, 7).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_archived("s", Some(8)).unwrap();
+        assert_eq!(failed(), None);
     }
 
     #[test]

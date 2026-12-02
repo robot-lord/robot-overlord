@@ -164,9 +164,12 @@ pub(crate) fn pass(
         .filter(checked)
         .collect();
     gone.retain(|id, _| running.iter().any(|s| &s.id == id));
+    // (A fast pass: only sessions that have just started. One still
+    // `starting` long after is no failed start, and no reason to look.)
+    let now = rlord_core::types::now_ms();
     let sessions: Vec<&Session> = running
         .iter()
-        .filter(|s| !only_starting || s.status == Status::Starting)
+        .filter(|s| !only_starting || crate::discover::just_started(s, now))
         .collect();
     // (Nothing to look at: no tmux call.)
     if sessions.is_empty() {
@@ -224,8 +227,8 @@ fn stop(
         return Ok(false);
     }
     // A failed start: what the pane said, read before the DB lock.
-    let report = match (s.status, s.tmux_session.as_deref()) {
-        (Status::Starting, Some(t)) => reports(t),
+    let report = match s.tmux_session.as_deref() {
+        Some(t) if crate::discover::just_started(s, rlord_core::types::now_ms()) => reports(t),
         _ => None,
     };
     let db = d.db();
@@ -272,7 +275,13 @@ mod tests {
             role: "",
         })
         .unwrap();
-        db.set_status(id, Status::Starting, 1).unwrap();
+        // (Through another status first, so `at` is when it took this one.)
+        let before = if status == Status::Starting {
+            Status::Stopped
+        } else {
+            Status::Starting
+        };
+        db.set_status(id, before, 1).unwrap();
         db.set_status(id, status, at).unwrap();
     }
 
@@ -287,17 +296,22 @@ mod tests {
     #[test]
     fn the_fast_lane_looks_only_at_starting_sessions() {
         let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
-        add(&d.db(), "st", "claude", Status::Starting, 5);
+        let now = rlord_core::types::now_ms();
+        add(&d.db(), "st", "claude", Status::Starting, now);
         add(&d.db(), "id", "claude", Status::Idle, 5);
+        // Starting for long: its hooks never came. Not looked at.
+        add(&d.db(), "old", "claude", Status::Starting, 5);
         let t = Fake::default();
         t.set("st", "%1", true);
         t.set("id", "%2", true);
+        t.set("old", "%3", true);
         let panes = || t.look();
         let said = |name: &str| Some((Some(127), format!("{name}: command not found")));
         let mut gone = Gone::new();
         assert_eq!(pass(&d, &mut gone, &panes, &said, true).unwrap(), 0);
         assert_eq!(gone.get("st").map(|l| l.count), Some(1));
         assert!(!gone.contains_key("id"), "not looked at");
+        assert!(!gone.contains_key("old"), "not looked at");
         assert_eq!(pass(&d, &mut gone, &panes, &said, true).unwrap(), 1);
         let db = d.db();
         assert_eq!(db.resolve_ref("st").unwrap().status, Status::Stopped);

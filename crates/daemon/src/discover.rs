@@ -176,11 +176,25 @@ fn pane_gone(d: &Daemon, s: &Session, gone: &mut HashMap<String, u8>) -> Result<
 /// status, and its last lines.
 pub(crate) type Report = Option<(Option<i32>, String)>;
 
-/// The report of session `s`'s dead pane, when it was still starting
+/// How long after a (re)start a pane that dies counts as a failed start.
+/// Later, a session still `starting` is one whose hooks never came (its
+/// agent ran): its pane's end is an ordinary stop.
+pub(crate) const START_FAILS_WITHIN_MS: i64 = 60_000;
+
+/// Whether session `s` is still starting, and started at most
+/// `START_FAILS_WITHIN_MS` before `now` (`last_state_change_at`: when it
+/// went `starting`).
+pub(crate) fn just_started(s: &Session, now: i64) -> bool {
+    s.status == Status::Starting
+        && s.last_state_change_at
+            .is_some_and(|t| now - t <= START_FAILS_WITHIN_MS)
+}
+
+/// The report of session `s`'s dead pane, when it had only just started
 /// (only then is it kept: `stop_from_pane`). Asks tmux: never under the
 /// DB lock.
 pub(crate) fn report_if_starting(s: &Session) -> Report {
-    if s.status != Status::Starting {
+    if !just_started(s, now_ms()) {
         return None;
     }
     tmux::dead_pane_report(s.tmux_session.as_deref()?)
@@ -190,8 +204,9 @@ pub(crate) fn report_if_starting(s: &Session) -> Report {
 /// `s` was read (restarted meanwhile: not this pane's end). Returns
 /// whether it was written.
 ///
-/// A pane that ended while the session was still `starting` is a failed
-/// start: stored `stopped` all the same (Enter restarts it), but logged as
+/// A pane that ended while the session was still `starting`, within
+/// `START_FAILS_WITHIN_MS` of its start, is a failed start: stored
+/// `stopped` all the same (Enter restarts it), but logged as
 /// `start_failed` and kept under `start_failed_key` with `report` (read
 /// by the caller before the DB lock), so it shows as `error` with what
 /// the pane said.
@@ -203,7 +218,7 @@ pub(crate) fn stop_from_pane(db: &Db, s: &Session, report: Report) -> Result<boo
     }
     let now = now_ms();
     db.set_status(&s.id, Status::Stopped, now)?;
-    if s.status == Status::Starting {
+    if just_started(s, now) {
         let (exit, text) = report.unwrap_or_default();
         let failed = json!({"at": now, "exit": exit, "text": text}).to_string();
         db.kv_set(&rlord_core::db::start_failed_key(&s.id), &failed)?;
@@ -804,7 +819,7 @@ mod tests {
         })
         .unwrap();
         db.set_status(id, Status::Stopped, 1).unwrap();
-        db.set_status(id, status, 2).unwrap();
+        db.set_status(id, status, now_ms()).unwrap();
         db.resolve_ref(id).unwrap()
     }
 
@@ -828,6 +843,25 @@ mod tests {
         assert_eq!(
             (&kept["exit"], &kept["text"]),
             (&json!(1), &json!("No conversation found"))
+        );
+    }
+
+    /// A session still `starting` long after its start (its hooks never
+    /// came, its agent ran): its pane's end is an ordinary stop.
+    #[test]
+    fn a_pane_that_dies_long_after_its_start_is_just_stopped() {
+        let db = Db::open_in_memory().unwrap();
+        starting(&db, "s", Status::Starting);
+        db.set_status("s", Status::Stopped, 1).unwrap();
+        let long_ago = now_ms() - START_FAILS_WITHIN_MS - 1_000;
+        db.set_status("s", Status::Starting, long_ago).unwrap();
+        let s = db.resolve_ref("s").unwrap();
+        assert!(!just_started(&s, now_ms()));
+        assert!(stop_from_pane(&db, &s, None).unwrap());
+        assert_eq!(db.list_events("s", 1).unwrap()[0].kind, "session_end");
+        assert_eq!(
+            db.kv_get(&rlord_core::db::start_failed_key("s")).unwrap(),
+            None
         );
     }
 
