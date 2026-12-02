@@ -338,6 +338,12 @@ pub fn tools() -> Value {
                 "session": s(SESSION_REF),
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
+        tool("move_session",
+            "Repoint a session at the folder its conversation lives in. rlord follows a Claude session that changes worktree by itself; use this when a restart was refused because the folder is gone, or the user says a session lives elsewhere. Without `path`, rlord finds the conversation on disk. Changes rlord's record only. Claude sessions only; a running session only to where its conversation already is.",
+            json!({
+                "session": s(SESSION_REF),
+                "path": s("Absolute folder to point it at. Omit to use the folder its conversation is filed under"),
+            }), &["session"]),
     ])
 }
 
@@ -1102,6 +1108,13 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             }
             d.rpc(method, json!({"ref": s["id"]}))
         }
+        "move_session" => {
+            let r = session_ref(args)?;
+            d.rpc(
+                "session.move",
+                json!({"ref": r, "path": arg_str(args, "path"), "by": "overlord"}),
+            )
+        }
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -1156,6 +1169,7 @@ mod tests {
         "resume_after_limit",
         "set_auto_resume",
         "session_action",
+        "move_session",
         // (Fetches, and moves rlord's tree in the repo.)
         "repo_latest",
     ];

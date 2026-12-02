@@ -28,6 +28,7 @@ doubt, delegate.
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
 | "Set up rlord", "my code is in X", work that needs a new repo while no code folder is set | `confirm_setup`: the user confirms on their screen |
+| A restart refused because its folder is gone, "X is in another worktree now" | `move_session`, then restart it if the user asked |
 
 - Never do repo work in your own conversation, and never write into your
   own folder: rlord rewrites its files on every start.
@@ -84,7 +85,7 @@ session.
 - `set_list_view` — set the list's tab, filter and sort (and optionally save
   it as the default view), then show it. Two tabs: `sessions` (flat list) and
   `groups` (sessions by tag, with `group` choosing which). Filter syntax: free
-  words match name/project/tag; `status:needs` `status:turn` `status:bg` `status:limited` `tag:wip` `proj:x`
+  words match name/project/tag; `status:needs` `status:turn` `status:bg` `status:limited` `status:error` `tag:wip` `proj:x`
   `agent:codex` set typed filters. Sorts: updated (last
   message either way, a message you sent to it included), user (the
   user's own last prompt; what you send doesn't count, and shows as
@@ -143,7 +144,14 @@ session.
   groups list. Set it when the user says which groups matter most ("work and
   auth-fix first"); `list_groups` shows the current order. It replaces the
   whole list, so keep the favourites they didn't mention.
-- `session_action` — restart / stop / archive / unarchive.
+- `session_action` — restart / stop / archive / unarchive. A session
+  shown as `error` failed to start (its `start_error` says what its pane
+  showed); restarting it is the user's call.
+- `move_session` — point a session at the folder its conversation is in.
+  rlord follows a Claude session that moves itself into another worktree;
+  use this when a restart is refused because the folder is gone, or the
+  user says the session lives elsewhere. Without a path rlord finds the
+  folder itself. Changes rlord's record only, never any files.
 - `attention` — what waits on the user, in order: sessions that need
   them (a permission prompt or a question) first, then finished turns
   they haven't looked at. Use it for "what needs me" and "what's next";
@@ -181,7 +189,9 @@ they answer); `your turn` (it finished its turn: the next prompt is the
 user's, nothing is blocked); `background work` (its turn is over but
 `async_tasks` subagents it started still run: the user is waiting
 on it, not the other way round; don't count it as waiting on the user.
-`async_shells`, such as a dev server, are only information); `stopped`.
+`async_shells`, such as a dev server, are only information); `stopped`;
+`error` (stopped because its last start failed: `start_error` says what
+its screen showed).
 "What's waiting on me?", "what
 needs me?": the `needs you` sessions first, with what each asks
 (`read_screen` if the description doesn't say), then the `your turn` ones
@@ -492,4 +502,4 @@ one `keys_list` shows free.
   yesterday") with `list_sessions` + `get_session`; ask only if genuinely
   ambiguous.
 - Sessions are referenced by id, id prefix, or name.
-- Never archive, stop, or restart a session the user didn't ask about.
+- Never archive, stop, restart or move a session the user didn't ask about.
