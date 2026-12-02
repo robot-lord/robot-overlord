@@ -123,14 +123,6 @@ pub enum Restart {
     Refuse(String),
 }
 
-/// Whether conversation `id` is filed under `folder` in `projects`.
-fn filed_under(projects: &Path, folder: &str, id: &str) -> bool {
-    projects
-        .join(claude::project_slug(&resolved(folder)))
-        .join(format!("{id}.jsonl"))
-        .is_file()
-}
-
 /// Conversation `id`'s transcripts on disk, the likeliest current one
 /// first: the stored one (the path its hooks last named, when it is there
 /// and named for this id), then every project directory's copy, newest
@@ -188,26 +180,35 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
     };
     let here = Path::new(&s.project_path).is_dir();
     let row_dir = projects.join(claude::project_slug(&resolved(&s.project_path)));
+    let in_row = |t: &PathBuf| t.parent() == Some(row_dir.as_path());
+    // (The common case, with no look through every project directory: the
+    // stored transcript is there, under the row's folder.)
+    let stored_here = stored
+        .map(PathBuf::from)
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n == format!("{id}.jsonl").as_str())
+        })
+        .is_some_and(|p| in_row(&p) && p.is_file());
+    if here && stored_here {
+        return Restart::AsIs;
+    }
     let current = transcripts(projects, id, stored);
-    if here
-        && current
-            .first()
-            .is_some_and(|t| t.parent() == Some(row_dir.as_path()))
-    {
+    if here && current.first().is_some_and(in_row) {
         return Restart::AsIs;
     }
     let found = current
         .into_iter()
-        .find_map(|p| rlord_core::import::claude_folder_of(&p));
+        .find_map(|p| rlord_core::import::claude_folder_of(&p).map(|f| (p, f)));
     match found {
-        Some(folder) if Path::new(&folder).is_dir() => {
+        Some((_, folder)) if Path::new(&folder).is_dir() => {
             if resolved(&folder) == resolved(&s.project_path) {
                 Restart::AsIs
             } else {
                 Restart::Moved(place_of(&folder))
             }
         }
-        Some(folder) => Restart::Refuse(filed_under_gone(s, &folder)),
+        Some((t, folder)) => Restart::Refuse(filed_under_gone(s, &t, &folder)),
         None if here => Restart::NoConversation,
         None => Restart::Refuse(format!(
             "{}'s folder {} is gone and it has no conversation on disk: \
@@ -295,13 +296,33 @@ pub(crate) fn settle_restart(
     Ok(out)
 }
 
-/// A conversation filed under `folder`, which is gone.
-fn filed_under_gone(s: &Session, folder: &str) -> String {
+/// The branch conversation `transcript` was last on in `folder` (Claude
+/// records `gitBranch` with each line): the newest line from that folder
+/// naming one, in the head and tail read. None when none does.
+fn branch_in(transcript: &Path, folder: &str) -> Option<String> {
+    let (head, tail) = rlord_core::agents::transcript::read_head_tail(transcript);
+    tail.iter()
+        .rev()
+        .chain(head.iter().rev())
+        .filter(|v| v["cwd"].as_str() == Some(folder))
+        .find_map(|v| v["gitBranch"].as_str())
+        .filter(|b| !b.is_empty() && *b != "HEAD")
+        .map(str::to_string)
+}
+
+/// The conversation `transcript` is filed under `folder`, which is gone:
+/// how to put it back, with that folder's branch when the transcript says.
+fn filed_under_gone(s: &Session, transcript: &Path, folder: &str) -> String {
+    let how = match branch_in(transcript, folder) {
+        Some(b) => format!("git worktree add {folder} {b}"),
+        None => {
+            format!("git worktree add {folder} <its branch>; its conversation doesn't say which")
+        }
+    };
     format!(
         "{}'s conversation is filed under {folder}, which is gone. Put the folder \
-         back (a removed worktree: git worktree add {folder} {}) and restart.",
-        s.name,
-        s.branch.as_deref().unwrap_or("<branch>")
+         back (a removed worktree: {how}) and restart.",
+        s.name
     )
 }
 
@@ -406,7 +427,7 @@ pub fn plan_move(
         }
         None => match &found {
             Some((_, f)) if Path::new(f).is_dir() => resolved(f),
-            Some((_, f)) => bail!(filed_under_gone(s, f)),
+            Some((t, f)) => bail!(filed_under_gone(s, t, f)),
             None => bail!(
                 "{}'s conversation isn't on disk: give its folder (rlord move {} <path>)",
                 s.name,
@@ -414,8 +435,12 @@ pub fn plan_move(
             ),
         },
     };
-    let here = id.is_some_and(|id| filed_under(projects, &path, id))
-        || found.as_ref().is_some_and(|(_, f)| resolved(f) == path);
+    // (By its current transcript, as a restart goes: an older copy under
+    // the path doesn't count.)
+    let path_dir = projects.join(claude::project_slug(&path));
+    let here = found
+        .as_ref()
+        .is_some_and(|(t, f)| resolved(f) == path || t.parent() == Some(path_dir.as_path()));
     if !here {
         match &found {
             // (Claude resumes it only from that folder: moving the record
@@ -425,7 +450,7 @@ pub fn plan_move(
                 s.name,
                 s.name
             ),
-            Some((_, f)) => bail!(filed_under_gone(s, f)),
+            Some((t, f)) => bail!(filed_under_gone(s, t, f)),
             None => {}
         }
     }
@@ -673,17 +698,27 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let gone = format!("{}/.worktrees/gone", d.a);
         let s = mk(&db, "s", "claude", Some("c-1"), &d.a, "");
-        transcript(&d.projects, &gone, "c-1");
-        match restart_place(&d.projects, &s, None) {
-            Restart::Refuse(m) => {
-                assert!(m.contains(&gone), "{m}");
-                assert!(
-                    m.contains(&format!("git worktree add {gone} feat/b")),
-                    "{m}"
-                );
-            }
+        let t = transcript(&d.projects, &gone, "c-1");
+        let refusal = || match restart_place(&d.projects, &s, None) {
+            Restart::Refuse(m) => m,
             other => panic!("expected a refusal, got {other:?}"),
-        }
+        };
+        // The transcript doesn't say its branch: left out, and said so
+        // (never the row's own branch, which is another folder's).
+        let m = refusal();
+        assert!(
+            m.contains(&format!("git worktree add {gone} <its branch>")),
+            "{m}"
+        );
+        assert!(!m.contains("feat/b"), "{m}");
+        // It does: that folder's branch.
+        let line = json!({"type": "user", "cwd": gone, "gitBranch": "feat/gone"});
+        std::fs::write(&t, format!("{line}\n")).unwrap();
+        let m = refusal();
+        assert!(
+            m.contains(&format!("git worktree add {gone} feat/gone")),
+            "{m}"
+        );
     }
 
     #[test]
@@ -886,11 +921,42 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(
-                e.contains(&format!("git worktree add {gone} feat/b")),
+                e.contains(&format!("git worktree add {gone} <its branch>")),
                 "{e}"
             );
             assert!(!e.contains("rlord move"), "{e}");
         }
+    }
+
+    /// A move goes by the current transcript (stored, else newest), as a
+    /// restart does: an older copy under the path isn't "its conversation
+    /// is there".
+    #[test]
+    fn a_move_to_a_stale_copy_is_refused() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        let c = format!("{}/c", d.a);
+        std::fs::create_dir_all(&c).unwrap();
+        mk(&db, "s", "claude", Some("c-1"), &d.a, "");
+        db.set_status("s", Status::Idle, 2).unwrap();
+        let old = transcript(&d.projects, &c, "c-1");
+        let new = transcript(&d.projects, &d.b, "c-1");
+        let at = |p: &Path, secs: u64| {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        at(&old, 1_000);
+        at(&new, 2_000);
+        let e = session_move_in(&db, &json!({"ref": "s", "path": c}), &d.projects)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(&format!("filed under {}", d.b)), "{e}");
+        assert_eq!(db.resolve_ref("s").unwrap().project_path, d.a);
     }
 
     #[test]

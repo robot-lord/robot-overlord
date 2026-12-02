@@ -1482,7 +1482,8 @@ pub fn session_restart_with(
     }
     logged(
         "setting its status",
-        db.set_status(&s.id, Status::Starting, now).map(|_| ()),
+        db.set_status(&s.id, Status::Starting, now)
+            .and_then(|_| db.restamp_start(&s.id, now)),
     );
     // Listed in the gate again (no longer stopped). (A resumed Codex runs
     // no hook before its next prompt.)

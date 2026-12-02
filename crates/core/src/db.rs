@@ -1155,6 +1155,17 @@ impl Db {
         Ok(n > 0)
     }
 
+    /// A (re)start of session `id`, already `starting`: its state time is
+    /// now (`set_status` stamps it only on a change), so a failed start is
+    /// told by this start's time.
+    pub fn restamp_start(&self, id: &str, ts: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET last_state_change_at = ?2 WHERE id = ?1 AND status = 'starting'",
+            params![id, ts],
+        )?;
+        Ok(())
+    }
+
     /// Mark sub-agents still open as finished, for one stopped session or
     /// (None) every stopped session. Claude doesn't always record an agent's
     /// end, and one can't keep running once its session has stopped.
@@ -2339,6 +2350,12 @@ mod tests {
         db.kv_set(&start_failed_key("s"), "{}").unwrap();
         db.set_status("s", Status::Idle, 6).unwrap();
         assert_eq!(failed(), None);
+        // A restart of one already starting: its state time is the
+        // restart's.
+        db.set_status("s", Status::Starting, 10).unwrap();
+        db.set_status("s", Status::Starting, 20).unwrap();
+        db.restamp_start("s", 20).unwrap();
+        assert_eq!(db.resolve_ref("s").unwrap().last_state_change_at, Some(20));
         // Archived.
         db.set_status("s", Status::Stopped, 7).unwrap();
         db.kv_set(&start_failed_key("s"), "{}").unwrap();

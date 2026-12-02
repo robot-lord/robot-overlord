@@ -332,13 +332,6 @@ impl Daemon {
         Ok(())
     }
 
-    /// For a restart of session `r` (every path that restarts one calls it
-    /// before taking the DB lock and passes the answer as the restart's
-    /// `hooks_work`): whether rlord's hooks still work for its agent, when
-    /// its background goes by hook; None otherwise (nothing to check). It
-    /// reads the agent's settings files, so never under the lock.
-    /// (Overlords, restarted by `overlord.rs` and `recall.rs`, have no
-    /// background: nothing to ask.)
     /// Before a restart of session `r`: where its conversation is
     /// (`moves::prepare`: it reads the disk and may run git), never under
     /// the DB lock. None for an overlord or an unknown session.
@@ -376,6 +369,13 @@ impl Daemon {
         )
     }
 
+    /// For a restart of session `r` (every path that restarts one calls it
+    /// before taking the DB lock and passes the answer as the restart's
+    /// `hooks_work`): whether rlord's hooks still work for its agent, when
+    /// its background goes by hook; None otherwise (nothing to check). It
+    /// reads the agent's settings files, so never under the lock.
+    /// (Overlords, restarted by `overlord.rs` and `recall.rs`, have no
+    /// background: nothing to ask.)
     pub fn restart_hooks(&self, r: &str) -> Option<bool> {
         let agent = {
             let db = self.db();

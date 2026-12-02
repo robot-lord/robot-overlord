@@ -347,10 +347,12 @@ shell is: that is where a resume finds it.
   the stored `transcripts.source_path`, else the newest copy in any
   project directory (one `read_dir`, a stat each). Under the row's folder:
   as is (not just any copy there: a move missed while rlord was down
-  leaves an older one behind). Elsewhere: repoint to its folder (a `cwd`
-  in it matching its directory, `import::claude_folder_of`), or refuse
-  when that folder is gone, with the `git worktree add` line that brings
-  it back. Nowhere, folder there: a new conversation under the same id,
+  leaves an older one behind; the stored one there is checked first, with
+  no look through the projects). Elsewhere: repoint to its folder (a
+  `cwd` in it matching its directory, `import::claude_folder_of`), or
+  refuse when that folder is gone, with the `git worktree add` line that
+  brings it back (that folder's branch from the transcript's `gitBranch`,
+  else left out and said so). A move goes by the same transcript. Nowhere, folder there: a new conversation under the same id,
   said in the `restarted` event (`conversation`). Every agent: a folder
   that isn't a directory refuses the restart (tmux would start the pane
   somewhere else). Nothing is written before the pane starts: the move
@@ -520,9 +522,12 @@ fast pass looks only at the ones that went `starting` in the last minute
   renamed outside rlord: the startup reconcile handles a missing one),
   and any tmux failure, "no server running" included (the counts start
   again).
-- **A failed start.** A pane that died while its session was still
-  `starting`, within a minute of the start (`discover::just_started`;
-  later, its hooks never came and its agent ran: an ordinary stop), from
+- **A failed start.** A pane that died with a nonzero exit status while
+  its session was still `starting`, within a minute of the start
+  (`discover::just_started`: the state time, restamped at every restart,
+  else `created_at` for a new session or fork; later, its hooks never
+  came and its agent ran). Exit 0 (a quit before any hook) or a status
+  tmux can't give (a signal, the pane gone) is an ordinary stop. From
   this check's stop, `discover`'s or `opencode.rs`'s (one
   `discover::stop_from_pane`), is stored `stopped` all the same, so Enter
   restarts it, but logged `start_failed` and kept under kv

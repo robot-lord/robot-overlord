@@ -46,19 +46,28 @@ pub fn updated_at(s: &Session) -> i64 {
         .fold(s.created_at, i64::max)
 }
 
-/// When session `s`'s last start failed (it is stored stopped with a
-/// `start_failed` report: shown as `error`), if it did.
-fn start_failed_at(db: &Db, s: &Session) -> Option<i64> {
-    if s.status != Status::Stopped {
-        return None;
-    }
-    let v: Value = serde_json::from_str(&db.kv_get(&start_failed_key(&s.id)).ok()??).ok()?;
-    v["at"].as_i64()
+/// When each session's last start failed (a `start_failed` report:
+/// shown as `error` while stored stopped), by id. One kv read.
+fn failed_starts(db: &Db) -> std::collections::HashMap<String, i64> {
+    let prefix = start_failed_key("");
+    db.kv_prefix(&prefix)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let at = serde_json::from_str::<Value>(&v).ok()?["at"].as_i64()?;
+            Some((k.strip_prefix(&prefix)?.to_string(), at))
+        })
+        .collect()
 }
 
-/// `updated_at`, with a failed start as news too.
-fn updated_or_failed(db: &Db, s: &Session) -> i64 {
-    updated_at(s).max(start_failed_at(db, s).unwrap_or(0))
+/// `updated_at`, with a failed start (`failed_starts`) as news too.
+fn updated_or_failed(failed: &std::collections::HashMap<String, i64>, s: &Session) -> i64 {
+    let at = failed
+        .get(&s.id)
+        .filter(|_| s.status == Status::Stopped)
+        .copied()
+        .unwrap_or(0);
+    updated_at(s).max(at)
 }
 
 /// What's missing from a session's meta-context.
@@ -110,12 +119,13 @@ fn collect(db: &Db, params: &Value) -> Result<Collected> {
         .into_iter()
         .filter(|s| s.role.is_empty())
         .collect();
-    live.sort_by_key(|s| std::cmp::Reverse(updated_or_failed(db, s)));
+    let failed = failed_starts(db);
+    live.sort_by_key(|s| std::cmp::Reverse(updated_or_failed(&failed, s)));
     let total = live.len();
     let mut pending = Vec::new();
     for s in &live {
         let reviewed = reviewed_at(db, &s.id);
-        let changed = reviewed.is_none_or(|r| updated_or_failed(db, s) > r);
+        let changed = reviewed.is_none_or(|r| updated_or_failed(&failed, s) > r);
         if changed || all {
             pending.push((s, reviewed, changed));
         }
@@ -135,7 +145,7 @@ fn collect(db: &Db, params: &Value) -> Result<Collected> {
                 "dir": s.project_path, "branch": s.branch,
                 "description": s.description, "tags": s.tags,
                 "has_notes": !s.notes.trim().is_empty(),
-                "updated": rel_age(Some(updated_or_failed(db, s))),
+                "updated": rel_age(Some(updated_or_failed(&failed, s))),
                 "reviewed": reviewed.map(|r| rel_age(Some(r))),
                 "changed_since_review": changed,
                 "flags": flags(s),
