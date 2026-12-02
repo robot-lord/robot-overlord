@@ -2,7 +2,11 @@
 
 # Sessions that change folder
 
-Plan only; nothing is built yet. Branch `fix/session-folder-moves`.
+Built on branch `fix/session-folder-moves` (1.19.0), pushed, no PR yet.
+What lasts is promoted into `docs/architecture.md` ("Sessions that
+change folder", "Stale statuses re-checked", "Failure model") and
+`docs/guide.md`. Left before shipping: review, the live checks (L1), and
+reconciling this file (see Owed).
 
 ## The bug
 
@@ -42,6 +46,40 @@ created (there is no setter in `core/src/db.rs`).
 6. No fix-up for sessions already damaged: the user runs
    `rlord move <session>` on them (the standing "no install migrations"
    decision).
+7. **Q1 decided (parent session):** folder there, no transcript anywhere:
+   start a new conversation under the same id (today's behaviour), and
+   say so in the `restarted` event (`conversation: "none on disk: …"`).
+8. **Q2 decided:** recreating a removed worktree at restart is a
+   follow-up, not in this effort (Owed).
+9. **Q3 decided:** Codex and OpenCode only get the missing-folder refusal
+   at restart. No move-following, no Codex `move`, no live check L2.
+   Following and `move` are Claude-only: `session.move` refuses any other
+   agent with a message saying so. Step 9 (Codex `tui.resume_cwd` on
+   resume) is dropped.
+10. **Q4 decided:** version `1.19.0`.
+
+## As built: deviations from the plan
+
+- `moves::Restart` has a fourth case, `NoConversation` (folder there,
+  nothing on disk), so the restart can say so in its event (Q1).
+- `workspace_path` on a repoint is the linked worktree's top
+  (`git::repo_root`), not the folder itself: they're the same after an
+  `EnterWorktree`, and the top is right when the folder is a subfolder.
+- `find_conversation` tries the stored transcript first, then the others
+  newest first, and takes the first whose folder can be read (one with
+  no matching `cwd` is skipped rather than ending the look).
+- `restart_place` and `from_hook` skip overlords themselves too (not only
+  their callers), so the guard is testable.
+- `recheck::pass` and `stop` take a `Reports` function (tests pass their
+  own; they never call tmux). A fast pass leaves the counts of sessions
+  it doesn't look at alone.
+- The test `opencode_and_daemon_codex_sessions_are_not_moved` became
+  `only_claude_sessions_are_moved` (Q3). The Whose::Other hook test uses
+  a Codex session (a Claude hook is never `Other`: Claude mints ids, so
+  another id is adopted; `from_hook` already drops a hook whose
+  `session_id` isn't the bound one).
+- `status:error` is taken out of the DB query like `limited` (it isn't
+  stored).
 
 ## Per agent
 
@@ -386,6 +424,12 @@ report as a value).
 
 ## Owed
 
+- Reconcile this file at the PR that ships it: the docs are promoted
+  already; `git rm` it and keep a residue in `docs/working-archive/` with
+  the items below.
+- L1 (live, needs the user's go-ahead): hooks after `EnterWorktree` name
+  the transcript under the new slug. If not, the restart look still
+  repoints.
 - Recreating a removed worktree at restart (Q2).
 - Following Codex and OpenCode, if either grows a way to change folder.
 - Asking before a restart that would kill background agents or shells

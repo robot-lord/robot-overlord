@@ -424,6 +424,22 @@ B]] [-a]`.
 A fork shows `⑂` before its name; its details say what it was forked
 from, and the original's say its forks (`rlord show` too).
 
+### Sessions that change folder
+
+A Claude Code session can move itself into another worktree (its
+`EnterWorktree`) and keep its conversation there. rlord follows it: the
+list's folder, worktree and branch change with it, and a restart resumes
+it in the new place. If the folder its conversation is filed under is
+gone, the restart is refused and says how to bring it back (`git
+worktree add <folder> <branch>`); rlord never starts a session in a
+folder that is gone.
+
+To point a session somewhere by hand: `rlord move <session> [path]`, or
+ask the overlord. Without a path rlord finds the conversation on disk and
+uses its folder. It changes rlord's record only, never any files, and
+works for Claude Code sessions (Codex and OpenCode sessions don't change
+folder; a restart of one whose folder is gone is refused).
+
 ## Codex sessions
 
 A session runs on Claude Code, the Codex CLI or OpenCode (next section).
@@ -882,8 +898,11 @@ mid-turn on a permission prompt or a question, until you answer); **your
 turn** (it finished; the next prompt is yours); **◔ bg N** (Claude Code
 only: its turn is over but N subagents it started in the background
 still run, so you are waiting on it; background shell commands such as a
-dev server don't count, the details list them); **stopped**.
-Filter with `status:needs`, `status:turn`, `status:bg`, `status:working`. (A session stopped on a
+dev server don't count, the details list them); **stopped**; **✕ error**
+(its last start failed: its pane died before the agent came up; the
+details and `rlord show` say what the pane showed, and `enter` starts it
+again).
+Filter with `status:needs`, `status:turn`, `status:bg`, `status:working`, `status:error`. (A session stopped on a
 usage limit shows that instead, and `status:limited` lists those: see
 "Usage limits".) Run `rlord install-hooks`
 again after updating rlord: "needs you" clearing when the agent moves on

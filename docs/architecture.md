@@ -319,6 +319,50 @@ nothing it could change; OpenCode: its server's `generate` call, which
 adds nothing to the conversation, else a throwaway archived session that
 is deleted afterwards).
 
+### Sessions that change folder (`daemon/src/moves.rs`)
+
+A session's folder (`project_path`, with `repo_path`, `workspace_path`
+and `branch`) is where its agent files the conversation, not where its
+shell is: that is where a resume finds it.
+
+| | Bound to a folder by | Moves | What rlord does |
+|---|---|---|---|
+| Claude Code | its transcript at `<config>/projects/<slug of the folder>/<id>.jsonl`; `--resume` looks under the slug of the folder it runs in | it can enter another worktree itself: same id, transcript now under the new slug | follows it (hook, restart look), `rlord move` |
+| Codex | its thread (rollouts by date, not folder) | never by itself | a restart in a missing folder is refused |
+| OpenCode | its session row's `directory` on its server | not from outside OpenCode | a restart in a missing folder is refused |
+
+- **A move (Claude)**: a hook of the session's own conversation whose
+  `transcript_path` sits in a project directory that isn't the slug of
+  the row's folder. `cwd` alone is never the test (a `cd` into a
+  subfolder or another repo changes it, not where the transcript is
+  filed). The new folder is the nearest ancestor of the hook's `cwd`
+  whose slug is that directory's name (the slug is lossy; `cwd` gives the
+  candidates), and must be a directory; else nothing changes yet.
+  Worked out before the DB lock (`moves::from_hook`, git for the new
+  place) on `SessionStart`, `UserPromptSubmit`, `Stop` and `StopFailure`,
+  applied only if the row is still where it was read. Never from a
+  replayed hook, another conversation, or a hook from outside the pane.
+- **At a restart** (`moves::restart_place`, before anything is
+  written): a Claude conversation not under the row's folder is looked
+  for on disk (the stored `transcripts.source_path`, then every project
+  directory: one `read_dir`, a stat each). Found: repoint to its folder
+  (a `cwd` in it matching its directory, `import::claude_folder_of`), or
+  refuse when that folder is gone, with the `git worktree add` line that
+  brings it back. Nowhere, folder there: a new conversation under the
+  same id, said in the `restarted` event (`conversation`). Every agent:
+  a folder that isn't a directory refuses the restart (tmux would start
+  the pane somewhere else).
+- **By hand**: `rlord move <session> [path]`, MCP `move_session`
+  (`session.move`, under the session's lock). Claude sessions only.
+  Without a path, the folder its conversation is filed under. Refused:
+  a path that isn't a folder, a conversation filed elsewhere (named), and
+  a running session unless its conversation is under the path.
+- A repoint writes the four columns and logs `moved` `{from, to, by:
+  hook|restart|user|overlord}`. It changes rlord's record only: nothing
+  in an agent's own storage is moved or written. Overlords are never
+  repointed (their folder is rlord's), nor is a fork still to be made
+  (`fork::pending`). A moved parent is forked from its new folder.
+
 ### Codex on its shared background server (daemon mode)
 
 Codex runs one app-server daemon per user; a TUI started without
@@ -444,7 +488,9 @@ A stored status moves only when an event moves it. An agent that crashed
 without its `SessionEnd` leaves a live status behind on a dead pane.
 Once at daemon start and then every minute, plain code looks at the
 sessions that follow hooks (Claude, and Codex with trusted hooks;
-`discover` and `opencode.rs` watch their own):
+`discover` and `opencode.rs` watch their own). In between, every 3s, a
+fast pass looks at the `starting` ones only (none: no tmux call), so a
+start that fails shows within seconds:
 
 - One `list-panes -a` a pass reads each tmux session's agent pane where
   it is certain: the pinned `@rlord_pane` when it is in the session;
@@ -468,6 +514,16 @@ sessions that follow hooks (Claude, and Codex with trusted hooks;
   renamed outside rlord: the startup reconcile handles a missing one),
   and any tmux failure, "no server running" included (the counts start
   again).
+- **A failed start.** A pane that died while its session was still
+  `starting` (this check's stop, `discover`'s or `opencode.rs`'s: one
+  `discover::stop_from_pane`) is stored `stopped` all the same, so Enter
+  restarts it, but logged `start_failed` and kept under kv
+  `start_failed:<id>` `{at, exit, text}` (the pane's exit status and last
+  lines, clipped to 400 chars: `tmux::dead_pane_report`, read before the
+  DB lock). The list shows it as `error` (`start_error` on the row, first
+  in `shown_status`'s precedence; `status:error` filters it). A start
+  drops the key. Storing `error` instead would break the many places that
+  read "not stopped" as running.
 
 ### Usage limits (`daemon/src/limits.rs`)
 
@@ -936,7 +992,8 @@ apart from the overlord's notes (`context`) and related sessions
 (`related`); `update_session` adds to them (`add_context`,
 `add_related`); `get_session` shows them as `background`. See "Session
 background". `fork_session` calls `session.fork` (see "Forking a
-session"); session rows carry `forked_from`.
+session"); session rows carry `forked_from`. `move_session` calls
+`session.move` (see "Sessions that change folder").
 
 #### The latest code (`repo_latest`)
 
@@ -1076,7 +1133,7 @@ A small skill/CLAUDE.md snippet documents the tools and conventions
 
 Thin UDS client, ~1 round-trip per command: `rlord ls` (rich table,
 `--sort last-agent-msg --status waiting --tag foo`), `new`, `fork`, `setup`, `attach`, `send`,
-`restart`, `archive`, `rename`, `tag`, `log <id>` (event history), `doctor`,
+`restart`, `archive`, `rename`, `move`, `tag`, `log <id>` (event history), `doctor`,
 `daemon`. Also the plumbing subcommands: `hook emit`, `mcp`,
 `claude install-hooks`, `codex install-notify`.
 
@@ -1950,6 +2007,11 @@ add`); reading and inserting under it, through `methods::start`, the tail
 | Resumed at a restart once | its transcript is on disk (from its first message) | it is bound and its rollout is on disk | at once |
 | New worktree | yes (`--resume` finds the parent from another worktree of the repo, and from a subfolder of it) | yes (`tui.resume_cwd`: below) | no: the server gives a fork its parent's folder |
 
+A fork runs from its parent's folder as rlord has it: a Claude parent that
+moved itself into another worktree is forked from where rlord followed it
+(see "Sessions that change folder"). A fork still to be made keeps its own
+folder; it is never looked up on disk.
+
 Until then a restart forks again (kv `fork_pending`, `fork::pending`,
 written with the row before the pane starts, as is `bind_fork`), logged
 as `reforked` with its new branch point, and sent the words it was
@@ -2130,6 +2192,10 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
 - **tmux server death**: same as reboot from the daemon's perspective.
 - **Wrong-conversation resume**: structurally prevented by the id trust rule;
   refusal starts a fresh conversation and logs an event explaining why.
+- **A session's folder gone or moved**: a restart never starts an agent in
+  a folder that is gone, and never opens an empty conversation while
+  Claude's transcript is on disk elsewhere: it repoints, or refuses with
+  what to do (see "Sessions that change folder").
 
 ## Phased plan
 
