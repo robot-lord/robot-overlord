@@ -14,6 +14,7 @@ pub mod limits;
 pub mod locks;
 pub mod mcp;
 pub mod methods;
+pub mod moves;
 pub mod opencode;
 pub mod overlord;
 pub mod own;
@@ -553,7 +554,7 @@ impl Daemon {
         // being typed into it (locks.rs: this lock before the DB's).
         let session_id = matches!(
             method,
-            "session.restart" | "session.stop" | "session.archive"
+            "session.restart" | "session.stop" | "session.archive" | "session.move"
         )
         .then(|| {
             let r = params["ref"].as_str().unwrap_or("");
@@ -635,6 +636,28 @@ impl Daemon {
                 .and_then(|i| self.db().resolve_ref(i).ok());
             turn_open = s.and_then(|s| methods::turn_open_for(&s, &params));
         }
+        // A Claude session that moved itself into another folder (its
+        // transcript filed under another project folder): where it went is
+        // read from git here, not under the DB lock (`moves::from_hook`).
+        let mut moved = None;
+        if method == "hook.emit"
+            && params["agent"] == "claude"
+            && matches!(
+                params["event"].as_str(),
+                Some("SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure")
+            )
+        {
+            let s = params["instance"]
+                .as_str()
+                .and_then(|i| self.db().resolve_ref(i).ok());
+            moved = s.and_then(|s| {
+                let to = moves::from_hook(&s, &params["payload"])?;
+                Some(moves::HookMove {
+                    from: s.project_path,
+                    to: moves::place_of(&to),
+                })
+            });
+        }
         let db = self.db();
         let r = match method {
             "session.list" => methods::session_list(&db, &params),
@@ -662,6 +685,7 @@ impl Daemon {
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
+            "session.move" => moves::session_move(&db, &params),
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),
@@ -677,7 +701,7 @@ impl Daemon {
             "session.group" => methods::session_group(&db, &params),
             "session.log" => methods::session_log(&db, &params),
             "hook.emit" => {
-                let r = methods::hook_emit_turn(&db, &params, turn_open);
+                let r = methods::hook_emit_turn(&db, &params, turn_open, moved.as_ref());
                 methods::save_cursors(&db);
                 r
             }
@@ -2604,7 +2628,7 @@ mod tests {
             // read, only past the cheap checks.)
             let s = db.resolve_ref("01cl").unwrap();
             let open = methods::turn_open_for(&s, &p);
-            methods::hook_emit_turn(&db, &p, open).unwrap()
+            methods::hook_emit_turn(&db, &p, open, None).unwrap()
         };
         let stopped_at = db.resolve_ref("01cl").unwrap().last_agent_msg_at.unwrap();
         // A client can't claim a turn open: only the typed argument counts.
@@ -2788,6 +2812,122 @@ mod tests {
         assert_eq!(o["role"], "overlord");
         assert_eq!(o["conversations"]["earlier"], 2);
         assert_eq!(o["conversations"]["reason"], "switched");
+    }
+
+    /// A session in the test DB for the hook-move tests, idle at `/r/a`.
+    fn mover(db: &Db, id: &str, agent: &str, conv: &str) {
+        db.insert_session(&rlord_core::db::NewSession {
+            id,
+            name: id,
+            agent,
+            agent_session: Some(conv),
+            project_path: "/r/a",
+            tmux_session: Some("rlord_mover_absent"),
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: Some("/r"),
+            workspace_path: None,
+            branch: Some("main"),
+            role: "",
+        })
+        .unwrap();
+        db.set_status(id, rlord_core::types::Status::Idle, 1)
+            .unwrap();
+    }
+
+    fn to_b() -> moves::HookMove {
+        moves::HookMove {
+            from: "/r/a".into(),
+            to: moves::Place {
+                project_path: "/r/.worktrees/b".into(),
+                repo_path: Some("/r".into()),
+                workspace_path: Some("/r/.worktrees/b".into()),
+                branch: Some("feat/b".into()),
+            },
+        }
+    }
+
+    /// A Claude session that moved itself into another worktree: its next
+    /// hook repoints the row there (folder, worktree, branch) and logs it.
+    /// Not when the row changed since the move was worked out.
+    #[test]
+    fn a_hook_from_a_new_worktree_repoints_the_session() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m1", "claude", "c-1");
+        let stop = json!({"instance": "m1", "agent": "claude", "event": "Stop",
+                          "payload": {"session_id": "c-1", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b",
+                                      "transcript_path": "/p/-r--worktrees-b/c-1.jsonl"}});
+        let none = |_: rlord_core::agents::Agent, _: &str| rlord_core::agents::Indexed::NoIndex;
+        methods::hook_emit_moved(&db, &stop, &none, &to_b()).unwrap();
+        let s = db.resolve_ref("m1").unwrap();
+        assert_eq!(
+            (
+                s.project_path.as_str(),
+                s.workspace_path.as_deref(),
+                s.branch.as_deref(),
+                s.repo_path.as_deref()
+            ),
+            (
+                "/r/.worktrees/b",
+                Some("/r/.worktrees/b"),
+                Some("feat/b"),
+                Some("/r")
+            )
+        );
+        let ev = db
+            .list_events("m1", 10)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "moved")
+            .unwrap();
+        assert_eq!(
+            ev.payload,
+            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook"})
+        );
+        // Worked out from a row that has moved on since: not applied.
+        let mut stale = to_b();
+        stale.from = "/r/a".into();
+        stale.to.project_path = "/elsewhere".into();
+        methods::hook_emit_moved(&db, &stop, &none, &stale).unwrap();
+        assert_eq!(
+            db.resolve_ref("m1").unwrap().project_path,
+            "/r/.worktrees/b"
+        );
+    }
+
+    /// Another conversation's hook in the pane (a sub-agent's thread)
+    /// never repoints the session.
+    #[test]
+    fn another_conversations_hook_never_repoints() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m2", "codex", "t-1");
+        let stop = json!({"instance": "m2", "agent": "codex", "event": "Stop",
+                          "payload": {"session_id": "t-2", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b"}});
+        let sub = |_: rlord_core::agents::Agent, _: &str| rlord_core::agents::Indexed::SubAgent;
+        methods::hook_emit_moved(&db, &stop, &sub, &to_b()).unwrap();
+        let s = db.resolve_ref("m2").unwrap();
+        assert_eq!(s.project_path, "/r/a");
+        assert!(db
+            .list_events("m2", 10)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != "moved"));
+    }
+
+    /// A hook replayed from the spool (the daemon was down) is old news:
+    /// it never repoints the session, whatever its transcript path says.
+    #[test]
+    fn a_replayed_hook_never_repoints() {
+        let db = Db::open_in_memory().unwrap();
+        mover(&db, "m3", "claude", "c-1");
+        let stop = json!({"instance": "m3", "agent": "claude", "event": "Stop",
+                          "payload": {"session_id": "c-1", "hook_event_name": "Stop",
+                                      "cwd": "/r/.worktrees/b",
+                                      "transcript_path": "/p/-r--worktrees-b/c-1.jsonl"}});
+        methods::hook_replay(&db, &stop).unwrap();
+        assert_eq!(db.resolve_ref("m3").unwrap().project_path, "/r/a");
     }
 
     /// A session on Codex's daemon: its hooks arrive with no session named
