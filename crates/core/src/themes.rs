@@ -146,7 +146,8 @@ impl Palette {
     /// the terminal and the TUI. The names keep the meaning they have in
     /// the page's CSS: `accent` is what can be acted on (the overlord's
     /// colour, as the page has always drawn it), `info` the theme's own
-    /// accent (working), `ok`/`warn`/`bad` its green, yellow and red.
+    /// accent, `ok`/`warn`/`bad` its green, yellow and red. `st-*` are
+    /// the statuses in the TUI's colours.
     pub fn page(&self) -> Vec<(&'static str, String)> {
         let bg = self
             .bg
@@ -176,6 +177,16 @@ impl Palette {
             ("bad", self.red),
             // A banner over the page: a wash of the overlord's colour.
             ("banner", mix(bg, self.overlord, 15)),
+            // Each status in the TUI's colour (`theme::status_parts`,
+            // `state_chip`), so a status reads the same on both screens.
+            ("st-working", self.green),
+            ("st-waiting", self.yellow),
+            ("st-idle", self.cyan),
+            ("st-error", self.red),
+            ("st-starting", self.overlord),
+            ("st-stopped", self.faint),
+            ("st-limited", self.yellow),
+            ("st-background", self.accent),
         ]
         .into_iter()
         .map(|(k, c)| (k, c.hex()))
@@ -648,6 +659,11 @@ mod tests {
         assert_eq!(l["bg"], "#eff1f5");
         assert_eq!(l["bg"], resolve("catppuccin", false).terminal()[0].1);
         assert_eq!(l["fg"], "#4c4f69");
+        // Statuses in the TUI's colours: working green, your turn cyan.
+        let dark = resolve("rlord", true);
+        assert_eq!(d["st-working"], dark.green.hex());
+        assert_eq!(d["st-idle"], dark.cyan.hex());
+        assert_eq!(d["st-waiting"], dark.yellow.hex());
         // Every theme: the same names, all `#rrggbb`; text far from the page.
         let lum = |hex: &str| {
             let n = u32::from_str_radix(&hex[1..], 16).unwrap();
@@ -655,7 +671,7 @@ mod tests {
         };
         for p in THEMES {
             let c = p.page();
-            assert_eq!(c.len(), 12, "{}", p.name);
+            assert_eq!(c.len(), 20, "{}", p.name);
             for (k, v) in &c {
                 assert!(v.len() == 7 && v.starts_with('#'), "{} {k} {v}", p.name);
             }

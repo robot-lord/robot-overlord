@@ -37,6 +37,14 @@
       "line": "#2b2b2c",
       "ok": "#87d787",
       "panel": "#1a1a1c",
+      "st-background": "#5fafff",
+      "st-error": "#ff5f5f",
+      "st-idle": "#5fd7d7",
+      "st-limited": "#ffd75f",
+      "st-starting": "#af87ff",
+      "st-stopped": "#585858",
+      "st-waiting": "#ffd75f",
+      "st-working": "#87d787",
       "warn": "#ffd75f"
     }
   },
@@ -79,6 +87,14 @@
       "line": "#d5d5d5",
       "ok": "#008700",
       "panel": "#e6e6e6",
+      "st-background": "#005fd7",
+      "st-error": "#d70000",
+      "st-idle": "#008787",
+      "st-limited": "#af8700",
+      "st-starting": "#8700af",
+      "st-stopped": "#949494",
+      "st-waiting": "#af8700",
+      "st-working": "#008700",
       "warn": "#af8700"
     }
   },

@@ -93,6 +93,15 @@ export const PAGE_TOKENS = [
   "warn",
   "bad",
   "banner",
+  // Each status in the TUI's colour (the `.st-*` classes, desktop.css).
+  "st-working",
+  "st-waiting",
+  "st-idle",
+  "st-error",
+  "st-starting",
+  "st-stopped",
+  "st-limited",
+  "st-background",
 ] as const;
 
 /** Shadows and the dimming behind a dialog: the theme says only dark or light. */

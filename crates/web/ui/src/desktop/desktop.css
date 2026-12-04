@@ -20,9 +20,17 @@
   --warn: #ffd75f;
   --bad: #ff5f5f;
   --banner: #2a2437;
+  --st-working: #87d787;
+  --st-waiting: #ffd75f;
+  --st-idle: #5fd7d7;
+  --st-error: #ff5f5f;
+  --st-starting: #af87ff;
+  --st-stopped: #585858;
+  --st-limited: #ffd75f;
+  --st-background: #5fafff;
   --term-bg: #0d0d10;
   /* Shadows and the dimming behind a dialog (lighter on a light page). */
-  --shadow-c: var(--shadow-c);
+  --shadow-c: rgb(0 0 0 / 50%);
   --scrim: rgb(0 0 0 / 45%);
   color-scheme: dark;
 }
@@ -40,12 +48,61 @@
     --warn: #af8700;
     --bad: #d70000;
     --banner: #dfcae5;
+    --st-working: #008700;
+    --st-waiting: #af8700;
+    --st-idle: #008787;
+    --st-error: #d70000;
+    --st-starting: #8700af;
+    --st-stopped: #949494;
+    --st-limited: #af8700;
+    --st-background: #005fd7;
     --term-bg: #eeeeee;
     --shadow-c: rgb(0 0 0 / 18%);
     --scrim: rgb(0 0 0 / 22%);
     color-scheme: light;
   }
 }
+/* Statuses in the TUI's colours (decision 2 of 2026-12-04), from the
+   theme's `st-*` tokens; app.css's (the phone's) stay as they were. The
+   mark's colour is the status's; the words keep the text's colour except
+   where the TUI colours them too (needs you, error, limited, background). */
+.app .st-working .dot {
+  background: var(--st-working);
+}
+.app .st-waiting_input,
+.app .st-limited {
+  color: var(--st-waiting);
+}
+.app .st-waiting_input .dot {
+  background: var(--st-waiting);
+}
+.app .st-idle .dot {
+  background: var(--st-idle);
+}
+.app .st-error {
+  color: var(--st-error);
+}
+.app .st-error .dot {
+  background: var(--st-error);
+}
+.app .st-starting .dot {
+  background: var(--st-starting);
+}
+.app .st-limited .dot {
+  border-color: var(--st-limited);
+}
+.app .st-background {
+  color: var(--st-background);
+}
+.app .st-background .dot {
+  background: linear-gradient(90deg, var(--st-background) 50%, transparent 50%);
+  border-color: var(--st-background);
+}
+.app .st-stopped .dot,
+.app .st-none .dot {
+  border-color: var(--st-stopped);
+}
+
 /* app.css's fixed colours, as tokens here (the phone keeps app.css's). */
 .modal-back {
   background: var(--scrim);
