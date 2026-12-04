@@ -752,11 +752,16 @@ In the list, `:web` opens it too, once it's installed.
 
 - **What it does:** the list (tabs, groups, filter, sort, archived; the
   filter takes the same `tag:` and `status:` words as the TUI's `/`; each
-  row's usage), the overlord's pane and any session's pane, live; a box to
-  tell the overlord something; and a session's buttons: Resume, Restart,
-  Stop, Archive and Unarchive, Pin, Edit (name, description, tags, notes)
-  and Fork. Pick another agent in the overlord's view to switch the
-  overlord to it. Panes are the real ones: what you type goes to the
+  row's usage) as a sidebar, and the overlord's pane or any session's,
+  live, filling the rest of the window under one slim line (its name,
+  status and a few facts). The sidebar can be dragged wider or narrower
+  and hidden (its button, or `b` in the list); the page remembers both.
+  A session's actions (Resume, Restart, Stop, Pin, Rename, Describe,
+  Notes, Tags, Fork, Archive and Unarchive) are in the line's `⋯` menu
+  and on a row's right-click, each with its key; the overlord's `⋯` has
+  Restart, Stop and its other agents to switch to. With nothing open the
+  page shows what is waiting on you. A box in the list tells the overlord
+  something. Panes are the real ones: what you type goes to the
   agent, and the same session can be open in a terminal at the same time
   (the window takes the size of whichever was used last). Opening a
   stopped session never starts it: press Resume.
@@ -768,16 +773,27 @@ In the list, `:web` opens it too, once it's installed.
   reaches it. Setting up the overlord the first time is in a terminal too.
 - **Keys, as in a terminal.** The page reads rlord's own keys from your
   config, so a key you moved in `config.toml` moves here too. Anywhere,
-  a pane included: Option-D (Alt-D) back to the list, Option-O the
-  overlord and back again, Option-T take over a pane another screen
-  holds (`[tmux] back`, `overlord`, `take`; `next` and `prev` when you
-  set them). Every other key in a pane goes to the agent, Ctrl-G (the
-  agent's "edit the prompt in `$EDITOR`") included. In the list, the
-  TUI's keys: `j`/`k`, `g`/`G`, Enter, `1`–`9`, `/` to filter (Enter
-  opens the top match, Escape clears then leaves), `o`/`O`/`a`/`U`, Tab
-  and `H`/`L` for groups, and on the row with the ring: `r` restart, `S`
-  stop, `x` archive (asks: `y`), `u`, `p`, `f`, and `R`/`D`/`E`/`#` to
-  edit its name, description, notes or tags. `?` lists them all and what
+  a pane included: Option-D (Alt-D) back to the list (a hidden list
+  shows over the pane until you open something or press Escape),
+  Option-O the overlord, Option-T take over a pane another screen holds
+  (`[tmux] back`, `overlord`, `take`; `next` and `prev` when you set
+  them). Over an open session Option-O opens the overlord as a drawer
+  on the right, with its own live pane, and the session stays as it was
+  under it; Option-O again closes it. The page adds three keys of its
+  own: Option-K (Alt-K) the switcher, Option-L (Alt-L) back to the
+  session you were in before, Option-J (Alt-J) the next session waiting
+  on you (needs you first, then your turn). The switcher takes a filter
+  word, as the list's filter does, and Enter opens the top match; it
+  also runs commands by name (`sort name`, `archived`, `new`, `devices`,
+  `hide the list`…), and with nothing typed Enter goes back to the
+  previous session. Every other key in a pane goes to the agent, Ctrl-G
+  (the agent's "edit the prompt in `$EDITOR`") included. In the list,
+  the TUI's keys: `j`/`k`, `g`/`G`, Enter, `1`–`9`, `/` to filter (Enter
+  opens the top match, Escape clears then leaves), `:` the switcher,
+  `o`/`O`/`a`/`U`, Tab and `H`/`L` for groups, and on the row with the
+  ring: `r` restart, `S` stop, `x` archive (asks: `y`), `u`, `p`, `f`,
+  and `R`/`D`/`E`/`#` to edit its name, description, notes or tags (the
+  menu key or Shift-F10 opens its menu). `?` lists them all and what
   each status means. Cmd and the browser's own keys stay the browser's.
 - **The overlord shows things on the screen you used last.** When it
   opens a session, the list, a view or a form for you, it goes to the

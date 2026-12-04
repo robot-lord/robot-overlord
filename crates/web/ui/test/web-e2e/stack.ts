@@ -108,20 +108,25 @@ export function row(page: Page, name: string) {
   return page.locator(".rows a.row", { has: page.locator(".name", { hasText: name }) });
 }
 
-/** The open pane's terminal is live (its link is open: no note over it). */
-export async function paneOpen(page: Page): Promise<void> {
-  await expect(page.locator(".main .pane .xterm")).toBeVisible();
-  await expect(page.locator(".main .pane-note")).toHaveCount(0);
+/** The open session's or overlord's view (not the overlord's drawer over it). */
+export const VIEW = ".main > .view";
+/** The overlord's drawer over a session. */
+export const DRAWER = ".main > .drawer";
+
+/** The pane in `where` is live (its link is open: no note over it). */
+export async function paneOpen(page: Page, where = VIEW): Promise<void> {
+  await expect(page.locator(`${where} .pane .xterm`)).toBeVisible();
+  await expect(page.locator(`${where} .pane-note`)).toHaveCount(0);
 }
 
-/** Hold the open pane (take it over if another page of an earlier test still does). */
-export async function hold(page: Page): Promise<void> {
-  await paneOpen(page);
-  const take = page.locator(".control-bar button", { hasText: "Take over" });
+/** Hold the pane in `where` (take it over if another page of an earlier test still does). */
+export async function hold(page: Page, where = VIEW): Promise<void> {
+  await paneOpen(page, where);
+  const take = page.locator(`${where} .control-bar button`, { hasText: "Take over" });
   // (The control bar shows once the pane's control is known.)
   await page.waitForTimeout(300);
   if (await take.isVisible()) {
     await take.click();
-    await expect(page.locator(".control-bar")).toHaveCount(0);
+    await expect(page.locator(`${where} .control-bar`)).toHaveCount(0);
   }
 }

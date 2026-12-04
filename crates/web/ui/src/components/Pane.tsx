@@ -74,8 +74,8 @@ export function Pane({
   phone?: PhoneExtras;
   /** The desktop page's keys, taken before the agent sees them (term.ts `pageKey`). */
   pageKey?: (e: KeyboardEvent) => boolean;
-  /** The desktop page's handle on this pane while it is mounted (null when it goes). */
-  bind?: (api: PaneApi | null) => void;
+  /** The desktop page's handle on this pane while it is mounted (null, and the one going, when it goes). */
+  bind?: (api: PaneApi | null, gone?: PaneApi) => void;
   /** The link opened (the desktop page may give the terminal the keyboard). */
   onOpen?: (api: PaneApi) => void;
 }) {
@@ -202,7 +202,7 @@ export function Pane({
   });
   useEffect(() => {
     bind?.(api.current);
-    return () => bind?.(null);
+    return () => bind?.(null, api.current);
   }, []);
   useEffect(() => {
     if (open) onOpen?.(api.current);

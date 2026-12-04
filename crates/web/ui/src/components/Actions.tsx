@@ -136,10 +136,13 @@ export function SessionActions({
   r,
   onFork,
   edit,
+  bare = false,
 }: {
   s: SessionBase;
   r: Runner;
   onFork?: () => void;
+  /** No buttons: only the edit form, opened by `edit` (the desktop page's menu has the actions). */
+  bare?: boolean;
   /**
    * Open the edit form on this field (the desktop page's keys; given at
    * all, Escape in the form cancels it).
@@ -216,10 +219,12 @@ export function SessionActions({
   }
   return (
     <>
-      <div class="actions">
-        {buttons}
-        <RunnerNote r={r} />
-      </div>
+      {!bare && (
+        <div class="actions">
+          {buttons}
+          <RunnerNote r={r} />
+        </div>
+      )}
       {editing && !s.archived_at && (
         <EditForm
           key={s.id}

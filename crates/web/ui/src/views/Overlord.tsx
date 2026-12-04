@@ -4,7 +4,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { OverlordActions, OverlordDetails, useRunner } from "../components/Actions";
+import { OverlordActions, OverlordDetails, type Runner, useRunner } from "../components/Actions";
 import { Status, Work } from "../components/Status";
 import type { Overlord as OverlordRow } from "../proto";
 import type { Store } from "../store";
@@ -36,8 +36,11 @@ export function Overlord({
   compact = false,
   trail,
   none,
+  line,
 }: {
   store: Store;
+  /** One slim line in place of the header and the buttons (the desktop page). */
+  line?: (o: OverlordRow, r: Runner) => ComponentChildren;
   /**
    * Below the buttons: the pane (and on the phone the transcript).
    * `details`: a compact view's buttons and agents, for it to place.
@@ -73,6 +76,14 @@ export function Overlord({
     );
   }
   const active = o.overlords.find((a) => a.active);
+  if (line) {
+    return (
+      <section class="view">
+        {line(o, r)}
+        {body(o, null)}
+      </section>
+    );
+  }
   if (compact) {
     const sub = (
       <>

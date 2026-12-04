@@ -1,5 +1,7 @@
 // The page: the token, the control socket, the store, and the routes.
-// Wide screens show the list beside the pane; narrow ones one at a time.
+// Wide screens show the list as a sidebar (resizable, hideable) beside the
+// pane, which takes the rest under one slim line; narrow ones one at a
+// time.
 
 import { effect } from "@preact/signals";
 import { render } from "preact";
@@ -20,8 +22,14 @@ import { Overlord } from "./views/Overlord";
 import { OverlordPane, SessionPane } from "./views/panes";
 import { Session } from "./views/Session";
 import { Ask } from "./desktop/Ask";
+import { Drawer } from "./desktop/Drawer";
 import { Help } from "./desktop/Help";
+import { Home } from "./desktop/Home";
+import { OverlordLine, SessionLine } from "./desktop/Line";
+import { Menu } from "./desktop/Menu";
 import { Nav } from "./desktop/nav";
+import { Grip, HideSide } from "./desktop/Side";
+import { Switcher } from "./desktop/Switcher";
 import "./app.css";
 import "./desktop/desktop.css";
 
@@ -35,8 +43,12 @@ function safeStorage(): Storage | null {
 
 const storage = safeStorage();
 const store = new Store(storage, { defaultView: true });
-const nav = new Nav(store);
+const nav = new Nav(store, storage);
 nav.install();
+// The sidebar's width, as a CSS variable (a CSSOM write: no inline style).
+effect(() => {
+  document.documentElement.style.setProperty("--side-w", `${nav.side.value.width}px`);
+});
 let build: string | null = null;
 let version = "";
 
@@ -122,46 +134,62 @@ const caps = control?.caps ?? LOCAL_CAPS;
 function App() {
   const r = route.value;
   const conn = store.conn.value;
+  const side = nav.side.value;
+  const cls = [
+    "app",
+    `at-${r.kind}`,
+    side.hidden ? "side-hidden" : "",
+    side.hidden && nav.peek.value ? "side-peek" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div class={`app at-${r.kind}`}>
-      <header class="bar">
-        <a class="brand" href="#/">
-          rlord
-        </a>
-        <span class={`conn conn-${conn}`} title={version ? `rlord-web ${version}` : undefined}>
-          {words[conn]}
-        </span>
-        {store.error.value && conn === "open" && <span class="err">{store.error.value}</span>}
-        {conn === "open" && (
-          <span class="menu">
-            {menu(caps).map((m) =>
-              m === "devices" ? (
-                <DevicesButton />
-              ) : (
-                <button type="button" class="dim" onClick={() => openForm(store, m)}>
-                  {m === "setup" ? "Code folder" : "Keys"}
-                </button>
-              ),
-            )}
-          </span>
-        )}
-      </header>
+    <div class={cls}>
       <FormHost store={store} local={(f) => <LocalForms store={store} form={f} />} />
       {nav.help.value && <Help keys={nav.keys.value} close={() => nav.closeHelp()} />}
       {nav.ask.value && (
         <Ask q={nav.ask.value} yes={() => nav.confirmAsk()} no={() => nav.cancelAsk()} />
       )}
+      {nav.switcher.value && <Switcher nav={nav} store={store} />}
+      {nav.menu.value && <Menu at={nav.menu.value} nav={nav} store={store} />}
       <Toast store={store} />
       <div class="body">
         <aside class="side">
+          <header class="bar">
+            <a class="brand" href="#/">
+              rlord
+            </a>
+            <span class={`conn conn-${conn}`} title={version ? `rlord-web ${version}` : undefined}>
+              {words[conn]}
+            </span>
+            {store.error.value && conn === "open" && <span class="err">{store.error.value}</span>}
+            {conn === "open" && (
+              <span class="menu">
+                {menu(caps).map((m) =>
+                  m === "devices" ? (
+                    <DevicesButton />
+                  ) : (
+                    <button type="button" class="dim" onClick={() => openForm(store, m)}>
+                      {m === "setup" ? "Code folder" : "Keys"}
+                    </button>
+                  ),
+                )}
+              </span>
+            )}
+            <HideSide nav={nav} />
+          </header>
           <List store={store} route={r} caps={caps} />
         </aside>
+        <Grip nav={nav} />
         <main class="main">
-          {r.kind === "list" || !token ? (
-            <p class="hint">Pick the overlord or a session.</p>
+          {!token ? (
+            <p class="hint">{words.no_token}</p>
+          ) : r.kind === "list" ? (
+            <Home store={store} nav={nav} />
           ) : r.kind === "overlord" ? (
             <Overlord
               store={store}
+              line={(o, run) => <OverlordLine o={o} r={run} nav={nav} store={store} />}
               body={(o) => <OverlordPane store={store} o={o} token={token} nav={nav} />}
             />
           ) : (
@@ -170,10 +198,14 @@ function App() {
               store={store}
               id={r.id}
               edit={nav.edit.value?.id === r.id ? nav.edit.value.req : null}
+              line={(s, act) => <SessionLine s={s} act={act} nav={nav} store={store} />}
               body={(s, act) => (
                 <SessionPane store={store} s={s} act={act} token={token} nav={nav} />
               )}
             />
+          )}
+          {token && r.kind === "session" && nav.drawer.value && (
+            <Drawer store={store} nav={nav} token={token} />
           )}
         </main>
       </div>

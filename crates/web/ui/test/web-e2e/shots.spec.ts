@@ -1,9 +1,10 @@
 // Screenshots of the desktop page at two laptop sizes, into the folder
 // `cargo xtask web e2e` names (target/web-e2e/shots by default; never in
-// git): the list, a session, the overlord, and each form.
+// git): the list, a session (the list shown and hidden), the overlord (its
+// view and its drawer), the switcher, the actions menu, and each form.
 
 import { expect, type Page, test } from "@playwright/test";
-import { hold, openPage, paneOpen, row, shot } from "./stack";
+import { DRAWER, hold, openPage, paneOpen, row, shot } from "./stack";
 
 test.describe.configure({ mode: "serial" });
 
@@ -43,6 +44,28 @@ for (const size of SIZES) {
     await hold(page);
     await page.waitForTimeout(300);
     await shot(page, "session");
+    // The actions menu, the switcher, the overlord's drawer.
+    await page.getByRole("button", { name: "session actions" }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await shot(page, "menu");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Alt+k");
+    await page.keyboard.type("api");
+    await expect(page.locator(".switch-item").first()).toBeVisible();
+    await page.waitForTimeout(200);
+    await shot(page, "switcher");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Alt+o");
+    await hold(page, DRAWER);
+    await page.waitForTimeout(300);
+    await shot(page, "drawer");
+    await page.keyboard.press("Alt+o");
+    // The list hidden: the pane takes the window but for its line.
+    await page.getByRole("button", { name: "hide the list" }).click();
+    // (The window follows the new size a moment later.)
+    await page.waitForTimeout(1200);
+    await shot(page, "session-full");
+    await page.getByRole("button", { name: "show the list" }).click();
 
     await page.locator(".row.overlord").click();
     await hold(page);
@@ -54,7 +77,10 @@ for (const size of SIZES) {
     await form(page, "manual", () => page.locator("body").press("N"));
     await row(page, "billing-webhooks").click();
     await paneOpen(page);
-    await form(page, "fork", () => page.getByRole("button", { name: "Fork" }).click());
+    await form(page, "fork", async () => {
+      await page.getByRole("button", { name: "session actions" }).click();
+      await page.getByRole("menuitem", { name: /^Fork/ }).click();
+    });
     await form(page, "code-folder", () =>
       page.getByRole("button", { name: "Code folder" }).click(),
     );

@@ -59,9 +59,15 @@ export function Session({
   compact = false,
   trail,
   edit,
+  line,
 }: {
   store: Store;
   id: string;
+  /**
+   * One slim line in place of the header and the buttons (the desktop
+   * page: they go in its menu); the edit form still opens under it.
+   */
+  line?: (s: SessionBase, act: Runner) => ComponentChildren;
   /** Open the edit form on a field (the desktop page's keys). */
   edit?: EditRequest | null | undefined;
   /**
@@ -127,6 +133,15 @@ export function Session({
       <Work s={s} />
     </>
   );
+  if (line) {
+    return (
+      <section class="view">
+        {line(s, act)}
+        <SessionActions s={s} r={act} edit={edit} bare />
+        {body(s, act, null)}
+      </section>
+    );
+  }
   const actions = <SessionActions s={s} r={act} onFork={() => openFork(store, s)} edit={edit} />;
   if (compact) {
     const details = (

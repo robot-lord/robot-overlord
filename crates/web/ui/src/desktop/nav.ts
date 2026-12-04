@@ -1,15 +1,18 @@
-// The desktop page's keyboard (gap 1 and 2 of docs/working/web-desktop.md):
-// page keys anywhere, the pane included (keymap.ts: rlord's tmux keys),
-// the TUI's keys in the list, and focus that is never lost. The keys come
-// from the daemon (`keys.list`), so they are the user's own. Only
-// main.tsx imports this.
+// The desktop page's keyboard and layout state (rounds 1 and 2 of
+// docs/working/web-desktop.md): page keys anywhere, the pane included
+// (keymap.ts: rlord's tmux keys and the page's own), the TUI's keys in the
+// list, focus that is never lost, the sidebar (width, hidden, a peek over
+// the pane), the switcher, the actions menu, and the overlord as a drawer
+// over a session. The keys come from the daemon (`keys.list`), so they are
+// the user's own. Only main.tsx imports this.
 
-import { effect, signal } from "@preact/signals";
-import type { EditRequest } from "../actions";
+import { effect, type Signal, signal } from "@preact/signals";
+import { type EditRequest, isRunning } from "../actions";
 import type { PaneApi } from "../components/Pane";
-import type { Row } from "../proto";
+import type { KeyRow, Overlord, Row, SessionBase, Snapshot } from "../proto";
 import { href, parse, type Route, route } from "../route";
-import { SORTS, type Store } from "../store";
+import { query, SORTS, type Store } from "../store";
+import type { FormKind } from "../ui";
 import { open as openForm } from "../views/List";
 import { openFork } from "../views/Session";
 import {
@@ -23,7 +26,16 @@ import {
   listAction,
   pageAction,
 } from "./keymap";
-import type { KeyRow } from "../proto";
+import {
+  clampWidth,
+  type Command,
+  loadSide,
+  nextWaiting,
+  Recent,
+  type Side,
+  SIDE_KEY,
+  Toggles,
+} from "./switch";
 
 /** A yes/no question before an action (archive asks, as in the TUI). */
 export interface Ask {
@@ -40,6 +52,46 @@ const NARROW = "(max-width: 899px)";
 /** Where focus may come back to: a list row, the filter, a group, a pane. */
 const HOME = ".side a.row, .side .filter, .side .group, .pane .xterm-helper-textarea";
 
+/** The page's panes: the open session's or overlord's, and the overlord's drawer over a session. */
+export type Slot = "main" | "drawer";
+
+/** What the actions menu is for. */
+export type MenuFor = { kind: "session"; s: SessionBase } | { kind: "overlord"; o: Overlord };
+
+/** The actions menu (the line's `⋯`, a row's right-click), at a point on screen. */
+export interface MenuAt {
+  of: MenuFor;
+  x: number;
+  y: number;
+  /** Focus goes back here when it closes. */
+  from: HTMLElement | null;
+}
+
+/** A session action the menu and the keys share (the TUI's row actions). */
+export type RowAction =
+  | "resume"
+  | "restart"
+  | "stop"
+  | "pin"
+  | "rename"
+  | "describe"
+  | "notes"
+  | "tags"
+  | "fork"
+  | "archive"
+  | "unarchive";
+
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+function narrow(): boolean {
+  return window.matchMedia(NARROW).matches;
+}
+
+/** Shown on screen (not under a hidden sidebar). */
+function shownEl(el: HTMLElement | null | undefined): el is HTMLElement {
+  return Boolean(el?.isConnected && el.offsetParent !== null);
+}
+
 export class Nav {
   /** The keys, once the daemon said them. */
   readonly keys = signal<Keymap | null>(null);
@@ -47,27 +99,48 @@ export class Nav {
   readonly ask = signal<Ask | null>(null);
   /** Open the edit form of session `id` on a field. */
   readonly edit = signal<{ id: string; req: EditRequest } | null>(null);
+  /** The overlord's drawer is open over the session. */
+  readonly drawer = signal(false);
+  /** The sidebar's width and whether the user hid it (kept). */
+  readonly side: Signal<Side>;
+  /** A hidden sidebar shown over the pane for a moment (the back key). */
+  readonly peek = signal(false);
+  readonly switcher = signal(false);
+  readonly menu = signal<MenuAt | null>(null);
 
-  private pane: PaneApi | null = null;
-  /** The next pane to open takes the keyboard (opened by a key). */
-  private paneFocus = false;
-  /** Where the overlord key goes back to. */
+  private panes: Record<Slot, PaneApi | null> = { main: null, drawer: null };
+  /** The next pane to open in this slot takes the keyboard (opened by a key). */
+  private paneFocus: Slot | null = null;
+  /** Where the overlord key goes back to (the fallback, without a drawer). */
   private before: Route | null = null;
   /** The last place focus was at home (see HOME). */
   private home: HTMLElement | null = null;
+  /** Focus goes back here when the switcher closes without going anywhere. */
+  private switchFrom: HTMLElement | null = null;
   private editN = 0;
+  private readonly recent = new Recent();
+  private readonly pins = new Toggles();
 
   private readonly store: Store;
+  private readonly storage: Storage | null;
 
-  constructor(store: Store) {
+  constructor(store: Store, storage: Storage | null = null) {
     this.store = store;
+    this.storage = storage;
+    let raw: string | null = null;
+    try {
+      raw = storage?.getItem(SIDE_KEY) ?? null;
+    } catch {
+      // Storage off: the default.
+    }
+    this.side = signal(loadSide(raw));
   }
 
   /** Ask the daemon for the keys (on every hello: a config reload may have moved one). */
   async load(): Promise<void> {
     try {
       const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
-      this.keys.value = keymap(r.keys);
+      this.keys.value = keymap(r.keys, MAC);
       // (The browser tests wait for this before pressing keys.)
       document.documentElement.dataset.keys = "on";
     } catch {
@@ -78,10 +151,24 @@ export class Nav {
   /** Listen on the document. */
   install(): void {
     // An edit request is for the session it named, once: leaving it ends it.
+    // A new place also closes the drawer and the peek, and is remembered
+    // for the "previous session" key.
+    let was = "";
     effect(() => {
       const r = route.value;
       const e = this.edit.peek();
       if (e && !(r.kind === "session" && r.id === e.id)) this.edit.value = null;
+      const h = href(r);
+      if (h === was) return;
+      was = h;
+      this.drawer.value = false;
+      this.peek.value = false;
+      this.menu.value = null;
+      if (r.kind !== "list") this.recent.visit(h);
+    });
+    // A toggle the snapshot now shows is no longer pending.
+    effect(() => {
+      for (const r of this.store.snapshot.value?.rows ?? []) this.pins.seen(r.id, r.pinned);
     });
     document.addEventListener("keydown", (e) => this.onKey(e));
     // A form opens with the cursor in its first field. (The shared Modal
@@ -106,6 +193,18 @@ export class Nav {
       if (!(t instanceof HTMLElement)) return;
       if (t.matches(HOME)) this.home = t;
       if (t.matches(".modal-head .close")) toField(t);
+      // Into the pane: the peeking list goes away again.
+      if (this.peek.peek() && t.closest(".main")) this.peek.value = false;
+    });
+    // A row's actions on right-click (and the menu key on a focused row).
+    document.addEventListener("contextmenu", (e) => {
+      const a =
+        e.target instanceof Element ? e.target.closest<HTMLAnchorElement>(".side a.row") : null;
+      if (!a) return;
+      const of = this.menuFor(a);
+      if (!of) return;
+      e.preventDefault();
+      this.openMenu(of, e.clientX, e.clientY, a);
     });
     // Focus fell to nothing (a form closed, a row was archived or moved
     // by a new sort): it comes back home.
@@ -118,15 +217,19 @@ export class Nav {
     });
   }
 
-  /** Bound by the pane on screen while it is mounted (views/panes.tsx). */
-  bindPane(api: PaneApi | null): void {
-    this.pane = api;
+  /**
+   * Bound by a pane while it is mounted (views/panes.tsx), one per slot.
+   * Unbinding names the pane that went, so a new pane bound first stays.
+   */
+  bindPane(slot: Slot, api: PaneApi | null, gone?: PaneApi): void {
+    if (api) this.panes[slot] = api;
+    else if (!gone || this.panes[slot] === gone) this.panes[slot] = null;
   }
 
-  /** The pane's link opened: give it the keyboard if a key opened it. */
-  paneOpened(api: PaneApi): void {
-    if (!this.paneFocus) return;
-    this.paneFocus = false;
+  /** A pane's link opened: give it the keyboard if a key opened it. */
+  paneOpened(slot: Slot, api: PaneApi): void {
+    if (this.paneFocus !== slot) return;
+    this.paneFocus = null;
     api.focus();
   }
 
@@ -141,16 +244,21 @@ export class Nav {
     return true;
   }
 
-  /** Focus back where it was, else the list's row for what is shown. */
+  /** Focus back where it was, else the list's row for what is shown, else the pane. */
   restore(): void {
     if (this.store.form.peek() || this.help.peek() || this.ask.peek()) return;
+    if (this.switcher.peek() || this.menu.peek()) return;
     const h = this.home;
-    if (h?.isConnected && h.offsetParent !== null) {
+    if (shownEl(h)) {
       h.focus({ preventScroll: true });
       return;
     }
     const row = this.routeRow() ?? this.rows()[0];
-    row?.focus({ preventScroll: true });
+    if (shownEl(row)) {
+      row.focus({ preventScroll: true });
+      return;
+    }
+    (this.panes.drawer ?? this.panes.main)?.focus();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -158,9 +266,30 @@ export class Nav {
     const t = e.target instanceof HTMLElement ? e.target : null;
     // The pane's own keys went through paneKey (term.ts).
     if (t?.closest(".pane")) return;
+    // The switcher and the menu read their own keys.
+    if (t?.closest(".switcher, .menu-pop")) return;
     const km = this.keys.peek();
+    // The menu key (or Shift-F10) on a focused row: its actions, under it.
+    const menuKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+    if (menuKey && t instanceof HTMLAnchorElement && t.matches(".side a.row")) {
+      const of = this.menuFor(t);
+      if (of) {
+        e.preventDefault();
+        const b = t.getBoundingClientRect();
+        this.openMenu(of, b.left + 24, b.bottom, t);
+      }
+      return;
+    }
     const c = eventChord(e);
     if (!c) return;
+    // The menu is open but hasn't the keyboard yet: Escape still closes it.
+    if (this.menu.peek()) {
+      if (c.key === "esc") {
+        e.preventDefault();
+        this.closeMenu();
+      }
+      return;
+    }
     if (this.ask.peek()) {
       this.answer(c, e);
       return;
@@ -217,30 +346,70 @@ export class Nav {
       case "overlord":
         this.overlord();
         return;
-      case "take":
-        if (this.pane?.take()) this.pane.focus();
+      case "take": {
+        const p = this.focusedPane();
+        if (p?.take()) p.focus();
         return;
+      }
       case "next":
       case "prev":
         this.step(a === "next" ? 1 : -1);
         return;
+      case "switcher":
+        if (this.switcher.peek()) this.closeSwitcher();
+        else this.openSwitcher();
+        return;
+      case "previous":
+        this.previous();
+        return;
+      case "needs":
+        void this.needs();
+        return;
     }
   }
 
-  /** Back to the list, on the row of what was shown. */
-  private back(): void {
+  /** The pane that has the keyboard, else the drawer's, else the main one. */
+  private focusedPane(): PaneApi | null {
+    const a = document.activeElement;
+    if (a?.closest(".drawer")) return this.panes.drawer;
+    if (a?.closest(".main")) return this.panes.main;
+    return this.panes.drawer ?? this.panes.main;
+  }
+
+  /** Back to the list, on the row of what was shown (a hidden list peeks over the pane). */
+  back(): void {
     const r = route.peek();
-    if (window.matchMedia(NARROW).matches && r.kind !== "list") {
+    this.drawer.value = false;
+    if (narrow() && r.kind !== "list") {
       location.hash = "#/";
       requestAnimationFrame(() => this.focusRow(this.rowFor(r) ?? this.rows()[0]));
+      return;
+    }
+    if (this.side.peek().hidden) {
+      this.peek.value = true;
+      requestAnimationFrame(() => this.focusRow(this.routeRow() ?? this.rows()[0]));
       return;
     }
     this.focusRow(this.routeRow() ?? this.rows()[0]);
   }
 
-  /** The overlord, and back to where you were. */
-  private overlord(): void {
+  /**
+   * The overlord: a drawer over the open session (its pane beside the
+   * session's, which keeps its size), and the key again closes it. With
+   * no session open (or a narrow window) it goes to the overlord's view
+   * and back to where you were.
+   */
+  overlord(): void {
     const r = route.peek();
+    if (this.drawer.peek()) {
+      this.closeDrawer();
+      return;
+    }
+    if (r.kind === "session" && !narrow()) {
+      this.paneFocus = "drawer";
+      this.drawer.value = true;
+      return;
+    }
     if (r.kind === "overlord") {
       const to = this.before ?? { kind: "list" };
       this.before = null;
@@ -249,6 +418,388 @@ export class Nav {
     }
     this.before = r;
     this.go({ kind: "overlord" });
+  }
+
+  /** Close the overlord's drawer; the session's pane takes the keyboard. */
+  closeDrawer(): void {
+    this.drawer.value = false;
+    this.paneFocus = null;
+    const p = this.panes.main;
+    if (p) requestAnimationFrame(() => p.focus());
+  }
+
+  /** The session the user was in before this one (and pressed again, back). */
+  previous(): void {
+    const to = this.recent.previous(href(route.peek()));
+    if (!to) {
+      this.store.toast.value = "no previous session yet";
+      return;
+    }
+    this.go(parse(to));
+  }
+
+  /** The next session waiting on you (needs you first, then your turn), in the list's order. */
+  async needs(): Promise<void> {
+    const v = this.store.view.peek();
+    let rows: Row[];
+    try {
+      const snap = await this.store.request<Snapshot>("snapshot", {
+        view: query({ ...v, search: "", archived: "live" }),
+      });
+      rows = snap.rows;
+    } catch (err) {
+      this.store.toast.value = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    const r = route.peek();
+    const next = nextWaiting(rows, r.kind === "session" ? r.id : null);
+    if (!next) {
+      this.store.toast.value = "nothing else is waiting on you";
+      return;
+    }
+    this.openSession(next);
+  }
+
+  // --- the sidebar ---
+
+  /** Hide or show the list (kept); hiding it gives the pane the keyboard. */
+  toggleSide(): void {
+    const hidden = !this.side.peek().hidden;
+    this.saveSide({ ...this.side.peek(), hidden });
+    this.peek.value = false;
+    if (hidden) {
+      const p = this.panes.main;
+      if (p) p.focus();
+      else this.restore();
+    }
+  }
+
+  /** The list's width while dragging (`save`: and keep it). */
+  setWidth(px: number, save: boolean): void {
+    const width = clampWidth(px, window.innerWidth);
+    if (save) this.saveSide({ ...this.side.peek(), width });
+    else this.side.value = { ...this.side.peek(), width };
+  }
+
+  private saveSide(s: Side): void {
+    this.side.value = s;
+    try {
+      this.storage?.setItem(SIDE_KEY, JSON.stringify(s));
+    } catch {
+      // Storage off: it lasts as long as the page.
+    }
+  }
+
+  // --- the switcher ---
+
+  openSwitcher(): void {
+    if (this.store.form.peek()) return;
+    const a = document.activeElement;
+    this.switchFrom = a instanceof HTMLElement && a !== document.body ? a : null;
+    this.menu.value = null;
+    this.switcher.value = true;
+  }
+
+  /** Close it; focus goes back where it was (unless `goingOn`: a pick moves it). */
+  closeSwitcher(goingOn = false): void {
+    this.switcher.value = false;
+    const from = this.switchFrom;
+    this.switchFrom = null;
+    if (goingOn) return;
+    if (shownEl(from)) from.focus({ preventScroll: true });
+    else requestAnimationFrame(() => this.restore());
+  }
+
+  /** Open a session from the switcher or a key (a stopped one resumes first). */
+  openSession(s: SessionBase): void {
+    if (s.status === "stopped" && !s.archived_at) this.run("resuming…", "session.resume", s);
+    this.go({ kind: "session", id: s.id });
+  }
+
+  /** The commands the switcher offers (the TUI launcher's that make sense here, and the page's). */
+  commands(): Command[] {
+    const km = this.keys.peek();
+    const key = (a: ListAction): string | undefined => km?.list.find((b) => b.action === a)?.label;
+    const pk = (a: PageAction): string | undefined => km?.page.find((b) => b.action === a)?.label;
+    const v = this.store.view.peek();
+    const r = route.peek();
+    const prev = this.recent.previous(href(r));
+    const prevName = prev ? this.placeName(parse(prev)) : null;
+    const o = this.store.snapshot.peek()?.overlord ?? null;
+    const out: Command[] = [
+      {
+        id: "previous",
+        label: prevName ? `previous: ${prevName}` : "previous session",
+        words: "back last recent",
+        key: pk("previous"),
+      },
+      { id: "needs", label: "needs you", words: "next waiting your turn", key: pk("needs") },
+      { id: "overlord", label: "overlord", words: "open drawer", key: pk("overlord") },
+      { id: "overlord_full", label: "overlord full view", words: "open page" },
+      { id: "list", label: "list", words: "back home sessions", key: pk("back") },
+      {
+        id: "sidebar",
+        label: this.side.peek().hidden ? "show the list" : "hide the list",
+        words: "sidebar",
+        key: "b",
+      },
+      { id: "search", label: "search", words: "filter the list", key: key("filter") },
+      {
+        id: "new",
+        label: "new",
+        words: "new session: describe it to the overlord",
+        key: key("new"),
+      },
+      {
+        id: "new_manual",
+        label: "new manual",
+        words: "new session: the form",
+        key: key("new_manual"),
+      },
+    ];
+    if (r.kind === "session") {
+      out.push(
+        {
+          id: "fork",
+          label: "fork",
+          words: "this session: a copy of its conversation",
+          key: key("fork"),
+        },
+        {
+          id: "archive",
+          label: "archive",
+          words: "this session (asks first)",
+          key: key("archive"),
+        },
+      );
+    }
+    const sortWords: Record<string, string> = {
+      activity: "last message",
+      user: "last prompt",
+      state: "status change",
+      created: "created",
+      name: "name",
+      usage: "usage",
+    };
+    for (const s of SORTS) {
+      out.push({
+        id: `sort:${s.sort}`,
+        label: `sort ${sortWords[s.sort] ?? s.label}`,
+        words: `${s.label}${s.sort === v.sort ? " (now)" : ""}`,
+      });
+    }
+    out.push(
+      { id: "reverse", label: "reverse", words: "reverse the sort", key: key("reverse_sort") },
+      {
+        id: "archived",
+        label: "archived",
+        words: v.archived === "live" ? "show archived sessions" : "show live sessions",
+        key: key("toggle_archived"),
+      },
+    );
+    for (const u of USAGE) {
+      out.push({ id: `usage:${u}`, label: `usage ${u}`, words: "Usage column" });
+    }
+    out.push(
+      { id: "tabs", label: "tabs", words: "sessions tab groups tab", key: key("switch_tab") },
+      { id: "setup", label: "setup", words: "code folder: where repos live" },
+      { id: "keys", label: "keys", words: "key bindings (read-only here)" },
+      { id: "devices", label: "devices", words: "remote access relay paired phones" },
+      { id: "help", label: "help", words: "keys and symbols cheat sheet", key: key("help") },
+    );
+    for (const a of o?.overlords ?? []) {
+      if (a.active || !a.installed) continue;
+      out.push({
+        id: `switch:${a.agent}`,
+        label: `overlord ${a.agent}`,
+        words: `switch to the overlord on ${a.label}`,
+      });
+    }
+    return out;
+  }
+
+  /** What a place is called (the switcher's "previous: …"). */
+  private placeName(r: Route): string | null {
+    if (r.kind === "overlord") return "overlord";
+    if (r.kind === "session") return this.store.row(r.id)?.name ?? null;
+    return null;
+  }
+
+  /** Run a switcher command. */
+  command(id: string): void {
+    const store = this.store;
+    const form = (k: FormKind) => openForm(store, k);
+    if (id.startsWith("sort:")) {
+      const s = SORTS.find((x) => `sort:${x.sort}` === id);
+      if (s) store.setView({ sort: s.sort, reverse: false });
+      return;
+    }
+    if (id.startsWith("usage:")) {
+      store.setView({ usage: id.slice("usage:".length) });
+      return;
+    }
+    if (id.startsWith("switch:")) {
+      const agent = id.slice("switch:".length);
+      store.request("overlord.switch", { agent }).catch((err: unknown) => {
+        store.toast.value = err instanceof Error ? err.message : String(err);
+      });
+      return;
+    }
+    const r = route.peek();
+    const s = r.kind === "session" ? (store.row(r.id) ?? null) : null;
+    switch (id) {
+      case "previous":
+        this.previous();
+        return;
+      case "needs":
+        void this.needs();
+        return;
+      case "overlord":
+        this.overlord();
+        return;
+      case "overlord_full":
+        this.go({ kind: "overlord" });
+        return;
+      case "list":
+        this.back();
+        return;
+      case "sidebar":
+        this.toggleSide();
+        return;
+      case "search":
+        if (this.side.peek().hidden) this.peek.value = true;
+        requestAnimationFrame(() => this.list("filter"));
+        return;
+      case "new":
+        form("describe");
+        return;
+      case "new_manual":
+        form("manual");
+        return;
+      case "fork":
+        if (s) this.rowAction("fork", s);
+        return;
+      case "archive":
+        if (s) this.rowAction("archive", s);
+        return;
+      case "reverse":
+        this.list("reverse_sort");
+        return;
+      case "archived":
+        this.list("toggle_archived");
+        return;
+      case "tabs":
+        this.list("switch_tab");
+        return;
+      case "setup":
+        form("setup");
+        return;
+      case "keys":
+        form("keys");
+        return;
+      case "devices":
+        form("devices");
+        return;
+      case "help":
+        this.help.value = true;
+        return;
+    }
+  }
+
+  // --- the actions menu ---
+
+  /** What a list row's menu is for (a session; the overlord's row has none). */
+  private menuFor(a: HTMLAnchorElement): MenuFor | null {
+    const s = this.sessionOf(a);
+    return s ? { kind: "session", s } : null;
+  }
+
+  openMenu(of: MenuFor, x: number, y: number, from: HTMLElement | null): void {
+    this.menu.value = { of, x, y, from };
+  }
+
+  /** Close the menu; focus goes back to what opened it (unless an action moves it). */
+  closeMenu(keepFocus = false): void {
+    const m = this.menu.peek();
+    this.menu.value = null;
+    if (keepFocus) return;
+    if (shownEl(m?.from)) m.from.focus({ preventScroll: true });
+    else this.restore();
+  }
+
+  /** The list key for a menu item, as the help writes it. */
+  keyOf(a: ListAction): string | undefined {
+    return this.keys.peek()?.list.find((b) => b.action === a)?.label;
+  }
+
+  /** Pinned, as the user last asked (a pin key pressed twice quickly unpins). */
+  pinnedOf(s: SessionBase): boolean {
+    return this.pins.value(s.id, s.pinned);
+  }
+
+  /**
+   * A session action, from a key or the menu (the TUI's rules: archive
+   * asks; restart, stop, pin and unarchive act at once with a notice;
+   * rename, describe, notes and tags open the edit form on that field).
+   * `row`: the list row it was pressed on (focus moves on after archive).
+   */
+  rowAction(a: RowAction, s: SessionBase, row?: HTMLAnchorElement): boolean {
+    switch (a) {
+      case "resume":
+        if (s.archived_at || isRunning(s)) return false;
+        this.openSession(s);
+        return true;
+      case "fork":
+        openFork(this.store, s);
+        return true;
+      case "restart":
+        this.run("restarted", "session.restart", s);
+        return true;
+      case "stop":
+        this.run("stopped", "session.stop", s);
+        return true;
+      case "unarchive":
+        if (!s.archived_at) return false;
+        this.run("unarchived", "session.unarchive", s);
+        return true;
+      case "pin": {
+        if (s.archived_at) return false;
+        const pinned = !this.pinnedOf(s);
+        this.pins.asked(s.id, pinned);
+        this.run(pinned ? "pinned" : "unpinned", "session.pin", s, { pinned }, () =>
+          this.pins.failed(s.id, pinned),
+        );
+        return true;
+      }
+      case "archive": {
+        if (s.archived_at) return false;
+        // Focus goes to the next row once this one leaves the list.
+        const rows = this.rows();
+        const at = row ? rows.indexOf(row) : -1;
+        const next = at >= 0 ? (rows[at + 1] ?? rows[at - 1]) : undefined;
+        this.ask.value = {
+          question: `Archive ${s.name}?`,
+          yes: () => {
+            if (next) this.home = next;
+            this.run("archived", "session.archive", s);
+          },
+        };
+        return true;
+      }
+      case "rename":
+      case "describe":
+      case "notes":
+      case "tags": {
+        if (s.archived_at) return false;
+        const field = a === "rename" ? "name" : a === "describe" ? "description" : a;
+        this.editN += 1;
+        this.edit.value = { id: s.id, req: { field, n: this.editN } };
+        if (href(route.peek()) !== href({ kind: "session", id: s.id })) {
+          location.hash = href({ kind: "session", id: s.id });
+        }
+        return true;
+      }
+    }
   }
 
   /** The next or previous session in the list's order. */
@@ -269,10 +820,12 @@ export class Nav {
       return;
     }
     const same = href(route.peek()) === href(r);
-    this.paneFocus = true;
-    if (same && this.pane) {
-      this.paneFocus = false;
-      this.pane.focus();
+    this.paneFocus = "main";
+    const p = this.panes.main;
+    if (same && p) {
+      this.paneFocus = null;
+      this.drawer.value = false;
+      p.focus();
       return;
     }
     location.hash = href(r);
@@ -322,10 +875,8 @@ export class Nav {
   /** Open a row; its pane takes the keyboard (a stopped session resumes first, as `enter` does in the TUI). */
   private openRow(a: HTMLAnchorElement): void {
     const s = this.sessionOf(a);
-    if (s && s.status === "stopped" && !s.archived_at) {
-      this.run("resuming…", "session.resume", s);
-    }
-    this.go(parse(a.getAttribute("href") ?? ""));
+    if (s) this.openSession(s);
+    else this.go(parse(a.getAttribute("href") ?? ""));
   }
 
   /** Move the cursor by `by` rows (or to an end). */
@@ -469,56 +1020,32 @@ export class Nav {
           store.setView({ search: "" });
           return true;
         }
+        if (this.peek.peek()) {
+          // The peeking list goes; the pane has the keyboard again.
+          this.peek.value = false;
+          this.panes.main?.focus();
+          return true;
+        }
         return false;
+      case "command":
+        this.openSwitcher();
+        return true;
+      case "sidebar":
+        this.toggleSide();
+        return true;
       // The selected row's actions (not the overlord's row: the TUI's rule).
       case "fork":
-        if (!s) return false;
-        openFork(store, s);
-        return true;
       case "restart":
-        if (!s) return false;
-        this.run("restarted", "session.restart", s);
-        return true;
       case "stop":
-        if (!s) return false;
-        this.run("stopped", "session.stop", s);
-        return true;
       case "unarchive":
-        if (!s?.archived_at) return false;
-        this.run("unarchived", "session.unarchive", s);
-        return true;
       case "pin":
-        if (!s || s.archived_at) return false;
-        this.run(s.pinned ? "unpinned" : "pinned", "session.pin", s, { pinned: !s.pinned });
-        return true;
-      case "archive": {
-        if (!s || s.archived_at) return false;
-        // Focus goes to the next row once this one leaves the list.
-        const rows = this.rows();
-        const at = rows.indexOf(row as HTMLAnchorElement);
-        const next = rows[at + 1] ?? rows[at - 1];
-        this.ask.value = {
-          question: `Archive ${s.name}?`,
-          yes: () => {
-            if (next) this.home = next;
-            this.run("archived", "session.archive", s);
-          },
-        };
-        return true;
-      }
+      case "archive":
       case "rename":
       case "describe":
       case "notes":
-      case "tags": {
-        if (!s || s.archived_at) return false;
-        const field = a === "rename" ? "name" : a === "describe" ? "description" : a;
-        this.editN += 1;
-        this.edit.value = { id: s.id, req: { field, n: this.editN } };
-        if (href(route.peek()) !== href({ kind: "session", id: s.id })) {
-          location.hash = href({ kind: "session", id: s.id });
-        }
-        return true;
-      }
+      case "tags":
+        if (!s) return false;
+        return this.rowAction(a, s, row);
     }
   }
 
@@ -551,7 +1078,7 @@ export class Nav {
   }
 
   /** Send one op for a session; a line says how it went. */
-  private run(
+  run(
     done: string,
     op:
       | "session.restart"
@@ -560,14 +1087,16 @@ export class Nav {
       | "session.pin"
       | "session.archive"
       | "session.resume",
-    s: Row,
+    s: Pick<SessionBase, "id" | "name">,
     args: object = {},
+    onFail?: () => void,
   ): void {
     void (async () => {
       try {
         await this.store.request(op, { ref: s.id, ...args });
         if (!done.endsWith("…")) this.store.toast.value = `${s.name}: ${done}`;
       } catch (err) {
+        onFail?.();
         this.store.toast.value = `${s.name}: ${err instanceof Error ? err.message : String(err)}`;
       }
     })();

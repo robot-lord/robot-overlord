@@ -17,7 +17,7 @@ test("the list loads", async ({ page }) => {
 test("a session's pane opens, and typing reaches its agent", async ({ page }) => {
   await openPage(page);
   await row(page, "flaky-login-test").click();
-  await expect(page.locator(".view-head h1")).toHaveText("flaky-login-test");
+  await expect(page.locator(".main > .view .line h1")).toHaveText("flaky-login-test");
   await hold(page);
   await page.locator(".main .pane .xterm").click();
   await page.keyboard.type("hello from the browser");

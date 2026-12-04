@@ -1236,18 +1236,48 @@ ops list. The release workflow builds the page once in its own job
 row's `spec`, the key in the list's spelling) on every `hello`, so a key
 moved in `config.toml` moves on the page after a reload. `keymap.ts`
 (pure) turns them into bindings; `nav.ts` acts on them. *Page keys* are
-`[tmux] back`, `overlord`, `take`, `next`, `prev`: they work anywhere,
+`[tmux] back`, `overlord`, `take`, `next`, `prev`, plus three of the
+page's own that no config key exists for (`WEB_PAGE`: Alt-k the
+switcher, Alt-l the previous session, Alt-j the next waiting on you; a
+config key on the same chord wins): they work anywhere,
 the pane included, taken in xterm.js's `attachCustomKeyEventHandler`
 before the agent sees them (term.ts `pageKey`, which only the desktop
 passes), as tmux takes them before an agent. A page key needs Ctrl or
 Alt (or is a function key) and is never Ctrl-G, the agent's own `$EDITOR`
 key; with Ctrl or Alt held the letter is read from `code`, since a Mac's
-Option-d types `∂`. *List keys* are `[keys]`, acted on only while focus is
-in the list or nowhere (never in a pane, a field or a form). Focus is
+Option-d types `∂`. *List keys* are `[keys]` (`command`, the TUI's
+launcher, opens the switcher; `b`, the page's own, hides the list),
+acted on only while focus is in the list or nowhere (never in a pane, a
+field or a form). Focus is
 never lost: when it falls to `body` (a form closed, a row went or moved)
-it goes back to the last list row, filter or pane that had it. Shared
-components take the desktop's hooks only through props the phone page
-doesn't pass (`Pane`'s `pageKey`, `bind`, `onOpen`; `Session`'s `edit`).
+it goes back to the last list row, filter or pane that had it. A toggle
+key acts on what the user last asked for, not on the snapshot as drawn
+(`switch.ts` `Toggles`: `p` twice quickly pins, then unpins).
+
+**The desktop page's layout** (also `ui/src/desktop/`; its CSS in
+`desktop.css`, since the phone's page loads `app.css` too). The list is
+a sidebar whose width (a drag on the grip, or its arrow keys) and
+hidden state are kept in `localStorage` (`rlord.side`; the width reaches
+CSS as `--side-w`); a hidden list *peeks* over the pane on the back key
+and goes on Escape or when something opens, so the pane never resizes
+for it. A session or the overlord shows one slim line (`Line.tsx`) over
+its pane; their actions are in the line's `⋯` menu and on a row's
+right-click or menu key (`Menu.tsx`), each the same `nav.rowAction` the
+keys use, with the key shown. The switcher (`Switcher.tsx`) asks the
+daemon for rows with its own `snapshot` view (the list's filter syntax,
+live only), so it needs no op and leaves the list's view alone; its
+commands are the TUI launcher's names. "Next that needs you" is page-side
+over a `snapshot`: needs you, then your turn, in the list's order.
+**The overlord's drawer** (`Drawer.tsx`) lays the overlord's pane over
+the right of an open session: the page then holds two panes, each its
+own pane socket, its own holder in Control and its own slot in `nav.ts`
+(`main`, `drawer`; a pane unbinds only itself, so the order of Preact's
+mount and unmount doesn't matter). The session's pane keeps its size
+under it. Without a session open, or on a narrow window, the overlord
+key goes to `#/overlord` and back instead. Shared components take the
+desktop's hooks only through props the phone page doesn't pass (`Pane`'s
+`pageKey`, `bind`, `onOpen`; `Session`'s `edit` and `line`;
+`Overlord`'s `line`; `SessionActions`' `bare`).
 
 **The web as a UI target.** The overlord's UI tools (`goto_session`,
 `show_list`, `set_list_view`, `propose_session`, `confirm_new_session`,

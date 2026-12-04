@@ -1,4 +1,4 @@
-**Status:** in progress (questions decided 2026-12-01; rounds 0 and 1 built, round 2 next)
+**Status:** in progress (questions decided 2026-12-01; rounds 0, 1 and 2 built, round 3 next)
 
 # The desktop web page: as nice as the terminal
 
@@ -481,6 +481,63 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     so nav.ts closes the help itself; a re-sorted list blurred the focused
     row, so focus that falls to `body` for any reason goes back home.
 
+- Round 2 built (terminal first, the switcher, the overlord's drawer).
+  `ui/src/desktop/`: `switch.ts` (pure, `test/switch.test.ts`: the
+  sidebar's width, `Recent`, `nextWaiting`, the switcher's results,
+  `Toggles`), `Line.tsx` (the slim line), `Menu.tsx` (`⋯` and a row's
+  right-click / menu key / Shift-F10), `Switcher.tsx`, `Drawer.tsx`,
+  `Home.tsx` (the empty state), `Side.tsx` (grip, hide button),
+  `icons.ts`; layout CSS in `desktop.css` (the phone loads `app.css`,
+  so it is unchanged). e2e `layout.spec.ts`: the pane's size, the
+  sidebar (drag, `b`, peek, all kept across reloads), the switcher (every
+  live session by its name from the pane, a filter word, a command, `:`),
+  previous and next-waiting, the menu (⋯, right-click, Shift-F10, an
+  item's key, Describe, focus back), the drawer (two panes held, typing
+  reaches the overlord only, the session's window keeps its size, close
+  by key, back key), the empty state, `p p`. Round 1's specs moved to the
+  new layout (`.line h1`; the overlord key over a session is now the
+  drawer, and a new test covers the fallback from the list).
+  - **Measured** (1440×900, Chromium, 13 px Menlo, cell 7×15 px; a
+    terminal window this size is 205×60 cells): before (round 1's
+    layout) 141×49; now 144×57 with the list shown (default 420 px), and
+    **204×57 with it hidden**, within the plan's "a few" (the line takes
+    two rows, the box's inset one). `layout.spec.ts` asserts within 3 and
+    writes `pane-size.json` beside the screenshots.
+  - Screenshots, before and after: this session's scratchpad
+    `shots-round2/before` and `shots-round2/after` (not in git).
+    Reviewed: the pane is now the window's main thing; the list's names
+    truncate at the default width (the cards layout, gap 13, unchanged).
+  - Round 1's owed "two quick `p` presses pin twice" is fixed (`Toggles`;
+    the e2e fails on the old code).
+  - Round 1's owed "the drawer needs a pane slot per pane" is done: slots
+    `main` and `drawer`, and `Pane`'s `bind` cleanup names the pane that
+    went (shared code, behind the desktop-only prop).
+  - Deviations from the plan:
+    - The switcher, "previous session" and "next that needs you" have
+      fixed page keys (Alt-k, Alt-l, Alt-j): rlord's config has no key
+      for them, and the plan reads page keys from the config. A config
+      key on the same chord wins. Moving them needs a config key (see
+      Owed: the user's call).
+    - "Needs you" for the key means waiting on the user: needs you
+      (`waiting_input`) first, then your turn (`idle`), in the list's
+      order, skipping background work, limits and archived sessions.
+    - Hiding the list is `b` in the list (no TUI key exists; a page key
+      would take a key from the agents), the sidebar's button, the line's
+      button, and the switcher's `hide the list`.
+    - The back key over a hidden list *peeks* it over the pane (Escape
+      or opening something puts it away) instead of unhiding it, so the
+      pane never resizes for a look at the list.
+    - Menu actions follow the keys' rules (only archive asks; restart
+      and stop act at once with a notice), not the old buttons' (each
+      asked). The overlord's Restart and Stop ask.
+    - The header (brand, connection, Code folder / Keys / Devices) moved
+      into the sidebar; with the list hidden, the line shows the
+      connection only when it isn't open.
+    - The overlord's own view (`#/overlord`) also got the slim line; its
+      agent chips moved into its `⋯` menu ("Switch to …").
+    - No new op: the switcher and "next that needs you" use `snapshot`
+      with their own view.
+
 ## Owed
 
 - The user's look at round 0's screenshots to confirm or correct the gap
@@ -502,7 +559,19 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
 - Toggle keys act on the snapshot as drawn: two quick `p` presses pin
   twice (the second before the snapshot shows the first). The e2e waits
   for the mark; a pending-state guard would fix it for fast typists.
-- `nav.ts` assumes Preact unmounts the old pane (its `bind(null)`) before
-  the new one's effect binds it: true today; round 2's overlord drawer
-  (two panes) must give each pane its own slot.
+- The user's call: keep the page's own keys (Alt-k switcher, Alt-l
+  previous, Alt-j next waiting) fixed, or add config keys for them
+  (`[web]` or `[tmux]`; a `[tmux]` one would also need a meaning in the
+  terminal). Agents that bind Alt-j/k/l lose them on the page.
+- The user's look at round 2's screenshots (`shots-round2/before` and
+  `after` in this session's scratchpad).
+- Not covered by e2e: the grip's arrow keys and double-click, the
+  overlord's `⋯` (restart, stop, switch), a narrow window's fallback for
+  the overlord key (the list-route fallback is covered), the drawer when
+  another screen holds the overlord (Take over in the drawer's control
+  bar: the same Pane code as the main one).
+- Dragging the grip resizes the pane (and its tmux window) on every
+  frame, as resizing the browser window does; tmux shows its dot fill
+  for a moment while the window catches up. Throttle or resize on
+  release if it bothers in use.
 

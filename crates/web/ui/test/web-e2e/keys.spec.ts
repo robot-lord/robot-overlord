@@ -4,15 +4,25 @@
 // row keys; and a key moved in config.toml moves on the page.
 
 import { expect, type Page, test } from "@playwright/test";
-import { openPage, paneOpen, paneShows, restoreConfig, rpc, row, withConfig } from "./stack";
+import {
+  DRAWER,
+  openPage,
+  paneOpen,
+  paneShows,
+  restoreConfig,
+  rpc,
+  row,
+  VIEW,
+  withConfig,
+} from "./stack";
 
 test.describe.configure({ mode: "serial" });
 
 /** The list row that has the keyboard. */
 const cursor = (page: Page) => page.locator(".side a.row:focus");
-/** The open pane's terminal has the keyboard. */
-const paneFocused = (page: Page) =>
-  expect(page.locator(".main .pane .xterm-helper-textarea")).toBeFocused();
+/** The open pane's terminal (or the drawer's) has the keyboard. */
+const paneFocused = (page: Page, where = VIEW) =>
+  expect(page.locator(`${where} .pane .xterm-helper-textarea`)).toBeFocused();
 
 /** `/`, the words, Enter: the top match opens with its pane focused. */
 async function filterOpen(page: Page, words: string, name: string): Promise<void> {
@@ -20,7 +30,7 @@ async function filterOpen(page: Page, words: string, name: string): Promise<void
   await expect(page.locator(".side .filter")).toBeFocused();
   await page.keyboard.type(words);
   await page.keyboard.press("Enter");
-  await expect(page.locator(".view-head h1")).toHaveText(name);
+  await expect(page.locator(".main > .view .line h1")).toHaveText(name);
   await paneOpen(page);
   await paneFocused(page);
 }
@@ -75,20 +85,32 @@ test("open, type, back, filter, open another, archive: no pointer", async ({ pag
   await expect(cursor(page)).toContainText("overlord");
   await page.keyboard.press("2");
   const second = (await page.locator(".side .rows a.row .name").nth(1).textContent())?.trim();
-  await expect(page.locator(".view-head h1")).toHaveText(second ?? "?");
+  await expect(page.locator(".main > .view .line h1")).toHaveText(second ?? "?");
   await paneFocused(page);
 });
 
-test("the overlord key goes there and back", async ({ page }) => {
+test("the overlord key: a drawer over a session, and back", async ({ page }) => {
   await openPage(page);
   await filterOpen(page, "terraform", "terraform-upgrade");
+  await page.keyboard.press("Alt+o");
+  await expect(page.locator(DRAWER)).toBeVisible();
+  await paneOpen(page, DRAWER);
+  await paneFocused(page, DRAWER);
+  await page.keyboard.press("Alt+o");
+  await expect(page.locator(DRAWER)).toHaveCount(0);
+  await expect(page.locator(".main > .view .line h1")).toHaveText("terraform-upgrade");
+  await paneFocused(page);
+});
+
+test("the overlord key with no session open: its view, and back", async ({ page }) => {
+  await openPage(page);
   await page.keyboard.press("Alt+o");
   await expect(page).toHaveURL(/#\/overlord$/);
   await paneOpen(page);
   await paneFocused(page);
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(".view-head h1")).toHaveText("terraform-upgrade");
-  await paneFocused(page);
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(cursor(page)).toHaveCount(1);
 });
 
 test("take over by key", async ({ page, browser }) => {

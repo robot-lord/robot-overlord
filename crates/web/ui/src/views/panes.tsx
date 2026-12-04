@@ -11,7 +11,7 @@ import { PaneSocket } from "../pane";
 import type { MakeLink } from "../paneLink";
 import type { Overlord, SessionBase } from "../proto";
 import type { Store } from "../store";
-import type { Nav } from "../desktop/nav";
+import type { Nav, Slot } from "../desktop/nav";
 import { StartOverlord } from "./Overlord";
 
 /** A pane socket for `target`, naming this page to the plugin (control). */
@@ -33,12 +33,12 @@ function useSocket(store: Store, target: string, token: string): MakeLink {
   );
 }
 
-/** The page's keys in a pane (desktop/nav.ts). */
-function keys(nav: Nav) {
+/** The page's keys in a pane (desktop/nav.ts), for the pane in `slot`. */
+function keys(nav: Nav, slot: Slot) {
   return {
     pageKey: (e: KeyboardEvent) => nav.paneKey(e),
-    bind: (api: PaneApi | null) => nav.bindPane(api),
-    onOpen: (api: PaneApi) => nav.paneOpened(api),
+    bind: (api: PaneApi | null, gone?: PaneApi) => nav.bindPane(slot, api, gone),
+    onOpen: (api: PaneApi) => nav.paneOpened(slot, api),
   };
 }
 
@@ -48,17 +48,20 @@ export function OverlordPane({
   o,
   token,
   nav,
+  slot = "main",
 }: {
   store: Store;
   o: Overlord;
   token: string;
   nav: Nav;
+  /** Its own view (`#/overlord`), or the drawer over a session. */
+  slot?: Slot;
 }) {
   const makeLink = useSocket(store, "overlord", token);
   return (
     <Pane
       store={store}
-      {...keys(nav)}
+      {...keys(nav, slot)}
       makeLink={makeLink}
       watch={`${o.id}:${o.status}`}
       expectId={o.id}
@@ -91,7 +94,7 @@ export function SessionPane({
     <Pane
       key={s.id}
       store={store}
-      {...keys(nav)}
+      {...keys(nav, "main")}
       makeLink={makeLink}
       watch={`${s.status}:${s.tmux_session ?? ""}`}
       notRunning={

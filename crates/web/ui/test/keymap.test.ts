@@ -97,8 +97,26 @@ describe("keymap", () => {
     expect(pageAction(km, c("d", false, true))).toBe("back");
     expect(pageAction(km, c("o", false, true))).toBe("overlord");
     expect(pageAction(km, c("t", false, true))).toBe("take");
-    // next and prev are off by default.
-    expect(km.page.map((b) => b.action).toSorted()).toEqual(["back", "overlord", "take"]);
+    // next and prev are off by default; the page adds its own three.
+    expect(km.page.map((b) => b.action).toSorted()).toEqual([
+      "back",
+      "needs",
+      "overlord",
+      "previous",
+      "switcher",
+      "take",
+    ]);
+  });
+  it("adds the page's own keys where the config left them free", () => {
+    expect(pageAction(km, c("k", false, true))).toBe("switcher");
+    expect(pageAction(km, c("l", false, true))).toBe("previous");
+    expect(pageAction(km, c("j", false, true))).toBe("needs");
+    expect(km.page.find((b) => b.action === "switcher")?.label).toBe("Alt-k");
+    expect(keymap(rows, true).page.find((b) => b.action === "switcher")?.label).toBe("⌥k");
+    // A key of the user's on the same chord wins.
+    const k = keymap(moved("tmux.back", "alt-k"));
+    expect(pageAction(k, c("k", false, true))).toBe("back");
+    expect(k.page.some((b) => b.action === "switcher")).toBe(false);
   });
   it("never takes the agent's $EDITOR key", () => {
     expect(pageAction(km, EDITOR_KEY)).toBeNull();
@@ -125,8 +143,11 @@ describe("keymap", () => {
     // Fixed ones beside them.
     expect(listAction(km, c("down"))).toBe("down");
     expect(listAction(km, c("l"))).toBe("groups_tab");
-    // Not on the page (yet): the launcher, the log, quit.
-    expect(listAction(km, c(":"))).toBeNull();
+    // The launcher opens the switcher; b hides the list (the page's own).
+    expect(listAction(km, c(":"))).toBe("command");
+    expect(listAction(km, c("b"))).toBe("sidebar");
+    // Not on the page (yet): the log, quit.
+    expect(listAction(km, c("l", true))).toBeNull();
     expect(listAction(km, c("Q"))).toBeNull();
   });
   it("follows a key the user moved", () => {

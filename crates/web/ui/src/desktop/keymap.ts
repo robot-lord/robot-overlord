@@ -6,7 +6,9 @@
 // - Page keys (rlord's tmux keys: `[tmux] back`, `overlord`, `take`,
 //   `next`, `prev`) work anywhere on the page, the pane included: the
 //   page takes them before xterm.js sees them, as tmux does before the
-//   agent. Everything else typed in a pane goes to the agent.
+//   agent. Everything else typed in a pane goes to the agent. The page
+//   adds three of its own (WEB_PAGE: the switcher, the previous session,
+//   the next that needs you), which rlord's config has no key for.
 // - List keys (`[keys]`) work while focus is in the list (not in a pane,
 //   a field or a form).
 //
@@ -21,7 +23,15 @@ export interface Chord {
   alt: boolean;
 }
 
-export type PageAction = "back" | "overlord" | "take" | "next" | "prev";
+export type PageAction =
+  | "back"
+  | "overlord"
+  | "take"
+  | "next"
+  | "prev"
+  | "switcher"
+  | "previous"
+  | "needs";
 
 export type ListAction =
   | "up"
@@ -51,7 +61,9 @@ export type ListAction =
   | "groups_tab"
   | "tags"
   | "cancel"
-  | "help";
+  | "help"
+  | "command"
+  | "sidebar";
 
 export interface Binding<A> {
   action: A;
@@ -74,7 +86,10 @@ const PAGE: Record<string, PageAction> = {
   "tmux.prev": "prev",
 };
 
-/** The list keys the page has (`keys.command`, `toggle_log` and `quit` aren't here yet). */
+/**
+ * The list keys the page has (`toggle_log` and `quit` aren't here yet;
+ * `command`, the TUI's launcher, opens the switcher).
+ */
 const LIST: ReadonlySet<string> = new Set<ListAction>([
   "up",
   "down",
@@ -104,7 +119,26 @@ const LIST: ReadonlySet<string> = new Set<ListAction>([
   "tags",
   "cancel",
   "help",
+  "command",
 ]);
+
+/**
+ * The page's own page keys: nothing in rlord's config is a switcher, a
+ * "previous session" or a "next that needs you" key, so they are fixed
+ * here. A key of the user's config on the same chord wins.
+ */
+export const WEB_PAGE: { action: PageAction; chord: Chord }[] = [
+  { action: "switcher", chord: { key: "k", ctrl: false, alt: true } },
+  { action: "previous", chord: { key: "l", ctrl: false, alt: true } },
+  { action: "needs", chord: { key: "j", ctrl: false, alt: true } },
+];
+
+/** A chord as the daemon writes keys for this system (`⌥k`, `Alt-k`). */
+export function chordLabel(c: Chord, mac: boolean): string {
+  const k = c.key.length === 1 ? c.key : c.key.charAt(0).toUpperCase() + c.key.slice(1);
+  if (mac) return `${c.ctrl ? "⌃" : ""}${c.alt ? "⌥" : ""}${k}`;
+  return `${c.ctrl ? "Ctrl-" : ""}${c.alt ? "Alt-" : ""}${k}`;
+}
 
 /**
  * The agent's own "edit the prompt in `$EDITOR`" key (Claude Code's
@@ -241,8 +275,12 @@ export function canBePageKey(c: Chord): boolean {
   return c.ctrl || c.alt || /^f\d+$/.test(c.key);
 }
 
-/** The bindings in the daemon's key rows (keys that are off, or unknown here, are left out). */
-export function keymap(rows: readonly KeyRow[]): Keymap {
+/**
+ * The bindings in the daemon's key rows (keys that are off, or unknown
+ * here, are left out), then the page's own (WEB_PAGE) on chords the
+ * config left free.
+ */
+export function keymap(rows: readonly KeyRow[], mac = false): Keymap {
   const page: Binding<PageAction>[] = [];
   const list: Binding<ListAction>[] = [];
   for (const r of rows) {
@@ -257,6 +295,12 @@ export function keymap(rows: readonly KeyRow[]): Keymap {
     if (field && LIST.has(field)) {
       list.push({ action: field as ListAction, chord, label: r.key, does: r.does });
     }
+  }
+  const taken = (c: Chord): boolean =>
+    page.some((b) => same(b.chord, c)) || list.some((b) => same(b.chord, c));
+  for (const w of WEB_PAGE) {
+    if (taken(w.chord)) continue;
+    page.push({ ...w, label: chordLabel(w.chord, mac), does: PAGE_WORDS[w.action] });
   }
   return { page, list };
 }
@@ -284,6 +328,8 @@ const FIXED: Record<string, ListAction> = {
   end: "bottom",
   h: "sessions_tab",
   l: "groups_tab",
+  // The page's own: hide or show the list (a sidebar here).
+  b: "sidebar",
 };
 
 /** A digit 1 to 9 (open that row), or null. */
@@ -308,10 +354,12 @@ export function helpSections(km: Keymap, mac: boolean): { title: string; lines: 
     {
       title: "In the list",
       lines: [
-        ...km.list.map((b) => ({ keys: b.label, does: b.does })),
+        ...km.list.map((b) => ({ keys: b.label, does: LIST_WORDS[b.action] ?? b.does })),
         { keys: "1–9", does: "open that row" },
         { keys: "↑ ↓", does: "up, down" },
         { keys: "h l", does: "group column, its sessions (Groups tab)" },
+        { keys: "b", does: "hide or show the list" },
+        { keys: mac ? "right-click, ≣" : "right-click, Menu", does: "the row's actions" },
       ],
     },
     {
@@ -330,8 +378,16 @@ export function helpSections(km: Keymap, mac: boolean): { title: string; lines: 
 /** What a page key does, in the page's words. */
 const PAGE_WORDS: Record<PageAction, string> = {
   back: "back to the list",
-  overlord: "the overlord, and back",
+  overlord: "the overlord over the session (a drawer), and back",
   take: "take over a pane another screen holds",
-  next: "next session",
-  prev: "previous session",
+  next: "next session in the list",
+  prev: "previous session in the list",
+  switcher: "the switcher: go to a session or run a command by typing",
+  previous: "the session you were in before this one",
+  needs: "the next session waiting on you",
+};
+
+/** A list key whose meaning on the page differs from the TUI's words. */
+const LIST_WORDS: Partial<Record<ListAction, string>> = {
+  command: "the switcher (sessions and commands)",
 };
