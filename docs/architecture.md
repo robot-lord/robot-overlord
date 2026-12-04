@@ -1155,7 +1155,8 @@ most every 100 ms, with `"relay": true` when all it folds in is the
 plugin's own relay status (`changed_relay`): the plugin wakes no device
 for that. `web.pane_open`, `web.pane_size` and `web.pane_closed` open a
 pane for a surface (resolving its tmux session; starting nothing) and
-keep who controls it ("Control", below). Adding an op: put it on `OPS` with its arguments, add it to
+keep who controls it ("Control", below); `web.pane_history` reads a
+pane's inline history for the desktop page. Adding an op: put it on `OPS` with its arguments, add it to
 `OPS` in `crates/web/ui/src/proto.ts` (a test holds the two lists
 together), and test it in `crates/daemon/tests/web_api.rs`.
 
@@ -1236,10 +1237,13 @@ ops list. The release workflow builds the page once in its own job
 row's `spec`, the key in the list's spelling) on every `hello`, so a key
 moved in `config.toml` moves on the page after a reload. `keymap.ts`
 (pure) turns them into bindings; `nav.ts` acts on them. *Page keys* are
-`[tmux] back`, `overlord`, `take`, `next`, `prev`, plus three of the
-page's own that no config key exists for (`WEB_PAGE`: Alt-k the
-switcher, Alt-l the previous session, Alt-j the next waiting on you; a
-config key on the same chord wins): they work anywhere,
+`[tmux] back`, `overlord`, `take`, `next`, `prev`, and the page's own
+three, `[web] switcher` (Alt-k), `previous_session` (Alt-l) and
+`next_waiting` (Alt-j), which the terminal has no equivalent of (the key
+screen lists them under "the desktop web page", `keys::Scope::Web`, and
+checks them as page keys: never plain, never Ctrl-G or a pane's
+essentials; a `[tmux]` key on the same chord comes first and makes it
+taken). They work anywhere,
 the pane included, taken in xterm.js's `attachCustomKeyEventHandler`
 before the agent sees them (term.ts `pageKey`, which only the desktop
 passes), as tmux takes them before an agent. A page key needs Ctrl or
@@ -1254,11 +1258,52 @@ it goes back to the last list row, filter or pane that had it. A toggle
 key acts on what the user last asked for, not on the snapshot as drawn
 (`switch.ts` `Toggles`: `p` twice quickly pins, then unpins).
 
+**The desktop page's terminal** (`desktop/termx.ts`, rules in
+`desktop/look.ts`): term.ts calls it through `extend`, which only the
+desktop's `Pane` passes, so the phone's bundle has none of it.
+
+- *History is the page's.* The page's pane socket opens with `history:
+  <lines>`; the plugin then attaches a view with `mouse off`
+  (`tmux::view_command_for`: tmux asks the browser for the mouse only
+  when the agent does, and passes the agent's events straight on) and,
+  before any byte of the live screen, sends `{"type":"history","text"}`:
+  the pane's inline history from the daemon (`web.pane_history`,
+  `capture-pane -e -J` of the lines above the screen, at most 10 000
+  lines and 1 MiB, none on the alternate screen). The page writes it as
+  scrollback (`look.ts` `prefill`) and ignores the view client's
+  alternate-screen switch, so tmux draws on the normal screen and what
+  scrolls off its top lands below the history. The wheel scrolls that
+  buffer (or reaches an agent that asked for the mouse), never tmux's
+  copy mode; a plain drag selects. After a resize tmux reflows and the
+  page's earlier lines don't, until the pane is reopened. The phone's
+  views keep tmux's mouse (its drag is copy mode's wheel).
+- *The clipboard.* rlord's tmux server has `set-clipboard on` and
+  `get-clipboard off`: an agent's own copy (OSC 52) and a copy-mode copy
+  go to every client showing the pane, and no pane can read the
+  clipboard back. The page writes such a copy only while it holds the
+  pane and has the focus (`mayCopy`), never answers a read, and drops
+  more than 1 MiB. Its own keys, as a terminal app's (`termKey`): Cmd-C
+  / Ctrl-Shift-C copy the selection (Ctrl-Shift-C never reaches the
+  agent as Ctrl-C), Cmd-V / Ctrl-Shift-V are the browser's paste.
+- *Links* (the web-links addon and OSC 8) open in a new tab, `http` and
+  `https` only, without an opener. *Find* (Cmd-F / Ctrl-Shift-F,
+  `Find.tsx`) searches the buffer with the search addon.
+- *The look.* Colours are rlord's `theme`: op `term.theme` answers
+  `Palette::terminal` (`core::themes`, the TUI's table: background,
+  text, cursor, selection and the 16 ANSI colours from the theme's
+  hues) for a dark and a light system; a theme family follows the
+  browser's appearance, and the page reads it on every `hello`. The
+  font family and size are the page's (`localStorage` `rlord.term`;
+  Cmd/Ctrl `+` `-` `0`, the switcher's `font NAME`). Widths are Unicode
+  11 (emoji two columns), as tmux draws them.
+
 **The desktop page's layout** (also `ui/src/desktop/`; its CSS in
 `desktop.css`, since the phone's page loads `app.css` too). The list is
 a sidebar whose width (a drag on the grip, or its arrow keys) and
 hidden state are kept in `localStorage` (`rlord.side`; the width reaches
-CSS as `--side-w`); a hidden list *peeks* over the pane on the back key
+CSS as `--side-w`; while the grip is dragged the panes keep their size
+and fit once when it is let go, so tmux never redraws the sizes
+between); a hidden list *peeks* over the pane on the back key
 and goes on Escape or when something opens, so the pane never resizes
 for it. A session or the overlord shows one slim line (`Line.tsx`) over
 its pane; their actions are in the line's `⋯` menu and on a row's
@@ -1276,7 +1321,7 @@ mount and unmount doesn't matter). The session's pane keeps its size
 under it. Without a session open, or on a narrow window, the overlord
 key goes to `#/overlord` and back instead. Shared components take the
 desktop's hooks only through props the phone page doesn't pass (`Pane`'s
-`pageKey`, `bind`, `onOpen`; `Session`'s `edit` and `line`;
+`pageKey`, `extend`, `bind`, `onOpen`; `Session`'s `edit` and `line`;
 `Overlord`'s `line`; `SessionActions`' `bare`).
 
 **The web as a UI target.** The overlord's UI tools (`goto_session`,
@@ -1640,7 +1685,10 @@ xterm.js (CI's `web` job too).
 
 All tmux use goes to a dedicated server, `tmux -L rlord`, started with a
 generated `<data>/tmux.conf`. That config turns the status bar off, sets no
-prefix, unbinds the prefix table, and turns mouse and extended keys on. It
+prefix, unbinds the prefix table, and turns mouse and extended keys on.
+`set-clipboard on` passes an agent's OSC 52 copy on to the screens
+showing it and `get-clipboard off` stops any pane reading the clipboard
+(the desktop page's rule is under "Web UI"). It
 sources `tmux.local.conf` if present. The only root-table bindings are
 rlord's navigation keys. Every tmux invocation goes through
 `core::tmux::tmux_cmd()`. It adds `-L rlord -f <conf>` and drops an enclosing

@@ -183,11 +183,20 @@ test("row keys: pin, describe, a form, the help; focus comes back", async ({ pag
 
 test("a key moved in config.toml moves on the page", async ({ page }) => {
   try {
-    await withConfig('[tmux]\nback = "M-b"\n\n[keys]\narchive = "X"');
+    // (The first line lands in the demo config's last table, `[web]`.)
+    await withConfig('switcher = "alt-y"\n\n[tmux]\nback = "M-b"\n\n[keys]\narchive = "X"');
     await openPage(page);
     await filterOpen(page, "terraform", "terraform-upgrade");
     // The old key now reaches the agent; the new one goes back.
     await page.keyboard.press("Alt+d");
+    await paneFocused(page);
+    // The page's own keys are config keys too (`[web]`): the switcher moved.
+    await page.keyboard.press("Alt+k");
+    await expect(page.locator(".switcher")).toHaveCount(0);
+    await paneFocused(page);
+    await page.keyboard.press("Alt+y");
+    await expect(page.locator(".switcher")).toBeVisible();
+    await page.keyboard.press("Escape");
     await paneFocused(page);
     await page.keyboard.press("Alt+b");
     await expect(cursor(page)).toContainText("terraform-upgrade");

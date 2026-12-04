@@ -779,10 +779,12 @@ In the list, `:web` opens it too, once it's installed.
   (`[tmux] back`, `overlord`, `take`; `next` and `prev` when you set
   them). Over an open session Option-O opens the overlord as a drawer
   on the right, with its own live pane, and the session stays as it was
-  under it; Option-O again closes it. The page adds three keys of its
-  own: Option-K (Alt-K) the switcher, Option-L (Alt-L) back to the
-  session you were in before, Option-J (Alt-J) the next session waiting
-  on you (needs you first, then your turn). The switcher takes a filter
+  under it; Option-O again closes it. The page has three keys of its
+  own, set under `[web]` like the others (the terminal has none of
+  these): Option-K (Alt-K, `switcher`) the switcher, Option-L (Alt-L,
+  `previous_session`) back to the session you were in before, Option-J
+  (Alt-J, `next_waiting`) the next session waiting on you (needs you
+  first, then your turn). The switcher takes a filter
   word, as the list's filter does, and Enter opens the top match; it
   also runs commands by name (`sort name`, `archived`, `new`, `devices`,
   `hide the list`…), and with nothing typed Enter goes back to the
@@ -795,6 +797,22 @@ In the list, `:web` opens it too, once it's installed.
   and `R`/`D`/`E`/`#` to edit its name, description, notes or tags (the
   menu key or Shift-F10 opens its menu). `?` lists them all and what
   each status means. Cmd and the browser's own keys stay the browser's.
+- **The pane is a terminal.** It keeps the session's history: what had
+  scrolled off before you opened it is there, and so is what scrolls off
+  after, so the wheel scrolls back and Cmd-F (Ctrl-Shift-F) finds a line
+  in it (Enter for older, Shift-Enter for newer). A full-screen agent
+  that asked for the mouse gets the wheel itself. Drag to select (Option
+  or Shift and drag when the agent has the mouse), Cmd-C (Ctrl-Shift-C)
+  to copy, Cmd-V (Ctrl-Shift-V) to paste. A copy the agent makes (its own
+  copy command) lands on your clipboard too, while this page holds the
+  pane and you are on it; no agent can read your clipboard. Web links open in a new tab. The
+  colours follow `theme` in `config.toml` (a family follows the browser's
+  light or dark appearance); the text size is the page's own: Cmd `+`
+  `-` `0` (Ctrl elsewhere) in the pane, or `bigger text` in the
+  switcher, and `font Iosevka` there sets the font. The page remembers
+  both. The history is the pane's as it was when you opened it: after
+  the window changes size, older lines may be wrapped the old way until
+  you reopen the session.
 - **The overlord shows things on the screen you used last.** When it
   opens a session, the list, a view or a form for you, it goes to the
   terminal or the browser, whichever you typed or clicked in most
@@ -1119,7 +1137,7 @@ something rlord takes it from in every session: Claude Code's keys
 (including `~/.claude/keybindings.json`), your shell's line editing, your
 imported tmux bindings (shadows). The overlay's switch key (Option-S,
 `[tmux] overlord_switch`) is there too, checked against the keys that
-reach the overlay. To change one, press the new key: that
+reach the overlay, and so are the web page's own three (`[web]`). To change one, press the new key: that
 tests it actually reaches rlord. A key your terminal, macOS or another app
 takes never arrives; Option typing `∂` instead of sending Option-D is caught
 and the terminal setting to fix it named. Saved keys go into `config.toml`

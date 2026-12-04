@@ -943,6 +943,23 @@ pub(crate) fn size(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(json!({"control": control}))
 }
 
+/// At most this many lines of history go to a page (`web.pane_history`).
+pub(crate) const HISTORY_LINES: usize = 10_000;
+
+/// `web.pane_history {target, lines}`: a running pane's inline history
+/// (`tmux::capture_history`, at most `lines` and `HISTORY_LINES`), which
+/// the plugin sends the desktop page ahead of the live screen so its
+/// terminal has real scrollback. Read-only; empty when there is none.
+pub(crate) fn history(d: &Daemon, params: &Value) -> Result<Value> {
+    let t = resolve(d, methods::p_str(params, "target")?)?;
+    let lines = params["lines"].as_u64().unwrap_or(0) as usize;
+    let text = match t.tmux.filter(|_| t.running) {
+        Some(name) if lines > 0 => tmux::capture_history(&name, lines.min(HISTORY_LINES))?,
+        _ => String::new(),
+    };
+    Ok(json!({"history": text}))
+}
+
 /// `web.pane_closed {target, surface}`: the screen stopped showing the
 /// pane (a holder is away for `GRACE_MS`).
 pub(crate) fn closed(d: &Daemon, params: &Value) -> Result<Value> {

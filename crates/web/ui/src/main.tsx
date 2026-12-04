@@ -23,6 +23,7 @@ import { OverlordPane, SessionPane } from "./views/panes";
 import { Session } from "./views/Session";
 import { Ask } from "./desktop/Ask";
 import { Drawer } from "./desktop/Drawer";
+import { FindBar } from "./desktop/Find";
 import { Help } from "./desktop/Help";
 import { Home } from "./desktop/Home";
 import { OverlordLine, SessionLine } from "./desktop/Line";
@@ -48,6 +49,11 @@ nav.install();
 // The sidebar's width, as a CSS variable (a CSSOM write: no inline style).
 effect(() => {
   document.documentElement.style.setProperty("--side-w", `${nav.side.value.width}px`);
+});
+// The terminal's background in rlord's theme, behind and around it (the same).
+effect(() => {
+  const bg = nav.colors.value?.colors.background;
+  if (bg) document.documentElement.style.setProperty("--term-bg", bg);
 });
 let build: string | null = null;
 let version = "";
@@ -204,6 +210,7 @@ function App() {
               )}
             />
           )}
+          {nav.find.value === "main" && <FindBar key="main" nav={nav} slot="main" />}
           {token && r.kind === "session" && nav.drawer.value && (
             <Drawer store={store} nav={nav} token={token} />
           )}

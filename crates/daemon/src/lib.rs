@@ -1349,6 +1349,7 @@ impl Daemon {
             "web.pane_open" => web::pane_open(self, params),
             "web.pane_size" => control::size(self, params),
             "web.pane_closed" => control::closed(self, params),
+            "web.pane_history" => control::history(self, params),
             "web.pages" => web::pages(self, params),
             "web.ui_delivered" => web::ui_delivered(self, params),
             "web.status" => web::status(self),

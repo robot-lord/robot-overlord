@@ -702,6 +702,17 @@ pub struct WebConfig {
     /// Where the overlord's UI commands (go to a session, show the list,
     /// open a form) land when both a terminal and a web page are open.
     pub ui_target: UiTarget,
+    /// The desktop page's own keys, which work anywhere on the page (a pane
+    /// included) as `[tmux]`'s do in a terminal. The list's spelling
+    /// (`alt-k`); empty = off. The TUI has no equivalent of these three:
+    /// its launcher is the list's `[keys] command`, and `[tmux] next` /
+    /// `prev` step through the list in order.
+    /// The switcher: go to a session or run a command by typing.
+    pub switcher: String,
+    /// Back to the session the page showed before this one.
+    pub previous_session: String,
+    /// The next session waiting on you (needs you, then your turn).
+    pub next_waiting: String,
 }
 
 /// `[web] ui_target`: which screen gets the overlord's UI commands.
@@ -725,6 +736,9 @@ impl Default for WebConfig {
             enabled: false,
             port: DEFAULT_WEB_PORT,
             ui_target: UiTarget::Auto,
+            switcher: "alt-k".into(),
+            previous_session: "alt-l".into(),
+            next_waiting: "alt-j".into(),
         }
     }
 }
@@ -1217,6 +1231,11 @@ port = 47811     # fixed: the browser keeps the token per address (0 = any)
 # terminal and the web page are both open: "auto" (the one you used
 # last), "terminal" or "web".
 ui_target = "auto"
+# The desktop page's own keys, anywhere on it (a pane included; the
+# terminal has none of these). "" turns one off.
+switcher = "alt-k"            # go to a session or run a command by typing
+previous_session = "alt-l"    # back to the session you were in before
+next_waiting = "alt-j"        # the next session waiting on you
 
 # Remote access: your devices reach this machine through one relay you
 # pick, end-to-end encrypted (the relay sees only ciphertext). Needs the web

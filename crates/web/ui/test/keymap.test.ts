@@ -97,7 +97,7 @@ describe("keymap", () => {
     expect(pageAction(km, c("d", false, true))).toBe("back");
     expect(pageAction(km, c("o", false, true))).toBe("overlord");
     expect(pageAction(km, c("t", false, true))).toBe("take");
-    // next and prev are off by default; the page adds its own three.
+    // next and prev are off by default; `[web]` has the page's own three.
     expect(km.page.map((b) => b.action).toSorted()).toEqual([
       "back",
       "needs",
@@ -107,16 +107,22 @@ describe("keymap", () => {
       "take",
     ]);
   });
-  it("adds the page's own keys where the config left them free", () => {
+  it("takes the page's own keys from [web]", () => {
     expect(pageAction(km, c("k", false, true))).toBe("switcher");
     expect(pageAction(km, c("l", false, true))).toBe("previous");
     expect(pageAction(km, c("j", false, true))).toBe("needs");
-    expect(km.page.find((b) => b.action === "switcher")?.label).toBe("Alt-k");
-    expect(keymap(rows, true).page.find((b) => b.action === "switcher")?.label).toBe("⌥k");
-    // A key of the user's on the same chord wins.
+    // (The fixture is written on macOS or Linux: either label.)
+    expect(["Alt-k", "⌥k"]).toContain(km.page.find((b) => b.action === "switcher")?.label);
+    // Moved in config.toml, they move; off, they're gone.
+    const m = keymap(moved("web.switcher", "alt-y"));
+    expect(pageAction(m, c("y", false, true))).toBe("switcher");
+    expect(pageAction(m, c("k", false, true))).toBeNull();
+    expect(keymap(moved("web.next_waiting", "")).page.some((b) => b.action === "needs")).toBe(
+      false,
+    );
+    // A tmux key on the same chord wins (it comes first).
     const k = keymap(moved("tmux.back", "alt-k"));
     expect(pageAction(k, c("k", false, true))).toBe("back");
-    expect(k.page.some((b) => b.action === "switcher")).toBe(false);
   });
   it("never takes the agent's $EDITOR key", () => {
     expect(pageAction(km, EDITOR_KEY)).toBeNull();

@@ -9,7 +9,8 @@
 // control (`resize` and `close` in; `opened {id, name, control, cols,
 // rows, window}` and `closed {reason}` out). Opening never starts
 // anything: a target that isn't running is closed with `not_running`, and
-// the view offers Resume.
+// the view offers Resume. An open with `history` (lines; the desktop
+// page) gets the pane's inline history first, as `history {text}`.
 //
 // A socket is open only while the pane is on screen: the view mounts one
 // pane, and a hidden tab closes it shortly after (`HIDE_CLOSE_MS`).
@@ -41,6 +42,7 @@ export class PaneSocket implements PaneLink {
   private readonly screen: Screen;
   private readonly onState: (s: PaneState) => void;
   private readonly open: OpenSock;
+  private readonly history: number;
 
   constructor(opts: {
     url: string;
@@ -51,6 +53,8 @@ export class PaneSocket implements PaneLink {
     screen: Screen;
     onState: (s: PaneState) => void;
     open?: OpenSock;
+    /** Ask for this many lines of the pane's history (the desktop page). */
+    history?: number;
   }) {
     this.url = opts.url;
     this.token = opts.token;
@@ -59,6 +63,7 @@ export class PaneSocket implements PaneLink {
     this.screen = opts.screen;
     this.onState = opts.onState;
     this.open = opts.open ?? openWebSocket;
+    this.history = opts.history ?? 0;
   }
 
   get state(): PaneState {
@@ -85,6 +90,7 @@ export class PaneSocket implements PaneLink {
       };
       const page = this.page();
       if (page) open.page = page;
+      if (this.history > 0) open.history = this.history;
       s.send(JSON.stringify(open));
     };
     // Why the plugin closed it, from its `closed` message.
@@ -107,6 +113,7 @@ export class PaneSocket implements PaneLink {
         cols?: number;
         rows?: number;
         window?: { cols: number; rows: number };
+        text?: string;
       };
       try {
         m = JSON.parse(data) as typeof m;
@@ -127,6 +134,8 @@ export class PaneSocket implements PaneLink {
           rows: m.rows ?? null,
           window: m.window ?? null,
         });
+      } else if (m.type === "history") {
+        if (m.text) this.screen.history?.(m.text);
       } else if (m.type === "closed") {
         reason = m.reason ?? "";
         message = m.message ?? "";

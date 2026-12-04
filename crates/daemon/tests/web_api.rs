@@ -950,8 +950,38 @@ fn the_overlords_ui_tools_land_on_a_page() {
             .is_some_and(|a| !a.is_empty()),
         "{k}"
     );
-    // The page binds its keys from these (`keymap.ts`).
+    // The page binds its keys from these (`keymap.ts`), the page's own
+    // three (`[web]`) among them, defaults unchanged.
+    let spec = |id: &str| {
+        k["result"]["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .map(|r| (r["spec"].clone(), r["where"].clone()))
+    };
+    assert_eq!(
+        spec("web.switcher"),
+        Some((json!("alt-k"), json!("web page")))
+    );
+    assert_eq!(spec("web.previous_session").unwrap().0, "alt-l");
+    assert_eq!(spec("web.next_waiting").unwrap().0, "alt-j");
     fixture("keys_list", &k["result"]);
+
+    // The terminal's colours in rlord's theme (the demo's default, the
+    // rlord family: both variants, following the system).
+    let t = op_from(&r.sock, "p1-aaaa", "term.theme", json!({}))["result"].clone();
+    assert_eq!(t["theme"], "rlord");
+    assert_eq!(t["follows"], true);
+    assert_eq!(t["dark"]["name"], "rlord-dark");
+    assert_eq!(t["light"]["name"], "rlord-light");
+    assert_eq!(t["dark"]["colors"]["background"], "#0d0d10");
+    // The same table as the TUI's (`Palette::terminal`).
+    let light = rlord_core::themes::resolve("rlord", false).terminal();
+    for (k, v) in light {
+        assert_eq!(t["light"]["colors"][k], v, "{k}");
+    }
+    fixture("term_theme", &t);
 
     // get_ui_state names the screen.
     let t = tool(&r.sock, "get_ui_state", json!({}))["result"].clone();
@@ -1209,6 +1239,7 @@ fn a_device_reaches_only_the_remote_ops() {
         [
             "overlord.ask",
             "keys.list",
+            "term.theme",
             "form.setup",
             "form.setup_save",
             "overlord.setup_request",

@@ -213,6 +213,9 @@ pub const OPS: &[Op] = &[
     op("view.default", "", &[]).idempotent(),
     // The key screen, read-only (keys change only in a terminal).
     local("keys.list", "keys.list", &[]).idempotent(),
+    // The terminal's colours in rlord's `theme` (the desktop page's
+    // xterm.js), both variants of a theme that follows the system.
+    local("term.theme", "", &[]).idempotent(),
     // The forms' look-ups: agents, models and defaults; the repo finder;
     // the code folder as set now and rlord's suggestion.
     op("form.defaults", "session.defaults", &[]).idempotent(),
@@ -320,6 +323,7 @@ const PASSIVE: &[&str] = &[
     "page.pending",
     "view.default",
     "keys.list",
+    "term.theme",
     "form.defaults",
     "form.repos",
     "form.setup",
@@ -477,6 +481,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "page.report" => d.web_ui().report(page, &args),
         "page.pending" => Ok(pending(d)),
         "view.default" => crate::ui::default_view(d),
+        "term.theme" => Ok(term_theme(&d.config().theme)),
         "form.setup" => Ok(json!({
             "status": crate::setup::status(d)?,
             "suggest": crate::setup::suggest(d, &json!({}))?,
@@ -491,6 +496,29 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         }),
         _ => d.rpc(found.method, args),
     }
+}
+
+/// Op `term.theme`: config `theme` as a terminal's colours
+/// (`Palette::terminal`), for a dark and a light system: the same palette
+/// twice unless `theme` is a family that follows the system's appearance
+/// (`follows`), which the page reads from the browser's.
+fn term_theme(theme: &str) -> Value {
+    use rlord_core::themes;
+    let variant = |dark: bool| {
+        let p = themes::resolve(theme, dark);
+        let colors: serde_json::Map<String, Value> = p
+            .terminal()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        json!({"name": p.name, "dark": p.dark, "colors": colors})
+    };
+    json!({
+        "theme": theme,
+        "follows": themes::follows_system(theme),
+        "dark": variant(true),
+        "light": variant(false),
+    })
 }
 
 /// Op `session.resume {ref}`: make sure the session runs (a stopped one is
@@ -1572,6 +1600,7 @@ mod tests {
                 "page.report",
                 "view.default",
                 "keys.list",
+                "term.theme",
                 "form.defaults",
                 "form.repos",
                 "form.setup",

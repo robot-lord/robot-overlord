@@ -7,6 +7,7 @@
 
 import type { Store } from "../store";
 import { OverlordPane } from "../views/panes";
+import { FindBar } from "./Find";
 import { OverlordLine } from "./Line";
 import type { Nav } from "./nav";
 
@@ -18,6 +19,7 @@ export function Drawer({ store, nav, token }: { store: Store; nav: Nav; token: s
         <>
           <OverlordLine o={o} r={null} nav={nav} store={store} drawer />
           <OverlordPane store={store} o={o} token={token} nav={nav} slot="drawer" />
+          {nav.find.value === "drawer" && <FindBar nav={nav} slot="drawer" />}
         </>
       ) : (
         <p class="hint">

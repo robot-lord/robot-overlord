@@ -136,6 +136,17 @@ export function matchCommands(cmds: readonly Command[], text: string): Command[]
   });
 }
 
+/**
+ * Commands made from what was typed: `font NAME` sets the terminal's font
+ * family (the page keeps it).
+ */
+export function typedCommands(text: string): Command[] {
+  const m = /^\s*font\s+(\S.*)$/i.exec(text);
+  const name = m?.[1]?.trim();
+  if (!name) return [];
+  return [{ id: `font:${name}`, label: `terminal font ${name}`, words: "font family" }];
+}
+
 /** One result of the switcher: a session, or a command. */
 export type SwitchItem = { kind: "session"; row: Row } | { kind: "command"; cmd: Command };
 
@@ -154,7 +165,8 @@ export function results(
 ): SwitchItem[] {
   const matched = matchCommands(cmds, text).map((cmd) => ({ kind: "command" as const, cmd }));
   const rows = sessions.map((row) => ({ kind: "session" as const, row }));
-  if (text.trim()) return [...rows, ...matched];
+  const typed = typedCommands(text).map((cmd) => ({ kind: "command" as const, cmd }));
+  if (text.trim()) return [...typed, ...rows, ...matched];
   const first = matched.filter((m) => lead.has(m.cmd.id));
   const rest = matched.filter((m) => !lead.has(m.cmd.id));
   return [...first, ...rows, ...rest];

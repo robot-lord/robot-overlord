@@ -1,4 +1,4 @@
-**Status:** in progress (questions decided 2026-12-01; rounds 0, 1 and 2 built, round 3 next)
+**Status:** in progress (questions decided 2026-12-01; rounds 0 to 3 built, round 4 next; no PR yet, the user's call of 2026-12-04)
 
 # The desktop web page: as nice as the terminal
 
@@ -380,6 +380,21 @@ notifications and the app window in, both opt-in; the terminal theme from
 `config.toml`, font and size per page; rounds in the order written; one
 PR into `feature/web`, opened after round 2 with the user's go-ahead.
 
+### Decisions (the user, 2026-12-04)
+
+1. **The page's own keys are config keys.** Alt-k (switcher), Alt-l
+   (previous session) and Alt-j (next waiting) moved from fixed page keys
+   to `[web] switcher`, `previous_session` and `next_waiting` (list
+   spelling, defaults unchanged), listed and checked on the key screen
+   (`keys::Scope::Web`) and handed to the page through `keys.list`'s
+   `spec`. The TUI has no equivalent of any of the three, so it binds
+   none of them: its launcher is the list's `[keys] command` (`:`, list
+   only, nothing opens it from inside a pane), `[tmux] next` / `prev`
+   step through the list in order (not "the one I was in before"), and
+   nothing jumps to the next session waiting on you. Its key screen lists
+   them under "On the desktop web page".
+2. **No PR yet**: round 3 continues on the branch.
+
 ## Open questions (as asked; decided above)
 
 1. **Which browser tool drives the e2e tests and screenshots?**
@@ -538,6 +553,80 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     - No new op: the switcher and "next that needs you" use `snapshot`
       with their own view.
 
+- Round 3 built (the terminal's own quality). `ui/src/desktop/look.ts`
+  (pure, `test/look.test.ts`: the look, `prefill`, OSC 52, links, the
+  terminal keys), `termx.ts` (`DesktopTerm`: term.ts's new `extend` hook,
+  which only the desktop's `Pane` passes), `Find.tsx`. Addons
+  `@xterm/addon-search` 0.16.0, `addon-web-links` 0.12.0,
+  `addon-unicode11` 0.9.0 (in `THIRD-PARTY-LICENSES.md` by the build);
+  the phone's bundle has none of them (`web check-app`, and grepped).
+  Rust: `tmux::capture_history`, `view_command_for` (`page_scrolls`: the
+  view has `mouse off`), `set-clipboard on` / `get-clipboard off` in
+  rlord's tmux.conf, daemon method `web.pane_history`, op `term.theme`
+  (`Palette::terminal` in `core::themes`), the plugin's `history` on the
+  pane socket. e2e `terminal.spec.ts`: a plain drag and the copy key, a
+  copy-mode yank and the agent's OSC 52 read back from the clipboard, a
+  query never answered; a URL clicked opens a new tab (`noopener`); the
+  wheel scrolls prefilled history (tmux not in copy mode) and find finds
+  a line in it; the text size survives a reload; three themes' terminal
+  background pixel is the TUI palette's. `term-shots.spec.ts` shoots the
+  same pane before and after (it runs on round 2's code too). The
+  config-key test now moves `[web] switcher`. `web_tmux.rs`
+  `a_page_that_scrolls_its_own_history` (history, `mouse off` only for
+  the page's view, OSC 52 reaching the view, the clipboard options).
+  - Screenshots: this session's scratchpad `shots-round3/before` (round
+    2's code: the wheel is tmux copy mode, no theme) and
+    `shots-round3/after` (not in git).
+  - Unicode widths: Claude Code's glyphs (⏺ ✻ ⎿ ✢ ● ✓ ✗ ⚠ ❯ ⏵ …) are
+    one column in tmux 3.8 and in xterm.js 6 with Unicode 6 or 11; emoji
+    (🚀 ✅) are two in tmux and Unicode 11, one in 6. The page uses 11.
+  - Design calls the plan didn't settle (picked plan-consistent, flagged
+    to the user):
+    - `set-clipboard` is a server option, not a session one: rlord's
+      server now has `on` (it was tmux's default `external`, which drops
+      an agent's OSC 52), so an agent's copy also reaches the user's own
+      terminal, as it would without tmux; `get-clipboard off` so no pane
+      can read the clipboard or another pane's copy (`-q`: tmux before
+      3.5 has no such option).
+    - The page's OSC 52 rule: write only while this page holds the pane
+      and has the focus, never read, at most 1 MiB. A small handler of
+      the page's own instead of xterm.js's clipboard addon (which reads
+      too, and brings js-base64).
+    - The page owns the wheel by giving its view `mouse off` (tmux then
+      asks the browser for the mouse only when the agent does). The
+      phone's views keep tmux's mouse and copy mode (its drag is the
+      wheel), so the web key table's wheel bindings stay for it. The
+      desktop ignores the view client's alternate screen, so what
+      scrolls off after the prefill lands in the page's scrollback too.
+    - The theme comes from the daemon whole (`term.theme`, computed from
+      the TUI's palette), so the page has no copy of the table: the
+      fixture holds its shape, `web_api.rs` its values. The palette to
+      ANSI mapping (blue the accent, magenta pink, bright magenta the
+      overlord's colour, black and white swapped on light themes) is
+      new. A family follows the browser's appearance. Only the terminal
+      follows the theme: the page around it stays dark (a light theme
+      draws a light terminal in a dark page).
+    - Copy, paste, find and text size are fixed terminal-app keys (Cmd
+      on a Mac; Ctrl-Shift-C/V/F and Ctrl `+` `-` `0` elsewhere), not
+      config keys. Text size keys work in a pane only (the browser's zoom
+      elsewhere). Paste is the browser's own (no clipboard-read
+      permission). The font family is set in the switcher (`font NAME`).
+    - e2e runs with a dark colour scheme (rlord's default theme follows
+      it), so screenshots compare with earlier rounds'.
+  - Found and fixed: after Take over, the window kept the height
+    measured with the control bar still shown (three rows short, tmux's
+    dot fill under the pane) until the next resize; a page that becomes
+    the holder now sends its size again (desktop only).
+  - Gates run: `web check` (242 unit tests), `web e2e` (28 browser
+    tests), clippy `-D warnings`, `fmt --check`, `cargo test --workspace`
+    with `RLORD_TMUX_TESTS=1` (1224), `check-deps`, `web build --app` and
+    `check-app`, `app test-e2e`, `app test-ios`.
+  - Round 2's owed, done: the list's names no longer truncate at the
+    default width (the agent column gives way first); the grip's drag no
+    longer resizes the window on every frame (the panes fit once when it
+    is let go); e2e for the grip's arrow keys and double-click, the
+    overlord's `⋯` (restart and stop ask), and Take over in the drawer.
+
 ## Owed
 
 - The user's look at round 0's screenshots to confirm or correct the gap
@@ -559,19 +648,28 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
 - Toggle keys act on the snapshot as drawn: two quick `p` presses pin
   twice (the second before the snapshot shows the first). The e2e waits
   for the mark; a pending-state guard would fix it for fast typists.
-- The user's call: keep the page's own keys (Alt-k switcher, Alt-l
-  previous, Alt-j next waiting) fixed, or add config keys for them
-  (`[web]` or `[tmux]`; a `[tmux]` one would also need a meaning in the
-  terminal). Agents that bind Alt-j/k/l lose them on the page.
 - The user's look at round 2's screenshots (`shots-round2/before` and
   `after` in this session's scratchpad).
-- Not covered by e2e: the grip's arrow keys and double-click, the
-  overlord's `⋯` (restart, stop, switch), a narrow window's fallback for
-  the overlord key (the list-route fallback is covered), the drawer when
-  another screen holds the overlord (Take over in the drawer's control
-  bar: the same Pane code as the main one).
-- Dragging the grip resizes the pane (and its tmux window) on every
-  frame, as resizing the browser window does; tmux shows its dot fill
-  for a moment while the window catches up. Throttle or resize on
-  release if it bothers in use.
+- Not covered by e2e: the overlord's `⋯` "Switch to …" (the demo has
+  one overlord), a narrow window's fallback for the overlord key.
+- Round 3:
+  - The user's look at `shots-round3/before` and `after`, and the call
+    on the page around a light terminal (follow the theme too, or stay
+    dark).
+  - The phone may have the same Take-over size gap (its control dock
+    instead of the bar); the fix is desktop-only. Check on a device.
+  - After a resize tmux reflows and the page's earlier lines don't,
+    until the pane is reopened (the plan's known edge). A `/clear` in
+    the agent clears tmux's history, not the page's.
+  - OSC 8 links from an agent don't reach the page: tmux passes them on
+    only with the `hyperlinks` terminal feature, which rlord's server
+    doesn't set for the view clients. Plain URLs are linked.
+  - With the page owning the mouse, a page can't enter tmux's copy mode
+    any more (a copy-mode yank reaches it only when copy mode was
+    entered elsewhere while the page holds the pane). Selection and the
+    agent's own copy cover the page.
+  - Ctrl-Shift-C on Linux Chromium: the page prevents it; whether the
+    browser's inspector still takes it first is for CI's Linux run.
+  - `app test-term` (real Claude Code) not run here; term.ts changed only
+    behind `!phone` and the optional `history` hook.
 

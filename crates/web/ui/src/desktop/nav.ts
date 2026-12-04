@@ -4,12 +4,25 @@
 // list, focus that is never lost, the sidebar (width, hidden, a peek over
 // the pane), the switcher, the actions menu, and the overlord as a drawer
 // over a session. The keys come from the daemon (`keys.list`), so they are
-// the user's own. Only main.tsx imports this.
+// the user's own. Round 3: each pane's terminal (termx.ts, by slot), its
+// look (rlord's theme from `term.theme`, the page's font and size) and the
+// terminal's own keys (copy, paste, find, text size: look.ts `termKey`).
+// Only main.tsx imports this.
 
-import { effect, type Signal, signal } from "@preact/signals";
+import { computed, effect, type ReadonlySignal, type Signal, signal } from "@preact/signals";
+import type { Terminal } from "@xterm/xterm";
 import { type EditRequest, isRunning } from "../actions";
 import type { PaneApi } from "../components/Pane";
-import type { KeyRow, Overlord, Row, SessionBase, Snapshot } from "../proto";
+import type {
+  KeyRow,
+  Overlord,
+  Row,
+  SessionBase,
+  Snapshot,
+  TermTheme,
+  TermVariant,
+} from "../proto";
+import type { TermCtx, TermExt } from "../term";
 import { href, parse, type Route, route } from "../route";
 import { query, SORTS, type Store } from "../store";
 import type { FormKind } from "../ui";
@@ -26,6 +39,8 @@ import {
   listAction,
   pageAction,
 } from "./keymap";
+import { cleanFont, type Look, LOOK_KEY, loadLook, pickTheme, stepSize, termKey } from "./look";
+import { DesktopTerm } from "./termx";
 import {
   clampWidth,
   type Command,
@@ -107,8 +122,24 @@ export class Nav {
   readonly peek = signal(false);
   readonly switcher = signal(false);
   readonly menu = signal<MenuAt | null>(null);
+  /** The terminal's font and size (kept per page). */
+  readonly look: Signal<Look>;
+  /** rlord's theme as the terminal's colours (`term.theme`), once asked. */
+  readonly theme = signal<TermTheme | null>(null);
+  /** The browser's appearance (a theme family follows it). */
+  private readonly dark = signal(true);
+  /** The colours the terminals draw with now. */
+  readonly colors: ReadonlySignal<TermVariant | null> = computed(() => {
+    const t = this.theme.value;
+    return t ? pickTheme(t, this.dark.value) : null;
+  });
+  /** The find bar, over the pane in this slot. */
+  readonly find = signal<Slot | null>(null);
+  /** The sidebar's grip is being dragged: the panes keep their size until it's let go. */
+  readonly dragging = signal(false);
 
   private panes: Record<Slot, PaneApi | null> = { main: null, drawer: null };
+  private terms: Record<Slot, DesktopTerm | null> = { main: null, drawer: null };
   /** The next pane to open in this slot takes the keyboard (opened by a key). */
   private paneFocus: Slot | null = null;
   /** Where the overlord key goes back to (the fallback, without a drawer). */
@@ -134,18 +165,92 @@ export class Nav {
       // Storage off: the default.
     }
     this.side = signal(loadSide(raw));
+    let look: string | null = null;
+    try {
+      look = storage?.getItem(LOOK_KEY) ?? null;
+    } catch {
+      // Storage off: the default.
+    }
+    this.look = signal(loadLook(look));
+    if (typeof window !== "undefined" && window.matchMedia) {
+      const m = window.matchMedia("(prefers-color-scheme: dark)");
+      this.dark.value = m.matches;
+      m.addEventListener("change", (e) => {
+        this.dark.value = e.matches;
+      });
+    }
   }
 
   /** Ask the daemon for the keys (on every hello: a config reload may have moved one). */
   async load(): Promise<void> {
     try {
       const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
-      this.keys.value = keymap(r.keys, MAC);
+      this.keys.value = keymap(r.keys);
       // (The browser tests wait for this before pressing keys.)
       document.documentElement.dataset.keys = "on";
     } catch {
       // Not answered: the next hello asks again.
     }
+    try {
+      this.theme.value = await this.store.request<TermTheme>("term.theme");
+    } catch {
+      // Not answered: the terminal keeps its colours until the next hello.
+    }
+  }
+
+  /** The terminal's font and size changed: kept, and every pane redraws. */
+  setLook(l: Look): void {
+    this.look.value = l;
+    try {
+      this.storage?.setItem(LOOK_KEY, JSON.stringify(l));
+    } catch {
+      // Storage off: for this page only.
+    }
+  }
+
+  /** The text size: a step bigger, smaller, or back to the default. */
+  textSize(by: -1 | 0 | 1): void {
+    const l = this.look.peek();
+    this.setLook({ ...l, size: stepSize(l.size, by) });
+  }
+
+  /** The desktop's terminal for the pane in `slot` (term.ts `extend`, by views/panes.tsx). */
+  extendFor(slot: Slot): (term: Terminal, ctx: TermCtx) => TermExt {
+    return (term, ctx) => {
+      const t = new DesktopTerm(term, ctx, this.look, this.colors, this.dragging);
+      this.terms[slot] = t;
+      return {
+        history: (text) => t.history(text),
+        paused: () => t.paused(),
+        dispose: () => {
+          t.dispose();
+          if (this.terms[slot] === t) {
+            this.terms[slot] = null;
+            if (this.find.peek() === slot) this.find.value = null;
+          }
+        },
+      };
+    };
+  }
+
+  /** The terminal in `slot`, while its pane is mounted (the find bar's). */
+  termIn(slot: Slot): DesktopTerm | null {
+    return this.terms[slot];
+  }
+
+  /** Open the find bar over the pane that has the keyboard. */
+  openFind(): void {
+    const slot = this.focusedSlot();
+    if (this.terms[slot]) this.find.value = slot;
+  }
+
+  /** Close the find bar; the pane it searched gets the keyboard back. */
+  closeFind(): void {
+    const slot = this.find.peek();
+    if (!slot) return;
+    this.terms[slot]?.clearFind();
+    this.find.value = null;
+    this.panes[slot]?.focus();
   }
 
   /** Listen on the document. */
@@ -233,8 +338,14 @@ export class Nav {
     api.focus();
   }
 
-  /** A keydown in the pane: page keys only (everything else is the agent's). */
-  paneKey(e: KeyboardEvent): boolean {
+  /**
+   * A keydown in the pane: page keys, and the terminal's own (copy,
+   * paste, find, text size); everything else is the agent's. "native":
+   * the browser's own (its paste), not xterm.js's.
+   */
+  paneKey(e: KeyboardEvent): boolean | "native" {
+    const tk = termKey(e, MAC);
+    if (tk) return this.termKey(tk);
     const km = this.keys.peek();
     const c = eventChord(e);
     if (!km || !c || this.store.form.peek()) return false;
@@ -242,6 +353,31 @@ export class Nav {
     if (!a) return false;
     this.page(a);
     return true;
+  }
+
+  private termKey(k: NonNullable<ReturnType<typeof termKey>>): boolean | "native" {
+    const t = this.terms[this.focusedSlot()];
+    switch (k) {
+      case "copy":
+        // Nothing selected: Cmd-C does nothing either way; Ctrl-Shift-C
+        // must never reach the agent as Ctrl-C.
+        return t?.copy() || !MAC;
+      case "paste":
+        // The browser's paste (bracketed by xterm.js when the agent asked).
+        return "native";
+      case "find":
+        this.openFind();
+        return true;
+      case "bigger":
+        this.textSize(1);
+        return true;
+      case "smaller":
+        this.textSize(-1);
+        return true;
+      case "size_reset":
+        this.textSize(0);
+        return true;
+    }
   }
 
   /** Focus back where it was, else the list's row for what is shown, else the pane. */
@@ -370,10 +506,14 @@ export class Nav {
 
   /** The pane that has the keyboard, else the drawer's, else the main one. */
   private focusedPane(): PaneApi | null {
+    return this.panes[this.focusedSlot()];
+  }
+
+  private focusedSlot(): Slot {
     const a = document.activeElement;
-    if (a?.closest(".drawer")) return this.panes.drawer;
-    if (a?.closest(".main")) return this.panes.main;
-    return this.panes.drawer ?? this.panes.main;
+    if (a?.closest(".drawer")) return "drawer";
+    if (a?.closest(".main")) return "main";
+    return this.panes.drawer ? "drawer" : "main";
   }
 
   /** Back to the list, on the row of what was shown (a hidden list peeks over the pane). */
@@ -606,6 +746,35 @@ export class Nav {
       { id: "keys", label: "keys", words: "key bindings (read-only here)" },
       { id: "devices", label: "devices", words: "remote access relay paired phones" },
       { id: "help", label: "help", words: "keys and symbols cheat sheet", key: key("help") },
+      {
+        id: "text:+",
+        label: "bigger text",
+        words: "terminal font size zoom in",
+        key: MAC ? "⌘+" : "Ctrl-+",
+      },
+      {
+        id: "text:-",
+        label: "smaller text",
+        words: "terminal font size zoom out",
+        key: MAC ? "⌘-" : "Ctrl--",
+      },
+      {
+        id: "text:0",
+        label: "text size reset",
+        words: "terminal font size default",
+        key: MAC ? "⌘0" : "Ctrl-0",
+      },
+      {
+        id: "font:",
+        label: "terminal font default",
+        words: `font family: type "font NAME" for another (now ${this.look.peek().font || "default"})`,
+      },
+      {
+        id: "find",
+        label: "find",
+        words: "search the pane's history",
+        key: MAC ? "⌘F" : "Ctrl-Shift-F",
+      },
     );
     for (const a of o?.overlords ?? []) {
       if (a.active || !a.installed) continue;
@@ -636,6 +805,19 @@ export class Nav {
     }
     if (id.startsWith("usage:")) {
       store.setView({ usage: id.slice("usage:".length) });
+      return;
+    }
+    if (id.startsWith("text:")) {
+      this.textSize(id === "text:+" ? 1 : id === "text:-" ? -1 : 0);
+      return;
+    }
+    if (id.startsWith("font:")) {
+      this.setLook({ ...this.look.peek(), font: cleanFont(id.slice("font:".length)) });
+      return;
+    }
+    if (id === "find") {
+      // (After the switcher hands the keyboard back to the pane.)
+      requestAnimationFrame(() => this.openFind());
       return;
     }
     if (id.startsWith("switch:")) {

@@ -555,6 +555,11 @@ The user accepted every recommendation in section 7:
 So option A's clipboard (OSC 52) and history work is in scope now, as
 part of `web-desktop.md` round 3. This doc waits for the spike.
 
+Round 3 built it (2026-12-04; `web-desktop.md` Progress): the desktop
+page's prefill, its own wheel (its view has `mouse off`), and OSC 52
+write-only for the holding, focused page. The phone keeps tmux copy
+mode for now.
+
 ## 7. Questions for the user
 
 Each with a recommendation. All answered; see "Decisions" above.

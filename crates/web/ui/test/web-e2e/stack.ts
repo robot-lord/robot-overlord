@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { inflateSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
 
 function env(name: string): string {
@@ -129,4 +130,58 @@ export async function hold(page: Page, where = VIEW): Promise<void> {
     await take.click();
     await expect(page.locator(`${where} .control-bar`)).toHaveCount(0);
   }
+}
+
+/**
+ * The colour (`#rrggbb`) at `x`, `y` of a PNG screenshot (8-bit RGB or
+ * RGBA, not interlaced: what Chromium writes).
+ */
+export function pngPixel(png: Buffer, x: number, y: number): string {
+  let at = 8;
+  let width = 0;
+  let channels = 0;
+  const idat: Buffer[] = [];
+  while (at < png.length) {
+    const len = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + len);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      const color = data[9];
+      if (data[8] !== 8 || data[12] !== 0) throw new Error("not an 8-bit, plain PNG");
+      channels = color === 6 ? 4 : color === 2 ? 3 : 0;
+      if (!channels) throw new Error(`PNG colour type ${color}`);
+    } else if (type === "IDAT") idat.push(data);
+    at += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  let prev = Buffer.alloc(stride);
+  let line = Buffer.alloc(stride);
+  for (let r = 0; r <= y; r++) {
+    const off = r * (stride + 1);
+    const filter = raw[off] ?? 0;
+    line = Buffer.alloc(stride);
+    for (let i = 0; i < stride; i++) {
+      const v = raw[off + 1 + i] ?? 0;
+      const a = i >= channels ? (line[i - channels] ?? 0) : 0;
+      const b = prev[i] ?? 0;
+      const c = i >= channels ? (prev[i - channels] ?? 0) : 0;
+      let add = 0;
+      if (filter === 1) add = a;
+      else if (filter === 2) add = b;
+      else if (filter === 3) add = (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      line[i] = (v + add) & 0xff;
+    }
+    prev = line;
+  }
+  const px = line.subarray(x * channels, x * channels + 3);
+  return `#${[...px].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
 }

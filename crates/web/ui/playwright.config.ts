@@ -17,6 +17,9 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     viewport: { width: 1440, height: 900 },
+    // rlord's default theme follows the appearance: dark, as earlier
+    // rounds' screenshots were (term-shots.spec.ts shoots a light one too).
+    colorScheme: "dark",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

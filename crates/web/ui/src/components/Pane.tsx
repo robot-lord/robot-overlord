@@ -4,13 +4,14 @@
 // pane and Take over in its place while another screen does). One link while mounted (`mountTerm` with the
 // entry's `makeLink`); the view remounts it (by `key`) for another target.
 
+import type { Terminal } from "@xterm/xterm";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type ControlView, controlKey, controlView, controlWords, takenAway } from "../control";
 import type { MakeLink, PaneOpen, PaneState } from "../paneLink";
 import type { HapticKind, PaneTaken } from "../proto";
 import type { Store } from "../store";
-import { mountTerm, type TermHandle } from "../term";
+import { mountTerm, type TermCtx, type TermExt, type TermHandle } from "../term";
 import { type InputMode, loadMode, modeFor, saveMode, tapTypes } from "../term/inputMode";
 import type { Mods } from "../term/keys";
 import { fontStep, loadFont, saveFont } from "../term/layout";
@@ -60,6 +61,7 @@ export function Pane({
   notRunning,
   phone,
   pageKey,
+  extend,
   bind,
   onOpen,
 }: {
@@ -73,7 +75,9 @@ export function Pane({
   notRunning: ComponentChildren;
   phone?: PhoneExtras;
   /** The desktop page's keys, taken before the agent sees them (term.ts `pageKey`). */
-  pageKey?: (e: KeyboardEvent) => boolean;
+  pageKey?: (e: KeyboardEvent) => boolean | "native";
+  /** The desktop page's own terminal (term.ts `extend`). */
+  extend?: (term: Terminal, ctx: TermCtx) => TermExt;
   /** The desktop page's handle on this pane while it is mounted (null, and the one going, when it goes). */
   bind?: (api: PaneApi | null, gone?: PaneApi) => void;
   /** The link opened (the desktop page may give the terminal the keyboard). */
@@ -114,6 +118,7 @@ export function Pane({
       mirror: phone?.debug ? setMirror : undefined,
       onFocus: phone ? setTyping : undefined,
       pageKey: phone ? undefined : pageKey,
+      extend: phone ? undefined : extend,
     });
     handle.current = h;
     return () => {

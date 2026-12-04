@@ -1,7 +1,8 @@
 // The list as a sidebar (round 2 of docs/working/web-desktop.md): the grip
 // between it and the pane (drag, or arrow keys when focused; a double
 // click puts the default back), and its hide button. Both are kept
-// (nav.ts, localStorage).
+// (nav.ts, localStorage). While the grip is dragged the panes keep their
+// size, and fit once when it is let go: tmux never draws the sizes between.
 
 import { useRef } from "preact/hooks";
 import { Icon } from "../components/icons";
@@ -33,6 +34,7 @@ export function Grip({ nav }: { nav: Nav }) {
         e.currentTarget.setPointerCapture(e.pointerId);
         drag.current = { x: e.clientX, w: nav.side.peek().width };
         document.documentElement.classList.add("dragging");
+        nav.dragging.value = true;
       }}
       onPointerMove={(e) => {
         const d = drag.current;
@@ -43,10 +45,13 @@ export function Grip({ nav }: { nav: Nav }) {
         drag.current = null;
         document.documentElement.classList.remove("dragging");
         if (d) nav.setWidth(d.w + e.clientX - d.x, true);
+        // (After the last width: the panes fit once, to it.)
+        nav.dragging.value = false;
       }}
       onPointerCancel={() => {
         drag.current = null;
         document.documentElement.classList.remove("dragging");
+        nav.dragging.value = false;
       }}
       onDblClick={() => nav.setWidth(SIDE.width, true)}
       onKeyDown={(e) => {

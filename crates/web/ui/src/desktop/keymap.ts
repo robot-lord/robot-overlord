@@ -7,8 +7,8 @@
 //   `next`, `prev`) work anywhere on the page, the pane included: the
 //   page takes them before xterm.js sees them, as tmux does before the
 //   agent. Everything else typed in a pane goes to the agent. The page
-//   adds three of its own (WEB_PAGE: the switcher, the previous session,
-//   the next that needs you), which rlord's config has no key for.
+//   has three of its own, `[web] switcher`, `previous_session` and
+//   `next_waiting` (the terminal has no equivalent).
 // - List keys (`[keys]`) work while focus is in the list (not in a pane,
 //   a field or a form).
 //
@@ -84,6 +84,9 @@ const PAGE: Record<string, PageAction> = {
   "tmux.take": "take",
   "tmux.next": "next",
   "tmux.prev": "prev",
+  "web.switcher": "switcher",
+  "web.previous_session": "previous",
+  "web.next_waiting": "needs",
 };
 
 /**
@@ -121,24 +124,6 @@ const LIST: ReadonlySet<string> = new Set<ListAction>([
   "help",
   "command",
 ]);
-
-/**
- * The page's own page keys: nothing in rlord's config is a switcher, a
- * "previous session" or a "next that needs you" key, so they are fixed
- * here. A key of the user's config on the same chord wins.
- */
-export const WEB_PAGE: { action: PageAction; chord: Chord }[] = [
-  { action: "switcher", chord: { key: "k", ctrl: false, alt: true } },
-  { action: "previous", chord: { key: "l", ctrl: false, alt: true } },
-  { action: "needs", chord: { key: "j", ctrl: false, alt: true } },
-];
-
-/** A chord as the daemon writes keys for this system (`⌥k`, `Alt-k`). */
-export function chordLabel(c: Chord, mac: boolean): string {
-  const k = c.key.length === 1 ? c.key : c.key.charAt(0).toUpperCase() + c.key.slice(1);
-  if (mac) return `${c.ctrl ? "⌃" : ""}${c.alt ? "⌥" : ""}${k}`;
-  return `${c.ctrl ? "Ctrl-" : ""}${c.alt ? "Alt-" : ""}${k}`;
-}
 
 /**
  * The agent's own "edit the prompt in `$EDITOR`" key (Claude Code's
@@ -277,10 +262,10 @@ export function canBePageKey(c: Chord): boolean {
 
 /**
  * The bindings in the daemon's key rows (keys that are off, or unknown
- * here, are left out), then the page's own (WEB_PAGE) on chords the
- * config left free.
+ * here, are left out). Two page keys on one chord: the first row's
+ * (`[tmux]` before `[web]`) wins; the key screen calls that taken.
  */
-export function keymap(rows: readonly KeyRow[], mac = false): Keymap {
+export function keymap(rows: readonly KeyRow[]): Keymap {
   const page: Binding<PageAction>[] = [];
   const list: Binding<ListAction>[] = [];
   for (const r of rows) {
@@ -295,12 +280,6 @@ export function keymap(rows: readonly KeyRow[], mac = false): Keymap {
     if (field && LIST.has(field)) {
       list.push({ action: field as ListAction, chord, label: r.key, does: r.does });
     }
-  }
-  const taken = (c: Chord): boolean =>
-    page.some((b) => same(b.chord, c)) || list.some((b) => same(b.chord, c));
-  for (const w of WEB_PAGE) {
-    if (taken(w.chord)) continue;
-    page.push({ ...w, label: chordLabel(w.chord, mac), does: PAGE_WORDS[w.action] });
   }
   return { page, list };
 }

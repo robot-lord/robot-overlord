@@ -41,6 +41,8 @@ export interface Screen {
   readonly cols: number;
   readonly rows: number;
   reset(): void;
+  /** The pane's history, ahead of its live screen (the desktop page asks for it). */
+  history?(text: string): void;
   /** Draw `bytes`; `parsed` runs once the terminal has taken them in. */
   write(bytes: Uint8Array, parsed?: () => void): void;
 }

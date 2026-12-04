@@ -41,6 +41,100 @@ impl Palette {
     }
 }
 
+impl Rgb {
+    /// `#rrggbb`: a hex colour as is; an index as xterm's 256-colour
+    /// palette draws it (its 16 base colours as xterm's defaults).
+    pub fn hex(self) -> String {
+        let (r, g, b) = match self {
+            Rgb::Hex(r, g, b) => (r, g, b),
+            Rgb::Indexed(n) => xterm_rgb(n),
+        };
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+/// xterm's 256-colour palette.
+fn xterm_rgb(n: u8) -> (u8, u8, u8) {
+    const BASE: [(u8, u8, u8); 16] = [
+        (0, 0, 0),
+        (205, 0, 0),
+        (0, 205, 0),
+        (205, 205, 0),
+        (0, 0, 238),
+        (205, 0, 205),
+        (0, 205, 205),
+        (229, 229, 229),
+        (127, 127, 127),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (92, 92, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    match n {
+        0..=15 => BASE[n as usize],
+        16..=231 => {
+            let lvl = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+            let n = n - 16;
+            (lvl(n / 36), lvl(n / 6 % 6), lvl(n % 6))
+        }
+        _ => {
+            let v = 8 + 10 * (n - 232);
+            (v, v, v)
+        }
+    }
+}
+
+/// The background of a terminal drawn in a theme with none of its own
+/// (rlord-dark keeps the terminal's): the web page's dark terminal.
+const TERM_BG_DARK: Rgb = h(0x0d0d10);
+
+impl Palette {
+    /// The theme as a terminal's colours (the web page's xterm.js), in
+    /// xterm.js's names: background, foreground, cursor, selection and the
+    /// 16 ANSI colours, each `#rrggbb`. The ANSI hues are the theme's own
+    /// (blue is its accent, magenta its pink, bright magenta the
+    /// overlord's colour); black and white swap ends on a light theme.
+    pub fn terminal(&self) -> Vec<(&'static str, String)> {
+        let bg = self
+            .bg
+            .unwrap_or(if self.dark { TERM_BG_DARK } else { h(0xffffff) });
+        let (black, bright_black, white, bright_white) = if self.dark {
+            (self.border, self.faint, self.muted, self.text)
+        } else {
+            (self.text, self.muted, self.border, self.chip)
+        };
+        [
+            ("background", bg),
+            ("foreground", self.text),
+            ("cursor", self.accent),
+            ("cursorAccent", bg),
+            ("selectionBackground", self.surface),
+            ("black", black),
+            ("red", self.red),
+            ("green", self.green),
+            ("yellow", self.yellow),
+            ("blue", self.accent),
+            ("magenta", self.pink),
+            ("cyan", self.cyan),
+            ("white", white),
+            ("brightBlack", bright_black),
+            ("brightRed", self.red),
+            ("brightGreen", self.green),
+            ("brightYellow", self.yellow),
+            ("brightBlue", self.accent),
+            ("brightMagenta", self.overlord),
+            ("brightCyan", self.cyan),
+            ("brightWhite", bright_white),
+        ]
+        .into_iter()
+        .map(|(k, c)| (k, c.hex()))
+        .collect()
+    }
+}
+
 const fn h(hex: u32) -> Rgb {
     Rgb::Hex((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -456,6 +550,37 @@ pub fn dark_shell_check() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn terminal_colours() {
+        let t = |name: &str, dark: bool| {
+            resolve(name, dark)
+                .terminal()
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // rlord-dark keeps the page's dark terminal; its text is 252.
+        let d = t("rlord", true);
+        assert_eq!(d["background"], "#0d0d10");
+        assert_eq!(d["foreground"], "#d0d0d0");
+        assert_eq!(d["blue"], Rgb::Indexed(75).hex());
+        // A painted theme's own background and accent.
+        let m = t("catppuccin", true);
+        assert_eq!(m["background"], "#1e1e2e");
+        assert_eq!(m["cursor"], "#89b4fa");
+        assert_eq!(t("catppuccin", false)["background"], "#eff1f5");
+        // Every theme: 21 colours, all `#rrggbb`.
+        for p in THEMES {
+            let c = p.terminal();
+            assert_eq!(c.len(), 21, "{}", p.name);
+            for (k, v) in c {
+                assert!(v.len() == 7 && v.starts_with('#'), "{} {k} {v}", p.name);
+            }
+        }
+        assert_eq!(Rgb::Indexed(255).hex(), "#eeeeee");
+        assert_eq!(Rgb::Indexed(16).hex(), "#000000");
+        assert_eq!(Rgb::Indexed(231).hex(), "#ffffff");
+    }
 
     #[test]
     fn overlay_background_is_a_faint_overlord_wash() {

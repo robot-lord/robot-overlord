@@ -1,0 +1,58 @@
+{
+  "dark": {
+    "colors": {
+      "background": "#0d0d10",
+      "black": "#444444",
+      "blue": "#5fafff",
+      "brightBlack": "#585858",
+      "brightBlue": "#5fafff",
+      "brightCyan": "#5fd7d7",
+      "brightGreen": "#87d787",
+      "brightMagenta": "#af87ff",
+      "brightRed": "#ff5f5f",
+      "brightWhite": "#d0d0d0",
+      "brightYellow": "#ffd75f",
+      "cursor": "#5fafff",
+      "cursorAccent": "#0d0d10",
+      "cyan": "#5fd7d7",
+      "foreground": "#d0d0d0",
+      "green": "#87d787",
+      "magenta": "#d787d7",
+      "red": "#ff5f5f",
+      "selectionBackground": "#303030",
+      "white": "#8a8a8a",
+      "yellow": "#ffd75f"
+    },
+    "dark": true,
+    "name": "rlord-dark"
+  },
+  "follows": true,
+  "light": {
+    "colors": {
+      "background": "#eeeeee",
+      "black": "#303030",
+      "blue": "#005fd7",
+      "brightBlack": "#6c6c6c",
+      "brightBlue": "#005fd7",
+      "brightCyan": "#008787",
+      "brightGreen": "#008700",
+      "brightMagenta": "#8700af",
+      "brightRed": "#d70000",
+      "brightWhite": "#dadada",
+      "brightYellow": "#af8700",
+      "cursor": "#005fd7",
+      "cursorAccent": "#eeeeee",
+      "cyan": "#008787",
+      "foreground": "#303030",
+      "green": "#008700",
+      "magenta": "#d70087",
+      "red": "#d70000",
+      "selectionBackground": "#e4e4e4",
+      "white": "#bcbcbc",
+      "yellow": "#af8700"
+    },
+    "dark": false,
+    "name": "rlord-light"
+  },
+  "theme": "rlord"
+}

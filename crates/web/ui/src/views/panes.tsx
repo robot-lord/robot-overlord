@@ -12,6 +12,7 @@ import type { MakeLink } from "../paneLink";
 import type { Overlord, SessionBase } from "../proto";
 import type { Store } from "../store";
 import type { Nav, Slot } from "../desktop/nav";
+import { HISTORY_LINES } from "../desktop/termx";
 import { StartOverlord } from "./Overlord";
 
 /** A pane socket for `target`, naming this page to the plugin (control). */
@@ -28,6 +29,8 @@ function useSocket(store: Store, target: string, token: string): MakeLink {
         },
         screen,
         onState,
+        // The page keeps the pane's history (desktop/termx.ts).
+        history: HISTORY_LINES,
       }),
     [store, target, token],
   );
@@ -37,6 +40,7 @@ function useSocket(store: Store, target: string, token: string): MakeLink {
 function keys(nav: Nav, slot: Slot) {
   return {
     pageKey: (e: KeyboardEvent) => nav.paneKey(e),
+    extend: nav.extendFor(slot),
     bind: (api: PaneApi | null, gone?: PaneApi) => nav.bindPane(slot, api, gone),
     onOpen: (api: PaneApi) => nav.paneOpened(slot, api),
   };

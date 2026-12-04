@@ -110,6 +110,7 @@ export const OPS = [
   "page.pending",
   "view.default",
   "keys.list",
+  "term.theme",
   "form.defaults",
   "form.repos",
   "form.setup",
@@ -500,6 +501,24 @@ export interface KeyRow {
   spec: string;
   default: string;
   findings: { level: string; text: string }[];
+}
+
+/** One variant of the terminal's colours (`term.theme`): xterm.js's names, each `#rrggbb`. */
+export interface TermVariant {
+  /** The palette's name (`rlord-dark`, `catppuccin-latte`). */
+  name: string;
+  dark: boolean;
+  colors: Record<string, string>;
+}
+
+/** Op `term.theme`: rlord's `theme` as the terminal's colours (test/fixtures/term_theme.json). */
+export interface TermTheme {
+  /** As set in config.toml. */
+  theme: string;
+  /** A family: the page follows the browser's light or dark appearance. */
+  follows: boolean;
+  dark: TermVariant;
+  light: TermVariant;
 }
 
 // Remote access (crates/daemon/src/relay.rs; test/fixtures/device_*.json,

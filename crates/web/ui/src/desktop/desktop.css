@@ -395,3 +395,51 @@ html.dragging * {
 .home .keys {
   width: auto;
 }
+
+/* The terminal's background in rlord's theme (nav.ts sets --term-bg from
+   `term.theme`), around the terminal too. The phone keeps app.css's. */
+.app .pane {
+  background: var(--term-bg, #0d0d10);
+}
+
+/* Find in a pane's history (Find.tsx), over its top right. */
+.find-bar {
+  position: absolute;
+  top: 36px;
+  right: 18px;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 40%);
+}
+.find-bar input {
+  width: 220px;
+}
+.find-bar input.missed {
+  border-color: var(--bad);
+}
+.find-count {
+  min-width: 56px;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: right;
+}
+.find-bar button {
+  padding: 1px 7px;
+}
+
+/* A row in the sidebar: its name first; the agent and its usage give way
+   (cut short) before the name does. */
+.side .row:not(.overlord) {
+  grid-template-columns: 96px minmax(0, auto) minmax(0, 1fr) 40px;
+}
+.side .row .agent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}

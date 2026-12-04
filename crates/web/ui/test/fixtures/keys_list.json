@@ -60,6 +60,38 @@
       "where": "overlay"
     },
     {
+      "default": "alt-k",
+      "does": "the switcher: a session or a command by typing",
+      "findings": [],
+      "id": "web.switcher",
+      "key": "⌥k",
+      "spec": "alt-k",
+      "where": "web page"
+    },
+    {
+      "default": "alt-l",
+      "does": "the session you were in before",
+      "findings": [
+        {
+          "level": "shadows",
+          "text": "your shell's line editing uses ⌥l (lowercase a word); on the web page it won't reach the shell"
+        }
+      ],
+      "id": "web.previous_session",
+      "key": "⌥l",
+      "spec": "alt-l",
+      "where": "web page"
+    },
+    {
+      "default": "alt-j",
+      "does": "the next session waiting on you",
+      "findings": [],
+      "id": "web.next_waiting",
+      "key": "⌥j",
+      "spec": "alt-j",
+      "where": "web page"
+    },
+    {
       "default": "M-o",
       "does": "show/hide the overlord",
       "findings": [],

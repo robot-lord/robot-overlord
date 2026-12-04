@@ -34,6 +34,10 @@ pub enum Scope {
     /// Read by the overlord's overlay (not bound in tmux): works only
     /// while the overlay is open.
     Overlay,
+    /// The desktop web page's own (`[web]`): anywhere on the page, a pane
+    /// included, taken before the agent sees it. Not bound in tmux; the
+    /// terminal has no equivalent.
+    Web,
 }
 
 impl Scope {
@@ -42,6 +46,7 @@ impl Scope {
             Scope::Global => "anywhere",
             Scope::List => "list",
             Scope::Overlay => "overlay",
+            Scope::Web => "web page",
         }
     }
 }
@@ -98,6 +103,16 @@ const fn g(field: &'static str, does: &'static str, optional: bool) -> Slot {
     }
 }
 
+const fn w(field: &'static str, does: &'static str) -> Slot {
+    Slot {
+        section: "web",
+        field,
+        does,
+        scope: Scope::Web,
+        optional: true,
+    }
+}
+
 const fn l(field: &'static str, does: &'static str) -> Slot {
     Slot {
         section: "keys",
@@ -130,6 +145,9 @@ pub const SLOTS: &[Slot] = &[
         scope: Scope::Overlay,
         optional: true,
     },
+    w("switcher", "the switcher: a session or a command by typing"),
+    w("previous_session", "the session you were in before"),
+    w("next_waiting", "the next session waiting on you"),
     l("overlord", "show/hide the overlord"),
     l("new", "new session (ask the overlord)"),
     l("new_manual", "new session (form)"),
@@ -552,6 +570,17 @@ fn findings(cfg: &Config, env: &Env, slot: &Slot, key: &Key) -> Vec<Finding> {
         let text = match (slot.scope, other.scope) {
             // The overlay and the list are never on screen at once.
             (Scope::List, Scope::Overlay) | (Scope::Overlay, Scope::List) => continue,
+            // On the web page only the take key of the overlay's is bound.
+            (Scope::Web, Scope::Overlay) if other.field != "take" => continue,
+            (Scope::Overlay, Scope::Web) if slot.field != "take" => continue,
+            (Scope::Web, _) => format!(
+                "{label} is rlord's key to \"{}\": the web page takes it first",
+                other.does
+            ),
+            (_, Scope::Web) => format!(
+                "{label} is the web page's key to \"{}\": on the page that would stop working",
+                other.does
+            ),
             (a, b) if a == b => format!("{label} already does \"{}\" ({})", other.does, other.id()),
             (Scope::List, Scope::Global) => format!(
                 "{label} is rlord's key to \"{}\" everywhere: tmux takes it before the list sees it",
@@ -571,6 +600,11 @@ fn findings(cfg: &Config, env: &Env, slot: &Slot, key: &Key) -> Vec<Finding> {
             ),
         };
         add(Level::Taken, text);
+    }
+    // tmux (its prefix, the user's bindings) never sees a page key.
+    if slot.scope == Scope::Web {
+        web_findings(key, &label, env, &mut add);
+        return out;
     }
     if slot.scope == Scope::List
         && cfg.jump_digits
@@ -664,6 +698,53 @@ fn findings(cfg: &Config, env: &Env, slot: &Slot, key: &Key) -> Vec<Finding> {
         );
     }
     out
+}
+
+/// The agent's own "edit the prompt in `$EDITOR`" key (Claude Code's
+/// Ctrl-G), which the web page never takes: it is how a long prompt is
+/// written on every screen.
+const EDITOR_KEY: &str = "C-g";
+
+/// What stands in the way of a web page key. Only the page sees it (tmux,
+/// its prefix and the user's tmux bindings never do), before the agent.
+fn web_findings(key: &Key, label: &str, env: &Env, add: &mut impl FnMut(Level, String)) {
+    let fkey = key.name.len() > 1 && key.name.starts_with('f');
+    if !key.ctrl && !key.alt && !fkey {
+        add(
+            Level::Taken,
+            format!("a page key needs Ctrl or Alt (or is an F-key): a plain {label} is typed in every pane"),
+        );
+    }
+    if Key::parse(EDITOR_KEY).as_ref() == Some(key) {
+        add(
+            Level::Taken,
+            format!("{label} is the agent's \"edit the prompt in $EDITOR\" key: the page never takes it"),
+        );
+    }
+    if let Some((_, what)) = PANE_ESSENTIAL
+        .iter()
+        .find(|(k, _)| Key::parse(k).as_ref() == Some(key))
+    {
+        add(
+            Level::Taken,
+            format!("{label} is {what} in every pane: it can't be the page's"),
+        );
+    }
+    if let Some((_, what)) = env.claude.iter().find(|(k, _)| k == key) {
+        add(
+            Level::Shadows,
+            format!("Claude Code uses {label} for {what}; on the web page it won't reach Claude"),
+        );
+    }
+    if let Some((_, what)) = SHELL
+        .iter()
+        .find(|(k, _)| Key::parse(k).as_ref() == Some(key))
+    {
+        add(
+            Level::Shadows,
+            format!("your shell's line editing uses {label} ({what}); on the web page it won't reach the shell"),
+        );
+    }
 }
 
 /// macOS types these for Option+letter when the terminal doesn't send
@@ -786,6 +867,28 @@ mod tests {
         assert_eq!(lv("C-a", sw), Some(Level::Taken)); // their prefix
         assert_eq!(lv("s", sw), Some(Level::Taken)); // typed in the overlay
         assert_eq!(lv("M-s", quit), None); // the list never sees the overlay's keys
+                                           // The web page's own keys: defaults unchanged, their own checks.
+        let sw = slot("web.switcher").unwrap();
+        assert_eq!(sw.current(&cfg), "alt-k");
+        assert_eq!(slot("web.previous_session").unwrap().current(&cfg), "alt-l");
+        assert_eq!(slot("web.next_waiting").unwrap().current(&cfg), "alt-j");
+        assert_eq!(lv("M-k", sw), None);
+        let prev = slot("web.previous_session").unwrap();
+        assert_eq!(lv("M-l", prev), Some(Level::Shadows)); // the shell's lowercase-word
+        assert_eq!(lv("M-l", sw), Some(Level::Taken)); // previous_session's
+        assert_eq!(lv("M-j", sw), Some(Level::Taken)); // next_waiting's
+        assert_eq!(lv("M-d", sw), Some(Level::Taken)); // the back key: the page takes it first
+        assert_eq!(lv("M-t", sw), Some(Level::Taken)); // take is a page key too
+        assert_eq!(lv("M-s", sw), None); // the overlay's switch isn't on the page
+        assert_eq!(lv("k", sw), Some(Level::Taken)); // typed in every pane
+        assert_eq!(lv("C-g", sw), Some(Level::Taken)); // the agent's editor key
+        assert_eq!(lv("C-c", sw), Some(Level::Taken));
+        // The tmux prefix isn't in the way (tmux never sees page keys);
+        // the shell's start-of-line is.
+        assert_eq!(lv("C-a", sw), Some(Level::Shadows));
+        assert_eq!(lv("F6", sw), None);
+        // A global key moved onto a web one is told.
+        assert_eq!(lv("M-k", back), Some(Level::Taken));
     }
 
     #[test]

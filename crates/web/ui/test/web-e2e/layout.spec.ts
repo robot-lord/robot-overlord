@@ -320,3 +320,90 @@ test("two quick p presses pin, then unpin", async ({ page }) => {
   );
   await expect(row(page, "api-rate-limits").locator(".pin")).toHaveCount(before ? 1 : 0);
 });
+
+test("the grip: arrow keys, a double-click, and no resizing until it's let go", async ({
+  page,
+}) => {
+  await openPage(page);
+  await switchTo(page, "terraform", "terraform-upgrade");
+  await hold(page);
+  const t = await tmuxOf("terraform-upgrade");
+  const side = page.locator(".side");
+  const width = async () => (await side.boundingBox())?.width ?? 0;
+  const grip = page.locator(".grip");
+  await grip.dblclick();
+  await expect.poll(width).toBeCloseTo(420, -1);
+  // Arrow keys move it 16 px at a time.
+  await grip.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(width).toBeCloseTo(452, -1);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(width).toBeCloseTo(436, -1);
+  // A drag: the list follows the pointer, the pane's window only the
+  // width it is let go at (tmux draws nothing in between).
+  await page.waitForTimeout(500);
+  const before = windowSize(t);
+  const g = await grip.boundingBox();
+  if (!g) throw new Error("no grip");
+  await page.mouse.move(g.x + g.width / 2, g.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(g.x + g.width / 2 + 120, g.y + 200, { steps: 6 });
+  await expect.poll(width).toBeCloseTo(556, -1);
+  await page.waitForTimeout(500);
+  expect(windowSize(t)).toEqual(before);
+  await page.mouse.up();
+  await expect.poll(() => windowSize(t).cols).toBeLessThan(before.cols);
+  await grip.dblclick();
+  await expect.poll(width).toBeCloseTo(420, -1);
+});
+
+test("the overlord's ⋯: restart and stop ask first", async ({ page }) => {
+  await openPage(page, "#/overlord");
+  await paneOpen(page);
+  await page.getByRole("button", { name: "overlord actions" }).click();
+  const menu = page.getByRole("menu", { name: "overlord: actions" });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Restart…" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Stop…" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Stop the overlord?" });
+  await expect(ask).toBeVisible();
+  await page.keyboard.press("n");
+  await expect(ask).toHaveCount(0);
+  // Nothing was stopped.
+  await page.waitForTimeout(300);
+  await expect(page.locator(`${VIEW} .pane-note`)).toHaveCount(0);
+  await page.getByRole("button", { name: "overlord actions" }).click();
+  await page.getByRole("menuitem", { name: "Restart…" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Restart the overlord?" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+});
+
+test("the drawer's Take over, when another page holds the overlord", async ({ page, browser }) => {
+  // Another page holds the overlord's pane.
+  const other = await browser.newPage();
+  await openPage(other, "#/overlord");
+  await hold(other);
+  await openPage(page);
+  await switchTo(page, "image", "image-pipeline");
+  await hold(page);
+  await page.keyboard.press("Alt+o");
+  await paneOpen(page, DRAWER);
+  const bar = page.locator(`${DRAWER} .control-bar`);
+  await expect(bar).toBeVisible();
+  // Typing there doesn't reach the overlord; Take over in the drawer does it.
+  await page.locator(`${DRAWER} .pane .xterm`).click();
+  await page.keyboard.type("not yet");
+  await expect(bar).toContainText("Take over to type here");
+  await bar.getByRole("button", { name: "Take over" }).click();
+  await expect(bar).toHaveCount(0);
+  await page.locator(`${DRAWER} .pane .xterm`).click();
+  await page.keyboard.type("taken in the drawer");
+  const o = await rpc<{ tmux_session: string }>("overlord.get");
+  await expect.poll(() => screenOf(o.tmux_session)).toContain("taken in the drawer");
+  expect(screenOf(o.tmux_session)).not.toContain("not yet");
+  // The other page is a viewer now.
+  await expect(other.locator(`${VIEW} .control-bar`)).toBeVisible();
+  await other.close();
+});

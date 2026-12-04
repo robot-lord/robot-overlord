@@ -52,6 +52,12 @@ set -as terminal-features ",xterm*:extkeys"
 set -g set-titles on
 set -g set-titles-string '#S'
 set -g detach-on-destroy on
+# An agent's own copy (OSC 52) reaches the screens showing it: the user's
+# terminal, and a browser page that holds the pane (which writes its
+# clipboard, never reads it). No pane may read the clipboard or another
+# pane's copy back (`-q`: tmux before 3.5 has no get-clipboard).
+set -s set-clipboard on
+set -sq get-clipboard off
 "#;
 
 /// Write the server config (cheap; idempotent).
@@ -687,6 +693,22 @@ pub fn bind_web_table() -> Result<()> {
 /// (`resize_window`). `read_only`: a view-only device's client, which tmux
 /// gives no keys at all.
 pub fn view_command(target: &str, view: &str, read_only: bool) -> Result<Command> {
+    view_command_for(target, view, read_only, false)
+}
+
+/// `view_command`, and with `page_scrolls` a view whose page keeps its own
+/// history (the desktop page, which prefills it with `capture_history`):
+/// the view session has `mouse off`, so tmux asks the page for the mouse
+/// only when the agent does and passes the agent's events straight on.
+/// The wheel then scrolls the page's buffer (or reaches an agent that
+/// asked for the mouse), never tmux's copy mode, and a plain drag selects
+/// in the page.
+pub fn view_command_for(
+    target: &str,
+    view: &str,
+    read_only: bool,
+    page_scrolls: bool,
+) -> Result<Command> {
     if !is_view(view) {
         bail!("{view:?} isn't a web view session name");
     }
@@ -718,7 +740,57 @@ pub fn view_command(target: &str, view: &str, read_only: bool) -> Result<Command
     ] {
         c.args([";", "set-option", "-t", &v, opt, val]);
     }
+    if page_scrolls {
+        c.args([";", "set-option", "-t", &v, "mouse", "off"]);
+    }
     Ok(c)
+}
+
+/// At most this many bytes of a pane's history are handed to a page.
+pub const HISTORY_MAX_BYTES: usize = 1 << 20;
+
+/// The inline history of session `name`'s agent pane: the lines above its
+/// screen, oldest first, at most `max` of them and `HISTORY_MAX_BYTES`
+/// (the newest kept), with colour escapes and wrapped lines joined
+/// (`capture-pane -e -J`). Empty when there is none, or while the pane is
+/// on its alternate screen (a full-screen agent keeps its own history).
+pub fn capture_history(name: &str, max: usize) -> Result<String> {
+    let (_, pane) = window_pane_ids(name)?;
+    let info = run(&[
+        "display-message",
+        "-p",
+        "-t",
+        &pane,
+        "#{history_size} #{alternate_on}",
+    ])?;
+    let (size, alt) = info.split_once(' ').unwrap_or((&info, "0"));
+    let size: usize = size.trim().parse().unwrap_or(0);
+    let n = size.min(max);
+    if n == 0 || alt.trim() == "1" {
+        return Ok(String::new());
+    }
+    let out = tmux_cmd()
+        .args(["capture-pane", "-p", "-e", "-J", "-t", &pane])
+        .args(["-S", &format!("-{n}"), "-E", "-1"])
+        .output()
+        .context("running tmux (is tmux installed?)")?;
+    if !out.status.success() {
+        bail!(
+            "tmux capture-pane failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(clip_history(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The newest whole lines of `text` that fit in `HISTORY_MAX_BYTES`.
+fn clip_history(text: &str) -> String {
+    if text.len() <= HISTORY_MAX_BYTES {
+        return text.to_string();
+    }
+    let cut = text.len() - HISTORY_MAX_BYTES;
+    let from = text[cut..].find('\n').map_or(text.len(), |i| cut + i + 1);
+    text[from..].to_string()
 }
 
 /// Whether view session `view` shows `target`'s window (made by
@@ -2162,6 +2234,10 @@ mod tests {
             assert!(!is_pane_mouse_key(k), "{k}");
         }
         assert!(is_view("webview-3") && !is_view("rlord-webview-3"));
+        // A page's history keeps the newest whole lines.
+        assert_eq!(clip_history("a\nb\n"), "a\nb\n");
+        let long = format!("{}\nlast\n", "x".repeat(HISTORY_MAX_BYTES));
+        assert_eq!(clip_history(&long), "last\n");
     }
 
     #[test]
