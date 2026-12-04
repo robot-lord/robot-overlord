@@ -12,6 +12,7 @@ import type {
   Overlord,
   RosterEntry,
   Row,
+  SessionDetails,
   Snapshot,
   Status,
   UiCmd,
@@ -20,6 +21,7 @@ import defaults from "./fixtures/form_defaults.json";
 import repos from "./fixtures/form_repos.json";
 import setup from "./fixtures/form_setup.json";
 import fixture from "./fixtures/snapshot.json";
+import details from "./fixtures/session_details.json";
 import cmds from "./fixtures/ui_cmds.json";
 
 // --- Type-level checks (`tsc --noEmit` fails on a mismatch) ---
@@ -84,6 +86,16 @@ const formsFit: [Widen<FormDefaults>, Widen<FormRepos>, Widen<FormSetup>] = [
   setup,
 ];
 
+// The details panel's answer: fits, and names no field the types don't.
+type Dx = typeof details;
+const detailsFit: Widen<SessionDetails> = details;
+const detailsKeys: [
+  Equal<keyof Dx, RequiredKeys<SessionDetails>>,
+  Equal<keyof Dx["session"], RequiredKeys<SessionDetails["session"]>>,
+  Equal<keyof Dx["subagents"][number], RequiredKeys<SessionDetails["subagents"][number]>>,
+  Equal<keyof Dx["events"][number], RequiredKeys<SessionDetails["events"][number]>>,
+] = [true, true, true, true];
+
 // --- Values the types can't see ---
 
 const STATUSES: Status[] = ["starting", "working", "waiting_input", "idle", "stopped", "error"];
@@ -95,6 +107,14 @@ describe("ui command and form fixtures", () => {
     expect(formsFit[0].agents.length).toBeGreaterThan(0);
     expect(formsFit[1].repos[0]?.path).toBeTruthy();
     expect(typeof formsFit[2].status.needed).toBe("boolean");
+  });
+});
+
+describe("session details fixture", () => {
+  it("fits proto.ts", () => {
+    expect(detailsKeys).toEqual([true, true, true, true]);
+    expect(detailsFit.card[0]?.key).toBe("status");
+    expect(STATUSES).toContain(details.session.status);
   });
 });
 

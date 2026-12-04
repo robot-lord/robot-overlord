@@ -12,19 +12,10 @@ use crate::theme;
 
 use crate::theme::status_parts;
 
-/// What each stored status means (its glyph and label are
-/// `theme::status_parts`'s, as the list draws them).
-const MEANINGS: [(&str, &str); 6] = [
-    ("working", "the agent is working"),
-    (
-        "waiting_input",
-        "blocked on a permission prompt or a question",
-    ),
-    ("idle", "it finished; the next prompt is yours"),
-    ("starting", "the agent is starting"),
-    ("stopped", "not running (can be resumed)"),
-    ("error", "the agent failed"),
-];
+// The words are core's (`rlord_core::statuswords`), shared with the
+// daemon's details for the web page; this module adds the colours.
+pub use rlord_core::statuswords::{held_elsewhere, shells_sentence, status_sentence};
+use rlord_core::statuswords::{remote_words, Tone, MEANINGS};
 
 /// Every status symbol the list shows, and what it means (the help
 /// screen's legend).
@@ -63,142 +54,16 @@ pub fn legend() -> Vec<(String, &'static str)> {
     v
 }
 
-use rlord_core::timefmt::rel_age_at;
-
-/// The status itself, after its mark: what it means.
-pub fn status_sentence(s: &Value, now: i64) -> String {
-    let l = &s["limit"];
-    let shown = crate::shown(s);
-    if shown == "limited" {
-        let until = l["until"].as_str().unwrap_or("?");
-        let resume = if l["resume"] == true {
-            " It resumes by itself."
-        } else {
-            ""
-        };
-        return if l["reset"] == true {
-            format!("its usage limit just reset.{resume}")
-        } else {
-            format!("stopped on a usage limit until {until}.{resume}")
-        };
-    }
-    if shown == "background" {
-        let n = s["async_tasks"].as_u64().unwrap_or(0);
-        let tasks: Vec<&Value> = s["async_work"]
-            .as_array()
-            .map(|a| a.iter().collect())
-            .unwrap_or_default();
-        let labels: Vec<&str> = tasks.iter().filter_map(|t| t["label"].as_str()).collect();
-        let oldest = tasks
-            .iter()
-            .filter_map(|t| t["started_at"].as_i64())
-            .filter(|t| *t > 0)
-            .min();
-        let mut out = format!(
-            "waiting on {n} background task{}",
-            if n == 1 { "" } else { "s" }
-        );
-        if !labels.is_empty() {
-            out.push_str(": ");
-            out.push_str(&labels.join(", "));
-            if n as usize > labels.len() {
-                out.push_str(&format!(", +{} more", n as usize - labels.len()));
-            }
-        }
-        if let Some(t) = oldest {
-            out.push_str(&format!(", started {} ago", rel_age_at(t, now)));
-        }
-        out.push_str(". Its turn is over; it goes on when they finish.");
-        return out;
-    }
-    match MEANINGS.iter().find(|(k, _)| *k == shown) {
-        Some((_, what)) => format!("{what}."),
-        None if matches!(shown, "-" | "") => "rlord doesn't know this session's state yet.".into(),
-        None => format!("{shown} (not known to this rlord version)."),
-    }
-}
-
 /// Each Remote Control state the list draws a ⇄ for: its colour and
 /// what it means. None: no mark (off, or a state the list doesn't draw).
 pub fn remote_parts(r: &Value) -> Option<(Style, String)> {
-    let why = r["reason"].as_str();
-    let dim = theme::faint();
-    Some(match r["state"].as_str()? {
-        "on" => (
-            Style::default().fg(theme::green()),
-            "Remote Control connected: reachable from the Claude app.".into(),
-        ),
-        "connecting" => (dim, "Remote Control connecting.".into()),
-        "pending" => (
-            dim,
-            format!(
-                "Remote Control on, not connected yet: {}.",
-                why.unwrap_or("needs a restart")
-            ),
-        ),
-        "stopped" => (
-            dim,
-            "Remote Control on: connects when the session starts.".into(),
-        ),
-        "disconnecting" => (
-            dim,
-            "Remote Control off: disconnects when the session restarts.".into(),
-        ),
-        st @ ("failed" | "unavailable") => (
-            Style::default().fg(theme::red()),
-            format!("Remote Control {st}: {}.", why.unwrap_or("unknown reason")),
-        ),
-        _ => return None,
-    })
-}
-
-/// Who controls a session's pane, when it isn't this terminal (`control`
-/// on the row: a browser or a phone holds it). None: free, or the
-/// terminal's.
-pub fn held_elsewhere(c: &Value) -> Option<String> {
-    let holder = c["holder"].as_str()?;
-    if holder == "terminal" {
-        return None;
-    }
-    let name = c["name"]
-        .as_str()
-        .filter(|n| !n.is_empty())
-        .unwrap_or("another screen");
-    let away = if c["away"] == true { " (away)" } else { "" };
-    Some(format!(
-        "controlled by {name}{away}: open the session and take it over to type in it."
-    ))
-}
-
-/// Background shells (dev servers, watchers) still running, if any:
-/// information, never a status, and no mark in the list.
-pub fn shells_sentence(s: &Value, now: i64) -> Option<String> {
-    let sh = &s["async_shells"];
-    let n = sh["count"].as_u64().filter(|n| *n > 0)?;
-    let tasks: Vec<&Value> = sh["tasks"]
-        .as_array()
-        .map(|a| a.iter().collect())
-        .unwrap_or_default();
-    let mut out = format!("{n} background shell{}", if n == 1 { "" } else { "s" });
-    let items: Vec<String> = tasks
-        .iter()
-        .filter_map(|t| {
-            let label = t["label"].as_str()?;
-            Some(match t["started_at"].as_i64().filter(|t| *t > 0) {
-                Some(at) => format!("{label} ({} ago)", rel_age_at(at, now)),
-                None => label.to_string(),
-            })
-        })
-        .collect();
-    if !items.is_empty() {
-        out.push_str(": ");
-        out.push_str(&items.join(", "));
-        if n as usize > items.len() {
-            out.push_str(&format!(", +{} more", n as usize - items.len()));
-        }
-    }
-    out.push('.');
-    Some(out)
+    let (tone, text) = remote_words(r)?;
+    let style = match tone {
+        Tone::On => Style::default().fg(theme::green()),
+        Tone::Quiet => theme::faint(),
+        Tone::Bad => Style::default().fg(theme::red()),
+    };
+    Some((style, text))
 }
 
 /// One mark from the row's Status column and what it means. `mark` is
@@ -360,10 +225,7 @@ pub fn describe(s: &Value, narrow: bool, width: usize, now: i64) -> Vec<Item> {
 /// without marks (the headline shows the status chip; its own `remote`
 /// and `agents` rows cover the rest).
 pub fn describe_status(s: &Value, now: i64) -> Vec<(&'static str, String)> {
-    let mut v = Vec::new();
-    v.push(("status", status_sentence(s, now)));
-    v.extend(shells_sentence(s, now).map(|t| ("shells", t)));
-    v
+    rlord_core::statuswords::describe_status(s, now)
 }
 
 fn shells_line(s: &Value, now: i64) -> Option<Item> {

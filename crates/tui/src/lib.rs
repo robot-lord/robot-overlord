@@ -2813,10 +2813,7 @@ fn usage_details(u: &Value) -> String {
 /// The status a row shows (the daemon's `shown_status`; the stored one for
 /// a row without it).
 fn shown(s: &Value) -> &str {
-    s["shown_status"]
-        .as_str()
-        .or(s["status"].as_str())
-        .unwrap_or("-")
+    rlord_core::statuswords::shown(s)
 }
 
 /// Whether the hovered session `id` is still the list row `hit` (what is

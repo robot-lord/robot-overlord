@@ -184,8 +184,7 @@ fn web_call_reaches_its_ops_and_nothing_else() {
         "session.send",
         "session.context_add",
         "session.group",
-        "tag.rename",
-        "tag.order",
+        "tag.list",
         "overlord.set_model",
         "limits.resume",
         "remote.set",
@@ -285,6 +284,148 @@ fn actions_reach_their_methods() {
     // start the overlord).
     let got = op(&r.sock, "overlord.ask", json!({"text": "  "}));
     assert!(method_error(&got).contains("nothing to send"), "{got}");
+}
+
+/// The details panel's op: the session as a row, the card in rlord's
+/// words, sub-agents and events latest first, every tag in use (archived
+/// sessions' too); the page's fixture.
+#[test]
+fn session_details_has_the_card_and_the_log() {
+    let r = start_with(|db| {
+        db.upsert_subagent(&rlord_core::types::Subagent {
+            agent_id: "a1".into(),
+            session_id: "alpha".into(),
+            agent_type: "Explore".into(),
+            description: "find the bug".into(),
+            tool_use_id: None,
+            spawn_depth: 1,
+            background: false,
+            started_at: Some(10),
+            finished_at: None,
+            transcript_path: None,
+            result: "first line\nsecond line".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+        })
+        .unwrap();
+        add(db, "delta", "", None);
+        db.add_tag("delta", "old").unwrap();
+        db.set_archived("delta", Some(5)).unwrap();
+    });
+    let done = |o: &str, args: Value| {
+        let got = op(&r.sock, o, args);
+        assert!(got.get("error").is_none(), "{o}: {got}");
+        got["result"].clone()
+    };
+    done(
+        "session.describe",
+        json!({"ref": "alpha", "description": "the details panel"}),
+    );
+    done("session.notes", json!({"ref": "alpha", "notes": "a\nb"}));
+    let d = done("session.details", json!({"ref": "alpha"}));
+    assert_eq!(d["session"]["id"], "alpha", "{d}");
+    assert_eq!(d["session"]["status_label"], "starting", "{d}");
+    // The card: the status in the TUI's words, the sub-agents counted.
+    let card = |key: &str| {
+        d["card"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == key)
+            .map(|c| c["text"].as_str().unwrap().to_string())
+    };
+    assert_eq!(card("status").as_deref(), Some("the agent is starting."));
+    assert_eq!(card("agents").as_deref(), Some("1 total · 1 running"));
+    assert_eq!(card("remote"), None);
+    // Sub-agents: the result's first line only.
+    assert_eq!(d["subagents"][0]["agent_type"], "Explore");
+    assert_eq!(d["subagents"][0]["result"], "first line");
+    // Events, latest first, each payload one line.
+    assert_eq!(d["events"][0]["kind"], "notes_edited", "{d}");
+    assert_eq!(d["events"][1]["kind"], "described", "{d}");
+    assert!(d["events"][1]["text"]
+        .as_str()
+        .unwrap()
+        .contains("the details panel"));
+    // Every tag in use, an archived session's too (the tags editor's
+    // suggestions).
+    let tags: Vec<&str> = d["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["tag"].as_str())
+        .collect();
+    assert!(tags.contains(&"web") && tags.contains(&"old"), "{tags:?}");
+    // No such session: the method's error.
+    method_error(&op(&r.sock, "session.details", json!({"ref": "nosuch"})));
+    // A paired device can't ask (local only).
+    let got = raw(
+        &r.sock,
+        "web.call",
+        json!({"op": "session.details", "args": {"ref": "alpha"},
+               "via": "remote", "device": "0123456789abcdef"}),
+    );
+    assert_eq!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    fixture("session_details", &d);
+}
+
+/// The Groups tab's edits: the favourites in order and a rename, each
+/// reaching the daemon's group methods; refused from a device.
+#[test]
+fn group_ops_reach_the_group_methods() {
+    let r = start();
+    let done = |o: &str, args: Value| {
+        let got = op(&r.sock, o, args);
+        assert!(got.get("error").is_none(), "{o}: {got}");
+        got["result"].clone()
+    };
+    let got = done("tag.order", json!({"order": ["web", "wip"]}));
+    assert_eq!(got["order"], json!(["web", "wip"]));
+    let groups = |r: &Running| {
+        let snap = op(&r.sock, "snapshot", json!({"view": {}}))["result"].clone();
+        snap["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["tag"].as_str().unwrap().to_string(),
+                    g["favourite"] == true,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(groups(&r)[0], ("web".to_string(), true));
+    assert_eq!(groups(&r)[1], ("wip".to_string(), true));
+    let got = done("tag.rename", json!({"from": "web", "to": "site"}));
+    assert_eq!(got["sessions"], 2, "{got}");
+    assert_eq!(
+        ok(&r.sock, "session.get", json!({"ref": "alpha"}))["tags"],
+        json!(["site"])
+    );
+    // A group is one word: the method says so.
+    let got = op(
+        &r.sock,
+        "tag.rename",
+        json!({"from": "site", "to": "two words"}),
+    );
+    assert!(method_error(&got).contains("one word"), "{got}");
+    // Local only.
+    for (o, args) in [
+        ("tag.order", json!({"order": []})),
+        ("tag.rename", json!({"from": "site", "to": "x"})),
+    ] {
+        let got = raw(
+            &r.sock,
+            "web.call",
+            json!({"op": o, "args": args, "via": "remote", "device": "0123456789abcdef"}),
+        );
+        assert_eq!(
+            got["error"]["code"],
+            plugin::RPC_ERR_NOT_ALLOWED,
+            "{o}: {got}"
+        );
+    }
 }
 
 /// The page's list of ops (`crates/web/ui/src/proto.ts`, `OPS`) is the
@@ -1243,6 +1384,9 @@ fn a_device_reaches_only_the_remote_ops() {
         local,
         [
             "overlord.ask",
+            "session.details",
+            "tag.order",
+            "tag.rename",
             "keys.list",
             "term.theme",
             "form.setup",

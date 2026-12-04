@@ -17,6 +17,7 @@ pub mod privacy;
 pub mod private;
 pub mod process;
 pub mod qr;
+pub mod statuswords;
 pub mod themes;
 pub mod timefmt;
 pub mod tmux;

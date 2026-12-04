@@ -196,6 +196,16 @@ pub const OPS: &[Op] = &[
     op("session.notes", "session.notes", &["ref", "notes"]),
     op("session.tag", "session.tag", &["ref", "add", "remove"]),
     op("session.pin", "session.pin", &["ref", "pinned"]),
+    // The desktop page's details panel: a session's card in rlord's words
+    // (`session_details`), its sub-agents, its event log and the tags in
+    // use. Local: the phone has no details panel.
+    local("session.details", "", &["ref"]).idempotent(),
+    // The Groups tab's group edits (the TUI's `p`, `J`/`K`, `R` on the
+    // group column): the favourite groups in order (the whole list), and
+    // a group renamed on every session. Local: the phone doesn't edit
+    // groups.
+    local("tag.order", "tag.order", &["order"]),
+    local("tag.rename", "tag.rename", &["from", "to"]),
     // Make another agent's overlord the active one.
     op("overlord.switch", "overlord.switch", &["agent"]),
     // What the page (or the device) shows (answered here; see `WebUi`).
@@ -328,6 +338,7 @@ const PASSIVE: &[&str] = &[
     "form.repos",
     "form.setup",
     "session.messages",
+    "session.details",
     // (Opened when a view shows: on a reconnect too.)
     "pane.open",
     "device.list",
@@ -470,6 +481,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
     match found.op {
         "snapshot" => snapshot(d, &args, via),
         "session.messages" => session_messages(d, &args),
+        "session.details" => session_details(d, &args),
         "device.list" => crate::relay::status(d),
         "device.pair" => crate::relay::pair(d),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
@@ -716,6 +728,132 @@ pub fn session_messages(d: &Daemon, args: &Value) -> Result<Value> {
                       "conversation": s.agent_session});
     let (messages, more) = messages_of(path, before, limit, "the session's")?;
     Ok(json!({"session": head, "messages": messages, "more": more}))
+}
+
+/// At most this many sub-agents and events in `session.details`.
+const DETAILS_AGENTS: usize = 8;
+const DETAILS_EVENTS: i64 = 50;
+/// A sub-agent's result and an event's payload, clipped to this many
+/// characters (one line each).
+const DETAILS_TEXT: usize = 160;
+
+/// Op `session.details {ref}`: what the desktop page's details panel
+/// shows beyond a list row, built here so the page doesn't word it: the
+/// session (labelled, as `session.get`), `card` (rows of `{key, text}`
+/// in the TUI card's and `rlord show`'s words: the status, shells,
+/// Remote Control, Codex's shared server, lineage, sub-agents),
+/// `subagents` (the latest first), `events` (the event log, the latest
+/// first, each payload as one clipped line) and `tags` (every tag in use,
+/// archived sessions included, with its count: the tags editor's
+/// suggestions, as the TUI's).
+fn session_details(d: &Daemon, args: &Value) -> Result<Value> {
+    let r = methods::p_str(args, "ref")?;
+    let mut s = d.rpc("session.get", json!({"ref": r}))?;
+    label(&mut s);
+    let id = s["id"].as_str().unwrap_or_default().to_string();
+    let agents = d.rpc("session.subagents", json!({"ref": id}))?;
+    let agents: Vec<Value> = agents.as_array().cloned().unwrap_or_default();
+    let events = d.rpc("session.log", json!({"ref": id, "limit": DETAILS_EVENTS}))?;
+    let tags = d.rpc("tag.list", json!({"archived": true}))?["groups"].clone();
+    let card = card(&s, &agents, rlord_core::types::now_ms());
+    let subagents: Vec<Value> = agents
+        .iter()
+        .rev()
+        .take(DETAILS_AGENTS)
+        .map(|a| {
+            json!({
+                "agent_type": a["agent_type"],
+                "description": a["description"],
+                "started_at": a["started_at"],
+                "finished_at": a["finished_at"],
+                "result": one_line(a["result"].as_str().unwrap_or_default()),
+            })
+        })
+        .collect();
+    let events: Vec<Value> = events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|e| {
+            let text = match &e["payload"] {
+                Value::Null => String::new(),
+                Value::Object(o) if o.is_empty() => String::new(),
+                Value::Object(o) => one_line(
+                    &o.iter()
+                        .map(|(k, v)| match v {
+                            Value::String(t) => format!("{k}: {t}"),
+                            v => format!("{k}: {v}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+                p => one_line(&p.to_string()),
+            };
+            json!({"ts": e["ts"], "kind": e["kind"], "text": text})
+        })
+        .collect();
+    Ok(json!({
+        "session": s,
+        "card": card,
+        "subagents": subagents,
+        "events": events,
+        "tags": if tags.is_array() { tags } else { json!([]) },
+    }))
+}
+
+/// The details card's rows in words, from an annotated session row and
+/// its sub-agents (`session.subagents`, oldest first).
+fn card(s: &Value, agents: &[Value], now: i64) -> Vec<Value> {
+    use rlord_core::statuswords;
+    let mut v: Vec<Value> = statuswords::describe_status(s, now)
+        .into_iter()
+        .map(|(key, text)| json!({"key": key, "text": text}))
+        .collect();
+    if let Some((_, mut text)) = statuswords::remote_words(&s["remote"]) {
+        if let Some(url) = s["remote"]["url"]
+            .as_str()
+            .filter(|_| s["remote"]["state"] == "on")
+        {
+            text = format!("{text} {url}");
+        }
+        v.push(json!({"key": "remote", "text": text}));
+    }
+    if s["codex_daemon"] == true {
+        v.push(json!({"key": "codex",
+            "text": "on Codex's shared server: its turn goes on when the pane closes."}));
+    }
+    if s["forked_from"].is_string() {
+        let from = s["forked_from_name"]
+            .as_str()
+            .unwrap_or("a session that's gone");
+        v.push(json!({"key": "forked", "text": format!("from {from}")}));
+    }
+    let forks: Vec<&str> = s["forks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["name"].as_str())
+        .collect();
+    if !forks.is_empty() {
+        v.push(json!({"key": "forks", "text": forks.join(", ")}));
+    }
+    if !agents.is_empty() {
+        let running = agents.iter().filter(|a| a["finished_at"].is_null()).count();
+        v.push(json!({"key": "agents",
+            "text": format!("{} total · {running} running", agents.len())}));
+    }
+    v
+}
+
+/// The first line of `s`, at most `DETAILS_TEXT` characters.
+fn one_line(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= DETAILS_TEXT {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(DETAILS_TEXT - 1).collect();
+    format!("{cut}…")
 }
 
 /// The last `limit` messages of the transcript at `path` (those before

@@ -105,6 +105,9 @@ export const OPS = [
   "session.notes",
   "session.tag",
   "session.pin",
+  "session.details",
+  "tag.order",
+  "tag.rename",
   "overlord.switch",
   "page.report",
   "page.pending",
@@ -251,6 +254,37 @@ export interface Row extends SessionBase {
   usage: Usage | null;
   usage_metric: string;
   usage_loading?: boolean;
+}
+
+/**
+ * Op `session.details` (crates/daemon/src/web.rs `session_details`;
+ * test/fixtures/session_details.json): what the desktop page's details
+ * panel shows beyond a list row, worded by the daemon.
+ */
+export interface SessionDetails {
+  /** The session as `session.get` gives it (labelled; no `control`). */
+  session: Omit<SessionBase, "control"> & {
+    status_label: string;
+    remote: unknown;
+    limit: Limit | null;
+    usage: Usage | null;
+    /** Its forks, oldest first (left out when none). */
+    forks?: { id: string; name: string; archived: boolean }[];
+  };
+  /** The card's rows in rlord's words (`status`, `shells`, `remote`, `codex`, `forked`, `forks`, `agents`). */
+  card: { key: string; text: string }[];
+  /** Its sub-agents, the latest first (at most 8); `result` is its first line. */
+  subagents: {
+    agent_type: string;
+    description: string;
+    started_at: number | null;
+    finished_at: number | null;
+    result: string;
+  }[];
+  /** Its event log, the latest first (at most 50); `text` is the payload in one line. */
+  events: { ts: number; kind: string; text: string }[];
+  /** Every tag in use, archived sessions' too, with how many sessions have it. */
+  tags: { tag: string; count: number }[];
 }
 
 /** One of the overlord's agents (Claude Code, Codex, OpenCode). */
