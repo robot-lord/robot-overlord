@@ -499,7 +499,8 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
 }
 
 /// Op `term.theme`: config `theme` as a terminal's colours
-/// (`Palette::terminal`), for a dark and a light system: the same palette
+/// (`Palette::terminal`) and the desktop page's around it
+/// (`Palette::page`), for a dark and a light system: the same palette
 /// twice unless `theme` is a family that follows the system's appearance
 /// (`follows`), which the page reads from the browser's.
 fn term_theme(theme: &str) -> Value {
@@ -511,7 +512,12 @@ fn term_theme(theme: &str) -> Value {
             .into_iter()
             .map(|(k, v)| (k.to_string(), json!(v)))
             .collect();
-        json!({"name": p.name, "dark": p.dark, "colors": colors})
+        let page: serde_json::Map<String, Value> = p
+            .page()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        json!({"name": p.name, "dark": p.dark, "colors": colors, "page": page})
     };
     json!({
         "theme": theme,

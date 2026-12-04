@@ -25,6 +25,7 @@ import { Ask } from "./desktop/Ask";
 import { Drawer } from "./desktop/Drawer";
 import { FindBar } from "./desktop/Find";
 import { Help } from "./desktop/Help";
+import { pageTokens } from "./desktop/look";
 import { Home } from "./desktop/Home";
 import { OverlordLine, SessionLine } from "./desktop/Line";
 import { Menu } from "./desktop/Menu";
@@ -50,10 +51,16 @@ nav.install();
 effect(() => {
   document.documentElement.style.setProperty("--side-w", `${nav.side.value.width}px`);
 });
-// The terminal's background in rlord's theme, behind and around it (the same).
+// The whole page in rlord's theme (look.ts `pageTokens`): its colour
+// tokens on :root, CSSOM writes as --side-w's; the app window's title bar
+// takes the page's background (`theme-color`).
 effect(() => {
-  const bg = nav.colors.value?.colors.background;
-  if (bg) document.documentElement.style.setProperty("--term-bg", bg);
+  const v = nav.colors.value;
+  if (!v) return;
+  const root = document.documentElement.style;
+  for (const [k, val] of pageTokens(v)) root.setProperty(k, val);
+  const bg = v.page?.bg;
+  if (bg) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bg);
 });
 let build: string | null = null;
 let version = "";

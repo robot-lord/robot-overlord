@@ -1,6 +1,65 @@
 /* The desktop page's own styles (main.tsx imports this; the phone app's
    page never does). */
 
+/* The page's palette, as tokens. rlord's `theme` sets every one of them
+   (op `term.theme`, `Palette::page`; main.tsx writes them on :root, the
+   names in look.ts `PAGE_TOKENS`), so the whole page follows the theme,
+   not only its terminal. These are rlord's own theme's two variants:
+   what the page shows before the daemon first answers. The phone's page
+   keeps its own tokens (phone.css). */
+:root {
+  --bg: #121214;
+  --panel: #1a1a1c;
+  --fg: #d0d0d0;
+  --dim: #8a8a8a;
+  --faint: #585858;
+  --line: #2b2b2c;
+  --accent: #af87ff;
+  --info: #5fafff;
+  --ok: #87d787;
+  --warn: #ffd75f;
+  --bad: #ff5f5f;
+  --banner: #2a2437;
+  --term-bg: #0d0d10;
+  /* Shadows and the dimming behind a dialog (lighter on a light page). */
+  --shadow-c: var(--shadow-c);
+  --scrim: rgb(0 0 0 / 45%);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eeeeee;
+    --panel: #e6e6e6;
+    --fg: #303030;
+    --dim: #6c6c6c;
+    --faint: #949494;
+    --line: #d5d5d5;
+    --accent: #8700af;
+    --info: #005fd7;
+    --ok: #008700;
+    --warn: #af8700;
+    --bad: #d70000;
+    --banner: #dfcae5;
+    --term-bg: #eeeeee;
+    --shadow-c: rgb(0 0 0 / 18%);
+    --scrim: rgb(0 0 0 / 22%);
+    color-scheme: light;
+  }
+}
+/* app.css's fixed colours, as tokens here (the phone keeps app.css's). */
+.modal-back {
+  background: var(--scrim);
+}
+.modal {
+  box-shadow: 0 12px 40px var(--shadow-c);
+}
+.banner {
+  background: var(--banner);
+}
+.app .pane-note {
+  background: color-mix(in srgb, var(--term-bg) 85%, transparent);
+}
+
 /* Focus is always visible: the list's cursor is a ring on its row. */
 .side a.row:focus,
 .side .groups .group:focus {
@@ -95,7 +154,7 @@
     left: 0;
     z-index: 15;
     border-right: 1px solid var(--accent);
-    box-shadow: 8px 0 32px rgb(0 0 0 / 50%);
+    box-shadow: 8px 0 32px var(--shadow-c);
   }
 }
 
@@ -225,7 +284,7 @@ html.dragging * {
   flex-direction: column;
   background: var(--bg);
   border-left: 1px solid var(--accent);
-  box-shadow: -12px 0 40px rgb(0 0 0 / 55%);
+  box-shadow: -12px 0 40px var(--shadow-c);
 }
 .drawer .hint {
   margin: auto;
@@ -244,7 +303,7 @@ html.dragging * {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 50%);
+  box-shadow: 0 12px 32px var(--shadow-c);
 }
 .menu-item {
   display: flex;
@@ -284,7 +343,7 @@ html.dragging * {
   align-items: flex-start;
   justify-content: center;
   padding: 12vh 16px 16px;
-  background: rgb(0 0 0 / 45%);
+  background: var(--scrim);
 }
 .switcher {
   width: min(680px, 100%);
@@ -294,7 +353,7 @@ html.dragging * {
   background: var(--panel);
   border: 1px solid var(--accent);
   border-radius: 8px;
-  box-shadow: 0 16px 48px rgb(0 0 0 / 55%);
+  box-shadow: 0 16px 48px var(--shadow-c);
 }
 .switch-input {
   font-size: 16px;
@@ -396,10 +455,10 @@ html.dragging * {
   width: auto;
 }
 
-/* The terminal's background in rlord's theme (nav.ts sets --term-bg from
-   `term.theme`), around the terminal too. The phone keeps app.css's. */
+/* The terminal's background in rlord's theme (--term-bg, set with the
+   page's tokens), around the terminal too. The phone keeps app.css's. */
 .app .pane {
-  background: var(--term-bg, #0d0d10);
+  background: var(--term-bg);
 }
 
 /* Find in a pane's history (Find.tsx), over its top right. */
@@ -415,7 +474,7 @@ html.dragging * {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--panel);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 40%);
+  box-shadow: 0 4px 16px var(--shadow-c);
 }
 .find-bar input {
   width: 220px;

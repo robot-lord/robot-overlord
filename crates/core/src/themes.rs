@@ -135,6 +135,54 @@ impl Palette {
     }
 }
 
+/// The desktop web page's background in a dark theme with none of its own
+/// (rlord-dark): a shade off its terminal's, as the page has always been.
+const PAGE_BG_DARK: Rgb = h(0x121214);
+
+impl Palette {
+    /// The theme as the desktop web page's own colours, in the page's
+    /// token names (its CSS custom properties without `--`), each
+    /// `#rrggbb`: the page around the terminal follows the same theme as
+    /// the terminal and the TUI. The names keep the meaning they have in
+    /// the page's CSS: `accent` is what can be acted on (the overlord's
+    /// colour, as the page has always drawn it), `info` the theme's own
+    /// accent (working), `ok`/`warn`/`bad` its green, yellow and red.
+    pub fn page(&self) -> Vec<(&'static str, String)> {
+        let bg = self
+            .bg
+            .unwrap_or(if self.dark { PAGE_BG_DARK } else { h(0xffffff) });
+        let mix = |a: Rgb, b: Rgb, pct: u16| -> Rgb {
+            let rgb = |c: Rgb| match c {
+                Rgb::Hex(r, g, b) => (r, g, b),
+                Rgb::Indexed(n) => xterm_rgb(n),
+            };
+            let (a, b) = (rgb(a), rgb(b));
+            let m = |x: u8, y: u8| ((x as u16 * (100 - pct) + y as u16 * pct + 50) / 100) as u8;
+            Rgb::Hex(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+        };
+        [
+            ("bg", bg),
+            // A bar or card on the page: a step towards the text.
+            ("panel", mix(bg, self.text, 4)),
+            ("fg", self.text),
+            ("dim", self.muted),
+            ("faint", self.faint),
+            // Rules between things: the theme's border, half-way to the page.
+            ("line", mix(bg, self.border, 50)),
+            ("accent", self.overlord),
+            ("info", self.accent),
+            ("ok", self.green),
+            ("warn", self.yellow),
+            ("bad", self.red),
+            // A banner over the page: a wash of the overlord's colour.
+            ("banner", mix(bg, self.overlord, 15)),
+        ]
+        .into_iter()
+        .map(|(k, c)| (k, c.hex()))
+        .collect()
+    }
+}
+
 const fn h(hex: u32) -> Rgb {
     Rgb::Hex((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -580,6 +628,51 @@ mod tests {
         assert_eq!(Rgb::Indexed(255).hex(), "#eeeeee");
         assert_eq!(Rgb::Indexed(16).hex(), "#000000");
         assert_eq!(Rgb::Indexed(231).hex(), "#ffffff");
+    }
+
+    #[test]
+    fn page_colours() {
+        let t = |name: &str, dark: bool| {
+            resolve(name, dark)
+                .page()
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // rlord-dark: the page as it was before it followed the theme.
+        let d = t("rlord", true);
+        assert_eq!(d["bg"], "#121214");
+        assert_eq!(d["fg"], "#d0d0d0");
+        assert_eq!(d["accent"], Rgb::Indexed(141).hex());
+        // A painted theme: its own background, under the terminal too.
+        let l = t("catppuccin", false);
+        assert_eq!(l["bg"], "#eff1f5");
+        assert_eq!(l["bg"], resolve("catppuccin", false).terminal()[0].1);
+        assert_eq!(l["fg"], "#4c4f69");
+        // Every theme: the same names, all `#rrggbb`; text far from the page.
+        let lum = |hex: &str| {
+            let n = u32::from_str_radix(&hex[1..], 16).unwrap();
+            ((n >> 16) & 255) + ((n >> 8) & 255) + (n & 255)
+        };
+        for p in THEMES {
+            let c = p.page();
+            assert_eq!(c.len(), 12, "{}", p.name);
+            for (k, v) in &c {
+                assert!(v.len() == 7 && v.starts_with('#'), "{} {k} {v}", p.name);
+            }
+            let get = |k: &str| c.iter().find(|x| x.0 == k).unwrap().1.clone();
+            let (bg, fg) = (lum(&get("bg")), lum(&get("fg")));
+            assert!(
+                bg.abs_diff(fg) > 250,
+                "{}: text too close to the page",
+                p.name
+            );
+            assert_eq!(
+                p.dark,
+                bg < fg,
+                "{}: dark is light text on a dark page",
+                p.name
+            );
+        }
     }
 
     #[test]

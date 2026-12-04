@@ -24,7 +24,21 @@
       "yellow": "#ffd75f"
     },
     "dark": true,
-    "name": "rlord-dark"
+    "name": "rlord-dark",
+    "page": {
+      "accent": "#af87ff",
+      "bad": "#ff5f5f",
+      "banner": "#2a2437",
+      "bg": "#121214",
+      "dim": "#8a8a8a",
+      "faint": "#585858",
+      "fg": "#d0d0d0",
+      "info": "#5fafff",
+      "line": "#2b2b2c",
+      "ok": "#87d787",
+      "panel": "#1a1a1c",
+      "warn": "#ffd75f"
+    }
   },
   "follows": true,
   "light": {
@@ -52,7 +66,21 @@
       "yellow": "#af8700"
     },
     "dark": false,
-    "name": "rlord-light"
+    "name": "rlord-light",
+    "page": {
+      "accent": "#8700af",
+      "bad": "#d70000",
+      "banner": "#dfcae5",
+      "bg": "#eeeeee",
+      "dim": "#6c6c6c",
+      "faint": "#949494",
+      "fg": "#303030",
+      "info": "#005fd7",
+      "line": "#d5d5d5",
+      "ok": "#008700",
+      "panel": "#e6e6e6",
+      "warn": "#af8700"
+    }
   },
   "theme": "rlord"
 }

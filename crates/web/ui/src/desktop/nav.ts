@@ -39,7 +39,17 @@ import {
   listAction,
   pageAction,
 } from "./keymap";
-import { cleanFont, type Look, LOOK_KEY, loadLook, pickTheme, stepSize, termKey } from "./look";
+import {
+  cleanFont,
+  type Look,
+  LOOK_KEY,
+  loadLook,
+  loadTheme,
+  pickTheme,
+  stepSize,
+  THEME_KEY,
+  termKey,
+} from "./look";
 import { DesktopTerm } from "./termx";
 import {
   clampWidth,
@@ -124,11 +134,11 @@ export class Nav {
   readonly menu = signal<MenuAt | null>(null);
   /** The terminal's font and size (kept per page). */
   readonly look: Signal<Look>;
-  /** rlord's theme as the terminal's colours (`term.theme`), once asked. */
+  /** rlord's theme as the terminal's and the page's colours (`term.theme`), once asked. */
   readonly theme = signal<TermTheme | null>(null);
   /** The browser's appearance (a theme family follows it). */
   private readonly dark = signal(true);
-  /** The colours the terminals draw with now. */
+  /** The colours the terminals and the page draw with now. */
   readonly colors: ReadonlySignal<TermVariant | null> = computed(() => {
     const t = this.theme.value;
     return t ? pickTheme(t, this.dark.value) : null;
@@ -172,6 +182,12 @@ export class Nav {
       // Storage off: the default.
     }
     this.look = signal(loadLook(look));
+    try {
+      // The theme last drawn with, until the daemon answers (no flash of the default).
+      this.theme.value = loadTheme(storage?.getItem(THEME_KEY) ?? null);
+    } catch {
+      // Storage off: the CSS defaults until the daemon answers.
+    }
     if (typeof window !== "undefined" && window.matchMedia) {
       const m = window.matchMedia("(prefers-color-scheme: dark)");
       this.dark.value = m.matches;
@@ -192,9 +208,15 @@ export class Nav {
       // Not answered: the next hello asks again.
     }
     try {
-      this.theme.value = await this.store.request<TermTheme>("term.theme");
+      const t = await this.store.request<TermTheme>("term.theme");
+      this.theme.value = t;
+      try {
+        this.storage?.setItem(THEME_KEY, JSON.stringify(t));
+      } catch {
+        // Storage off: asked again on the next load.
+      }
     } catch {
-      // Not answered: the terminal keeps its colours until the next hello.
+      // Not answered: the page keeps its colours until the next hello.
     }
   }
 

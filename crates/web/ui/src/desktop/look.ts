@@ -73,6 +73,81 @@ export function pickTheme(t: TermTheme, dark: boolean): TermVariant {
   return dark ? t.dark : t.light;
 }
 
+// --- the page around the terminal: the same theme ---
+
+/**
+ * The page's colour tokens (CSS custom properties, `desktop.css` names
+ * them with their dark defaults) that the theme sets: `Palette::page`'s
+ * names, and the terminal's background as `--term-bg`.
+ */
+export const PAGE_TOKENS = [
+  "bg",
+  "panel",
+  "fg",
+  "dim",
+  "faint",
+  "line",
+  "accent",
+  "info",
+  "ok",
+  "warn",
+  "bad",
+  "banner",
+] as const;
+
+/** Shadows and the dimming behind a dialog: the theme says only dark or light. */
+const SHADE = {
+  dark: { shadow: "rgb(0 0 0 / 50%)", scrim: "rgb(0 0 0 / 45%)" },
+  light: { shadow: "rgb(0 0 0 / 18%)", scrim: "rgb(0 0 0 / 22%)" },
+};
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/**
+ * What the desktop page sets on `:root` for a theme variant: each token
+ * as `[--name, value]` (only the known names, only `#rrggbb` values:
+ * nothing else from the wire reaches CSS), the shadows, and
+ * `color-scheme` (the browser's own controls and scrollbars).
+ */
+export function pageTokens(v: TermVariant): [string, string][] {
+  const out: [string, string][] = [];
+  for (const name of PAGE_TOKENS) {
+    const value = v.page?.[name];
+    if (typeof value === "string" && HEX.test(value)) out.push([`--${name}`, value]);
+  }
+  const bg = v.colors.background;
+  if (typeof bg === "string" && HEX.test(bg)) out.push(["--term-bg", bg]);
+  const shade = v.dark ? SHADE.dark : SHADE.light;
+  out.push(["--shadow-c", shade.shadow], ["--scrim", shade.scrim]);
+  out.push(["color-scheme", v.dark ? "dark" : "light"]);
+  return out;
+}
+
+/** The theme the page last drew with (`localStorage`), so a reload doesn't flash the default. */
+export const THEME_KEY = "rlord.theme";
+
+function isVariant(v: unknown): v is TermVariant {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof (v as TermVariant).dark === "boolean" &&
+    typeof (v as TermVariant).colors === "object" &&
+    (v as TermVariant).colors !== null
+  );
+}
+
+/** A kept `term.theme` answer, or null (bad or missing: the CSS defaults until the daemon answers). */
+export function loadTheme(raw: string | null): TermTheme | null {
+  if (!raw) return null;
+  try {
+    const t = JSON.parse(raw) as Partial<TermTheme>;
+    if (typeof t.follows !== "boolean" || !isVariant(t.dark) || !isVariant(t.light)) return null;
+    return t as TermTheme;
+  } catch {
+    return null;
+  }
+}
+
 // --- history: the pane's inline history ahead of the live screen ---
 
 /** SGR reset: each history line ends with it, so a colour never runs on. */

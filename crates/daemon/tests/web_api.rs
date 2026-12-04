@@ -981,6 +981,11 @@ fn the_overlords_ui_tools_land_on_a_page() {
     for (k, v) in light {
         assert_eq!(t["light"]["colors"][k], v, "{k}");
     }
+    // The page around it, from the same palette (`Palette::page`).
+    for (k, v) in rlord_core::themes::resolve("rlord", false).page() {
+        assert_eq!(t["light"]["page"][k], v, "{k}");
+    }
+    assert_eq!(t["dark"]["page"]["bg"], "#121214");
     fixture("term_theme", &t);
 
     // get_ui_state names the screen.

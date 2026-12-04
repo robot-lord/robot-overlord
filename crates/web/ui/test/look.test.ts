@@ -11,9 +11,12 @@ import {
   fontStack,
   isWebLink,
   loadLook,
+  loadTheme,
   mayCopy,
   onlyAltScreen,
   osc52Text,
+  PAGE_TOKENS,
+  pageTokens,
   pickTheme,
   prefill,
   SIZE_DEFAULT,
@@ -64,6 +67,38 @@ describe("the look", () => {
     expect(pickTheme(fixed, false).name).toBe("rlord-dark");
     // Every colour xterm.js is given is #rrggbb.
     for (const v of Object.values(t.dark.colors)) expect(v).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+describe("the page around the terminal", () => {
+  const t = theme as TermTheme;
+  it("takes every token from the daemon's palette, and the terminal's background", () => {
+    const light = new Map(pageTokens(t.light));
+    for (const name of PAGE_TOKENS) expect(light.get(`--${name}`)).toBe(t.light.page[name]);
+    expect(light.get("--term-bg")).toBe(t.light.colors.background);
+    expect(light.get("color-scheme")).toBe("light");
+    const dark = new Map(pageTokens(t.dark));
+    expect(dark.get("color-scheme")).toBe("dark");
+    expect(dark.get("--bg")).toBe("#121214");
+    // A light page has lighter shadows.
+    expect(light.get("--shadow-c")).not.toBe(dark.get("--shadow-c"));
+  });
+  it("lets nothing but a known name with a #rrggbb value reach CSS", () => {
+    const bad = {
+      ...t.dark,
+      colors: { background: "red; x: y" },
+      page: { bg: "#000000", fg: "url(x)", "evil; a": "#ffffff", panel: "#12345" },
+    };
+    const got = pageTokens(bad);
+    expect(
+      got.filter(([k]) => k.startsWith("--") && !["--shadow-c", "--scrim"].includes(k)),
+    ).toEqual([["--bg", "#000000"]]);
+  });
+  it("keeps the last theme across a reload, and drops a bad one", () => {
+    expect(loadTheme(JSON.stringify(t))?.dark.name).toBe("rlord-dark");
+    expect(loadTheme(null)).toBeNull();
+    expect(loadTheme("nope")).toBeNull();
+    expect(loadTheme('{"follows": true, "dark": 1, "light": {}}')).toBeNull();
   });
 });
 

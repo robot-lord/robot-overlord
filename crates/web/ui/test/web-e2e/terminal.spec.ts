@@ -195,15 +195,16 @@ test("the text size is the page's, kept across a reload", async ({ page }) => {
   await expect.poll(width).toBe(before);
 });
 
-test("the terminal takes rlord's theme, as the TUI draws it", async ({ page }) => {
+test("the terminal and the page take rlord's theme, as the TUI draws it", async ({ page }) => {
   const path = process.env.RLORD_E2E_CONFIG ?? "";
   const original = readFileSync(path, "utf8");
   // Each theme's terminal background: the TUI's palette's
   // (`Palette::terminal`, which `term.theme` hands over).
   const themes = [
-    { theme: "catppuccin-mocha", bg: "#1e1e2e" },
-    { theme: "solarized-light", bg: "#fdf6e3" },
-    { theme: "rlord-dark", bg: "#0d0d10" },
+    { theme: "catppuccin-mocha", bg: "#1e1e2e", page: "#1e1e2e", fg: "#cdd6f4", light: false },
+    { theme: "solarized-light", bg: "#fdf6e3", page: "#fdf6e3", fg: "#586e75", light: true },
+    // (rlord-dark paints no background: the page's is a shade off the terminal's.)
+    { theme: "rlord-dark", bg: "#0d0d10", page: "#121214", fg: "#d0d0d0", light: false },
   ];
   try {
     for (const t of themes) {
@@ -224,6 +225,19 @@ test("the terminal takes rlord's theme, as the TUI draws it", async ({ page }) =
         clip: { x: box.x + box.width - 40, y: box.y + box.height - 40, width: 20, height: 20 },
       });
       expect(pngPixel(png, 10, 10)).toBe(t.bg);
+      // The page around it follows the same theme (`Palette::page`): the
+      // list's background, its text, and the browser's own controls.
+      const look = await page.locator(".side").evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          bg: s.backgroundColor,
+          fg: s.color,
+          scheme: getComputedStyle(document.documentElement).colorScheme,
+        };
+      });
+      expect(look.bg).toBe(hexRgb(t.page));
+      expect(look.fg).toBe(hexRgb(t.fg));
+      expect(look.scheme).toBe(t.light ? "light" : "dark");
       await shot(page, `term-theme-${t.theme}`);
     }
   } finally {

@@ -509,9 +509,11 @@ export interface TermVariant {
   name: string;
   dark: boolean;
   colors: Record<string, string>;
+  /** The desktop page around the terminal (`Palette::page`): its CSS tokens, without `--`. */
+  page: Record<string, string>;
 }
 
-/** Op `term.theme`: rlord's `theme` as the terminal's colours (test/fixtures/term_theme.json). */
+/** Op `term.theme`: rlord's `theme` as the terminal's and the desktop page's colours (test/fixtures/term_theme.json). */
 export interface TermTheme {
   /** As set in config.toml. */
   theme: string;
