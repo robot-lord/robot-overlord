@@ -5,7 +5,9 @@
 // and a click goes to it; the web app manifest is served under the same
 // strict headers; "keys to the agent" asks for full screen and Keyboard
 // Lock. What a headless browser can't show (an installed window, keys the
-// browser itself takes) is a by-hand list in the working doc.
+// browser itself takes) is a by-hand list in the working doc. (Named to
+// run after keys and layout: the panes it opens stay this page's for the
+// 30 s a holder that left keeps them, and those type without taking over.)
 
 import { execFileSync } from "node:child_process";
 import { expect, type Page, test } from "@playwright/test";

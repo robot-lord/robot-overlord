@@ -796,7 +796,8 @@ In the list, `:web` opens it too, once it's installed.
   ring: `r` restart, `S` stop, `x` archive (asks: `y`), `u`, `p`, `f`,
   and `R`/`D`/`E`/`#` to edit its name, description, notes or tags (the
   menu key or Shift-F10 opens its menu). `?` lists them all and what
-  each status means. Cmd and the browser's own keys stay the browser's.
+  each status means. Cmd and the browser's own keys stay the browser's
+  (but see "An app window" below).
 - **The pane is a terminal.** It keeps the session's history: what had
   scrolled off before you opened it is there, and so is what scrolls off
   after, so the wheel scrolls back and Cmd-F (Ctrl-Shift-F) finds a line
@@ -806,13 +807,33 @@ In the list, `:web` opens it too, once it's installed.
   to copy, Cmd-V (Ctrl-Shift-V) to paste. A copy the agent makes (its own
   copy command) lands on your clipboard too, while this page holds the
   pane and you are on it; no agent can read your clipboard. Web links open in a new tab. The
-  colours follow `theme` in `config.toml` (a family follows the browser's
-  light or dark appearance); the text size is the page's own: Cmd `+`
+  whole page, the terminal and everything around it, follows `theme` in
+  `config.toml` (a family follows the browser's light or dark
+  appearance), so a light theme gives a light page; the text size is the page's own: Cmd `+`
   `-` `0` (Ctrl elsewhere) in the pane, or `bigger text` in the
   switcher, and `font Iosevka` there sets the font. The page remembers
   both. The history is the pane's as it was when you opened it: after
   the window changes size, older lines may be wrapped the old way until
   you reopen the session.
+- **The page calls you.** The tab's title starts with how many sessions
+  need you (blocked on a permission prompt or a question), whatever the
+  list's filter shows, then the open session's name, and its icon is
+  marked while any do. Notifications are off until you turn them on:
+  "Notify me when a session needs you" on the empty screen, or
+  `notifications on` in the switcher (the browser asks once). Then a
+  session that starts needing you while you are in another window or
+  tab notifies you once, never the one you are looking at; a click on
+  it opens that session.
+- **An app window.** In Chrome or Edge, "Install rlord" (the address
+  bar's install button, or the menu's "Cast, save and share") makes the
+  page an app of its own, with its own window and Dock or taskbar icon.
+  Open the link `rlord web` prints in the browser once first, so the page
+  has its token. The
+  browser still keeps its own keys (Cmd-W closes the window, Ctrl-W
+  elsewhere): `keys to the agent` in the switcher (or its button on the
+  empty screen) goes full screen and hands them all to the agent, in
+  Chrome and Edge; hold Escape to leave. The empty screen and `?` say
+  which keys the browser keeps.
 - **The overlord shows things on the screen you used last.** When it
   opens a session, the list, a view or a form for you, it goes to the
   terminal or the browser, whichever you typed or clicked in most

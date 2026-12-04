@@ -20,6 +20,9 @@ async function withTheme(theme: string | null): Promise<void> {
 
 /** Every screen, named `page-<look>-<screen>`. */
 async function screens(page: Page, look: string): Promise<void> {
+  // A real load (the page asks for the theme when it connects; a `goto`
+  // that changes only the fragment wouldn't reload it).
+  await page.goto("about:blank");
   await openPage(page);
   await page.waitForTimeout(300);
   await shot(page, `page-${look}-list`);

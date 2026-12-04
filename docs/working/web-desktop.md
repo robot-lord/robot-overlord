@@ -1,4 +1,4 @@
-**Status:** in progress (questions decided 2026-12-01; rounds 0 to 3 built, round 4 next; no PR yet, the user's call of 2026-12-04)
+**Status:** in progress (questions decided 2026-12-01; rounds 0 to 4 built, round 5 next; no PR yet, the user's call of 2026-12-04)
 
 # The desktop web page: as nice as the terminal
 
@@ -394,6 +394,14 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
    nothing jumps to the next session waiting on you. Its key screen lists
    them under "On the desktop web page".
 2. **No PR yet**: round 3 continues on the branch.
+3. **The server-wide clipboard passthrough is accepted** (round 3's
+   `set-clipboard on` / `get-clipboard off` on rlord's tmux server, so an
+   agent's copy also reaches the user's own terminal).
+4. **The whole desktop page follows the theme**, not only its terminal: a
+   light theme gives a light page. Desktop page only (the phone page keeps
+   its own tokens and look); shared code stays under `style-src 'self'`;
+   the desktop page's palette is defined as tokens. Built before round 4.
+5. **Go on to round 4.**
 
 ## Open questions (as asked; decided above)
 
@@ -627,6 +635,93 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     is let go); e2e for the grip's arrow keys and double-click, the
     overlord's `⋯` (restart and stop ask), and Take over in the drawer.
 
+- The whole page follows the theme (decision 4 of 2026-12-04).
+  `Palette::page` (`core::themes`) turns the TUI's palette into the
+  page's tokens (`bg`, `panel`, `fg`, `dim`, `faint`, `line`, `accent`,
+  `info`, `ok`, `warn`, `bad`, `banner`); `term.theme` hands them with the
+  terminal's colours (`page` in each variant; fixture regenerated);
+  `look.ts` `pageTokens` lets only known names with `#rrggbb` values
+  through and adds `--term-bg`, the shadows and `color-scheme`; `main.tsx`
+  writes them on `:root` (CSSOM, as `--side-w`) and the `theme-color`
+  meta. `desktop.css` defines the tokens with rlord's dark and light
+  variants as defaults (by `prefers-color-scheme`) and moves app.css's
+  fixed colours (dialog scrim and shadow, the banner, the pane note) to
+  tokens for the desktop only. The last theme is kept (`rlord.theme`) so
+  a reload doesn't flash the default.
+  - Mapping choices: `accent` (what can be acted on, and the brand) is
+    the theme's overlord colour, as the page's lilac always was; `info`
+    (working) is the theme's accent; `ok`/`warn`/`bad` its green, yellow,
+    red; `panel` is the background 4% toward the text; `line` the border
+    half-way to the background. rlord-dark (no background of its own)
+    keeps the page's old `#121214`, so the dark page looks as before.
+    The page's status colours stay its own (working blue, your turn
+    green), not the TUI's (working green, your turn cyan): unchanged by
+    this decision.
+  - Tests: `themes::page_colours` (every theme: 12 tokens, text far from
+    the page), `web_api.rs`, `look.test.ts`, and the e2e theme test now
+    checks the list's background, text and `color-scheme` per theme.
+
+- Round 4 built (the page calls you, the app window). `ui/src/desktop/`:
+  `calls.ts` (pure, `test/calls.test.ts`: needs you, the title, the icon,
+  `NotifyRule`, `keptKeys`), `alerts.ts` (the DOM side, owned by `Nav`),
+  the empty screen's "This page" section, a line in `?`, switcher
+  commands `notifications on/off` and `keys to the agent`. `public/`:
+  `manifest.webmanifest`, `icon.svg`, `icon-alert.svg`, `icon-192.png`
+  (the phone's robot), `icon-512.png` (it scaled up); copied into `dist/`
+  only (`publicDir` off for the app builds). The plugin: content type
+  `application/manifest+json`, CSP `manifest-src 'self'`, an asset test
+  that the manifest's icons are embedded and it carries no token. e2e
+  `notify.spec.ts` (named to run after keys and layout, whose panes it would hold for the 30 s grace): the title and icon (past the list's filter, with the
+  open session's name), notifications (off by default; on by a click;
+  none while the page is in front; one per change while away; none for
+  the session on screen; a click opens it; off from the switcher), the
+  manifest's headers and the CSP, the Host check on it, Chromium's
+  `Page.getAppManifest` without errors and `getInstallabilityErrors`
+  empty, keys to the agent (full screen, `keyboard.lock` called, the
+  line, back from the switcher). `page-shots.spec.ts` shoots the whole
+  page in four looks (rlord dark and light, catppuccin latte and mocha),
+  before and after.
+  - Screenshots: this session's scratchpad `shots-round4/before` (round
+    3's code: a light theme draws a light terminal in a dark page; rlord
+    dark and light only, since the spec's first run didn't reload the
+    page for a painted theme) and `shots-round4/after` (rlord dark and
+    light, catppuccin latte and mocha; not in git). `notify.spec.ts`
+    adds the title, the empty screen's "This page" section.
+  - Gates run: `web check` (257 unit tests), `web e2e` (33 browser
+    tests), clippy `-D warnings`, `fmt --check`, `cargo test --workspace`
+    with `RLORD_TMUX_TESTS=1`, `check-deps`, `web build --app` and
+    `check-app` (no icon, manifest or desktop string in `dist-app`),
+    `app test-e2e`, `app test-ios`.
+  - Installability and the plugin's rules: nothing weakened. The
+    manifest is a static file (static files need no token); its
+    `start_url` is `/`, so the installed window finds the token the page
+    kept in `localStorage`; the Host check covers it like any file; the
+    Origin check and first-frame auth are unchanged. The one CSP change
+    is `manifest-src 'self'` (`default-src 'none'` blocked it). No
+    service worker (Chromium no longer needs one to install, and
+    `http://127.0.0.1` is a secure context); none is allowed either.
+  - Deviations from the plan:
+    - Keyboard Lock is Chromium's and works only in full screen the page
+      asked for, not in an app window as such. So "keys to the agent" is
+      a command (switcher, a button on the empty screen) that goes full
+      screen and locks, in a tab or an app window alike; the installed
+      window alone still loses Cmd-W/Ctrl-W to the browser. The line
+      says so.
+    - "Needs you" for the title and notifications is `waiting_input`
+      only (and the overlord when it is): "your turn" isn't counted,
+      since an agent that finished waits for the next prompt, not an
+      answer. "Next that needs you" (round 2) still visits both.
+    - Away means hidden or without the focus (`document.hasFocus`), so a
+      browser window behind another app's counts; a visible page still
+      skips what it shows.
+    - No apple-touch icon: Safari's Add to Dock reads the manifest.
+  - The phone's Take-over size (round 3's owed): the phone's take
+    measures its box with the control dock in it, and its switch to
+    holder refits, but round 3's "send the size again on becoming the
+    holder" was behind `!phone`. Not reproduced (that needs a paired
+    device through a relay, which this session must not touch); the
+    guard is dropped, since sending the same size again changes nothing.
+
 ## Owed
 
 - The user's look at round 0's screenshots to confirm or correct the gap
@@ -653,11 +748,10 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
 - Not covered by e2e: the overlord's `⋯` "Switch to …" (the demo has
   one overlord), a narrow window's fallback for the overlord key.
 - Round 3:
-  - The user's look at `shots-round3/before` and `after`, and the call
-    on the page around a light terminal (follow the theme too, or stay
-    dark).
-  - The phone may have the same Take-over size gap (its control dock
-    instead of the bar); the fix is desktop-only. Check on a device.
+  - The user's look at `shots-round3/before` and `after`. (The call on
+    the page around a light terminal is made: decision 4 of 2026-12-04.)
+  - The phone's Take-over size gap: the resend now runs on the phone too
+    (round 4); confirm on a device that a take fills the pane.
   - After a resize tmux reflows and the page's earlier lines don't,
     until the pane is reopened (the plan's known edge). A `/clear` in
     the agent clears tmux's history, not the page's.
@@ -672,4 +766,23 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     browser's inspector still takes it first is for CI's Linux run.
   - `app test-term` (real Claude Code) not run here; term.ts changed only
     behind `!phone` and the optional `history` hook.
+- Round 4:
+  - The user's look at `shots-round4/before` and `after`.
+  - By hand (a headless browser can't show these): install the page in
+    Chrome or Edge (the address bar's install button), check the app
+    window opens `/` already connected (the token found), its title and
+    Dock/taskbar icon, and that the icon's badge follows "needs you";
+    "keys to the agent" there: Chrome's keyboard-lock prompt (Chrome 130
+    and later ask), then Ctrl-W (Linux, Windows) or Cmd-W reaching the
+    agent, and Escape held leaving; a real notification while in another
+    app, and its click bringing the page forward on the session.
+  - Safari's Add to Dock: its web app keeps storage apart from Safari's,
+    so it likely starts without the token ("no token"); whether opening
+    the `rlord web` link then lands in the app is unverified. Not in the
+    guide until checked.
+  - A hidden tab's timers are throttled by the browser; the page's
+    snapshot asks run from websocket events, so a notification should
+    come within a second or so, but a tab hidden a long time is untested.
+  - The 512 px icon is the 192 px robot scaled up (soft at that size);
+    a proper large icon would be the user's call.
 

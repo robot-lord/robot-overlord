@@ -1171,7 +1171,9 @@ their first frame (4401 on failure). Every request's `Host` must be
 exactly `127.0.0.1:<port>` (DNS rebinding) and every upgrade's `Origin`
 exactly `http://127.0.0.1:<port>`; `localhost` is refused. Every response
 carries a strict CSP (`script-src 'self'`; `style-src` also allows
-`'unsafe-inline'` because xterm.js makes `<style>` elements at run time),
+`'unsafe-inline'` because xterm.js makes `<style>` elements at run time;
+`manifest-src 'self'` for the page's web app manifest; no `worker-src`:
+the page has no service worker),
 `nosniff`, `no-referrer`, `same-origin` opener and resource policies and
 `no-store`. Limits: 16 control sockets, 32 pane sockets, 1 MiB per control
 frame, 64 KiB per pane frame. `rlord web new-token` replaces the token and
@@ -1288,11 +1290,18 @@ desktop's `Pane` passes, so the phone's bundle has none of it.
 - *Links* (the web-links addon and OSC 8) open in a new tab, `http` and
   `https` only, without an opener. *Find* (Cmd-F / Ctrl-Shift-F,
   `Find.tsx`) searches the buffer with the search addon.
-- *The look.* Colours are rlord's `theme`: op `term.theme` answers
-  `Palette::terminal` (`core::themes`, the TUI's table: background,
-  text, cursor, selection and the 16 ANSI colours from the theme's
-  hues) for a dark and a light system; a theme family follows the
-  browser's appearance, and the page reads it on every `hello`. The
+- *The look.* Colours are rlord's `theme`, the whole page's: op
+  `term.theme` answers, for a dark and a light system, `Palette::terminal`
+  (`core::themes`, the TUI's table: background, text, cursor, selection
+  and the 16 ANSI colours from the theme's hues) and `Palette::page`
+  (the page's colour tokens: background, panel, text, dim, lines,
+  accent, status colours, from the same palette); a theme family follows
+  the browser's appearance, and the page reads it on every `hello`.
+  `main.tsx` writes the tokens on `:root` (only known names, only
+  `#rrggbb`: `look.ts` `pageTokens`) with `color-scheme`; `desktop.css`
+  holds rlord's own two variants as the defaults, and the page keeps
+  the last answer (`rlord.theme`) so a reload doesn't flash them. The
+  phone's page keeps its own tokens (`phone.css`). The
   font family and size are the page's (`localStorage` `rlord.term`;
   Cmd/Ctrl `+` `-` `0`, the switcher's `font NAME`). Widths are Unicode
   11 (emoji two columns), as tmux draws them.
@@ -1313,6 +1322,34 @@ daemon for rows with its own `snapshot` view (the list's filter syntax,
 live only), so it needs no op and leaves the list's view alone; its
 commands are the TUI launcher's names. "Next that needs you" is page-side
 over a `snapshot`: needs you, then your turn, in the list's order.
+**The page calls you** (`desktop/calls.ts`, pure; `alerts.ts`). On
+every new `rev` the page asks for its own `snapshot` view of every live
+session (as the switcher does: no op of its own), so the count ignores
+the list's filter. What needs you is a row whose shown status is needs
+you (`waiting_input`), and the overlord when it is. The tab's title is
+`(<n>) <open session> · rlord` and the icon (`link rel=icon`) switches
+to `icon-alert.svg` while any do. Notifications are off until the user
+turns them on with a click (the browser's prompt needs one; kept in
+`localStorage` `rlord.notify`, and they go out only while the browser's
+permission is granted). The rule (`NotifyRule`): once per change into
+needs you, only while the page is away (hidden, or without the focus),
+never for what it shows (the open session, the overlord in its drawer
+or view), and the first look after connecting only learns what already
+waits. A click on one focuses the page and opens the session.
+
+**The app window.** `public/` (copied into `dist/` only, not the
+phone's build) holds a web app manifest (`start_url`, `scope` and `id`
+`/`, `display: standalone`, icons) and the icons, so Chromium offers to
+install the page (`http://127.0.0.1` is a secure context; no service
+worker is needed or present). The manifest is static and carries no
+token: the installed window opens `/` and finds the token the page kept
+in `localStorage`, as a reload does; Host and Origin checks are
+unchanged. A browser keeps its own keys from an app window too:
+Keyboard Lock works only in full screen the page asked for, so "keys to
+the agent" (`Alerts.toggleKeys`) requests full screen and then
+`navigator.keyboard.lock()`; Escape held leaves. `keptKeys` words the
+line the empty screen and `?` show about which keys the browser keeps.
+
 **The overlord's drawer** (`Drawer.tsx`) lays the overlord's pane over
 the right of an open session: the page then holds two panes, each its
 own pane socket, its own holder in Control and its own slot in `nav.ts`
