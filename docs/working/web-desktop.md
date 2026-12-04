@@ -689,7 +689,7 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     adds the title, the empty screen's "This page" section.
   - Gates run: `web check` (257 unit tests), `web e2e` (33 browser
     tests), clippy `-D warnings`, `fmt --check`, `cargo test --workspace`
-    with `RLORD_TMUX_TESTS=1`, `check-deps`, `web build --app` and
+    with `RLORD_TMUX_TESTS=1` (1226), `check-deps`, `web build --app` and
     `check-app` (no icon, manifest or desktop string in `dist-app`),
     `app test-e2e`, `app test-ios`.
   - Installability and the plugin's rules: nothing weakened. The
