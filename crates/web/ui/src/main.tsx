@@ -159,7 +159,13 @@ function App() {
   return (
     <div class={cls}>
       <FormHost store={store} local={(f) => <LocalForms store={store} form={f} />} />
-      {nav.help.value && <Help keys={nav.keys.value} close={() => nav.closeHelp()} />}
+      {nav.help.value && (
+        <Help
+          keys={nav.keys.value}
+          kept={nav.alerts.keptLine.value}
+          close={() => nav.closeHelp()}
+        />
+      )}
       {nav.ask.value && (
         <Ask q={nav.ask.value} yes={() => nav.confirmAsk()} no={() => nav.cancelAsk()} />
       )}

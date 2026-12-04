@@ -34,7 +34,16 @@ const STATUSES: { s: Shown; means: string }[] = [
   { s: { status: "error", status_label: "error" }, means: "the agent failed" },
 ];
 
-export function Help({ keys, close }: { keys: Keymap | null; close: () => void }) {
+export function Help({
+  keys,
+  kept,
+  close,
+}: {
+  keys: Keymap | null;
+  /** Which keys the browser keeps from the page (calls.ts `keptKeys`). */
+  kept: string;
+  close: () => void;
+}) {
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
     <Modal title="Keys and symbols" onClose={close}>
@@ -79,6 +88,7 @@ export function Help({ keys, close }: { keys: Keymap | null; close: () => void }
             </tbody>
           </table>
         </section>
+        <p class="note kept">{kept}</p>
         <p class="note">
           Keys are rlord's own, from config.toml; change them in a terminal (:keys).
         </p>

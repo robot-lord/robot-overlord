@@ -18,6 +18,9 @@ export default defineConfig(({ mode }) => {
   const entries: Record<string, string> = { app: "app.html", "app-dev": "app-dev.html" };
   const entry = entries[mode];
   return {
+    // public/ (the desktop page's icons and web app manifest) is copied
+    // into dist/ only: the phone's page has no use for them.
+    publicDir: entry ? false : "public",
     build: {
       outDir: entry ? `dist-${mode}` : "dist",
       emptyOutDir: true,

@@ -4,6 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
+    <!-- The app window's title bar: main.tsx sets it to the theme's background. -->
+    <meta name="theme-color" content="#121214" />
+    <!-- Installable as an app window (round 4 of docs/working/web-desktop.md).
+         No service worker; no token in the manifest: the app opens "/" and
+         finds the token the page kept, as a reload does. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- alerts.ts swaps it for icon-alert.svg while anything needs you. -->
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <title>rlord</title>
   </head>
   <body>

@@ -150,11 +150,14 @@ impl App {
     /// The Content-Security-Policy. `style-src 'unsafe-inline'` only
     /// because xterm.js makes `<style>` elements at run time (6.0 still
     /// does, with either renderer, and takes no nonce); scripts stay
-    /// strict.
+    /// strict. `manifest-src 'self'`: the page's own web app manifest
+    /// (installable as an app window), which `default-src 'none'` would
+    /// block. No `worker-src`: the page has no service worker.
     pub fn csp(&self) -> String {
         format!(
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-             img-src 'self' data:; font-src 'self'; connect-src 'self' ws://127.0.0.1:{}; \
+             img-src 'self' data:; font-src 'self'; manifest-src 'self'; \
+             connect-src 'self' ws://127.0.0.1:{}; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             self.port
         )
@@ -444,6 +447,10 @@ mod tests {
         assert!(csp.contains("script-src 'self';"));
         assert!(!csp.contains("unsafe-eval"));
         assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+        // The manifest from this server only; no service worker allowed.
+        assert!(csp.contains("manifest-src 'self';"));
+        assert!(!csp.contains("worker-src"));
+        assert!(csp.starts_with("default-src 'none';"));
         for part in csp.split(';') {
             for src in part.split_whitespace().skip(1) {
                 assert!(

@@ -1,5 +1,7 @@
 // The main area with nothing open (round 2 of docs/working/web-desktop.md):
-// what is waiting on you, and the keys that get you anywhere from here.
+// what is waiting on you, and the keys that get you anywhere from here;
+// round 4: notifications (off until the user turns them on, here or in the
+// switcher) and the keys the browser keeps.
 
 import { ago, lastUpdate, now } from "../components/time";
 import { Status } from "../components/Status";
@@ -32,6 +34,44 @@ function Waiting({ title, rows, store }: { title: string; rows: Row[]; store: St
         ))}
       </ul>
       {rows.length > SHOW && <p class="dim small">and {rows.length - SHOW} more</p>}
+    </section>
+  );
+}
+
+/** This page: notifications, and the keys the browser keeps (round 4). */
+function Calls({ nav }: { nav: Nav }) {
+  const a = nav.alerts;
+  const on = a.notifyOn.value;
+  const denied = a.permission.value === "denied";
+  return (
+    <section class="calls">
+      <h2>This page</h2>
+      <p>
+        {a.permission.value === null ? (
+          <span class="dim">This browser has no notifications.</span>
+        ) : (
+          <>
+            <button type="button" class="notify" onClick={() => void nav.toggleNotify()}>
+              {on ? "Notifications on: turn off" : "Notify me when a session needs you"}
+            </button>{" "}
+            <span class="dim">
+              {denied
+                ? "The browser blocks them for this page: allow them in its site settings."
+                : on
+                  ? "While the page is away, once per session that starts needing you."
+                  : "Off unless you turn them on."}
+            </span>
+          </>
+        )}
+      </p>
+      <p class="dim kept">
+        {a.keptLine.value}{" "}
+        {a.lockable && !a.locked.value && (
+          <button type="button" class="lock-keys" onClick={() => void nav.toggleKeys()}>
+            Keys to the agent
+          </button>
+        )}
+      </p>
     </section>
   );
 }
@@ -69,6 +109,7 @@ export function Home({ store, nav }: { store: Store; nav: Nav }) {
       {needs.length + turn.length === 0 && <p class="dim">Nothing is waiting on you.</p>}
       <Waiting title="Needs you" rows={needs} store={store} />
       <Waiting title="Your turn" rows={turn} store={store} />
+      <Calls nav={nav} />
       {km && (
         <section>
           <h2>Keys</h2>

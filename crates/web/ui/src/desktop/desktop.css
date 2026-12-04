@@ -454,6 +454,12 @@ html.dragging * {
 .home .keys {
   width: auto;
 }
+.calls p {
+  margin: 4px 0 8px;
+}
+.calls .kept {
+  font-size: 12px;
+}
 
 /* The terminal's background in rlord's theme (--term-bg, set with the
    page's tokens), around the terminal too. The phone keeps app.css's. */

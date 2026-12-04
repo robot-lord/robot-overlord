@@ -556,10 +556,11 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
         viewing = null;
         if (!was) {
           holdLayout();
-          // The desktop: the size it holds at now. A take measured its box
-          // with the control bar still over it; the fit after the bar went
-          // came while still a viewer, and a viewer's sizes are never sent.
-          if (!phone) link.resize(term.cols, term.rows);
+          // The size it holds at now. A take measured its box with the
+          // control bar (the phone's control dock) still in it; the fit
+          // after it went came while still a viewer, and a viewer's sizes
+          // are never sent. (The same size again changes nothing.)
+          link.resize(term.cols, term.rows);
         }
         return;
       }

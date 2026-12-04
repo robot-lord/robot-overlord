@@ -50,6 +50,7 @@ import {
   THEME_KEY,
   termKey,
 } from "./look";
+import { Alerts } from "./alerts";
 import { DesktopTerm } from "./termx";
 import {
   clampWidth,
@@ -126,6 +127,8 @@ export class Nav {
   readonly edit = signal<{ id: string; req: EditRequest } | null>(null);
   /** The overlord's drawer is open over the session. */
   readonly drawer = signal(false);
+  /** The page calls you: the title, notifications, keys to the agent (round 4). */
+  readonly alerts: Alerts;
   /** The sidebar's width and whether the user hid it (kept). */
   readonly side: Signal<Side>;
   /** A hidden sidebar shown over the pane for a moment (the back key). */
@@ -182,6 +185,12 @@ export class Nav {
       // Storage off: the default.
     }
     this.look = signal(loadLook(look));
+    this.alerts = new Alerts(
+      store,
+      storage,
+      (r) => this.go(r),
+      () => this.shownIds(),
+    );
     try {
       // The theme last drawn with, until the daemon answers (no flash of the default).
       this.theme.value = loadTheme(storage?.getItem(THEME_KEY) ?? null);
@@ -298,6 +307,7 @@ export class Nav {
       for (const r of this.store.snapshot.value?.rows ?? []) this.pins.seen(r.id, r.pinned);
     });
     document.addEventListener("keydown", (e) => this.onKey(e));
+    this.alerts.install();
     // A form opens with the cursor in its first field. (The shared Modal
     // starts on its close button, which the phone wants; a form may show
     // "loading…" in it first, so this waits a moment for the field.)
@@ -797,6 +807,16 @@ export class Nav {
         words: "search the pane's history",
         key: MAC ? "⌘F" : "Ctrl-Shift-F",
       },
+      {
+        id: "notify",
+        label: this.alerts.notifyOn.peek() ? "notifications off" : "notifications on",
+        words: "notify me when a session needs you, while the page is away",
+      },
+      {
+        id: "lock_keys",
+        label: this.alerts.locked.peek() ? "keys back to the browser" : "keys to the agent",
+        words: "full screen keyboard lock Ctrl-W Cmd-W reach the terminal",
+      },
     );
     for (const a of o?.overlords ?? []) {
       if (a.active || !a.installed) continue;
@@ -807,6 +827,26 @@ export class Nav {
       });
     }
     return out;
+  }
+
+  /** The ids the page shows: the open session, and the overlord in its drawer or view. */
+  private shownIds(): string[] {
+    const r = route.peek();
+    const o = this.store.snapshot.peek()?.overlord?.id;
+    const ids: string[] = [];
+    if (r.kind === "session") ids.push(r.id);
+    if (o && (r.kind === "overlord" || (r.kind === "session" && this.drawer.peek()))) ids.push(o);
+    return ids;
+  }
+
+  /** Notifications on or off (asked on this click or key). */
+  async toggleNotify(): Promise<void> {
+    this.store.toast.value = await this.alerts.toggleNotify();
+  }
+
+  /** Full screen with the browser's keys locked to the page, or back. */
+  async toggleKeys(): Promise<void> {
+    this.store.toast.value = await this.alerts.toggleKeys();
   }
 
   /** What a place is called (the switcher's "previous: …"). */
@@ -852,6 +892,12 @@ export class Nav {
     const r = route.peek();
     const s = r.kind === "session" ? (store.row(r.id) ?? null) : null;
     switch (id) {
+      case "notify":
+        void this.toggleNotify();
+        return;
+      case "lock_keys":
+        void this.toggleKeys();
+        return;
       case "previous":
         this.previous();
         return;
