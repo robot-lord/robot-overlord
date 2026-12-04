@@ -1741,6 +1741,7 @@ mod tests {
                 "snapshot",
                 "session.get",
                 "overlord.ensure",
+                "session.details",
                 "page.report",
                 "view.default",
                 "keys.list",

@@ -63,7 +63,11 @@ export type ListAction =
   | "cancel"
   | "help"
   | "command"
-  | "sidebar";
+  | "sidebar"
+  | "toggle_log"
+  | "details"
+  | "fav_up"
+  | "fav_down";
 
 export interface Binding<A> {
   action: A;
@@ -90,8 +94,9 @@ const PAGE: Record<string, PageAction> = {
 };
 
 /**
- * The list keys the page has (`toggle_log` and `quit` aren't here yet;
- * `command`, the TUI's launcher, opens the switcher).
+ * The list keys the page has (`quit` isn't here; `command`, the TUI's
+ * launcher, opens the switcher; `toggle_log` opens the details panel on
+ * the event log).
  */
 const LIST: ReadonlySet<string> = new Set<ListAction>([
   "up",
@@ -123,6 +128,7 @@ const LIST: ReadonlySet<string> = new Set<ListAction>([
   "cancel",
   "help",
   "command",
+  "toggle_log",
 ]);
 
 /**
@@ -309,6 +315,11 @@ const FIXED: Record<string, ListAction> = {
   l: "groups_tab",
   // The page's own: hide or show the list (a sidebar here).
   b: "sidebar",
+  // The page's own: the details panel (the TUI shows its card always).
+  i: "details",
+  // The TUI's fixed keys on the group column: move a favourite.
+  K: "fav_up",
+  J: "fav_down",
 };
 
 /** A digit 1 to 9 (open that row), or null. */
@@ -338,6 +349,8 @@ export function helpSections(km: Keymap, mac: boolean): { title: string; lines: 
         { keys: "↑ ↓", does: "up, down" },
         { keys: "h l", does: "group column, its sessions (Groups tab)" },
         { keys: "b", does: "hide or show the list" },
+        { keys: "i", does: "details: status, notes, tags, sub-agents, event log" },
+        { keys: "K J", does: "move a favourite group up, down (group column)" },
         { keys: mac ? "right-click, ≣" : "right-click, Menu", does: "the row's actions" },
       ],
     },
@@ -369,4 +382,7 @@ const PAGE_WORDS: Record<PageAction, string> = {
 /** A list key whose meaning on the page differs from the TUI's words. */
 const LIST_WORDS: Partial<Record<ListAction, string>> = {
   command: "the switcher (sessions and commands)",
+  toggle_log: "the event log (in the details panel)",
+  pin: "pin; on the group column, favourite",
+  rename: "rename (details panel); on the group column, the group",
 };

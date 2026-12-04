@@ -100,6 +100,15 @@ export function SessionLine({
         <Conn store={store} />
         <button
           type="button"
+          class="drawer-toggle details-toggle"
+          aria-pressed={nav.details.value?.id === s.id}
+          title="details: status, notes, tags, sub-agents, the event log (i in the list)"
+          onClick={() => nav.toggleDetails(s)}
+        >
+          details
+        </button>
+        <button
+          type="button"
           class="drawer-toggle"
           aria-pressed={nav.drawer.value}
           title={`the overlord over this session${key ? ` (${key})` : ""}`}

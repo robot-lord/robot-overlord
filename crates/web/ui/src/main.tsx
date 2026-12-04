@@ -22,6 +22,7 @@ import { Overlord } from "./views/Overlord";
 import { OverlordPane, SessionPane } from "./views/panes";
 import { Session } from "./views/Session";
 import { Ask } from "./desktop/Ask";
+import { Details } from "./desktop/Details";
 import { Drawer } from "./desktop/Drawer";
 import { FindBar } from "./desktop/Find";
 import { Help } from "./desktop/Help";
@@ -30,6 +31,7 @@ import { Home } from "./desktop/Home";
 import { OverlordLine, SessionLine } from "./desktop/Line";
 import { Menu } from "./desktop/Menu";
 import { Nav } from "./desktop/nav";
+import { RenameGroup } from "./desktop/RenameGroup";
 import { Grip, HideSide } from "./desktop/Side";
 import { Switcher } from "./desktop/Switcher";
 import "./app.css";
@@ -153,6 +155,7 @@ function App() {
     `at-${r.kind}`,
     side.hidden ? "side-hidden" : "",
     side.hidden && nav.peek.value ? "side-peek" : "",
+    side.dense ? "dense" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -171,6 +174,9 @@ function App() {
       )}
       {nav.switcher.value && <Switcher nav={nav} store={store} />}
       {nav.menu.value && <Menu at={nav.menu.value} nav={nav} store={store} />}
+      {nav.renaming.value !== null && (
+        <RenameGroup key={nav.renaming.value} nav={nav} store={store} from={nav.renaming.value} />
+      )}
       <Toast store={store} />
       <div class="body">
         <aside class="side">
@@ -197,7 +203,7 @@ function App() {
             )}
             <HideSide nav={nav} />
           </header>
-          <List store={store} route={r} caps={caps} />
+          <List store={store} route={r} caps={caps} usageSwitch />
         </aside>
         <Grip nav={nav} />
         <main class="main">
@@ -216,7 +222,6 @@ function App() {
               key={r.id}
               store={store}
               id={r.id}
-              edit={nav.edit.value?.id === r.id ? nav.edit.value.req : null}
               line={(s, act) => <SessionLine s={s} act={act} nav={nav} store={store} />}
               body={(s, act) => (
                 <SessionPane store={store} s={s} act={act} token={token} nav={nav} />
@@ -226,6 +231,9 @@ function App() {
           {nav.find.value === "main" && <FindBar key="main" nav={nav} slot="main" />}
           {token && r.kind === "session" && nav.drawer.value && (
             <Drawer store={store} nav={nav} token={token} />
+          )}
+          {r.kind === "session" && nav.details.value?.id === r.id && (
+            <Details store={store} nav={nav} at={nav.details.value} />
           )}
         </main>
       </div>

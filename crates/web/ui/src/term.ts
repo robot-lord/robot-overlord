@@ -347,6 +347,12 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     link.input(d);
   };
 
+  // (Desktop) the keyboard went somewhere else after this pane was mounted.
+  let moved = false;
+  const onPageFocus = (e: FocusEvent): void => {
+    if (!(e.target instanceof Node && el.contains(e.target))) moved = true;
+  };
+  if (!phone) document.addEventListener("focusin", onPageFocus);
   const link = opts.makeLink(
     {
       get cols() {
@@ -364,7 +370,14 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       },
     },
     (s) => {
-      if (s.kind === "open" && !phone) term.focus();
+      // The desktop's pane takes the keyboard when it opens, unless the
+      // user moved it elsewhere since (a field, the list, the details
+      // panel): a slow open or a reconnect doesn't take it from them.
+      if (s.kind === "open" && !phone) {
+        const a = document.activeElement;
+        if (!moved || !a || a === document.body || el.contains(a)) term.focus();
+        moved = true;
+      }
       opts.onState(s);
     },
   );
@@ -602,6 +615,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       disposed = true;
       link.stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("focusin", onPageFocus);
       if (phone) window.removeEventListener("resize", onWindow);
       ro.disconnect();
       cancelAnimationFrame(frame);

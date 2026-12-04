@@ -246,12 +246,12 @@ test("the actions menu: the line's ⋯ and a row's right-click", async ({ page }
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(cursor(page)).toContainText("flaky-login-test");
-  // Describe from the menu: the edit form under the line, on its field.
+  // Describe from the menu: the details panel, on its field.
   await page.getByRole("button", { name: "session actions" }).click();
   await menu.getByRole("menuitem", { name: /^Describe/ }).click();
-  await expect(page.locator(".edit [name=description]")).toBeFocused();
+  await expect(page.locator(".details-panel #edit-description")).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(page.locator(".edit")).toHaveCount(0);
+  await expect(page.locator(".details-panel .field.editing")).toHaveCount(0);
   // Escape closes the menu; focus goes back to what opened it.
   const more = page.getByRole("button", { name: "session actions" });
   await more.click();

@@ -15,6 +15,8 @@ export const SIDE = { width: 420, min: 260, max: 720 } as const;
 export interface Side {
   width: number;
   hidden: boolean;
+  /** One line per session (round 5's denser rows). */
+  dense: boolean;
 }
 
 export const SIDE_KEY = "rlord.side";
@@ -27,7 +29,7 @@ export function clampWidth(w: number, windowWidth: number): number {
 
 /** The saved sidebar, or the default (a broken or missing value is the default). */
 export function loadSide(raw: string | null): Side {
-  const out: Side = { width: SIDE.width, hidden: false };
+  const out: Side = { width: SIDE.width, hidden: false, dense: false };
   if (!raw) return out;
   try {
     const v = JSON.parse(raw) as Partial<Side>;
@@ -35,6 +37,7 @@ export function loadSide(raw: string | null): Side {
       out.width = Math.max(SIDE.min, Math.min(SIDE.max, Math.round(v.width)));
     }
     if (typeof v.hidden === "boolean") out.hidden = v.hidden;
+    if (typeof v.dense === "boolean") out.dense = v.dense;
   } catch {
     // The default.
   }

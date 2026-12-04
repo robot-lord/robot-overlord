@@ -148,11 +148,17 @@ describe("keymap", () => {
     expect(listAction(km, c("o", false, true))).toBe("overlord");
     // Fixed ones beside them.
     expect(listAction(km, c("down"))).toBe("down");
-    expect(listAction(km, c("l"))).toBe("groups_tab");
-    // The launcher opens the switcher; b hides the list (the page's own).
+    expect(listAction(km, c("h"))).toBe("sessions_tab");
+    // The log key (nav.ts reads it as "into the group" on the group column).
+    expect(listAction(km, c("l"))).toBe("toggle_log");
+    // The launcher opens the switcher; b hides the list, i the details (the page's own).
     expect(listAction(km, c(":"))).toBe("command");
     expect(listAction(km, c("b"))).toBe("sidebar");
-    // Not on the page (yet): the log, quit.
+    expect(listAction(km, c("i"))).toBe("details");
+    // The TUI's fixed keys on the group column.
+    expect(listAction(km, c("K"))).toBe("fav_up");
+    expect(listAction(km, c("J"))).toBe("fav_down");
+    // Not on the page: quit.
     expect(listAction(km, c("l", true))).toBeNull();
     expect(listAction(km, c("Q"))).toBeNull();
   });

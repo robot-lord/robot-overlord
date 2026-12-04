@@ -565,3 +565,288 @@ html.dragging * {
   text-overflow: ellipsis;
   text-align: right;
 }
+
+/* Denser rows (round 5): one line per session; tags and the description
+   are in the details panel. */
+.app.dense .side .rows .row {
+  padding: 3px 12px;
+}
+.app.dense .side .rows .row .more {
+  display: none;
+}
+.side .usage-measure {
+  font-size: 12px;
+}
+
+/* The details panel (round 5), over the session's right side like the
+   overlord's drawer: the session's pane keeps its size. It starts under
+   the session's line, whose buttons (details, overlord, ⋯) stay usable. */
+.details-panel {
+  position: absolute;
+  top: 31px;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  width: min(46%, 560px);
+  min-width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 40px var(--shadow-c);
+}
+.details-head .tabs button {
+  font-size: 12px;
+  padding: 1px 10px;
+}
+.details-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px 16px;
+  font-size: 13px;
+}
+.details-body .hint {
+  margin: 24px auto;
+  text-align: center;
+}
+.details-status {
+  margin: 2px 0 8px;
+}
+.field {
+  margin-bottom: 6px;
+}
+.field-show {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+.field-show:hover:not(:disabled),
+.field-show:focus-visible {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.field-show:disabled {
+  cursor: default;
+}
+.field-name .field-show {
+  font-size: 16px;
+  font-weight: 600;
+}
+.field-description .field-show:not(.faint) {
+  color: var(--warn);
+}
+.field-notes {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.field-notes .field-show {
+  color: var(--dim);
+}
+.field.editing input,
+.field.editing textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+.field.editing textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+.field-label {
+  display: block;
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 2px;
+}
+.field-note {
+  margin-top: 3px;
+  font-size: 11px;
+}
+.field-note.warn {
+  color: var(--warn);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.field-note button {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+.bad {
+  color: var(--bad);
+}
+.details-body .card {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 4px 10px;
+  margin: 8px 0;
+}
+.details-body .card dt {
+  color: var(--faint);
+}
+.details-body .card dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.details-body .card .branch {
+  color: var(--st-idle);
+}
+.details-body .card .activity span {
+  white-space: nowrap;
+}
+.details-body .card-agents {
+  color: var(--accent);
+}
+.subagents h3 {
+  font-size: 12px;
+  color: var(--faint);
+  font-weight: 400;
+  margin: 10px 0 4px;
+}
+.subagents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.subagents li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.subagents .agent-type {
+  color: var(--accent);
+  font-weight: 600;
+}
+.subagents .running {
+  color: var(--st-working);
+}
+
+/* The tags editor, in place. */
+.tags-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.tags-edit .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.tag.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.chip-x {
+  background: none;
+  border: 0;
+  padding: 0 3px;
+  color: var(--faint);
+  line-height: 1;
+}
+.chip-x:hover,
+.chip-x:focus-visible {
+  color: var(--bad);
+}
+.tags-input {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 140px;
+}
+.tag-input {
+  font-size: 12px;
+  padding: 1px 6px;
+  width: 140px;
+}
+.tag-choices {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 2;
+  min-width: 160px;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 3px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px var(--shadow-c);
+  font-size: 12px;
+}
+.tag-choices li {
+  padding: 2px 10px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.tag-choices li.on {
+  background: var(--line);
+}
+.tag-new {
+  font-size: 12px;
+  color: var(--warn);
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tag-new button {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+
+/* The event log, the latest first. */
+.events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.events li {
+  display: grid;
+  grid-template-columns: 36px auto 1fr;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+.events .when {
+  color: var(--faint);
+  text-align: right;
+}
+.events .kind {
+  font-family: ui-monospace, monospace;
+}
+.events .dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.rename-group label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rename-group input {
+  font: inherit;
+}
+.app .faint {
+  color: var(--faint);
+}

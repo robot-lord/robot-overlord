@@ -756,10 +756,24 @@ In the list, `:web` opens it too, once it's installed.
   live, filling the rest of the window under one slim line (its name,
   status and a few facts). The sidebar can be dragged wider or narrower
   and hidden (its button, or `b` in the list); the page remembers both.
+  A select beside the sort picks the Usage column's measure (turns,
+  tokens, context), and `one line per session` in the switcher makes the
+  list denser (remembered too).
   A session's actions (Resume, Restart, Stop, Pin, Rename, Describe,
   Notes, Tags, Fork, Archive and Unarchive) are in the line's `⋯` menu
   and on a row's right-click, each with its key; the overlord's `⋯` has
-  Restart, Stop and its other agents to switch to. With nothing open the
+  Restart, Stop and its other agents to switch to. **Details** (the
+  line's button, `i` in the list, or `l` for its event log) opens a panel
+  over the right of the session, which keeps its size under it: the
+  status in words, groups, repo and branch, folder, agent and model,
+  when you and the agent last wrote, usage, sub-agents and notes, and an
+  Events tab. Click the name, the description or the notes there to edit
+  them in place (Enter saves; in the notes Cmd-Enter or Ctrl-Enter, since
+  Enter is a new line; Escape cancels). If the overlord (or another
+  screen) changed the text while you were editing, the panel shows its
+  version and asks before writing over it. Tags are added there too:
+  type and the known tags are suggested, a tag nobody uses yet asks
+  first (`y`), and × removes one. With nothing open the
   page shows what is waiting on you. A box in the list tells the overlord
   something. Panes are the real ones: what you type goes to the
   agent, and the same session can be open in a terminal at the same time
@@ -794,8 +808,11 @@ In the list, `:web` opens it too, once it's installed.
   opens the top match, Escape clears then leaves), `:` the switcher,
   `o`/`O`/`a`/`U`, Tab and `H`/`L` for groups, and on the row with the
   ring: `r` restart, `S` stop, `x` archive (asks: `y`), `u`, `p`, `f`,
-  and `R`/`D`/`E`/`#` to edit its name, description, notes or tags (the
-  menu key or Shift-F10 opens its menu). `?` lists them all and what
+  and `R`/`D`/`E`/`#` to edit its name, description, notes or tags in
+  the details panel (the menu key or Shift-F10 opens its menu). On the
+  Groups tab's group column, as in the TUI: `p` makes a group a
+  favourite (or not), `K`/`J` move a favourite up or down, `R` renames
+  the group on every session; right-click a group for the same. `?` lists them all and what
   each status means. Cmd and the browser's own keys stay the browser's
   (but see "An app window" below).
 - **The pane is a terminal.** It keeps the session's history: what had

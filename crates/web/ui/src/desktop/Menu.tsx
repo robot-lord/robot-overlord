@@ -1,13 +1,14 @@
 // The actions menu (round 2 of docs/working/web-desktop.md): a session's
 // actions from the line's `⋯` or a list row's right-click (or the menu
 // key), each with its key from the user's config, doing exactly what the
-// key does (nav.ts `rowAction`); the overlord's restart, stop and agents.
+// key does (nav.ts `rowAction`); the overlord's restart, stop and agents;
+// a group's (its right-click on the Groups tab: nav.ts `groupAction`).
 // Arrows (or j/k) move, Enter picks, an item's own key picks it, Escape
 // closes and focus goes back to what opened it.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { isRunning } from "../actions";
-import type { SessionBase } from "../proto";
+import type { Group, SessionBase } from "../proto";
 import { href, route } from "../route";
 import type { Store } from "../store";
 import { eventChord, type ListAction, parseSpec, same } from "./keymap";
@@ -17,6 +18,8 @@ interface Item {
   label: string;
   /** The list key that does the same (shown, and picks it while the menu is open). */
   action?: ListAction;
+  /** A fixed key to show (one the config doesn't hold, such as K and J on a group). */
+  kbd?: string;
   danger?: boolean;
   run: () => void;
 }
@@ -57,9 +60,40 @@ function sessionItems(nav: Nav, store: Store, given: SessionBase): Item[] {
     item("Describe…", "describe", "describe"),
     item("Notes…", "notes", "notes"),
     item("Tags…", "tags", "tags"),
+    {
+      label: "Details",
+      action: "details",
+      kbd: "i",
+      run: () => nav.toggleDetails(s),
+    },
+    {
+      label: "Event log",
+      action: "toggle_log",
+      run: () => nav.openDetails(s, null, "events"),
+    },
     item("Fork…", "fork", "fork"),
     item("Archive…", "archive", "archive", true),
   );
+  return out;
+}
+
+/** A group's items (the TUI's group-column keys): favourite, move, rename. */
+function groupItems(nav: Nav, g: Group): Item[] {
+  if (!g.tag) return [];
+  const out: Item[] = [
+    {
+      label: g.favourite ? "Not a favourite" : "Favourite",
+      action: "pin",
+      run: () => nav.groupAction("favourite", g),
+    },
+  ];
+  if (g.favourite) {
+    out.push(
+      { label: "Move up", kbd: "K", run: () => nav.groupAction("up", g) },
+      { label: "Move down", kbd: "J", run: () => nav.groupAction("down", g) },
+    );
+  }
+  out.push({ label: "Rename…", action: "rename", run: () => nav.groupAction("rename", g) });
   return out;
 }
 
@@ -116,7 +150,11 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
   const binding = (a: ListAction | undefined) =>
     a ? km?.list.find((b) => b.action === a) : undefined;
   const items =
-    at.of.kind === "session" ? sessionItems(nav, store, at.of.s) : overlordItems(nav, store);
+    at.of.kind === "session"
+      ? sessionItems(nav, store, at.of.s)
+      : at.of.kind === "group"
+        ? groupItems(nav, at.of.g)
+        : overlordItems(nav, store);
   const box = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState(0);
 
@@ -185,7 +223,9 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
     // An item's own key picks it (the user's config), then j/k move.
     const i = items.findIndex((it) => {
       const b = binding(it.action);
-      return b ? same(b.chord, c) : false;
+      if (b) return same(b.chord, c);
+      const k = it.kbd ? parseSpec(it.kbd) : null;
+      return k ? same(k, c) : false;
     });
     if (i >= 0) {
       e.preventDefault();
@@ -213,7 +253,13 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
       <div
         class="menu-pop"
         role="menu"
-        aria-label={at.of.kind === "session" ? `${at.of.s.name}: actions` : "overlord: actions"}
+        aria-label={
+          at.of.kind === "session"
+            ? `${at.of.s.name}: actions`
+            : at.of.kind === "group"
+              ? `#${at.of.g.tag}: actions`
+              : "overlord: actions"
+        }
         ref={box}
         onKeyDown={onKey}
       >
@@ -228,7 +274,7 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
             onClick={() => pick(i)}
           >
             <span>{it.label}</span>
-            {binding(it.action) && <kbd>{binding(it.action)?.label}</kbd>}
+            {(binding(it.action) || it.kbd) && <kbd>{binding(it.action)?.label ?? it.kbd}</kbd>}
           </button>
         ))}
       </div>

@@ -151,9 +151,9 @@ test("row keys: pin, describe, a form, the help; focus comes back", async ({ pag
         (await rpc<{ pinned: boolean }>("session.get", { ref: "terraform-upgrade" })).pinned,
     )
     .toBe(false);
-  // Describe: the edit form, on its description.
+  // Describe: the details panel, its description open for editing.
   await page.keyboard.press("D");
-  const desc = page.locator(".edit [name=description]");
+  const desc = page.locator(".details-panel #edit-description");
   await expect(desc).toBeFocused();
   await page.keyboard.type("Providers on v5, plan clean");
   await page.keyboard.press("Enter");

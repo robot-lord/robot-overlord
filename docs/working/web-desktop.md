@@ -1,4 +1,4 @@
-**Status:** in progress (questions decided 2026-12-01; rounds 0 to 4 built, round 5 next; no PR yet, the user's call of 2026-12-04)
+**Status:** in progress (questions decided 2026-12-01; all six rounds of the plan built, 0 to 5; no PR yet, the user's call of 2026-12-04; the effort goes on on the dark branch: "Owed" below is what is left, "Promoting" what moves to the official docs at the end)
 
 # The desktop web page: as nice as the terminal
 
@@ -403,6 +403,19 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
    the desktop page's palette is defined as tokens. Built before round 4.
 5. **Go on to round 4.**
 
+### Decisions (the user, 2026-12-04, before round 5)
+
+1. **CSP `manifest-src 'self'` is accepted** (round 4's one CSP change,
+   for the web app manifest).
+2. **The desktop page's status colours are the TUI's**, taken from the
+   configured theme as the TUI takes them (working green, needs you
+   yellow, your turn cyan, error red, starting the overlord's colour,
+   stopped faint; a usage limit yellow, background work the accent).
+   Desktop page only: the phone keeps its own tokens. Specifics can be
+   iterated later. Done first, before round 5.
+3. **Go straight to round 5.** A spike with no other users: move fast,
+   keep the repo's hard rules and gates.
+
 ## Open questions (as asked; decided above)
 
 1. **Which browser tool drives the e2e tests and screenshots?**
@@ -722,7 +735,186 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     device through a relay, which this session must not touch); the
     guard is dropped, since sending the same size again changes nothing.
 
+- Statuses in the TUI's colours (decision 2 above): `Palette::page`
+  gains `st-working`, `st-waiting`, `st-idle`, `st-error`,
+  `st-starting`, `st-stopped`, `st-limited`, `st-background` (the TUI's
+  `status_parts` and `state_chip` colours); `look.ts` lets them through,
+  `desktop.css` holds rlord's two variants as defaults and colours the
+  desktop's `.st-*` marks with them. `themes::page_colours` checks 20
+  tokens and the three main ones. Also fixed: the dark default
+  `--shadow-c` pointed at itself.
+
+- Round 5 built (details, editing, groups).
+  - Rust: `rlord_core::statuswords` (the status, shells, Remote Control
+    and "held elsewhere" sentences, moved from the TUI's `statustext`,
+    which now adds only colours), op `session.details` (local, a
+    look-up: the session, the card's rows, sub-agents and the event log
+    latest first, every tag in use; `web.rs` `session_details`), ops
+    `tag.order` and `tag.rename` (local, over the existing methods).
+    `web_api.rs`: `session_details_has_the_card_and_the_log` (with the
+    fixture `session_details.json`, typed in proto.ts and checked in
+    `fixture.test.ts`), `group_ops_reach_the_group_methods`, both refused
+    from a device.
+  - Page: `desktop/Details.tsx` (the panel: Details and Events tabs; the
+    name, description and notes edited in place; the tags editor),
+    `desktop/edits.ts` (pure, `test/edits.test.ts`: the tags editor's
+    rules from `tagsform.rs`, `changedMeanwhile`, the favourites' order,
+    a group's name), `desktop/RenameGroup.tsx`; nav.ts gains `details`,
+    `openDetails`/`toggleDetails`/`editDone`, `groupAction`,
+    `renameGroup`, the dense list; keymap.ts gains `toggle_log` (`l`),
+    and the page's own `i` (details) and the TUI's fixed `K`/`J` on the
+    group column; the `⋯` menu gains Details and Event log, and a group's
+    right-click menu (Favourite, Move up/down, Rename); the line gains a
+    `details` button; `List` a `usageSwitch` (the Usage column's
+    measure); `Side` a `dense` flag (`one line per session` in the
+    switcher, kept with the sidebar).
+  - e2e `details.spec.ts` (6 tests): the panel (the daemon's words, the
+    event log, `i`/`l`/Escape/the line's button, the pane's box
+    unchanged, the drawer and the panel taking turns); describe and
+    notes in place, with a change made meanwhile (Keep that / Save mine)
+    and Escape asking before dropping a draft; the tags editor
+    (suggestions with the archived session's tag, a new tag asks and
+    only `y` creates it, a tag added by the overlord meanwhile stays, ×);
+    groups (`p`, `K`, `R` with a refused two-word name, the right-click
+    menu, back again); the usage select and one line per session across
+    a reload; screenshots dark and light. Each test puts the shared demo
+    back. Round 1's and 2's describe steps now expect the panel.
+  - Screenshots: this session's scratchpad `shots-round5/`
+    (`round5-{dark,light}-{statuses,details,events,tags,groups-dense}`,
+    `round5-conflict`, `round5-tags-*`, `round5-group-*`, plus every
+    other spec's shots from the full run; not in git).
+  - Found and fixed on the way: a pane that opened late (or reconnected)
+    took the keyboard from wherever the user had moved it, a field
+    included (term.ts's desktop "open" focus): now only when the user
+    hasn't moved focus since the pane mounted, or it is free.
+  - Design calls (plan-consistent, flagged to the user):
+    - The panel lies over the session's right side under its line, like
+      the drawer (one or the other), so the pane never resizes and the
+      line's buttons stay usable. `i` is the page's own key (the TUI's
+      card is always on screen); `l`, the TUI's log toggle, opens the
+      Events tab (on the group column it still steps into the group).
+    - The row keys `R`/`D`/`E`/`#` and the menu's Rename/Describe/Notes/
+      Tags open the panel on that field; the old edit form under the
+      line is no longer used on the desktop (`Session`'s `edit` prop is
+      left in place, unused: see Owed).
+    - Edits go straight to their ops, as the TUI's keys do (no
+      describe-then-confirm: the plan's rule for metadata edits). Tags
+      are changes (`add`/`remove`), never the whole list. Text edits
+      check the stored text against the text the edit began from: if
+      someone else changed it, the panel shows theirs and asks (Keep
+      that / Save mine) rather than writing over it.
+    - **`overlord.md` unchanged.** Nothing new the overlord can see or
+      do: the ops are page-only, and it already has `update_session`,
+      `rename_group` and `set_group_order` for the same edits. Its rule
+      "don't overwrite the user's own notes, tags or names" covers what
+      the user now edits from the page as it covers the TUI's. What it
+      can't do is tell the user's edit from its own (see Owed).
+    - The tags editor suggests from `tag.list {archived: true}` (in
+      `session.details`), as the TUI's does, not from the snapshot's
+      live groups.
+    - Groups' favourites: `tag.order` takes the whole list, built from
+      the snapshot's order, as the TUI's `p`/`J`/`K` do.
+    - Denser rows hide the tags and description (the details panel has
+      them); the Usage measure is a select beside live/archived (the
+      TUI's `U` still steps it).
+  - Gates run: see the round 5 commit (and the report).
+
 ## Owed
+
+Everything still owed by this effort, in one place (earlier rounds'
+items kept below by round for their detail).
+
+**The user's calls**
+- Look at the screenshots: rounds 0, 2, 3, 4 and 5 (this and earlier
+  sessions' scratchpads, `shots-round*`), to confirm or correct the gap
+  ranking and the look (round 5: the details panel, the tags editor,
+  the status colours, which may be iterated).
+- Should the overlord be able to tell the user's edits from its own?
+  Today nothing records who wrote a description, notes or tags
+  (`name_locked` is set by any rename, the overlord's included), so
+  `tidy.md`'s "never overwrite the user's own notes, tags or names" is
+  judgment. A cheap plain-code fix: `by: overlord` on the `described`,
+  `notes_edited`, `renamed` and tag events from `update_session` and
+  `organize`, and `triage` listing the fields the user last set
+  (`user_edited`), with one line in `tidy.md`. Not built: it changes
+  the overlord's tools, beyond this plan.
+- The panel's "changed meanwhile" check is the page's (against what its
+  snapshot shows). A server-side check (an `expect` argument on
+  `session.describe`/`session.notes`, refused when the stored text
+  differs) would also catch a change the page hasn't seen yet. Not built
+  for the same reason.
+- When to open the PR into `feature/web` (no PR yet, the user's call of
+  2026-12-04). The branch has no version bump yet (`1.16.0-dev.3`); the
+  PR needs one for `check-version-bump`.
+
+**Not verified here**
+- CI hasn't run `web e2e` (nothing pushed): the Linux runner's
+  `playwright install --with-deps chromium`, the cache path, and
+  Ctrl-Shift-C on Linux Chromium.
+- `app test-term` (real Claude Code on the fake model) not run locally;
+  term.ts changed only behind `!phone` (round 1's `pageKey`, round 3's
+  `extend`/`history`, round 5's open-focus rule).
+- By hand (a headless browser can't show these): install the page as an
+  app in Chrome or Edge (opens `/` connected, title, icon, badge); "keys
+  to the agent" there (the keyboard-lock prompt, Ctrl-W / Cmd-W reaching
+  the agent, Escape held to leave); a real notification while in another
+  app and its click; Safari's Add to Dock (likely starts without the
+  token); a tab hidden a long time (throttled timers); the phone's Take
+  over filling the pane on a real device.
+
+**Small follow-ups**
+- Drop `Session`'s and `SessionActions`' `edit` path (the edit form
+  under the line), unused on the desktop since round 5; the phone never
+  used it.
+- The event log shows each payload as `key: value` pairs (`launched`
+  shows its argv): words per event kind, as `rlord log` might want too.
+- Paths in the panel are absolute (the page doesn't know `$HOME`); the
+  TUI writes `~`. The daemon could send them shortened.
+- The phone page has no details panel (`session.details` is local);
+  a remote op within the `api` level if the phone wants one.
+- The panel at a narrow window (under 900 px) is untested; the drawer
+  falls back to `#/overlord` there, the panel doesn't.
+- e2e gaps: the Groups tab keys `H`/`L`/`h`, `o`/`O`/`a`/`U`,
+  `r`/`S`/`u`/`f`, `R` into the name field, the tags editor's Tab and
+  arrows over the chips, the overlord's "Switch to …" (the demo has one
+  overlord), a narrow window's overlord key.
+- The 512 px icon is the 192 px robot scaled up.
+- Known edges kept: after a resize tmux reflows and the page's earlier
+  lines don't, until the pane is reopened; a `/clear` clears tmux's
+  history, not the page's; OSC 8 links don't reach the page (no
+  `hyperlinks` feature on the view clients); with the page owning the
+  mouse, copy mode can't be entered from the page.
+
+## Promoting into the official docs (at the end, not yet)
+
+What of this doc should outlast it, once the effort is done (the dark
+branch's merge), and where:
+
+- Already in `docs/architecture.md` "Web UI" and `docs/guide.md` "The
+  web UI", kept current each round: page keys and where they come from,
+  the layout, the switcher, the drawer, the terminal (history, clipboard,
+  links, find, look), the page calls you, the app window, the details
+  panel and the group ops. At the end, check them against the code and
+  trim what reads as round history.
+- To promote, as still-valid reasons for non-obvious designs (into
+  "Web UI"): page keys mirror rlord's tmux keys and come from the config
+  (one habit for both, and Option-D never reaches an agent from the
+  page); the page owns the wheel and history (`tmux-question.md`
+  decision 5, with its known edges); the server-wide clipboard
+  passthrough (`set-clipboard on`, `get-clipboard off`) and why; the
+  whole page follows the theme, its statuses in the TUI's colours, the
+  phone keeping its own; Keyboard Lock works only in full screen the
+  page asked for; no splits (two windows do it); edits from the page are
+  changes, and text edits ask before writing over someone else's.
+- To `docs/dev/` (a procedure, if it doesn't fit CONTRIBUTING.md): the
+  by-hand checks a headless browser can't do (installed window,
+  keyboard lock, real notifications, Safari).
+- Not promoted: the gap list, the rounds, the measurements, the
+  deviations, the open questions as asked, per-round test counts.
+- Then `git rm` this doc, with a residue in `docs/working-archive/`
+  only for what is still owed then.
+
+### Owed, by round (detail)
 
 - The user's look at round 0's screenshots to confirm or correct the gap
   ranking (4, 5 and 13 in particular). Seen so far: gap 4 confirmed (the

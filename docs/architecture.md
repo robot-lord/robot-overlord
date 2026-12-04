@@ -1156,7 +1156,15 @@ plugin's own relay status (`changed_relay`): the plugin wakes no device
 for that. `web.pane_open`, `web.pane_size` and `web.pane_closed` open a
 pane for a surface (resolving its tmux session; starting nothing) and
 keep who controls it ("Control", below); `web.pane_history` reads a
-pane's inline history for the desktop page. Adding an op: put it on `OPS` with its arguments, add it to
+pane's inline history for the desktop page. `session.details` (local,
+a look-up) is the desktop page's details panel: the session as
+`session.get` gives it, the card's rows in rlord's words (status,
+shells, Remote Control, Codex's shared server, lineage, sub-agents:
+`rlord_core::statuswords`, the same sentences the TUI's card and
+`rlord show` use), its sub-agents and event log latest first (each
+clipped to one line) and every tag in use for the tags editor;
+`tag.order` and `tag.rename` (local) edit the Groups tab's favourites
+and names. Adding an op: put it on `OPS` with its arguments, add it to
 `OPS` in `crates/web/ui/src/proto.ts` (a test holds the two lists
 together), and test it in `crates/daemon/tests/web_api.rs`.
 
@@ -1298,7 +1306,10 @@ desktop's `Pane` passes, so the phone's bundle has none of it.
   accent, status colours, from the same palette); a theme family follows
   the browser's appearance, and the page reads it on every `hello`.
   `main.tsx` writes the tokens on `:root` (only known names, only
-  `#rrggbb`: `look.ts` `pageTokens`) with `color-scheme`; `desktop.css`
+  `#rrggbb`: `look.ts` `pageTokens`) with `color-scheme`; the `st-*`
+  tokens are the statuses in the TUI's colours (working green, needs you
+  yellow, your turn cyan: `theme::status_parts`), which the desktop
+  page's status marks use; `desktop.css`
   holds rlord's own two variants as the defaults, and the page keeps
   the last answer (`rlord.theme`) so a reload doesn't flash them. The
   phone's page keeps its own tokens (`phone.css`). The
@@ -1350,6 +1361,27 @@ the agent" (`Alerts.toggleKeys`) requests full screen and then
 `navigator.keyboard.lock()`; Escape held leaves. `keptKeys` words the
 line the empty screen and `?` show about which keys the browser keeps.
 
+**The details panel** (`Details.tsx`; its rules in `edits.ts`, pure)
+lies over the right of an open session under its line, like the
+drawer (one or the other: each closes the other), so the pane keeps its
+size. It asks `session.details` on opening and on every new `rev`. Its
+edits are the TUI's, each straight to its op (`session.rename`,
+`describe`, `notes`; `session.tag` with `add`/`remove`, never the whole
+list, so a tag the overlord added meanwhile stays); the row keys `R`,
+`D`, `E`, `#` open it on that field. An edit begun on one text and
+saved after the stored text changed to another (the overlord keeps
+descriptions and notes too) is not written until the user picks theirs
+or the stored one (`changedMeanwhile`: checked against what the page's
+snapshot shows, so a change the page hasn't seen yet isn't caught).
+The tags editor follows `tagsform.rs`: one form for a tag, the same
+ranking of suggestions, a new tag asked about first. The Groups tab's
+`p`, `K`/`J`, `R` on the group column (and a group's right-click menu)
+edit the favourites (`tag.order`, the whole list from the snapshot's
+order, as the TUI's) and rename (`tag.rename`, in `RenameGroup.tsx`).
+A pane takes the keyboard when it opens only if the user hasn't moved
+it elsewhere since the pane was mounted (term.ts, desktop only), so a
+slow open or a reconnect never takes it from a field.
+
 **The overlord's drawer** (`Drawer.tsx`) lays the overlord's pane over
 the right of an open session: the page then holds two panes, each its
 own pane socket, its own holder in Control and its own slot in `nav.ts`
@@ -1358,8 +1390,9 @@ mount and unmount doesn't matter). The session's pane keeps its size
 under it. Without a session open, or on a narrow window, the overlord
 key goes to `#/overlord` and back instead. Shared components take the
 desktop's hooks only through props the phone page doesn't pass (`Pane`'s
-`pageKey`, `extend`, `bind`, `onOpen`; `Session`'s `edit` and `line`;
-`Overlord`'s `line`; `SessionActions`' `bare`).
+`pageKey`, `extend`, `bind`, `onOpen`; `Session`'s `line`; `Overlord`'s
+`line`; `SessionActions`' `bare`; `List`'s `usageSwitch`). `Session`'s
+`edit` is unused since the details panel took the edits.
 
 **The web as a UI target.** The overlord's UI tools (`goto_session`,
 `show_list`, `set_list_view`, `propose_session`, `confirm_new_session`,

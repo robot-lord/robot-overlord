@@ -40,14 +40,13 @@ describe("the sidebar", () => {
     expect(clampWidth(700, 300)).toBe(SIDE.min);
   });
   it("loads what was kept, or the default", () => {
-    expect(loadSide(null)).toEqual({ width: SIDE.width, hidden: false });
-    expect(loadSide("not json")).toEqual({ width: SIDE.width, hidden: false });
-    expect(loadSide('{"width": 500, "hidden": true}')).toEqual({ width: 500, hidden: true });
-    expect(loadSide('{"width": 9999}')).toEqual({ width: SIDE.max, hidden: false });
-    expect(loadSide('{"width": "wide", "hidden": 1}')).toEqual({
-      width: SIDE.width,
-      hidden: false,
-    });
+    const d = { width: SIDE.width, hidden: false, dense: false };
+    expect(loadSide(null)).toEqual(d);
+    expect(loadSide("not json")).toEqual(d);
+    expect(loadSide('{"width": 500, "hidden": true}')).toEqual({ ...d, width: 500, hidden: true });
+    expect(loadSide('{"width": 9999}')).toEqual({ ...d, width: SIDE.max });
+    expect(loadSide('{"width": "wide", "hidden": 1, "dense": "y"}')).toEqual(d);
+    expect(loadSide('{"dense": true}')).toEqual({ ...d, dense: true });
   });
 });
 

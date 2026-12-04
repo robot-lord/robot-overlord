@@ -11,9 +11,10 @@
 
 import { computed, effect, type ReadonlySignal, type Signal, signal } from "@preact/signals";
 import type { Terminal } from "@xterm/xterm";
-import { type EditRequest, isRunning } from "../actions";
+import { isRunning } from "../actions";
 import type { PaneApi } from "../components/Pane";
 import type {
+  Group,
   KeyRow,
   Overlord,
   Row,
@@ -51,6 +52,7 @@ import {
   termKey,
 } from "./look";
 import { Alerts } from "./alerts";
+import { type Field, groupName, moveFavourite, toggleFavourite } from "./edits";
 import { DesktopTerm } from "./termx";
 import {
   clampWidth,
@@ -82,7 +84,22 @@ const HOME = ".side a.row, .side .filter, .side .group, .pane .xterm-helper-text
 export type Slot = "main" | "drawer";
 
 /** What the actions menu is for. */
-export type MenuFor = { kind: "session"; s: SessionBase } | { kind: "overlord"; o: Overlord };
+export type MenuFor =
+  | { kind: "session"; s: SessionBase }
+  | { kind: "overlord"; o: Overlord }
+  | { kind: "group"; g: Group };
+
+/** The details panel over session `id` (round 5): its tab, and a field opened for editing. */
+export interface DetailsAt {
+  id: string;
+  tab: "card" | "events";
+  /** Opened on this field (a key or the menu); `n` tells one request from the next. */
+  edit: Field | null;
+  n: number;
+}
+
+/** A group's edit from a key or its menu (the TUI's `p`, `K`/`J`, `R` on the group column). */
+export type GroupAction = "favourite" | "up" | "down" | "rename";
 
 /** The actions menu (the line's `⋯`, a row's right-click), at a point on screen. */
 export interface MenuAt {
@@ -123,8 +140,10 @@ export class Nav {
   readonly keys = signal<Keymap | null>(null);
   readonly help = signal(false);
   readonly ask = signal<Ask | null>(null);
-  /** Open the edit form of session `id` on a field. */
-  readonly edit = signal<{ id: string; req: EditRequest } | null>(null);
+  /** The details panel over the open session (round 5). */
+  readonly details = signal<DetailsAt | null>(null);
+  /** The group being renamed (its tag), in its dialog. */
+  readonly renaming = signal<string | null>(null);
   /** The overlord's drawer is open over the session. */
   readonly drawer = signal(false);
   /** The page calls you: the title, notifications, keys to the agent (round 4). */
@@ -161,7 +180,9 @@ export class Nav {
   private home: HTMLElement | null = null;
   /** Focus goes back here when the switcher closes without going anywhere. */
   private switchFrom: HTMLElement | null = null;
-  private editN = 0;
+  private detailsN = 0;
+  /** What had the keyboard when the details panel opened (an edit hands it back). */
+  private detailsFrom: HTMLElement | null = null;
   private readonly recent = new Recent();
   private readonly pins = new Toggles();
 
@@ -286,14 +307,14 @@ export class Nav {
 
   /** Listen on the document. */
   install(): void {
-    // An edit request is for the session it named, once: leaving it ends it.
+    // The details panel is for the session it named: leaving it closes it.
     // A new place also closes the drawer and the peek, and is remembered
     // for the "previous session" key.
     let was = "";
     effect(() => {
       const r = route.value;
-      const e = this.edit.peek();
-      if (e && !(r.kind === "session" && r.id === e.id)) this.edit.value = null;
+      const d = this.details.peek();
+      if (d && !(r.kind === "session" && r.id === d.id)) this.details.value = null;
       const h = href(r);
       if (h === was) return;
       was = h;
@@ -333,8 +354,17 @@ export class Nav {
       // Into the pane: the peeking list goes away again.
       if (this.peek.peek() && t.closest(".main")) this.peek.value = false;
     });
-    // A row's actions on right-click (and the menu key on a focused row).
+    // A row's actions on right-click (and the menu key on a focused row);
+    // a group's on the Groups tab.
     document.addEventListener("contextmenu", (e) => {
+      const g =
+        e.target instanceof Element ? e.target.closest<HTMLElement>(".side .groups .group") : null;
+      const group = g ? this.groupOf(g) : undefined;
+      if (g && group) {
+        e.preventDefault();
+        this.openMenu({ kind: "group", g: group }, e.clientX, e.clientY, g);
+        return;
+      }
       const a =
         e.target instanceof Element ? e.target.closest<HTMLAnchorElement>(".side a.row") : null;
       if (!a) return;
@@ -415,7 +445,7 @@ export class Nav {
   /** Focus back where it was, else the list's row for what is shown, else the pane. */
   restore(): void {
     if (this.store.form.peek() || this.help.peek() || this.ask.peek()) return;
-    if (this.switcher.peek() || this.menu.peek()) return;
+    if (this.switcher.peek() || this.menu.peek() || this.renaming.peek()) return;
     const h = this.home;
     if (shownEl(h)) {
       h.focus({ preventScroll: true });
@@ -439,6 +469,15 @@ export class Nav {
     const km = this.keys.peek();
     // The menu key (or Shift-F10) on a focused row: its actions, under it.
     const menuKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+    if (menuKey && t instanceof HTMLElement && t.matches(".side .groups .group")) {
+      const g = this.groupOf(t);
+      if (g) {
+        e.preventDefault();
+        const b = t.getBoundingClientRect();
+        this.openMenu({ kind: "group", g }, b.left + 24, b.bottom, t);
+      }
+      return;
+    }
     if (menuKey && t instanceof HTMLAnchorElement && t.matches(".side a.row")) {
       const of = this.menuFor(t);
       if (of) {
@@ -462,8 +501,8 @@ export class Nav {
       this.answer(c, e);
       return;
     }
-    // A form (and the help) has the keyboard: Escape is the modal's.
-    if (this.store.form.peek()) return;
+    // A form (and the help, a group's rename) has the keyboard: Escape is the modal's.
+    if (this.store.form.peek() || this.renaming.peek()) return;
     // (Escape here too, not only in the Modal: its listener comes after
     // the first paint, and a fast Escape would miss it.)
     if (this.help.peek()) {
@@ -579,6 +618,7 @@ export class Nav {
     }
     if (r.kind === "session" && !narrow()) {
       this.paneFocus = "drawer";
+      this.details.value = null;
       this.drawer.value = true;
       return;
     }
@@ -743,6 +783,18 @@ export class Nav {
           words: "this session (asks first)",
           key: key("archive"),
         },
+        {
+          id: "details",
+          label: "details",
+          words: "this session: status, notes, tags, sub-agents",
+          key: "i",
+        },
+        {
+          id: "events",
+          label: "event log",
+          words: "this session's events",
+          key: key("toggle_log"),
+        },
       );
     }
     const sortWords: Record<string, string> = {
@@ -774,6 +826,11 @@ export class Nav {
     }
     out.push(
       { id: "tabs", label: "tabs", words: "sessions tab groups tab", key: key("switch_tab") },
+      {
+        id: "dense",
+        label: this.side.peek().dense ? "two lines per session" : "one line per session",
+        words: "dense list rows compact",
+      },
       { id: "setup", label: "setup", words: "code folder: where repos live" },
       { id: "keys", label: "keys", words: "key bindings (read-only here)" },
       { id: "devices", label: "devices", words: "remote access relay paired phones" },
@@ -932,6 +989,15 @@ export class Nav {
       case "archive":
         if (s) this.rowAction("archive", s);
         return;
+      case "details":
+        if (s) this.openDetails(s);
+        return;
+      case "events":
+        if (s) this.openDetails(s, null, "events");
+        return;
+      case "dense":
+        this.toggleDense();
+        return;
       case "reverse":
         this.list("reverse_sort");
         return;
@@ -990,7 +1056,8 @@ export class Nav {
   /**
    * A session action, from a key or the menu (the TUI's rules: archive
    * asks; restart, stop, pin and unarchive act at once with a notice;
-   * rename, describe, notes and tags open the edit form on that field).
+   * rename, describe, notes and tags open the details panel on that
+   * field).
    * `row`: the list row it was pressed on (focus moves on after archive).
    */
   rowAction(a: RowAction, s: SessionBase, row?: HTMLAnchorElement): boolean {
@@ -1041,15 +1108,144 @@ export class Nav {
       case "notes":
       case "tags": {
         if (s.archived_at) return false;
-        const field = a === "rename" ? "name" : a === "describe" ? "description" : a;
-        this.editN += 1;
-        this.edit.value = { id: s.id, req: { field, n: this.editN } };
-        if (href(route.peek()) !== href({ kind: "session", id: s.id })) {
-          location.hash = href({ kind: "session", id: s.id });
-        }
+        this.openDetails(s, a === "rename" ? "name" : a === "describe" ? "description" : a);
         return true;
       }
     }
+  }
+
+  // --- the details panel and the groups (round 5) ---
+
+  /**
+   * Open the details panel over session `s` (its view opens first), on
+   * `tab`, with `edit` opened for editing. It replaces the overlord's
+   * drawer: one panel over the pane at a time.
+   */
+  openDetails(
+    s: Pick<SessionBase, "id">,
+    edit: Field | null = null,
+    tab: DetailsAt["tab"] = "card",
+  ): void {
+    const a = document.activeElement;
+    // (Not from inside the panel: an edit there hands focus back to where the panel was opened from.)
+    if (a instanceof HTMLElement && a !== document.body && !a.closest(".details-panel")) {
+      this.detailsFrom = a;
+    }
+    this.detailsN += 1;
+    this.drawer.value = false;
+    this.details.value = { id: s.id, tab, edit, n: this.detailsN };
+    if (href(route.peek()) !== href({ kind: "session", id: s.id })) {
+      location.hash = href({ kind: "session", id: s.id });
+    }
+  }
+
+  /** The details key: open them over the session, or close them when they are open on it. */
+  toggleDetails(s: Pick<SessionBase, "id">, tab: DetailsAt["tab"] = "card"): void {
+    const d = this.details.peek();
+    if (d && d.id === s.id && d.tab === tab) this.closeDetails();
+    else this.openDetails(s, null, tab);
+  }
+
+  /** An edit in the panel is over (saved or not): focus goes back to where it was opened from. */
+  editDone(): void {
+    const d = this.details.peek();
+    if (d) this.details.value = { ...d, edit: null };
+    const from = this.detailsFrom;
+    requestAnimationFrame(() => {
+      // (Unless something took the keyboard meanwhile: the next edit's field.)
+      const a = document.activeElement;
+      if (a && a !== document.body && !a.closest(".details-panel")) return;
+      if (a?.closest(".details-panel .field.editing, .details-panel .tags-edit.editing")) return;
+      if (shownEl(from)) from.focus({ preventScroll: true });
+      else this.restore();
+    });
+  }
+
+  /** Close the details panel; the session's pane takes the keyboard. */
+  closeDetails(): void {
+    this.details.value = null;
+    const p = this.panes.main;
+    if (p) requestAnimationFrame(() => p.focus());
+    else requestAnimationFrame(() => this.restore());
+  }
+
+  /** The group a group-column button stands for (the snapshot's, in the same order). */
+  groupOf(el: Element): Group | undefined {
+    const all = [...document.querySelectorAll(".side .groups .group")];
+    const i = all.indexOf(el);
+    return i < 0 ? undefined : this.store.snapshot.peek()?.groups[i];
+  }
+
+  /** The favourite groups, in order (the snapshot's). */
+  private favourites(): string[] {
+    return (this.store.snapshot.peek()?.groups ?? []).filter((g) => g.favourite).map((g) => g.tag);
+  }
+
+  /** A group's edit (the TUI's rules: untagged is no favourite and can't be renamed). */
+  groupAction(a: GroupAction, g: Group): void {
+    const store = this.store;
+    const say = (t: string) => {
+      store.toast.value = t;
+    };
+    if (a === "rename") {
+      if (!g.tag) say("untagged isn't a group you can rename");
+      else this.renaming.value = g.tag;
+      return;
+    }
+    const order =
+      a === "favourite"
+        ? toggleFavourite(this.favourites(), g.tag)
+        : moveFavourite(this.favourites(), g.tag, a === "up" ? -1 : 1);
+    if (!order) {
+      say(
+        a === "favourite"
+          ? "untagged can't be a favourite"
+          : `${this.keyOf("pin") ?? "p"} first makes it a favourite`,
+      );
+      return;
+    }
+    void (async () => {
+      try {
+        await store.request("tag.order", { order });
+        if (a !== "favourite") return;
+        say(
+          order.includes(g.tag)
+            ? `#${g.tag} is a favourite (K/J to reorder)`
+            : `#${g.tag} is no longer a favourite`,
+        );
+      } catch (err) {
+        say(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  }
+
+  /** Rename group `from` (its dialog's Enter). Resolves to an error to show, or null when done. */
+  async renameGroup(from: string, to: string): Promise<string | null> {
+    const n = groupName(to);
+    if ("error" in n) return n.error;
+    if (n.tag === from) {
+      this.closeRename();
+      return null;
+    }
+    try {
+      const r = await this.store.request<{ sessions: number }>("tag.rename", { from, to: n.tag });
+      if (this.store.view.peek().group === from) this.store.setView({ group: n.tag });
+      this.store.toast.value = `#${from} is #${n.tag} now (${r.sessions} ${r.sessions === 1 ? "session" : "sessions"})`;
+      this.closeRename();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  closeRename(): void {
+    this.renaming.value = null;
+    requestAnimationFrame(() => this.restore());
+  }
+
+  /** One line per session in the list, or two (kept). */
+  toggleDense(): void {
+    this.saveSide({ ...this.side.peek(), dense: !this.side.peek().dense });
   }
 
   /** The next or previous session in the list's order. */
@@ -1178,6 +1374,30 @@ export class Nav {
     const view = store.view.peek();
     const row = this.cursor();
     const s = this.sessionOf(row);
+    // On the group column, the group's own keys (the TUI's).
+    const at = document.activeElement;
+    const g =
+      at instanceof HTMLElement && at.matches(".side .groups .group")
+        ? this.groupOf(at)
+        : undefined;
+    if (g) {
+      const ga: GroupAction | null =
+        a === "pin"
+          ? "favourite"
+          : a === "rename"
+            ? "rename"
+            : a === "fav_up"
+              ? "up"
+              : a === "fav_down"
+                ? "down"
+                : null;
+      if (ga) {
+        this.groupAction(ga, g);
+        return true;
+      }
+      // `l` (the log key) on the group column goes into the group, as in the TUI.
+      if (a === "toggle_log") return this.list("groups_tab");
+    }
     switch (a) {
       case "up":
         this.move(-1);
@@ -1283,6 +1503,18 @@ export class Nav {
       case "sidebar":
         this.toggleSide();
         return true;
+      case "details":
+      case "toggle_log": {
+        // The row's session, else the open one.
+        const r = route.peek();
+        const target = s ?? (r.kind === "session" ? store.row(r.id) : undefined);
+        if (!target) return false;
+        this.toggleDetails(target, a === "details" ? "card" : "events");
+        return true;
+      }
+      case "fav_up":
+      case "fav_down":
+        return false;
       // The selected row's actions (not the overlord's row: the TUI's rule).
       case "fork":
       case "restart":
