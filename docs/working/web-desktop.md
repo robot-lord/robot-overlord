@@ -817,7 +817,11 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     - Denser rows hide the tags and description (the details panel has
       them); the Usage measure is a select beside live/archived (the
       TUI's `U` still steps it).
-  - Gates run: see the round 5 commit (and the report).
+  - Gates run: `web check` (266 unit tests), `web e2e` (39 browser
+    tests), clippy `-D warnings`, `fmt --check`, `cargo test --workspace`
+    with `RLORD_TMUX_TESTS=1` (1231), `check-deps`, `web build --app` and
+    `check-app` (none of round 5's ops or modules in `dist-app`),
+    `app test-e2e`, `app test-ios`.
 
 ## Owed
 
