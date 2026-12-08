@@ -767,8 +767,9 @@ rlord runs its own private tmux server (`tmux -L rlord`) with a generated
 config: no prefix key, mouse on. The only keys it binds are Option-D (to
 the list) and Option-O (the overlord). Agent sessions get a slim status bar:
 the session's name on the left, `⌥d list · ⌥o overlord` on the right, on a soft
-band that follows your terminal's light or dark background (tmux 3.8 and
-later; older tmux shows the plain bar). Click
+band that follows your terminal's light or dark background once the terminal
+reports it (tmux 3.6 and later; until then, or on older tmux, the plain
+bar; with two terminals attached, the last to report sets it for both). Click
 a hint to do what its key does (with `[tmux] mouse` on; a click elsewhere
 on the bar is tmux's own). Your personal tmux is never
 touched. Starting `rlord` from inside your own tmux nests cleanly. Put your

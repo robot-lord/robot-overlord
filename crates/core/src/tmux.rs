@@ -78,9 +78,7 @@ pub fn write_conf() -> Result<()> {
             shell_quote(&profile.to_string_lossy())
         ));
     }
-    if has_themes() {
-        conf.push_str(THEME_HOOKS);
-    }
+    conf.push_str(THEME_HOOKS);
     if local.exists() {
         conf.push_str(&format!(
             "source-file {}\n",
@@ -1204,26 +1202,29 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
 const BAR_STYLE: &str = "#{?@rlord-bar-style,#{@rlord-bar-style},bg=default#,fg=colour245}";
 const BAR_LEFT: &str = " #{?@rlord-bar-style,#[fg=terminal],}#S ";
 
-/// The hooks behind `BAR_STYLE` (tmux 3.8 and later only: an older tmux
-/// rejects the hook names). Before `tmux.local.conf`, so the user's own
-/// lines win.
-const THEME_HOOKS: &str = r#"set-hook -g client-light-theme 'set -g @rlord-bar-style "bg=#e3e5ea,fg=#636875"'
-set-hook -g client-dark-theme 'set -g @rlord-bar-style "bg=#2a2c33,fg=#9a9eaa"'
-"#;
+/// The hooks behind `BAR_STYLE`, for a server whose tmux runs them (3.6
+/// and later, as the profile import also assumes: `tmux_profile`). Gated
+/// in the config on the server's own `#{version}`, since the tmux on PATH
+/// may be newer than the running server. Index 90 (as the presence hooks):
+/// the light/dark hooks an imported profile brings keep index 0. Before
+/// `tmux.local.conf`, so the user's own lines win. The option is
+/// server-wide: with two terminals attached, the last to report a theme
+/// sets the band for both.
+const THEME_HOOKS: &str = r##"%if "#{m/r:^(next-)?(3\.([6-9]|[1-9][0-9])|[4-9]\.|[1-9][0-9]+\.),#{version}}"
+set-hook -g client-light-theme[90] 'set -g @rlord-bar-style "bg=#e3e5ea,fg=#636875"'
+set-hook -g client-dark-theme[90] 'set -g @rlord-bar-style "bg=#2a2c33,fg=#9a9eaa"'
+%endif
+"##;
 
-/// tmux's version as (major, minor), from `tmux -V` ("tmux 3.8",
-/// "tmux 3.6a", "tmux next-3.9"); None if it can't be read.
-fn parse_version(v: &str) -> Option<(u32, u32)> {
-    let num = v.split_whitespace().nth(1)?;
-    let num = num.rsplit('-').next()?;
-    let mut parts = num.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor: String = parts
-        .next()?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    Some((major, minor.parse().ok()?))
+/// Whether the running rlord server's tmux is 3.8 or later (a regex over
+/// its `#{version}`; one tmux call).
+fn server_at_least_3_8() -> bool {
+    run(&[
+        "display-message",
+        "-p",
+        r"#{m/r:^(next-)?(3\.([89]|[1-9][0-9])|[4-9]\.|[1-9][0-9]+\.),#{version}}",
+    ])
+    .is_ok_and(|v| v.trim() == "1")
 }
 
 /// A popup in the terminal's own colours, so what runs in it looks as it
@@ -1232,24 +1233,11 @@ fn parse_version(v: &str) -> Option<(u32, u32)> {
 /// the terminal's own colour there. Older tmux has no `terminal` colour
 /// and a plain default popup style.
 pub fn plain_popup_style() -> &'static str {
-    if has_themes() {
+    if server_at_least_3_8() {
         "bg=terminal,fg=terminal"
     } else {
         "bg=default,fg=default"
     }
-}
-
-/// Whether this tmux has client themes (3.8 and later). Asked once.
-fn has_themes() -> bool {
-    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HAS.get_or_init(|| {
-        Command::new("tmux")
-            .arg("-V")
-            .output()
-            .ok()
-            .and_then(|o| parse_version(&String::from_utf8_lossy(&o.stdout)))
-            .is_some_and(|v| v >= (3, 8))
-    })
 }
 
 /// Session option holding the styled key hints, and how status-right
@@ -1846,15 +1834,6 @@ mod tests {
     }
 
     #[test]
-    fn tmux_versions_parse() {
-        assert_eq!(parse_version("tmux 3.8\n"), Some((3, 8)));
-        assert_eq!(parse_version("tmux 3.6a"), Some((3, 6)));
-        assert_eq!(parse_version("tmux next-3.9"), Some((3, 9)));
-        assert_eq!(parse_version("tmux 10.0"), Some((10, 0)));
-        assert_eq!(parse_version("garbage"), None);
-    }
-
-    #[test]
     fn pane_command_shape() {
         let cmd = pane_command(
             &[("RLORD_SESSION_ID".into(), "abc".into())],
@@ -1936,7 +1915,16 @@ mod tests {
         let shown =
             |f: &str| run(&["display-message", "-p", "-t", &format!("={name}:"), f]).unwrap();
         assert_eq!(shown(BAR_STYLE).trim(), "bg=default,fg=colour245");
-        if has_themes() {
+        // The generated hook lines load (on this tmux, if it has them),
+        // at index 90, leaving index 0 to the user's.
+        let conf = std::env::temp_dir().join(format!("rlord-hooks-{}.conf", std::process::id()));
+        std::fs::write(&conf, THEME_HOOKS).unwrap();
+        run(&["source-file", &conf.to_string_lossy()]).unwrap();
+        let _ = std::fs::remove_file(&conf);
+        let hooks = run(&["show-hooks", "-g"]).unwrap();
+        if server_at_least_3_8() {
+            assert!(hooks.contains("client-light-theme[90]"), "{hooks}");
+            assert!(hooks.contains("@rlord-bar-style"), "{hooks}");
             // What the light-theme hook runs, then the band.
             run(&[
                 "set-option",
