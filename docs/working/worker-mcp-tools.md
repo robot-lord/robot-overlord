@@ -1,4 +1,4 @@
-**Status:** in progress (built on `feat/worker-mcp-tools`, version 1.22.0; live checks V1 to V3 not run yet: the parent session runs them. No PR yet.)
+**Status:** in progress (PR #102 open on `feat/worker-mcp-tools`, version 1.22.0; live checks V1 to V3 in section 10.)
 
 # Worker sessions get rlord's full toolset over MCP
 
@@ -489,8 +489,9 @@ bare `mcp__rlord_session` allow rule would pre-approve everything).
 
 Built as planned in one branch; what differs or was settled on the way:
 
-- **Codex approval form.** The primary form (default `"prompt"`, every
-  worker tool named, `"approve"` for the pre-approved) is what ships.
+- **Codex approval form.** The primary form (default `"prompt"`, only
+  the pre-approved named, `"approve"`; since review round 2) is what
+  ships.
   The fallback (default `"approve"`, `"prompt"` only for the prompting
   tools: the form checked on 0.167.2) is ready behind
   `session_tools::CODEX_PROMPT_DEFAULT`: **flip it to `false` if V1 shows
@@ -557,6 +558,20 @@ the fork too; one launch-attribution helper set
 worker tool names cached (`LazyLock`). Each new test was checked to fail
 without its fix.
 
+## Review round 2 (PR #102)
+
+Fixed: a worker's `update_session` checks its prefixed note before any
+edit; a session-launched session's Codex pointer and background pointer
+say the message is from session X (an agent), not the user or the
+overlord (`first_prompt::place_by`, `context::launch_prompt_by`; a
+restart's pointer still has the overlord wording: owed); `task()` and
+`launch_words` keep the attribution (`From session "x": …`); a failed
+launch or send is refunded from its cap (`Limiter::refund`);
+`send::framed` runs by session id; `message_sent` logs from/by over
+every part delivered; `related` / `add_related` never name an overlord's
+session; under `CODEX_PROMPT_DEFAULT` only the `approve` entries are
+emitted (the default asks for the rest); `worker_tools()` is built once.
+
 ## Open questions (answered: see "Decisions taken")
 
 Needed Brandon's decision:
@@ -596,6 +611,9 @@ For the implementer to settle and record here:
   (`rlord context --json` from OpenCode and daemon-mode Codex, attribution,
   Codex sandbox and the socket); results go in section 10. Flip
   `CODEX_PROMPT_DEFAULT` if V1 needs the fallback.
+- A restart of a session-launched Pointer-mode session (Codex without
+  hooks, OpenCode) re-sends the background pointer with the overlord's
+  wording (`context::restart_prompt` has no launcher at hand).
 - Reconcile this doc into `docs/architecture.md` / `docs/guide.md` (already
   updated for the build) and `git rm` it once the live checks pass and it
   ships.
