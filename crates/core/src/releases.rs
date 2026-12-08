@@ -271,6 +271,8 @@ mod tests {
         assert!(newer("1.21.0", "1.21.0-dev.3"));
         assert!(!newer("1.21.0-dev.3", "1.21.0"));
         assert!(newer("1.21.0-dev.1", "1.20.0"));
+        let v = |s| Version::parse(s).unwrap();
+        assert!(v("1.21.0-dev.3") < v("1.21.0") && v("1.21.0") > v("1.21.0-dev.3"));
         assert!(newer("1.21.0-dev.10", "1.21.0-dev.9"));
         assert!(!newer("1.21.0-dev.2", "1.21.0-dev.2"));
         // Not versions: never newer.
@@ -299,6 +301,8 @@ mod tests {
         assert_eq!(newest(&list, true).as_deref(), Some("1.21.0-dev.2"));
         // A stable release beats its own dev builds on the dev channel.
         let list = [rel("v1.21.0-dev.2", true), rel("v1.21.0", false)];
+        assert_eq!(newest(&list, true).as_deref(), Some("1.21.0"));
+        let list = [rel("v1.21.0", false), rel("v1.21.0-dev.2", true)];
         assert_eq!(newest(&list, true).as_deref(), Some("1.21.0"));
         assert_eq!(newest(&[rel("v1.0.0-dev.1", true)], false), None);
         assert_eq!(newest(&[], true), None);
