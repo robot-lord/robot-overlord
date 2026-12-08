@@ -512,9 +512,10 @@ impl App {
                 Line::from(l3),
             ]
         };
+        // Past what the first row holds: the logo's top and (wide) the name's.
+        let used = lines[0].width() as u16;
         f.render_widget(Paragraph::new(lines), area);
-        // The first row holds the logo's top and (wide) the name's.
-        self.draw_update_notice(f, area, if area.width >= 52 { 52 } else { 6 });
+        self.draw_update_notice(f, area, used);
     }
 
     /// "↑ X.Y.Z available · <how to update>", muted, at the right of the

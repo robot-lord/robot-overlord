@@ -1767,20 +1767,23 @@ navigation bindings).
 
 ### The update check (`daemon/src/update_check.rs`)
 
-Plain code: a daemon thread
-wakes hourly and, when `[update] check` is on and the last check
-(`update_check:last_at` in kv) is a day old, asks GitHub for the releases
-(`rlord_core::releases::fetch`: `gh release list` when `gh` is logged in,
-else `curl` to the public API, each cut off after 10 s, no lock held). The
-newest on the `[update] channel` (dev builds only on `dev`, on macOS) goes
-in `update_check:latest`. A failure is logged at debug and keeps the last
-answer and isn't recorded as a check, so the next hourly wake tries
-again; after a success the next is a day later. The TUI reads it through
-`update.status` (at its first refresh, then every ten minutes) and shows
-`↑ X.Y.Z available · <command>` in the header's first row when it is newer
-than the TUI's own version (the daemon may be on another one), the command
-by how the TUI's binary was installed (`releases::update_command`), muted,
-shortened or dropped when there's no room.
+Plain code: a daemon thread wakes hourly and, when `[update] check` is on
+and the last check that worked (`update_check:last_at` in kv) is a day old
+or was on another channel (`update_check:channel`), asks GitHub for the
+releases (`rlord_core::releases::fetch`: `gh release list`, else on any gh
+error `curl` to the public API; each cut off after 10 s, no lock held).
+The newest published one (never a draft) on the channel goes in
+`update_check:latest`, or it is cleared when none is. Dev builds count only
+on `dev`, on macOS, for a copy get.sh or `rlord update` installed (Homebrew,
+cargo and the packages only get stable releases). A failure is logged at
+debug, keeps the last answer and isn't recorded as a check, so the next
+hourly wake tries again; after a success the next is a day later. A new
+answer pushes `{"notify":"update"}`. The TUI reads it through
+`update.status` (at its first refresh, right after that push, else at most
+every ten minutes) and shows `↑ X.Y.Z available · <command>` in the
+header's first row when it is newer than the TUI's own version (the daemon
+may be on another one), the command by how the TUI's binary was installed
+(`releases::Install`), muted, shortened or dropped when there's no room.
 
 ### Setup: the code folder
 

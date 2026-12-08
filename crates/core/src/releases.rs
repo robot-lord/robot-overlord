@@ -22,12 +22,14 @@ pub const INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 /// Each command the check runs (`gh`, `curl`).
 const LIMIT: Duration = Duration::from_secs(10);
 
-/// One release: its tag (`v1.2.3`, `v1.3.0-dev.1`) and whether GitHub
-/// marks it a pre-release (a development build).
+/// One release: its tag (`v1.2.3`, `v1.3.0-dev.1`), whether GitHub
+/// marks it a pre-release (a development build), and whether it is still
+/// a draft (being released: not out yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
     pub prerelease: bool,
+    pub draft: bool,
 }
 
 /// A version, `X.Y.Z` or `X.Y.Z-pre` (a leading `v` allowed).
@@ -102,35 +104,37 @@ pub fn newer(a: &str, b: &str) -> bool {
     matches!((Version::parse(a), Version::parse(b)), (Some(a), Some(b)) if a > b)
 }
 
-/// The newest release on the channel: `dev_builds` lets pre-releases in
-/// (the `dev` channel, on macOS, where they are built); otherwise only
-/// stable ones count. Its version without the `v`.
+/// The newest published release on the channel: `dev_builds` lets
+/// pre-releases in (`dev_builds`); otherwise only stable ones count.
+/// Drafts never do. Its version without the `v`.
 pub fn newest(releases: &[Release], dev_builds: bool) -> Option<String> {
     releases
         .iter()
-        .filter(|r| dev_builds || !r.prerelease)
+        .filter(|r| !r.draft && (dev_builds || !r.prerelease))
         .filter_map(|r| Version::parse(&r.tag).map(|v| (v, r)))
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, r)| r.tag.trim().trim_start_matches('v').to_string())
 }
 
-/// Whether `[update] channel` takes development builds here: `dev`, on
-/// macOS (the only platform they are built for, as `update.sh`).
-pub fn dev_builds(channel: &str) -> bool {
-    channel.trim() == "dev" && cfg!(target_os = "macos")
+/// Whether `[update] channel` takes development builds for this install:
+/// `dev`, on macOS (the only platform they are built for, as `update.sh`),
+/// installed by get.sh or `rlord update` (the only way to get one:
+/// Homebrew, cargo and the packages only ever have stable releases).
+pub fn dev_builds(channel: &str, install: Install) -> bool {
+    channel.trim() == "dev" && cfg!(target_os = "macos") && install == Install::Script
 }
 
-/// `gh release list --json tagName,isPrerelease`.
+/// `gh release list --json tagName,isPrerelease,isDraft`.
 pub fn parse_gh(json: &str) -> Result<Vec<Release>> {
-    parse(json, "tagName", "isPrerelease")
+    parse(json, "tagName", "isPrerelease", "isDraft")
 }
 
 /// GitHub's `GET /repos/{repo}/releases`.
 pub fn parse_api(json: &str) -> Result<Vec<Release>> {
-    parse(json, "tag_name", "prerelease")
+    parse(json, "tag_name", "prerelease", "draft")
 }
 
-fn parse(json: &str, tag: &str, pre: &str) -> Result<Vec<Release>> {
+fn parse(json: &str, tag: &str, pre: &str, draft: &str) -> Result<Vec<Release>> {
     let v: Value = serde_json::from_str(json).context("release list isn't JSON")?;
     let Some(a) = v.as_array() else {
         bail!("release list isn't a list");
@@ -140,6 +144,7 @@ fn parse(json: &str, tag: &str, pre: &str) -> Result<Vec<Release>> {
             Some(Release {
                 tag: r.get(tag)?.as_str()?.to_string(),
                 prerelease: r.get(pre).and_then(Value::as_bool).unwrap_or(false),
+                draft: r.get(draft).and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect())
@@ -151,24 +156,31 @@ pub fn due(last_at: Option<i64>, now: i64) -> bool {
     last_at.is_none_or(|t| now - t >= INTERVAL_MS || t > now)
 }
 
-/// The releases, newest first, from GitHub: through `gh` when it's logged
-/// in, else the public API through `curl`. Every command is cut off after
-/// `LIMIT`.
+/// The releases from GitHub (`fetch_with`, running each command with a
+/// time limit of `LIMIT`).
 pub fn fetch() -> Result<Vec<Release>> {
     let tmp = std::env::temp_dir();
-    let run = |mut cmd: Command| -> Result<String> {
-        cmd.stderr(Stdio::null()).env("GH_PROMPT_DISABLED", "1");
+    fetch_with(|program, args| {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stderr(Stdio::null())
+            .env("GH_PROMPT_DISABLED", "1");
         let (st, out) = crate::process::run_to_file(cmd, &tmp, LIMIT, None)?;
         if !st.success() {
-            bail!("exited with {st}");
+            bail!("{program} exited with {st}");
         }
         Ok(out)
-    };
-    let mut auth = Command::new("gh");
-    auth.args(["auth", "status"]);
-    if run(auth).is_ok() {
-        let mut gh = Command::new("gh");
-        gh.args([
+    })
+}
+
+/// The releases, through `gh` (logged in: needed while the repo was
+/// private), else on any error from it (not installed, not logged in, a
+/// bad answer) the public API through `curl`. `run` runs one command and
+/// hands back what it printed.
+pub fn fetch_with(mut run: impl FnMut(&str, &[&str]) -> Result<String>) -> Result<Vec<Release>> {
+    let gh = run(
+        "gh",
+        &[
             "release",
             "list",
             "-R",
@@ -176,22 +188,29 @@ pub fn fetch() -> Result<Vec<Release>> {
             "--limit",
             "50",
             "--json",
-            "tagName,isPrerelease",
-        ]);
-        return parse_gh(&run(gh).context("gh release list")?);
+            "tagName,isPrerelease,isDraft",
+        ],
+    )
+    .and_then(|out| parse_gh(&out));
+    match gh {
+        Ok(list) => Ok(list),
+        Err(e) => {
+            tracing::debug!(error = %e, "gh release list: trying the API");
+            let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=50");
+            let out = run(
+                "curl",
+                &[
+                    "-fsSL",
+                    "--max-time",
+                    "10",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    &url,
+                ],
+            )?;
+            parse_api(&out)
+        }
     }
-    let mut curl = Command::new("curl");
-    curl.args([
-        "-fsSL",
-        "--max-time",
-        "10",
-        "-H",
-        "Accept: application/vnd.github+json",
-    ])
-    .arg(format!(
-        "https://api.github.com/repos/{REPO}/releases?per_page=50"
-    ));
-    parse_api(&run(curl).context("curl")?)
 }
 
 /// How the rlord at a (canonical) path was installed.
@@ -220,39 +239,37 @@ impl Install {
             Install::Script
         }
     }
-}
 
-/// How rlord was installed when it wasn't by get.sh or `rlord update`
-/// (which own ~/.local/bin), and how to update it that way. `exe` is the
-/// canonical path of the running binary.
-pub fn installed_by(exe: &Path) -> Option<&'static str> {
-    match Install::of(exe) {
-        Install::Homebrew => Some("Homebrew: update it with `brew upgrade rlord`"),
-        Install::Package => Some(
-            "a .deb or .rpm package: install the newer release's package the same way \
-             (https://github.com/robot-lord/robot-overlord/releases)",
-        ),
-        Install::Cargo => Some("cargo: update it with `cargo install robot-overlord`"),
-        Install::Script => None,
+    /// How the running binary was installed (by its canonical path).
+    pub fn own() -> Install {
+        std::env::current_exe()
+            .and_then(|e| e.canonicalize())
+            .map_or(Install::Script, |e| Install::of(&e))
     }
-}
 
-/// The short command (or step) that updates the rlord at `exe` (canonical),
-/// for the update notice.
-pub fn update_command(exe: &Path) -> &'static str {
-    match Install::of(exe) {
-        Install::Homebrew => "brew upgrade rlord",
-        Install::Package => "get the new .deb/.rpm",
-        Install::Cargo => "cargo install robot-overlord",
-        Install::Script => "rlord update",
+    /// The short command (or step) that updates it: the update notice's.
+    pub fn command(self) -> &'static str {
+        match self {
+            Install::Homebrew => "brew upgrade rlord",
+            Install::Package => "get the new .deb/.rpm",
+            Install::Cargo => "cargo install robot-overlord",
+            Install::Script => "rlord update",
+        }
     }
-}
 
-/// `update_command` for the running binary.
-pub fn own_update_command() -> &'static str {
-    match std::env::current_exe().and_then(|e| e.canonicalize()) {
-        Ok(exe) => update_command(&exe),
-        Err(_) => "rlord update",
+    /// When it wasn't get.sh or `rlord update` (which own ~/.local/bin):
+    /// what installed it, and how to update it that way.
+    pub fn how(self) -> Option<String> {
+        let cmd = self.command();
+        match self {
+            Install::Homebrew => Some(format!("Homebrew: update it with `{cmd}`")),
+            Install::Package => Some(format!(
+                "a .deb or .rpm package: {cmd} and install it the same way \
+                 (https://github.com/{REPO}/releases)"
+            )),
+            Install::Cargo => Some(format!("cargo: update it with `{cmd}`")),
+            Install::Script => None,
+        }
     }
 }
 
@@ -285,6 +302,14 @@ mod tests {
         Release {
             tag: tag.into(),
             prerelease,
+            draft: false,
+        }
+    }
+
+    fn draft(tag: &str, prerelease: bool) -> Release {
+        Release {
+            draft: true,
+            ..rel(tag, prerelease)
         }
     }
 
@@ -306,25 +331,49 @@ mod tests {
         assert_eq!(newest(&list, true).as_deref(), Some("1.21.0"));
         assert_eq!(newest(&[rel("v1.0.0-dev.1", true)], false), None);
         assert_eq!(newest(&[], true), None);
-        assert!(!dev_builds("stable"));
-        assert_eq!(dev_builds("dev"), cfg!(target_os = "macos"));
+        // A draft (a release being made) isn't out yet.
+        let list = [
+            draft("v1.22.0", false),
+            draft("v1.22.0-dev.1", true),
+            rel("v1.21.0", false),
+        ];
+        assert_eq!(newest(&list, true).as_deref(), Some("1.21.0"));
+        assert!(!dev_builds("stable", Install::Script));
+        assert_eq!(
+            dev_builds("dev", Install::Script),
+            cfg!(target_os = "macos")
+        );
+        // Only get.sh's copy can get a dev build.
+        for i in [Install::Homebrew, Install::Cargo, Install::Package] {
+            assert!(!dev_builds("dev", i), "{i:?}");
+        }
     }
 
     #[test]
     fn parses_gh_and_the_api() {
-        let gh = r#"[{"isPrerelease":true,"tagName":"v1.21.0-dev.1"},
-                     {"isPrerelease":false,"tagName":"v1.20.0"}]"#;
+        let gh = r#"[{"isPrerelease":true,"tagName":"v1.21.0-dev.1","isDraft":false},
+                     {"isPrerelease":false,"tagName":"v1.20.0"},
+                     {"isPrerelease":false,"tagName":"v1.22.0","isDraft":true}]"#;
         assert_eq!(
             parse_gh(gh).unwrap(),
-            [rel("v1.21.0-dev.1", true), rel("v1.20.0", false)]
+            [
+                rel("v1.21.0-dev.1", true),
+                rel("v1.20.0", false),
+                draft("v1.22.0", false)
+            ]
         );
         let api = r#"[{"url":"x","tag_name":"v1.20.0","name":"1.20.0","prerelease":false,
                        "draft":false,"assets":[{"name":"a"}]},
                       {"tag_name":"v1.21.0-dev.1","prerelease":true},
+                      {"tag_name":"v1.22.0","prerelease":false,"draft":true},
                       {"name":"no tag"}]"#;
         assert_eq!(
             parse_api(api).unwrap(),
-            [rel("v1.20.0", false), rel("v1.21.0-dev.1", true)]
+            [
+                rel("v1.20.0", false),
+                rel("v1.21.0-dev.1", true),
+                draft("v1.22.0", false)
+            ]
         );
         // An error body (rate limited) isn't a list.
         assert!(parse_api(r#"{"message":"API rate limit exceeded"}"#).is_err());
@@ -342,8 +391,43 @@ mod tests {
     }
 
     #[test]
+    fn fetch_tries_gh_then_curl() {
+        use std::cell::RefCell;
+        let gh_json = r#"[{"tagName":"v1.21.0","isPrerelease":false,"isDraft":false}]"#;
+        let api_json = r#"[{"tag_name":"v1.20.0","prerelease":false,"draft":false}]"#;
+        let ran = RefCell::new(Vec::new());
+        // gh answers: curl isn't run, and no `gh auth status` first.
+        let got = fetch_with(|p, args| {
+            ran.borrow_mut().push(format!("{p} {}", args.join(" ")));
+            match p {
+                "gh" => Ok(gh_json.into()),
+                _ => Ok(api_json.into()),
+            }
+        })
+        .unwrap();
+        assert_eq!(got, [rel("v1.21.0", false)]);
+        let ran = ran.into_inner();
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        assert!(ran[0].starts_with("gh release list") && ran[0].contains("isDraft"));
+        // Any gh error (not installed, logged out, a bad answer): curl.
+        for gh in [
+            Err(anyhow::anyhow!("not logged in")),
+            Ok("<html>".to_string()),
+        ] {
+            let mut gh = Some(gh);
+            let got = fetch_with(|p, _| match p {
+                "gh" => gh.take().unwrap(),
+                _ => Ok(api_json.into()),
+            })
+            .unwrap();
+            assert_eq!(got, [rel("v1.20.0", false)]);
+        }
+        assert!(fetch_with(|_, _| anyhow::bail!("offline")).is_err());
+    }
+
+    #[test]
     fn the_update_command_follows_the_install() {
-        let cmd = |p: &str| update_command(Path::new(p));
+        let cmd = |p: &str| Install::of(Path::new(p)).command();
         assert_eq!(
             cmd("/opt/homebrew/Cellar/rlord/1.0.0/bin/rlord"),
             "brew upgrade rlord"
@@ -364,18 +448,14 @@ mod tests {
 
     #[test]
     fn knows_package_managed_installs() {
-        assert!(installed_by(Path::new("/usr/bin/rlord")).is_some_and(|h| h.contains(".deb")));
-        assert!(
-            installed_by(Path::new("/opt/homebrew/Cellar/rlord/1.0.0/bin/rlord"))
-                .is_some_and(|h| h.contains("brew upgrade"))
-        );
-        assert!(installed_by(Path::new("/home/me/.cargo/bin/rlord")).is_some());
-        assert_eq!(installed_by(Path::new("/home/me/.local/bin/rlord")), None);
-        assert_eq!(installed_by(Path::new("/usr/local/bin/rlord")), None);
+        let how = |p: &str| Install::of(Path::new(p)).how();
+        assert!(how("/usr/bin/rlord").is_some_and(|h| h.contains(".deb")));
+        assert!(how("/opt/homebrew/Cellar/rlord/1.0.0/bin/rlord")
+            .is_some_and(|h| h.contains("`brew upgrade rlord`")));
+        assert!(how("/home/me/.cargo/bin/rlord").is_some());
+        assert_eq!(how("/home/me/.local/bin/rlord"), None);
+        assert_eq!(how("/usr/local/bin/rlord"), None);
         // A dev symlink resolves into the checkout.
-        assert_eq!(
-            installed_by(Path::new("/src/rlord/target/release/rlord")),
-            None
-        );
+        assert_eq!(how("/src/rlord/target/release/rlord"), None);
     }
 }

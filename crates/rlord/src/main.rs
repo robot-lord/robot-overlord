@@ -1766,7 +1766,7 @@ fn update(tag: Option<String>, force: bool, channel: Option<String>) -> Result<(
         if let Some(how) = exe
             .as_deref()
             .ok()
-            .and_then(rlord_core::releases::installed_by)
+            .and_then(|e| rlord_core::releases::Install::of(e).how())
         {
             anyhow::bail!(
                 "this rlord ({}) came from {how}; `rlord update` only updates the copy \
