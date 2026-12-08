@@ -236,6 +236,12 @@ fn hidden_from_workers(name: &str) -> bool {
 /// `WORKER_WORDING` applied, `self` offered on every `session` parameter,
 /// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`.
 pub fn worker_tools() -> Value {
+    // (Built once: every worker's `tools/list` and `rlord context` asks.)
+    static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(build_worker_tools);
+    TOOLS.clone()
+}
+
+fn build_worker_tools() -> Value {
     let mut out: Vec<Value> = crate::session_tools::tools()
         .as_array()
         .cloned()
@@ -1191,6 +1197,11 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                     &related,
                     Some(s.id.as_str()),
                 )?;
+                // A worker's note is stored with its name first: the cap
+                // holds for that, checked before any edit.
+                if let (Some((_, name)), Some(n)) = (by.session(), &note) {
+                    crate::context::session_note(name, n)?;
+                }
                 Some((note, links))
             } else {
                 None
@@ -1703,6 +1714,46 @@ mod tests {
         assert!(listed(&d).contains(&"01T".to_string()));
         call_as(&d, &Caller::Overlord, "update_session", &edit).unwrap();
         assert!(!listed(&d).contains(&"01T".to_string()));
+    }
+
+    /// A worker's note over the cap once its name is put first is refused
+    /// before any edit: the session is left as it was.
+    #[test]
+    fn a_refused_worker_note_leaves_the_session_unchanged() {
+        use rlord_core::config::Config;
+        use rlord_core::db::{Db, NewSession};
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&NewSession {
+            id: "01T",
+            name: "01T",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/tmp/rlord-mcp-test/01T",
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        let d = crate::Daemon::new(db, Config::default());
+        let worker = Caller::Session {
+            id: "01W".into(),
+            name: "w".into(),
+        };
+        let note = "x".repeat(crate::context::NOTE_MAX);
+        let e = call_as(
+            &d,
+            &worker,
+            "update_session",
+            &json!({"session": "01T", "name": "renamed", "description": "d", "add_context": note}),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("at most"), "{e}");
+        let s = d.db().resolve_ref("01T").unwrap();
+        assert_eq!((s.name.as_str(), s.description.as_str()), ("01T", ""));
     }
 
     #[test]

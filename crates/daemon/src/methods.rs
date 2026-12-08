@@ -922,9 +922,11 @@ pub(crate) fn session_new_with(
     // With no words of the user's, the pointer line alone is the prompt.
     // A session's words go in under a line saying whose they are.
     let words = launch_words(launcher.as_ref(), prompt.as_deref());
-    let first = context::launch_prompt(words.as_deref(), carried, &bg_file);
+    let by = launcher.as_ref().map(|l| l.name.as_str());
+    let first = context::launch_prompt_by(words.as_deref(), carried, &bg_file, by);
     // The user's words leave the command line (`first_prompt`).
-    let placed = crate::first_prompt::place(&base, &id, agent, first.as_deref(), prompt.is_some());
+    let placed =
+        crate::first_prompt::place_by(&base, &id, agent, first.as_deref(), prompt.is_some(), by);
     let launch = agent.launch(
         &project_path,
         placed.argv.as_deref(),

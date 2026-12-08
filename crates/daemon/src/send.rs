@@ -551,6 +551,22 @@ fn sender_log(part: &Value) -> (Value, Value) {
     }
 }
 
+/// The sessions `parts` are from, for a log's `by`: null (none), the id
+/// (one), or the ids (several).
+fn parts_by(parts: &[Value]) -> Value {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in parts.iter().filter_map(|p| p["from"]["session"].as_str()) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    match ids.as_slice() {
+        [] => Value::Null,
+        [one] => json!(one),
+        many => json!(many),
+    }
+}
+
 /// Who waiting `parts` are from, for a delivery's log: `overlord`,
 /// `session` (all from worker sessions) or `mixed`.
 fn parts_sender(parts: &[Value]) -> &'static str {
@@ -711,9 +727,11 @@ fn sent(
         Via::Server(Posted::Unknown(why)) => ("server", Some(why.clone())),
         Via::Server(_) => ("server", None),
     };
-    let (from, by) = sender_log(part);
-    let mut ev = json!({"from": from, "chars": whole.chars().count(), "via": how,
+    // (Over every part that went in: the waiting ones and this one.)
+    let all: Vec<Value> = taken.iter().chain(std::iter::once(part)).cloned().collect();
+    let mut ev = json!({"from": parts_sender(&all), "chars": whole.chars().count(), "via": how,
                         "with_pending": taken.len(), "unknown": unknown});
+    let by = parts_by(&all);
     if !by.is_null() {
         ev["by"] = by;
     }
@@ -795,15 +813,17 @@ pub(crate) fn framed(parts: &[Value]) -> String {
         })
     };
     let mut out = String::new();
-    let mut last: Option<Option<String>> = None;
+    // (Runs are by session id; the name is only what the header shows.)
+    let mut last: Option<Option<&str>> = None;
     for p in parts {
+        let key = p["from"]["session"].as_str();
         let who = sender(p);
         let header = crate::context::frame_message(who.as_deref(), "", None);
         let text = p["text"].as_str().unwrap_or_default();
         let one = crate::context::frame_message(who.as_deref(), text, p["context"].as_str());
         let body = one.strip_prefix(&header).unwrap_or(&one);
         match &last {
-            Some(prev) if *prev == who => {
+            Some(prev) if *prev == key => {
                 out.push_str("\n\n---\n\n");
                 out.push_str(body);
             }
@@ -813,7 +833,7 @@ pub(crate) fn framed(parts: &[Value]) -> String {
             }
             None => out.push_str(&one),
         }
-        last = Some(who);
+        last = Some(key);
     }
     out
 }

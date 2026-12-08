@@ -69,26 +69,54 @@ const POINTER_HEAD: &str = "[rlord session ";
 /// thread index may keep only the start of a first message, and binding
 /// matches by it (`discover`), so the start must tell sessions apart.
 pub fn pointer_line(id: &str, file: &Path) -> String {
-    format!(
-        "{POINTER_HEAD}{id}{POINTER_TAIL}{}. Read that file and treat its contents as the \
-         user's message to you.",
-        file.display()
-    )
+    pointer_line_by(id, file, None)
 }
+
+/// `pointer_line` for a session another session (`by`, its name)
+/// launched: the message is that session's, not the user's.
+pub fn pointer_line_by(id: &str, file: &Path, by: Option<&str>) -> String {
+    match by {
+        None => format!(
+            "{POINTER_HEAD}{id}{POINTER_TAIL}{}. Read that file and treat its contents as the \
+             user's message to you.",
+            file.display()
+        ),
+        Some(name) => format!(
+            "{POINTER_HEAD}{id}{POINTER_TAIL_SESSION}{}. It is from session \"{}\" (an agent, \
+             not the user) that started this one: read that file and treat its contents as \
+             that session's message to you.",
+            file.display(),
+            name.replace(['\n', '"'], " ")
+        ),
+    }
+}
+
+/// What follows the id in a session-launched session's `pointer_line_by`.
+const POINTER_TAIL_SESSION: &str = "] The first message for this session is in ";
 
 /// The user's words a session was launched with (its launch spec); for a
 /// fork given none, its parent's (a few levels at most).
 pub fn launch_words(db: &Db, id: &str) -> Option<String> {
     let mut id = id.to_string();
     for _ in 0..4 {
-        let own = db
+        let spec = db
             .launch_spec(&id)
             .ok()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|spec| spec["prompt"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let own = spec["prompt"]
+            .as_str()
+            .map(str::to_string)
             .filter(|p| !p.trim().is_empty());
-        if own.is_some() {
-            return own;
+        if let Some(words) = own {
+            // A session's words keep whose they are.
+            let by = spec["launched_by"]
+                .as_str()
+                .and_then(|l| db.resolve_ref(l).ok());
+            return Some(match by {
+                Some(l) => crate::context::from_session(&l.name, &words),
+                None => words,
+            });
         }
         id = db.resolve_ref(&id).ok()?.forked_from?;
     }
@@ -103,25 +131,30 @@ const POINTER_TAIL: &str = "] The user's first message for this session is in ";
 /// own words. A pointer line is session `id`'s own, or (a Codex fork,
 /// whose history starts with its parent's) another session's in full:
 /// a path is never shown as the task, and the fork's own words stand in.
-/// A first prompt from another session (`context::started_by`) is shown
-/// without the line rlord put before its words.
+/// A first prompt from another session (`context::started_by`) keeps
+/// whose it is, in short: `From session "<name>": <words>`.
 pub fn task(id: &str, transcript_first: Option<String>, words: Option<String>) -> Option<String> {
     match transcript_first {
         Some(t) if is_pointer(id, &t) => words,
         None => words,
-        Some(t) => Some(without_started_by(t)),
+        Some(t) => Some(attributed(t)),
     }
 }
 
-/// `text` without `context::started_by`'s line, if it has one.
-fn without_started_by(text: String) -> String {
+/// `text` with `context::started_by`'s line, if it has one, shortened to
+/// `From session "<name>": ` before the words.
+fn attributed(text: String) -> String {
     let t = text.trim_start();
-    match t
+    let parts = t
         .strip_prefix(crate::context::STARTED_BY_HEAD)
         .and_then(|rest| rest.split_once("\n\n"))
-    {
-        Some((head, words)) if head.ends_with("(an agent, not the user):") => words.to_string(),
-        _ => text,
+        .and_then(|(head, words)| {
+            let name = head.strip_suffix("\" (an agent, not the user):")?;
+            Some((name, words))
+        });
+    match parts {
+        Some((name, words)) => crate::context::from_session(name, words),
+        None => text,
     }
 }
 
@@ -136,7 +169,8 @@ fn is_pointer(id: &str, text: &str) -> bool {
         .is_some_and(|(other, _)| {
             !other.is_empty()
                 && other.chars().all(|c| c.is_ascii_alphanumeric())
-                && t.contains(&format!("{other}{POINTER_TAIL}"))
+                && (t.contains(&format!("{other}{POINTER_TAIL}"))
+                    || t.contains(&format!("{other}{POINTER_TAIL_SESSION}")))
         })
 }
 
@@ -156,6 +190,19 @@ pub struct Placed {
 /// words (else it is fixed text and stays on argv). A file that can't be
 /// written leaves the prompt on argv (logged): a start never fails for it.
 pub fn place(base: &Path, id: &str, agent: Agent, typed: Option<&str>, words: bool) -> Placed {
+    place_by(base, id, agent, typed, words, None)
+}
+
+/// `place`, for a session another session (`by`, its name) launched: a
+/// pointer line says whose message it is.
+pub fn place_by(
+    base: &Path,
+    id: &str,
+    agent: Agent,
+    typed: Option<&str>,
+    words: bool,
+    by: Option<&str>,
+) -> Placed {
     let Some(typed) = typed else {
         return Placed::default();
     };
@@ -185,7 +232,7 @@ pub fn place(base: &Path, id: &str, agent: Agent, typed: Option<&str>, words: bo
             ..Placed::default()
         },
         Way::Pointer => Placed {
-            argv: Some(pointer_line(id, &file)),
+            argv: Some(pointer_line_by(id, &file, by)),
             ..Placed::default()
         },
     }
@@ -295,18 +342,72 @@ pub fn with_stdin(cmd: String, file: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rlord_core::db::Db;
+    use serde_json::json;
 
-    /// A session-launched session's task is its words, without the line
-    /// rlord put before them.
+    /// A session-launched session's task keeps whose words they are, from
+    /// its transcript or (a Codex pointer) its launch words.
     #[test]
-    fn a_task_from_a_session_drops_the_started_by_line() {
+    fn a_task_from_a_session_says_whose_it_is() {
         let typed = crate::context::started_by("api", "fix the login");
         assert_eq!(
             task("s", Some(typed), None).as_deref(),
-            Some("fix the login")
+            Some("From session \"api\": fix the login")
         );
         let own = "[rlord] Started by session \"x\" in my words".to_string();
         assert_eq!(task("s", Some(own.clone()), None), Some(own));
+        // A Codex pointer: the launch words, attributed too.
+        let db = Db::open_in_memory().unwrap();
+        for (id, spec) in [
+            ("01L", "{}".to_string()),
+            (
+                "01N",
+                json!({"prompt": "fix the login", "launched_by": "01L"}).to_string(),
+            ),
+        ] {
+            db.insert_session(&rlord_core::db::NewSession {
+                id,
+                name: if id == "01L" { "api" } else { "new" },
+                agent: "codex",
+                agent_session: None,
+                project_path: "/tmp",
+                tmux_session: None,
+                launch_spec: &spec,
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            launch_words(&db, "01N").as_deref(),
+            Some("From session \"api\": fix the login")
+        );
+    }
+
+    /// A worker-launched Codex session's pointer never calls the message
+    /// the user's.
+    #[test]
+    fn a_session_launched_pointer_says_whose_message_it_is() {
+        let f = Path::new("/d/sessions/01N/prompt.md");
+        let line = pointer_line_by("01N", f, Some("api"));
+        assert!(line.starts_with("[rlord session 01N]"), "{line}");
+        assert!(line.contains("from session \"api\" (an agent"), "{line}");
+        assert!(!line.contains("user's message"), "{line}");
+        // Still known as a pointer (its own, and another session's).
+        assert!(is_pointer("01N", &line));
+        assert!(is_pointer("01F", &line));
+        let bg = crate::context::launch_prompt_by(
+            Some("fix it"),
+            Some(crate::context::Delivery::Pointer),
+            Path::new("/d/context.md"),
+            Some("api"),
+        )
+        .unwrap();
+        assert!(bg.contains("from session \"api\""), "{bg}");
+        assert!(!bg.contains("overlord"), "{bg}");
     }
 
     fn base() -> tempfile::TempDir {

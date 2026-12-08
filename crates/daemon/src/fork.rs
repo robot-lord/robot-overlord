@@ -764,10 +764,11 @@ pub(crate) fn finish(
     args.extend(context::launch_args(carried, &bg_file));
     // A session's words go in under a line saying whose they are.
     let words = methods::launch_words(want.launcher.as_ref(), want.prompt.as_deref());
-    let first = context::launch_prompt(words.as_deref(), carried, &bg_file);
+    let by = want.launcher.as_ref().map(|l| l.name.as_str());
+    let first = context::launch_prompt_by(words.as_deref(), carried, &bg_file, by);
     // The user's words leave the command line (`first_prompt`).
     let placed =
-        crate::first_prompt::place(base, id, agent, first.as_deref(), want.prompt.is_some());
+        crate::first_prompt::place_by(base, id, agent, first.as_deref(), want.prompt.is_some(), by);
     let launch = launch(want, made, &project, placed.argv.as_deref(), &args)?;
     let tmux_name = methods::tmux_name_for(db, &name, None);
     let launch_spec = spec.to_string();

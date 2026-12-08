@@ -59,8 +59,8 @@ pub const CODEX_MCP: bool = true;
 
 /// How in-pane Codex is told which worker tools run unasked
 /// (`codex_approvals`). True (the primary form): the server's default is
-/// `prompt`, and each tool is named, `approve` for the pre-approved and
-/// `prompt` for the rest, so a tool added later fails closed. False (the
+/// `prompt`, and only the pre-approved tools are named, `approve`, so
+/// every other tool, and one added later, asks. False (the
 /// fallback, the form checked live on Codex 0.167.2 for the overlord's
 /// `confirm_sends`): default `approve`, and `prompt` for each tool that
 /// isn't pre-approved. Flip it if live check V1 shows Codex ignores a
@@ -315,10 +315,12 @@ pub fn codex_approvals() -> Vec<String> {
     std::iter::once(format!(
         "mcp_servers.{SERVER}.default_tools_approval_mode=\"{default}\""
     ))
+    // (Under a `prompt` default only the pre-approved need naming; under
+    // `approve`, only the tools that ask.)
     .chain(
         crate::mcp::worker_names()
             .iter()
-            .filter(|t| CODEX_PROMPT_DEFAULT || mode(t) == "prompt")
+            .filter(|t| (mode(t) == "approve") == CODEX_PROMPT_DEFAULT)
             .map(|t| {
                 format!(
                     "mcp_servers.{SERVER}.tools.{t}.approval_mode=\"{}\"",
@@ -445,6 +447,27 @@ impl Limiter {
             g.entry(b.key).or_default().push_back(now);
         }
         Ok(())
+    }
+
+    /// Take back the launch or send `admit_call` counted at `at` for
+    /// `tool` (it failed). Every call still counts against the call caps.
+    pub fn refund(&self, id: &str, tool: &str, at: Instant) {
+        let mut keys = Vec::new();
+        if LAUNCH_TOOLS.contains(&tool) {
+            keys.push(format!("launch:{id}"));
+            keys.push("launch:*".to_string());
+        }
+        if SEND_TOOLS.contains(&tool) {
+            keys.push(format!("send:{id}"));
+        }
+        let mut g = self.0.lock().expect("rate mutex");
+        for k in keys {
+            if let Some(q) = g.get_mut(&k) {
+                if let Some(i) = q.iter().rposition(|t| *t == at) {
+                    q.remove(i);
+                }
+            }
+        }
     }
 
     #[cfg(test)]
@@ -643,19 +666,22 @@ pub fn call(d: &Daemon, token: &str, name: &str, args: &Value) -> Result<Value> 
     }
     let args = with_self(args, &me.id);
     refuse(d, &me, name, &args)?;
-    d.session_calls.admit_call(&me.id, name, Instant::now())?;
+    let at = Instant::now();
+    d.session_calls.admit_call(&me.id, name, at)?;
     tracing::info!(session = %me.id, tool = name, "session tool call");
-    let v = if names().iter().any(|n| n == name) {
-        // (Worked out once per call.)
-        let seen = visible(&d.db(), &me)?;
-        run(d, &me, &seen, name, &args)?
+    let r = if names().iter().any(|n| n == name) {
+        // (Worked out once per call; the DB lock let go before `run`.)
+        let seen = visible(&d.db(), &me);
+        seen.and_then(|seen| run(d, &me, &seen, name, &args))
     } else {
         let by = crate::mcp::Caller::Session {
             id: me.id.clone(),
             name: me.name.clone(),
         };
-        crate::mcp::call_as(d, &by, name, &args)?
+        crate::mcp::call_as(d, &by, name, &args)
     };
+    // A launch or send that failed doesn't count against its cap.
+    let v = r.inspect_err(|_| d.session_calls.refund(&me.id, name, at))?;
     if !crate::mcp::worker_preapproved(name) {
         log_action(d, &me, name, &args, &v);
     }
@@ -725,7 +751,16 @@ fn refuse(d: &Daemon, me: &Session, name: &str, args: &Value) -> Result<()> {
             .filter_map(|r| db.resolve_ref(r).ok())
             .collect()
     };
-    for s in &resolved {
+    // (Related sessions too: never an overlord's.)
+    let related: Vec<Session> = {
+        let db = d.db();
+        ["related", "add_related"]
+            .iter()
+            .flat_map(|k| crate::methods::ref_list(args, k))
+            .filter_map(|r| db.resolve_ref(&r).ok())
+            .collect()
+    };
+    for s in resolved.iter().chain(&related) {
         if overlords_at(&s.role, &s.project_path) {
             bail!("{name}: not on the overlord's sessions");
         }
@@ -1332,6 +1367,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    /// A launch or send that failed is taken back from its cap.
+    #[test]
+    fn a_failed_launch_or_send_does_not_count() {
+        let l = Limiter::default();
+        let mut t = Instant::now();
+        for _ in 0..LAUNCHES_PER_HOUR + 2 {
+            t += Duration::from_secs(61);
+            l.admit_call("01A", "create_session", t).unwrap();
+            l.refund("01A", "create_session", t);
+        }
+        for _ in 0..SENDS_PER_HOUR + 2 {
+            t += Duration::from_secs(61);
+            l.admit_call("01A", "send_to_session", t).unwrap();
+            l.refund("01A", "send_to_session", t);
+        }
+        // Through a token: a fork that fails (no such session) isn't counted.
+        let (d, b, token) = daemon("d14");
+        for _ in 0..LAUNCHES_PER_HOUR + 1 {
+            let e = call(&d, &token, "fork_session", &json!({"session": "nope"})).unwrap_err();
+            assert!(!e.to_string().contains("too many"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Related sessions never name an overlord's either.
+    #[test]
+    fn related_refs_never_name_the_overlord() {
+        let (d, b, token) = daemon("d15");
+        let e = call(
+            &d,
+            &token,
+            "update_session",
+            &json!({"session": "01LINKED", "add_related": ["01OVER"]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("overlord's sessions"), "{e}");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
     /// Turning Remote Control on or off restarts a session: not on itself.
     #[test]
     fn a_worker_cannot_restart_itself_through_remote_control() {
@@ -1701,8 +1776,9 @@ mod tests {
                 };
                 match mode_of(t) {
                     Some(m) => assert_eq!(m, want, "{t}"),
-                    // (The fallback form names only the tools that ask.)
-                    None => assert!(!CODEX_PROMPT_DEFAULT && pre.contains(t), "{t}"),
+                    // (Each form names only the tools that differ from its
+                    // default.)
+                    None => assert_eq!(pre.contains(t), !CODEX_PROMPT_DEFAULT, "{t}"),
                 }
             }
             // The tools that run unasked are exactly the pre-approved.

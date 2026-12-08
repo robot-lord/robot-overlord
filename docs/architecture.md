@@ -986,7 +986,8 @@ shell gets.
   code: `session_action` stop/archive/restart on itself and
   `remote_control` on/off on itself (either restarts it, ending the turn
   making the call), `send_to_session` to itself, and any tool, look-ups
-  included, naming an overlord or a session in an overlord's folder. Then
+  included, naming an overlord or a session in an overlord's folder (as
+  a target or in `related` / `add_related`). Then
   the
   limits, then its own look-up (`run`) or `mcp::call_as(d,
   &Caller::Session{..}, …)`. The overlord's `mcp::call` is `call_as(…,
@@ -999,14 +1000,17 @@ shell gets.
   `from` (`session.send`): framed `[rlord] From session "<name>" (another
   agent session, not the user):` with its context labelled as that
   session's (`context::frame_message`; queued parts keep one header per
-  sender, `send::framed`), logged `from: "session", by: <id>`. Launches
+  session id, `send::framed`), logged `from: "session", by: <id>` (over
+  every part a send carries: `mixed` and a list of ids when it varies). Launches
   and forks take `launched_by` (stored in the launch spec, in the
   `launched` / `forked` event, shown by `summarize` and on the row as
   `launched_by`): the caller is linked, its note stored with source
   `session` under its name (`From session "<name>": …`), the first prompt
   prefixed `[rlord] Started by session "<name>" (an agent, not the
-  user):` (stripped again for the "first prompt" excerpt,
-  `first_prompt::task`) and marked as rlord's own (`own::mark`, source
+  user):` (shortened to `From session "<name>": …` for the "first
+  prompt" excerpt, `first_prompt::task` and `launch_words`; a Codex
+  pointer and a background pointer say the message is that session's,
+  `first_prompt::place_by`, `context::launch_prompt_by`) and marked as rlord's own (`own::mark`, source
   `launch`: it moves `last_rlord_msg_at`, not the user's), the note cap
   holding with the name put first and the link within `LINKS_MAX`; and
   the background opens with a header saying a
@@ -1042,7 +1046,7 @@ shell gets.
   | Agent | Tools reach it by | Pre-approved | Everything else |
   |---|---|---|---|
   | Claude | `--mcp-config=<data>/sessions/<id>/mcp.json` | `--allowedTools=mcp__rlord_session__<tool>,…`, one per `WORKER_PREAPPROVED` tool (`session_tools::claude_allowed`); never the bare `mcp__rlord_session` | Claude's prompt, under the session's permission mode |
-  | Codex in its pane | `-c mcp_servers.rlord_session.{command,args}` (`CODEX_MCP`) | `default_tools_approval_mode="prompt"`, then `tools.<tool>.approval_mode` per worker tool: `"approve"` for the pre-approved, `"prompt"` for the rest (`session_tools::codex_approvals`; `CODEX_PROMPT_DEFAULT` false switches to default `"approve"` plus `"prompt"` per prompting tool, the form checked on Codex 0.167.2) | Codex's MCP approval |
+  | Codex in its pane | `-c mcp_servers.rlord_session.{command,args}` (`CODEX_MCP`) | `default_tools_approval_mode="prompt"`, then `tools.<tool>.approval_mode="approve"` for each pre-approved tool (the default asks for the rest) (`session_tools::codex_approvals`; `CODEX_PROMPT_DEFAULT` false switches to default `"approve"` plus `"prompt"` per prompting tool, the form checked on Codex 0.167.2) | Codex's MCP approval |
   | Codex daemon mode, OpenCode | no MCP: per-session MCP would mean writing the user's config | nothing | `rlord context` through the shell, gated by its command permission |
 
   (`=` form for Claude's flags: both take several values and the first
@@ -1067,7 +1071,8 @@ shell gets.
   (`create_session`, `fork_session`) 10 an hour per session and 20 an
   hour for all workers together (a launched session can launch);
   sends (`send_to_session`) 30 an hour per session.
-  A refused call counts nowhere. They are the plain-code backstop for a
+  A refused call counts nowhere; a launch or send that fails is taken
+  back from its cap (`Limiter::refund`). They are the plain-code backstop for a
   session in a no-prompt permission mode. Answers, forwarded ones too,
   are at most 16,000 chars.
 - Same trust model as the rest: not a boundary against a process running
