@@ -1109,12 +1109,13 @@ impl Daemon {
                 )
             }
             "ui.propose_session" => ui::propose_session(self, params),
-            // A session's own read-only look-ups (`rlord mcp --session`,
-            // `rlord context`): by token only, a dispatch of their own (no
-            // overlord tool is reachable through it).
+            // A worker session's rlord tools (`rlord mcp --session`,
+            // `rlord context`): by token only, a dispatch of their own
+            // (`session_tools::call`: the worker list, `self`, refusals,
+            // limits, attribution).
             "sctx.tools" => {
                 session_tools::resolve(&self.db(), params["token"].as_str().unwrap_or(""))
-                    .map(|_| session_tools::tools())
+                    .map(|_| mcp::worker_tools())
             }
             "sctx.call" => session_tools::call(
                 self,

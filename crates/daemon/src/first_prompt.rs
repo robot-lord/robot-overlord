@@ -103,11 +103,25 @@ const POINTER_TAIL: &str = "] The user's first message for this session is in ";
 /// own words. A pointer line is session `id`'s own, or (a Codex fork,
 /// whose history starts with its parent's) another session's in full:
 /// a path is never shown as the task, and the fork's own words stand in.
+/// A first prompt from another session (`context::started_by`) is shown
+/// without the line rlord put before its words.
 pub fn task(id: &str, transcript_first: Option<String>, words: Option<String>) -> Option<String> {
     match transcript_first {
         Some(t) if is_pointer(id, &t) => words,
         None => words,
-        t => t,
+        Some(t) => Some(without_started_by(t)),
+    }
+}
+
+/// `text` without `context::started_by`'s line, if it has one.
+fn without_started_by(text: String) -> String {
+    let t = text.trim_start();
+    match t
+        .strip_prefix(crate::context::STARTED_BY_HEAD)
+        .and_then(|rest| rest.split_once("\n\n"))
+    {
+        Some((head, words)) if head.ends_with("(an agent, not the user):") => words.to_string(),
+        _ => text,
     }
 }
 
@@ -281,6 +295,19 @@ pub fn with_stdin(cmd: String, file: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session-launched session's task is its words, without the line
+    /// rlord put before them.
+    #[test]
+    fn a_task_from_a_session_drops_the_started_by_line() {
+        let typed = crate::context::started_by("api", "fix the login");
+        assert_eq!(
+            task("s", Some(typed), None).as_deref(),
+            Some("fix the login")
+        );
+        let own = "[rlord] Started by session \"x\" in my words".to_string();
+        assert_eq!(task("s", Some(own.clone()), None), Some(own));
+    }
 
     fn base() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

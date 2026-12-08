@@ -318,6 +318,21 @@ pub(crate) fn context_store(
     base: &std::path::Path,
     hooks: Option<bool>,
 ) -> Result<Value> {
+    context_store_by(db, s, note, links, base, hooks, None)
+}
+
+/// `context_store`; `by_session`: the name of the worker session adding
+/// it (`mcp::call_as`), else the overlord. A worker's note is stored with
+/// source `session`, its name put first by code.
+pub(crate) fn context_store_by(
+    db: &Db,
+    s: &Session,
+    note: Option<String>,
+    links: &[String],
+    base: &std::path::Path,
+    hooks: Option<bool>,
+    by_session: Option<&str>,
+) -> Result<Value> {
     let s = s.clone();
     refuse_overlord(&s, "given background")?;
     let now = now_ms();
@@ -325,7 +340,22 @@ pub(crate) fn context_store(
         let agent = Agent::named(&s.agent)?;
         context::record_mode(db, &s.id, context::delivery(agent, hooks.unwrap_or(false)))?;
     }
-    if context::store(db, &s.id, note.as_slice(), links, now)? {
+    let added = match by_session {
+        None => context::store(db, &s.id, note.as_slice(), links, now)?,
+        Some(name) => {
+            let notes: Vec<String> = note
+                .iter()
+                .map(|n| context::from_session(name, n))
+                .collect();
+            context::store_rows(
+                db,
+                &s.id,
+                &context::rows_from(&notes, links, context::SESSION_SOURCE),
+                now,
+            )?
+        }
+    };
+    if added {
         // (Stored either way; the file is best effort.)
         if let Err(e) = context::refresh_file(db, base, &s) {
             tracing::warn!(session = %s.id, error = %e, "rewriting the background file");
@@ -785,10 +815,23 @@ pub(crate) fn session_new_with(
     // The user's words; the overlord's notes and related sessions apart
     // from them (checked above).
     let prompt = p_opt("prompt");
-    let notes: Vec<String> = note.into_iter().collect();
+    // Launched by a worker session (`mcp::call_as`: its id, never from a
+    // tool's arguments): its notes are that session's, it is linked to
+    // it, and its first prompt says who wrote it.
+    let launcher = match p_opt("launched_by") {
+        Some(by) => Some(db.resolve_ref(&by)?),
+        None => None,
+    };
+    let launch_rows = launcher_rows(launcher.as_ref(), note, links);
     // Launched by the overlord (`create_session`, or its proposal the user
-    // launched): its background says so even with no notes.
+    // launched), or by a session: its background says so even with no
+    // notes.
     let background = context::needs_background(params);
+    let header = if launcher.is_some() {
+        context::Header::Session
+    } else {
+        context::Header::Worker
+    };
 
     // (Worked out before the DB lock, `repo_latest::set_launch_base`; a
     // direct call works it out here.)
@@ -838,7 +881,7 @@ pub(crate) fn session_new_with(
             source: "base",
         })
         .into_iter()
-        .chain(context::rows_from(&notes, &links, "overlord"))
+        .chain(launch_rows)
         .collect();
 
     // Remote Control from the start (the caller checked it's available).
@@ -847,6 +890,9 @@ pub(crate) fn session_new_with(
                           "extra_args": extra_args});
     if let Some(n) = &remote {
         spec["remote_control"] = json!(n);
+    }
+    if let Some(l) = &launcher {
+        spec["launched_by"] = json!(l.id);
     }
     // On Codex's shared background server (`[session] codex_daemon`): not
     // the overlord (its wiring is `-c` overrides, which Codex runs only in
@@ -868,7 +914,8 @@ pub(crate) fn session_new_with(
     // stored (the token first: its background names it).
     let mut args = start_args(db, &base, &id, agent, &spec, &role, &project_path, daemon);
     let file_ok = delivery.is_some() && {
-        let text = context::launch_file_text_rows(db, &base, &id, &name, &[], &rows, now_ms());
+        let text =
+            context::launch_file_text_rows(db, &base, &id, &name, &[], &rows, now_ms(), header);
         match context::write_file(&base, &id, &text) {
             Ok(_) => true,
             Err(e) => {
@@ -880,7 +927,12 @@ pub(crate) fn session_new_with(
     let carried = delivery.filter(|d| file_ok || *d == context::Delivery::Hook);
     args.extend(context::launch_args(carried, &bg_file));
     // With no words of the user's, the pointer line alone is the prompt.
-    let first = context::launch_prompt(prompt.as_deref(), carried, &bg_file);
+    // A session's words go in under a line saying whose they are.
+    let words = match (&launcher, &prompt) {
+        (Some(l), Some(p)) => Some(context::started_by(&l.name, p)),
+        _ => prompt.clone(),
+    };
+    let first = context::launch_prompt(words.as_deref(), carried, &bg_file);
     // The user's words leave the command line (`first_prompt`).
     let placed = crate::first_prompt::place(&base, &id, agent, first.as_deref(), prompt.is_some());
     let launch = agent.launch(
@@ -918,10 +970,14 @@ pub(crate) fn session_new_with(
                 carried,
                 copy_from: None,
                 rows: rows.clone(),
+                header,
             }),
             event: (
                 "launched",
-                json!({"workspace": workspace_path, "branch": branch, "base": start_base}),
+                launched_event(
+                    json!({"workspace": workspace_path, "branch": branch, "base": start_base}),
+                    launcher.as_ref(),
+                ),
             ),
         },
     );
@@ -951,6 +1007,41 @@ pub(crate) struct Background<'a> {
     pub carried: Option<context::Delivery>,
     pub copy_from: Option<(&'a str, &'a [i64])>,
     pub rows: Vec<context::NewRow>,
+    /// Who launched it (the overlord, or another session).
+    pub header: context::Header,
+}
+
+/// A new session's background rows from its launcher: the overlord's
+/// note and links as they are; a worker session's note under its name
+/// (`context::from_session`, source `session`) and a link to it.
+pub(crate) fn launcher_rows(
+    launcher: Option<&Session>,
+    note: Option<String>,
+    mut links: Vec<String>,
+) -> Vec<context::NewRow> {
+    match launcher {
+        None => context::rows_from(note.as_slice(), &links, "overlord"),
+        Some(l) => {
+            let notes: Vec<String> = note
+                .iter()
+                .map(|n| context::from_session(&l.name, n))
+                .collect();
+            if !links.contains(&l.id) {
+                links.push(l.id.clone());
+            }
+            context::rows_from(&notes, &links, context::SESSION_SOURCE)
+        }
+    }
+}
+
+/// A launch or fork event's detail, with the session that launched it
+/// (`launched_by`, `launched_by_name`) when a worker did.
+pub(crate) fn launched_event(mut detail: Value, launcher: Option<&Session>) -> Value {
+    if let Some(l) = launcher {
+        detail["launched_by"] = json!(l.id);
+        detail["launched_by_name"] = json!(l.name);
+    }
+    detail
 }
 
 /// What a new session and a fork have decided before the pane starts.
@@ -1025,7 +1116,7 @@ pub(crate) fn start(db: &Db, s: Start) -> Result<()> {
     note_first_prompt(db, id, agent, s.first.argv.as_deref(), now)?;
     crate::first_prompt::hold(db, id, s.first.server.as_deref(), now)?;
     if let Some(bg) = &s.background {
-        context::turn_on(db, id)?;
+        context::turn_on_as(db, id, bg.header)?;
         if let Some((from, except)) = bg.copy_from {
             db.context_copy(from, id, except)?;
         }

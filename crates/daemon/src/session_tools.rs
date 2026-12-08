@@ -49,6 +49,16 @@ pub use rlord_core::agents::TOKEN_ENV;
 /// approval prompt). Daemon-mode sessions still get the CLI line.
 pub const CODEX_MCP: bool = true;
 
+/// How in-pane Codex is told which worker tools run unasked
+/// (`codex_approvals`). True (the primary form): the server's default is
+/// `prompt`, and each tool is named, `approve` for the pre-approved and
+/// `prompt` for the rest, so a tool added later fails closed. False (the
+/// fallback, the form checked live on Codex 0.167.2 for the overlord's
+/// `confirm_sends`): default `approve`, and `prompt` for each tool that
+/// isn't pre-approved. Flip it if live check V1 shows Codex ignores a
+/// per-tool `approve` under a `prompt` default.
+pub const CODEX_PROMPT_DEFAULT: bool = true;
+
 const ANSWER_MAX: usize = 16_000;
 const PER_MINUTE: usize = 30;
 const PER_HOUR: usize = 300;
@@ -169,11 +179,13 @@ pub fn lookup_kind(db: &Db, base: &Path, s: &Session) -> &'static str {
 
 /// The flags that give session `id` its tools at a start, and make its
 /// token (best effort: a failure is logged and the start has no tools).
-/// Claude: `--mcp-config` and `--allowedTools` (in `=` form: both take
-/// several values, and the first prompt may follow). Codex in its pane:
-/// `-c mcp_servers.rlord_session.*`. Codex on its background server and
-/// OpenCode: none (their background names `rlord context`). Overlords:
-/// none, and no token.
+/// Claude: `--mcp-config` and `--allowedTools` naming each pre-approved
+/// tool (`mcp::WORKER_PREAPPROVED`; in `=` form: both take several
+/// values, and the first prompt may follow), so every other tool asks.
+/// Codex in its pane: `-c mcp_servers.rlord_session.*` with per-tool
+/// approvals (`codex_approvals`). Codex on its background server and
+/// OpenCode: none (their background names `rlord context`, gated by their
+/// shell's permission). Overlords: none, and no token.
 pub fn wiring(
     db: &Db,
     base: &Path,
@@ -249,7 +261,7 @@ pub fn wiring_args(
             rlord_core::private::write(mcp_json, serde_json::to_string_pretty(&cfg)?.as_bytes())?;
             vec![
                 format!("--mcp-config={}", mcp_json.display()),
-                format!("--allowedTools=mcp__{SERVER}"),
+                format!("--allowedTools={}", claude_allowed().join(",")),
             ]
         }
         Agent::Codex if !daemon && CODEX_MCP => {
@@ -257,9 +269,9 @@ pub fn wiring_args(
             [
                 format!("mcp_servers.{SERVER}.command={}", codex::toml_str(bin)),
                 format!("mcp_servers.{SERVER}.args=[{}]", q.join(",")),
-                format!("mcp_servers.{SERVER}.default_tools_approval_mode=\"approve\""),
             ]
             .into_iter()
+            .chain(codex_approvals())
             .flat_map(|kv| ["-c".to_string(), kv])
             .collect()
         }
@@ -267,9 +279,51 @@ pub fn wiring_args(
     })
 }
 
-/// The "Looking up more" section of a session's background: how to call
-/// its tools. `dir`: its own folder (`context::session_dir`). None when it
-/// has no token yet.
+/// Claude's `--allowedTools` entries: each pre-approved worker tool by
+/// name, never the whole server (`mcp__rlord_session` would pre-approve
+/// every action too).
+pub fn claude_allowed() -> Vec<String> {
+    crate::mcp::WORKER_PREAPPROVED
+        .iter()
+        .map(|t| format!("mcp__{SERVER}__{t}"))
+        .collect()
+}
+
+/// In-pane Codex's approval settings for the worker tools (`-c` values),
+/// in the form `CODEX_PROMPT_DEFAULT` picks.
+pub fn codex_approvals() -> Vec<String> {
+    let mode = |t: &str| {
+        if crate::mcp::worker_preapproved(t) {
+            "approve"
+        } else {
+            "prompt"
+        }
+    };
+    let default = if CODEX_PROMPT_DEFAULT {
+        "prompt"
+    } else {
+        "approve"
+    };
+    std::iter::once(format!(
+        "mcp_servers.{SERVER}.default_tools_approval_mode=\"{default}\""
+    ))
+    .chain(
+        crate::mcp::worker_names()
+            .into_iter()
+            .filter(|t| CODEX_PROMPT_DEFAULT || mode(t) == "prompt")
+            .map(|t| {
+                format!(
+                    "mcp_servers.{SERVER}.tools.{t}.approval_mode=\"{}\"",
+                    mode(&t)
+                )
+            }),
+    )
+    .collect()
+}
+
+/// The "rlord tools" section of a session's background: what its tools
+/// are for and how to call them (MCP, else `rlord context`). `dir`: its
+/// own folder (`context::session_dir`). None when it has no token yet.
 pub fn lookup_section(dir: &Path) -> Option<String> {
     let token = token_in(dir);
     if !token.is_file() {
@@ -277,11 +331,14 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
     }
     let q = |p: &str| rlord_core::tmux::shell_quote(p);
     Some(format!(
-        "\n## Looking up more\n\
-         You can look up more yourself, read-only: your own brief again, \
-         related sessions' descriptions, notes and summaries, and their \
-         history. Use the `{SERVER}` tools if you have them; otherwise run \
-         `{} context --token-file {} --socket {} help`.\n",
+        "\n## rlord tools\n\
+         rlord's tools work on rlord sessions: look up your brief, related \
+         sessions and any session's history; start, fork, message, stop or \
+         tag sessions. Use the `{SERVER}` tools for that, not the `rlord` \
+         CLI. Look-ups run unasked; anything that changes a session or the \
+         user's screen asks the user first. `self` names your own session. \
+         With no `{SERVER}` tools, run `{} context --token-file {} --socket {} \
+         help` (each call asks the user).\n",
         q(&crate::methods::rlord_bin()),
         q(&token.to_string_lossy()),
         q(&rlord_core::paths::socket_path().to_string_lossy())
@@ -290,14 +347,42 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
 
 // ---- rate limit ----
 
-/// Each session's recent look-up calls (one per `Daemon`).
+/// Launches (`create_session`, `fork_session`) an hour per calling
+/// session, and for all workers together: a launched session can launch,
+/// so a per-session cap alone doesn't bound a chain.
+pub const LAUNCHES_PER_HOUR: usize = 10;
+pub const LAUNCHES_ALL_PER_HOUR: usize = 20;
+/// Messages (`send_to_session`, `resume_after_limit`) an hour per calling
+/// session.
+pub const SENDS_PER_HOUR: usize = 30;
+
+const LAUNCH_TOOLS: &[&str] = &["create_session", "fork_session"];
+const SEND_TOOLS: &[&str] = &["send_to_session", "resume_after_limit"];
+
+/// Each session's recent tool calls, launches and sends, and all
+/// workers' launches (one per `Daemon`; in memory).
 #[derive(Default)]
 pub struct Limiter(Mutex<HashMap<String, VecDeque<Instant>>>);
+
+/// One count a call goes into: its key, its caps, and what it counts.
+struct Bucket {
+    key: String,
+    per_minute: Option<usize>,
+    per_hour: usize,
+    refusal: String,
+}
 
 impl Limiter {
     /// Count a call for `id`; refused over the limits. Ids with no call in
     /// the last hour are dropped.
     pub fn admit(&self, id: &str, now: Instant) -> Result<()> {
+        self.admit_call(id, "", now)
+    }
+
+    /// Count a call of `tool` for session `id`: every call, and a launch
+    /// or a send in its own bucket too. Refused (and counted nowhere) when
+    /// any of them is full.
+    pub fn admit_call(&self, id: &str, tool: &str, now: Instant) -> Result<()> {
         let hour = Duration::from_secs(3600);
         let mut g = self.0.lock().expect("rate mutex");
         for q in g.values_mut() {
@@ -306,7 +391,52 @@ impl Limiter {
             }
         }
         g.retain(|_, q| !q.is_empty());
-        admit_into(g.entry(id.to_string()).or_default(), now)
+        let mut buckets = vec![Bucket {
+            key: id.to_string(),
+            per_minute: Some(PER_MINUTE),
+            per_hour: PER_HOUR,
+            refusal: format!(
+                "too many rlord tool calls: at most {PER_MINUTE} a minute and {PER_HOUR} an hour"
+            ),
+        }];
+        if LAUNCH_TOOLS.contains(&tool) {
+            buckets.push(Bucket {
+                key: format!("launch:{id}"),
+                per_minute: None,
+                per_hour: LAUNCHES_PER_HOUR,
+                refusal: format!(
+                    "too many sessions started: at most {LAUNCHES_PER_HOUR} an hour from one session"
+                ),
+            });
+            buckets.push(Bucket {
+                key: "launch:*".into(),
+                per_minute: None,
+                per_hour: LAUNCHES_ALL_PER_HOUR,
+                refusal: format!(
+                    "too many sessions started by sessions: at most {LAUNCHES_ALL_PER_HOUR} an \
+                     hour from all of them together"
+                ),
+            });
+        }
+        if SEND_TOOLS.contains(&tool) {
+            buckets.push(Bucket {
+                key: format!("send:{id}"),
+                per_minute: None,
+                per_hour: SENDS_PER_HOUR,
+                refusal: format!("too many messages: at most {SENDS_PER_HOUR} an hour"),
+            });
+        }
+        for b in &buckets {
+            if let Some(q) = g.get(&b.key) {
+                if full(q, b, now) {
+                    bail!("{}", b.refusal);
+                }
+            }
+        }
+        for b in buckets {
+            g.entry(b.key).or_default().push_back(now);
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -315,16 +445,12 @@ impl Limiter {
     }
 }
 
-fn admit_into(q: &mut VecDeque<Instant>, now: Instant) -> Result<()> {
+fn full(q: &VecDeque<Instant>, b: &Bucket, now: Instant) -> bool {
     let last_minute = q
         .iter()
         .filter(|t| now.duration_since(**t) <= Duration::from_secs(60))
         .count();
-    if last_minute >= PER_MINUTE || q.len() >= PER_HOUR {
-        bail!("too many look-ups: at most {PER_MINUTE} a minute and {PER_HOUR} an hour");
-    }
-    q.push_back(now);
-    Ok(())
+    b.per_minute.is_some_and(|m| last_minute >= m) || q.len() >= b.per_hour
 }
 
 // ---- tools ----
@@ -334,7 +460,8 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
            "inputSchema": {"type": "object", "properties": properties, "required": required}})
 }
 
-/// The tools, for `sctx.tools` (every session gets the same list).
+/// The session's own look-ups (answered here, `run`). The whole worker
+/// list, these first, is `mcp::worker_tools`.
 pub fn tools() -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let n = |d: &str| json!({"type": "integer", "description": d});
@@ -351,15 +478,17 @@ pub fn tools() -> Value {
              "One related session in more detail: description, notes, summary, the user's first and last prompts, and its last reply.",
              json!({"session": s(session)}), &["session"]),
         tool("search_history",
-             "Search what your related sessions (and yours) said and did. Each hit has a line to pass to read_history.",
+             "Search what sessions said and did: your related sessions (and yours) by default, or every rlord session with `scope: all`. Each hit has a line to pass to read_history.",
              json!({"query": s("Words to look for"),
-                    "session": s(&format!("{session}; omit to search them all")),
+                    "session": s("Only this session: its id, id prefix or name (with scope related, one of your related sessions); omit to search them all"),
+                    "scope": {"type": "string", "enum": ["related", "all"],
+                              "description": "related (default): your related sessions and yours; all: every rlord session (never conversations outside rlord)"},
                     "limit": n("How many sessions (default 5, at most 8)")}), &["query"]),
         tool("read_history",
-             "Read a related session's conversation: its end, or around a line from search_history.",
-             json!({"session": s(session),
+             "Read a session's conversation: its end, or around a line from search_history. Any rlord session; `transcript` only for a related one.",
+             json!({"session": s("The session: its id, id prefix or name"),
                     "line": n("A hit's line; omit for the end of the conversation"),
-                    "transcript": s("A hit's transcript, when search_history names one (an older conversation of that session)"),
+                    "transcript": s("A hit's transcript, when search_history names one (an older conversation of a related session)"),
                     "before": n("Messages before the line (default 6)"),
                     "after": n("Messages after it (default 14)")}), &["session"]),
     ])
@@ -493,18 +622,158 @@ fn first_prompt(d: &Daemon, s: &Session) -> Option<String> {
     })
 }
 
-/// Call tool `name` for the session holding `token`.
+/// Call tool `name` for the session holding `token`: one of
+/// `mcp::worker_tools` (else refused), `self` resolved to the token's
+/// session, the worker refusals (`refuse`), the limits, then its own
+/// look-up (`run`) or the overlord's tool as this session
+/// (`mcp::call_as`). A tool that isn't pre-approved leaves a
+/// `worker_tool` event once it succeeds. Every answer is `capped`.
 pub fn call(d: &Daemon, token: &str, name: &str, args: &Value) -> Result<Value> {
     let me = resolve(&d.db(), token)?;
-    if !names().iter().any(|n| n == name) {
+    if !crate::mcp::worker_names().iter().any(|n| n == name) {
         bail!("{name}: not one of this session's tools");
     }
-    d.session_calls.admit(&me.id, Instant::now())?;
+    let args = with_self(args, &me.id);
+    refuse(d, &me, name, &args)?;
+    d.session_calls.admit_call(&me.id, name, Instant::now())?;
     tracing::info!(session = %me.id, tool = name, "session tool call");
-    // (Worked out once per call.)
-    let seen = visible(&d.db(), &me)?;
-    let v = run(d, &me, &seen, name, args)?;
+    let v = if names().iter().any(|n| n == name) {
+        // (Worked out once per call.)
+        let seen = visible(&d.db(), &me)?;
+        run(d, &me, &seen, name, &args)?
+    } else {
+        let by = crate::mcp::Caller::Session {
+            id: me.id.clone(),
+            name: me.name.clone(),
+        };
+        crate::mcp::call_as(d, &by, name, &args)?
+    };
+    if !crate::mcp::worker_preapproved(name) {
+        log_action(d, &me, name, &args, &v);
+    }
     Ok(capped(v))
+}
+
+/// The keys of `args` that name sessions: `session`, `sessions`,
+/// `related`, `add_related`, and `changes[].session`.
+const REF_KEYS: &[&str] = &["session", "sessions", "related", "add_related"];
+
+/// `args` with every `self` among its session refs replaced by `me`'s id.
+/// (The caller is the token's session: no id is ever taken from the
+/// arguments to say who is calling.)
+fn with_self(args: &Value, me: &str) -> Value {
+    fn swap(v: &mut Value, me: &str) {
+        match v {
+            Value::String(s) if s.trim() == "self" => *s = me.to_string(),
+            Value::Array(a) => a.iter_mut().for_each(|x| swap(x, me)),
+            _ => {}
+        }
+    }
+    let mut out = args.clone();
+    for k in REF_KEYS {
+        if let Some(v) = out.get_mut(*k) {
+            swap(v, me);
+        }
+    }
+    if let Some(changes) = out.get_mut("changes").and_then(Value::as_array_mut) {
+        for c in changes {
+            if let Some(v) = c.get_mut("session") {
+                swap(v, me);
+            }
+        }
+    }
+    out
+}
+
+/// The sessions a call acts on (`session`, `sessions`, `changes[].session`),
+/// as given.
+fn targets(args: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |v: &Value| {
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(s.to_string());
+        }
+    };
+    push(&args["session"]);
+    for v in args["sessions"].as_array().into_iter().flatten() {
+        push(v);
+    }
+    for c in args["changes"].as_array().into_iter().flatten() {
+        push(&c["session"]);
+    }
+    out
+}
+
+/// What a worker may not do, refused in plain code before anything runs:
+/// stop, archive or restart itself (it would end the turn making the
+/// call), message itself, or act on an overlord (or a session in an
+/// overlord's folder) with any tool that isn't a look-up.
+fn refuse(d: &Daemon, me: &Session, name: &str, args: &Value) -> Result<()> {
+    if crate::mcp::worker_preapproved(name) {
+        return Ok(());
+    }
+    let resolved: Vec<Session> = {
+        let db = d.db();
+        targets(args)
+            .iter()
+            .filter_map(|r| db.resolve_ref(r).ok())
+            .collect()
+    };
+    for s in &resolved {
+        if overlords_at(&s.role, &s.project_path) {
+            bail!("{name}: not on the overlord's sessions");
+        }
+    }
+    let on_me = resolved.iter().any(|s| s.id == me.id);
+    if on_me
+        && name == "session_action"
+        && matches!(
+            args["action"].as_str(),
+            Some("stop" | "archive" | "restart")
+        )
+    {
+        bail!(
+            "you can't stop, archive or restart your own session (it would end this turn): \
+             ask the user"
+        );
+    }
+    if on_me && name == "send_to_session" {
+        bail!("that is your own session: nothing to send");
+    }
+    Ok(())
+}
+
+/// A worker's action, in the log: a `worker_tool` event on the session it
+/// acted on (the new one for `create_session`), else on the caller. Best
+/// effort: the action is done either way.
+fn log_action(d: &Daemon, me: &Session, name: &str, args: &Value, answer: &Value) {
+    let db = d.db();
+    let target = match name {
+        "create_session" => answer["id"].as_str().map(str::to_string),
+        _ => match targets(args).as_slice() {
+            [one] => db.resolve_ref(one).ok().map(|s| s.id),
+            _ => None,
+        },
+    };
+    let on = target.clone().unwrap_or_else(|| me.id.clone());
+    let payload = json!({"tool": name, "by": me.id, "by_name": me.name, "target": target});
+    if let Err(e) = db.insert_event(
+        &on,
+        rlord_core::types::now_ms(),
+        "worker_tool",
+        &payload.to_string(),
+    ) {
+        tracing::warn!(session = %me.id, error = %e, "logging a session's tool call");
+    }
+}
+
+/// Any rlord session by ref (`scope: all`), never an overlord's.
+fn any_session(d: &Daemon, r: &str) -> Result<Session> {
+    let s = d.db().resolve_ref(r)?;
+    if overlords_at(&s.role, &s.project_path) {
+        bail!("not the overlord's sessions");
+    }
+    Ok(s)
 }
 
 /// An answer at most `ANSWER_MAX` chars (as JSON); a longer one comes
@@ -653,13 +922,25 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
         "search_history" => {
             let query = arg(args, "query").context("query is required")?;
             let limit = args["limit"].as_u64().unwrap_or(5).clamp(1, 8);
-            let only: HashSet<String> = seen.iter().map(|v| v.session.id.clone()).collect();
-            // (Not itself: it has its own conversation.)
-            let mut p = json!({"query": query, "limit": limit});
-            if let Some(r) = arg(args, "session") {
-                p["session"] = json!(pick(me, seen, r)?.id);
-            }
-            let mut v = crate::search::search_in(d, &p, Some(&only))?;
+            // (Never conversations outside rlord: scope `rlord`.)
+            let mut p = json!({"query": query, "limit": limit, "scope": "rlord"});
+            let mut v = match arg(args, "scope").unwrap_or("related") {
+                "related" => {
+                    let only: HashSet<String> = seen.iter().map(|v| v.session.id.clone()).collect();
+                    // (Not itself: it has its own conversation.)
+                    if let Some(r) = arg(args, "session") {
+                        p["session"] = json!(pick(me, seen, r)?.id);
+                    }
+                    crate::search::search_in(d, &p, Some(&only))?
+                }
+                "all" => {
+                    if let Some(r) = arg(args, "session") {
+                        p["session"] = json!(any_session(d, r)?.id);
+                    }
+                    crate::search::search_in(d, &p, None)?
+                }
+                other => bail!("scope: related or all, not {other}"),
+            };
             v["note"] = json!(
                 "read_history with a session and a hit's line (and its transcript, when it names one) reads the conversation around it"
             );
@@ -667,7 +948,20 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
         }
         "read_history" => {
             let r = arg(args, "session").context("session is required")?;
-            let s = pick(me, seen, r)?;
+            // A related session (or itself), else any rlord session, but
+            // then only its current conversation.
+            let s = match pick(me, seen, r) {
+                Ok(s) => s.clone(),
+                Err(_) => {
+                    if arg(args, "transcript").is_some() {
+                        bail!(
+                            "a transcript is read only for a session related to yours: \
+                             leave it out to read this session's current conversation"
+                        );
+                    }
+                    any_session(d, r)?
+                }
+            };
             // A hit in an older transcript (before a `/clear`) names it:
             // `read_with` takes only one of that session's own.
             let mut p = json!({"session": s.id});
@@ -802,7 +1096,6 @@ mod tests {
         let (d, b, token) = daemon("d2");
         for (tool, args) in [
             ("session_summary", json!({"session": "01STRANGER"})),
-            ("read_history", json!({"session": "01STRANGER"})),
             (
                 "search_history",
                 json!({"query": "x", "session": "01STRANGER"}),
@@ -829,33 +1122,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    /// Every hidden tool is neither listed nor callable through a token.
     #[test]
-    fn overlord_tools_and_the_transcript_argument_are_not_reachable() {
+    fn hidden_tools_are_not_listed_or_callable() {
         let (d, b, token) = daemon("d3");
-        for t in [
-            "send_to_session",
-            "create_session",
-            "update_session",
-            "read_screen",
-            "list_sessions",
-        ] {
-            assert!(call(&d, &token, t, &json!({})).is_err(), "{t}");
-        }
-        // No tool here is an overlord tool that changes anything: the
-        // two shared names are on the read-only server too.
-        let overlord: Vec<String> = crate::mcp::tools()
+        let listed: Vec<String> = d
+            .rpc("sctx.tools", json!({"token": token}))
+            .unwrap()
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        for n in names() {
-            assert!(
-                !overlord.contains(&n) || crate::mcp::READ_ONLY_TOOLS.contains(&n.as_str()),
-                "{n}"
-            );
+        for (name, _) in crate::mcp::WORKER_HIDDEN {
+            if !names().iter().any(|n| n == name) {
+                assert!(!listed.iter().any(|n| n == name), "{name} is listed");
+                let e = call(&d, &token, name, &json!({})).unwrap_err();
+                assert!(
+                    e.to_string().contains("not one of this session's tools"),
+                    "{name}: {e}"
+                );
+            }
         }
-        // A transcript path that isn't the session's own is refused.
+        // The worker's own search_history, once.
+        assert_eq!(listed.iter().filter(|n| *n == "search_history").count(), 1);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// A transcript path that isn't the session's own is refused.
+    #[test]
+    fn a_transcript_must_be_the_sessions_own() {
+        let (d, b, token) = daemon("d3t");
         let e = call(
             &d,
             &token,
@@ -865,6 +1162,212 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("isn't this session's"), "{e}");
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Outside the visible set read_history reads only a session's current
+    /// conversation: a transcript is refused.
+    #[test]
+    fn read_history_outside_the_visible_set_takes_no_transcript() {
+        let (d, b, token) = daemon("d3o");
+        let e = call(
+            &d,
+            &token,
+            "read_history",
+            &json!({"session": "01STRANGER", "transcript": "/etc/passwd"}),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("only for a session related"), "{e}");
+        // Without one it reaches the session (which has no transcript).
+        let e = call(
+            &d,
+            &token,
+            "read_history",
+            &json!({"session": "01STRANGER"}),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("no transcript on disk"), "{e}");
+        // Never an overlord's.
+        let e = call(&d, &token, "read_history", &json!({"session": "01OVER"})).unwrap_err();
+        assert!(e.to_string().contains("overlord"), "{e}");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// `scope: all` searches every rlord session; the default only the
+    /// related ones.
+    #[test]
+    fn search_history_scope_all_reaches_beyond_the_visible_set() {
+        let (d, b, token) = daemon("d3s");
+        std::fs::create_dir_all(&b).unwrap();
+        let t = b.join("stranger.jsonl");
+        let line = json!({"type": "user", "timestamp": "2026-01-01T00:00:00Z",
+                          "message": {"role": "user", "content": "the quokkaplan"}});
+        std::fs::write(&t, format!("{line}\n")).unwrap();
+        d.db()
+            .upsert_transcript_source("01STRANGER", &t.to_string_lossy())
+            .unwrap();
+        let hit = |v: &Value| v.to_string().contains("01STRANGER");
+        let related = call(
+            &d,
+            &token,
+            "search_history",
+            &json!({"query": "quokkaplan"}),
+        )
+        .unwrap();
+        assert!(!hit(&related), "{related}");
+        let all = call(
+            &d,
+            &token,
+            "search_history",
+            &json!({"query": "quokkaplan", "scope": "all"}),
+        )
+        .unwrap();
+        assert!(hit(&all), "{all}");
+        assert!(all.get("outside_rlord").is_none(), "{all}");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// `self` is the token's session, whoever the arguments say.
+    #[test]
+    fn self_is_the_tokens_session() {
+        let (d, b, token) = daemon("d8");
+        let other = {
+            let db = d.db();
+            std::fs::read_to_string(mint(&db, &b, "01LINKED").unwrap()).unwrap()
+        };
+        let me = call(&d, &token, "get_session", &json!({"session": "self"})).unwrap();
+        assert_eq!(me["id"], "01ME");
+        let them = call(&d, &other, "get_session", &json!({"session": "self"})).unwrap();
+        assert_eq!(them["id"], "01LINKED");
+        // An id in the arguments never says who is calling.
+        let brief = call(&d, &other, "session_brief", &json!({"id": "01ME"})).unwrap();
+        assert_eq!(brief["id"], "01LINKED");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    fn events(d: &Daemon, id: &str, kind: &str) -> Vec<Value> {
+        d.rpc("session.log", json!({"ref": id, "limit": 100}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_worker_cannot_stop_or_message_itself_or_the_overlord() {
+        let (d, b, token) = daemon("d9");
+        for (tool, args, why) in [
+            (
+                "session_action",
+                json!({"session": "self", "action": "stop"}),
+                "your own",
+            ),
+            (
+                "session_action",
+                json!({"session": "01ME", "action": "archive"}),
+                "your own",
+            ),
+            (
+                "session_action",
+                json!({"session": "self", "action": "restart"}),
+                "your own",
+            ),
+            (
+                "send_to_session",
+                json!({"session": "self", "text": "hi"}),
+                "your own",
+            ),
+            (
+                "send_to_session",
+                json!({"session": "01OVER", "text": "hi"}),
+                "overlord",
+            ),
+            (
+                "update_session",
+                json!({"session": "01OVER", "name": "x"}),
+                "overlord",
+            ),
+            (
+                "session_action",
+                json!({"session": "01OVER", "action": "stop"}),
+                "overlord",
+            ),
+            (
+                "organize",
+                json!({"changes": [{"session": "01OVER", "name": "x"}]}),
+                "overlord",
+            ),
+        ] {
+            let e = call(&d, &token, tool, &args).unwrap_err().to_string();
+            assert!(e.contains(why), "{tool} {args}: {e}");
+        }
+        for id in ["01ME", "01OVER"] {
+            assert!(events(&d, id, "worker_tool").is_empty(), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// A worker's action is logged on its target as that session's; a
+    /// look-up isn't logged.
+    #[test]
+    fn worker_actions_are_logged_by_session() {
+        let (d, b, token) = daemon("d10");
+        call(
+            &d,
+            &token,
+            "update_session",
+            &json!({"session": "01LINKED", "description": "the API half"}),
+        )
+        .unwrap();
+        let ev = events(&d, "01LINKED", "worker_tool");
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0]["payload"]["by"], "01ME");
+        assert_eq!(ev[0]["payload"]["tool"], "update_session");
+        assert_eq!(ev[0]["payload"]["target"], "01LINKED");
+        call(&d, &token, "list_sessions", &json!({})).unwrap();
+        call(&d, &token, "get_session", &json!({"session": "01LINKED"})).unwrap();
+        assert_eq!(events(&d, "01LINKED", "worker_tool").len(), 1);
+        assert!(events(&d, "01ME", "worker_tool").is_empty());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Launches: per session, and for all workers together; sends per
+    /// session. A refused call is counted nowhere.
+    #[test]
+    fn launch_and_send_limits_hold() {
+        let l = Limiter::default();
+        let mut t = Instant::now();
+        // (Spread out: the per-minute cap on all calls stays clear.)
+        let mut tick = || {
+            t += Duration::from_secs(61);
+            t
+        };
+        for _ in 0..LAUNCHES_PER_HOUR {
+            l.admit_call("01A", "create_session", tick()).unwrap();
+        }
+        let e = l.admit_call("01A", "fork_session", tick()).unwrap_err();
+        assert!(e.to_string().contains("from one session"), "{e}");
+        // Others still can, up to the cap for all of them.
+        for _ in 0..LAUNCHES_ALL_PER_HOUR - LAUNCHES_PER_HOUR {
+            l.admit_call("01B", "fork_session", tick()).unwrap();
+        }
+        let e = l.admit_call("01D", "create_session", tick()).unwrap_err();
+        assert!(e.to_string().contains("all of them together"), "{e}");
+        // Look-ups and other actions are not launches.
+        l.admit_call("01D", "update_session", tick()).unwrap();
+        let s = Limiter::default();
+        let mut t = Instant::now();
+        for _ in 0..SENDS_PER_HOUR {
+            t += Duration::from_secs(61);
+            s.admit_call("01A", "send_to_session", t).unwrap();
+        }
+        let e = s
+            .admit_call("01A", "resume_after_limit", t + Duration::from_secs(61))
+            .unwrap_err();
+        assert!(e.to_string().contains("messages"), "{e}");
+        s.admit_call("01B", "send_to_session", t).unwrap();
     }
 
     #[test]
@@ -898,8 +1401,26 @@ mod tests {
         assert_eq!(capped(json!({"a": 1})), json!({"a": 1}));
     }
 
+    /// A forwarded tool's answer is capped too.
     #[test]
-    fn the_background_ends_with_how_to_look_more_up_within_budget() {
+    fn a_forwarded_answer_is_capped() {
+        let (d, b, token) = daemon("d11");
+        {
+            let db = d.db();
+            for i in 0..80 {
+                let id = format!("01MANY{i:02}");
+                add(&db, &id, None, "");
+                db.set_description(&id, &"d".repeat(400)).unwrap();
+            }
+        }
+        let v = call(&d, &token, "list_sessions", &json!({})).unwrap();
+        assert!(serde_json::to_string(&v).unwrap().chars().count() <= ANSWER_MAX);
+        assert_eq!(v["clipped"], true);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn the_background_ends_with_how_to_use_rlord_tools_within_budget() {
         let b = base("look");
         let db = Db::open_in_memory().unwrap();
         add(&db, "01L", None, "");
@@ -909,6 +1430,9 @@ mod tests {
         let tail = lookup_section(&dir).unwrap();
         assert!(tail.contains("rlord_session") && tail.contains("context --token-file"));
         assert!(tail.contains(" --socket "));
+        // Use the tools, not the CLI; actions ask the user.
+        assert!(tail.contains("not the `rlord`"), "{tail}");
+        assert!(tail.contains("asks the user"), "{tail}");
         let rows: Vec<rlord_core::db::ContextRow> = (0..50)
             .map(|i| rlord_core::db::ContextRow {
                 id: i + 1,
@@ -920,29 +1444,77 @@ mod tests {
             })
             .collect();
         // The content first; the section if it still fits.
-        let text = crate::context::render_as("s", true, &rows[..2], &[], None, 6_000, Some(&tail));
+        let text = crate::context::render_as(
+            "s",
+            crate::context::Header::Worker,
+            &rows[..2],
+            &[],
+            None,
+            6_000,
+            Some(&tail),
+        );
         assert!(text.ends_with(&tail));
-        let text = crate::context::render_as("s", true, &rows, &[], None, 6_000, Some(&tail));
-        assert!(!text.contains("Looking up more"));
+        let text = crate::context::render_as(
+            "s",
+            crate::context::Header::Worker,
+            &rows,
+            &[],
+            None,
+            6_000,
+            Some(&tail),
+        );
+        assert!(!text.contains("## rlord tools"));
         assert!(text.chars().count() <= 6_000, "{}", text.chars().count());
         // A budget too small for the section too: it is left out, never
         // over budget.
-        let header = crate::context::render_as("s", true, &[], &[], None, 100_000, None)
-            .chars()
-            .count();
+        let header = crate::context::render_as(
+            "s",
+            crate::context::Header::Worker,
+            &[],
+            &[],
+            None,
+            100_000,
+            None,
+        )
+        .chars()
+        .count();
         let t = tail.chars().count();
         let few = &rows[..1];
-        let one = crate::context::render_as("s", true, few, &[], None, 100_000, None)
-            .chars()
-            .count();
+        let one = crate::context::render_as(
+            "s",
+            crate::context::Header::Worker,
+            few,
+            &[],
+            None,
+            100_000,
+            None,
+        )
+        .chars()
+        .count();
         for (budget, fits) in [(one + t - 1, false), (one + t, true)] {
-            let text = crate::context::render_as("s", true, few, &[], None, budget, Some(&tail));
-            assert_eq!(text.contains("Looking up more"), fits, "{budget}");
+            let text = crate::context::render_as(
+                "s",
+                crate::context::Header::Worker,
+                few,
+                &[],
+                None,
+                budget,
+                Some(&tail),
+            );
+            assert_eq!(text.contains("## rlord tools"), fits, "{budget}");
             assert!(text.chars().count() <= budget, "{budget}");
         }
         // Tight slack: every budget from the header alone up, never over.
         for budget in header..header + t + 300 {
-            let text = crate::context::render_as("s", true, &rows, &[], None, budget, Some(&tail));
+            let text = crate::context::render_as(
+                "s",
+                crate::context::Header::Worker,
+                &rows,
+                &[],
+                None,
+                budget,
+                Some(&tail),
+            );
             assert!(text.chars().count() <= budget, "{budget}");
         }
         let _ = std::fs::remove_dir_all(&b);
@@ -1018,13 +1590,28 @@ mod tests {
 
     #[test]
     fn wiring_per_agent() {
+        use std::collections::BTreeSet;
         let b = base("wire");
         std::fs::create_dir_all(&b).unwrap();
         let tok = b.join("token");
         let cfg = b.join("mcp.json");
+        let pre: BTreeSet<String> = crate::mcp::WORKER_PREAPPROVED
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
         let claude = wiring_args(Agent::Claude, false, "/bin/rlord", "/s", &tok, &cfg).unwrap();
         assert_eq!(claude[0], format!("--mcp-config={}", cfg.display()));
-        assert_eq!(claude[1], "--allowedTools=mcp__rlord_session");
+        // Exactly the pre-approved tools, by name; never the whole server.
+        let allowed: BTreeSet<String> = claude[1]
+            .strip_prefix("--allowedTools=")
+            .unwrap()
+            .split(',')
+            .map(|t| t.strip_prefix("mcp__rlord_session__").unwrap().to_string())
+            .collect();
+        assert_eq!(allowed, pre);
+        assert!(!claude[1]
+            .split(',')
+            .any(|t| t.ends_with("mcp__rlord_session")));
         let written: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(
             written["mcpServers"]["rlord_session"]["args"][1],
@@ -1034,9 +1621,44 @@ mod tests {
         if CODEX_MCP {
             assert_eq!(codex[0], "-c");
             assert!(codex[1].starts_with("mcp_servers.rlord_session.command="));
-            assert!(codex
-                .iter()
-                .any(|a| a.contains("default_tools_approval_mode")));
+            let values: Vec<&String> = codex.iter().skip(1).step_by(2).collect();
+            let mode_of = |tool: &str| {
+                let k = format!("mcp_servers.rlord_session.tools.{tool}.approval_mode=");
+                values
+                    .iter()
+                    .find_map(|v| v.strip_prefix(&k).map(str::to_string))
+            };
+            let default = if CODEX_PROMPT_DEFAULT {
+                "\"prompt\""
+            } else {
+                "\"approve\""
+            };
+            assert!(values.contains(&&format!(
+                "mcp_servers.rlord_session.default_tools_approval_mode={default}"
+            )));
+            for t in crate::mcp::worker_names() {
+                let want = if pre.contains(&t) {
+                    "\"approve\""
+                } else {
+                    "\"prompt\""
+                };
+                match mode_of(&t) {
+                    Some(m) => assert_eq!(m, want, "{t}"),
+                    // (The fallback form names only the tools that ask.)
+                    None => assert!(!CODEX_PROMPT_DEFAULT && pre.contains(&t), "{t}"),
+                }
+            }
+            // The tools that run unasked are exactly the pre-approved.
+            let approved: BTreeSet<String> = crate::mcp::worker_names()
+                .into_iter()
+                .filter(|t| mode_of(t).map_or(!CODEX_PROMPT_DEFAULT, |m| m == "\"approve\""))
+                .collect();
+            assert_eq!(approved, pre);
+            for (h, _) in crate::mcp::WORKER_HIDDEN {
+                if !names().iter().any(|n| n == h) {
+                    assert!(mode_of(h).is_none(), "{h}");
+                }
+            }
         } else {
             assert!(codex.is_empty());
         }

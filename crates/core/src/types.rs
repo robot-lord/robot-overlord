@@ -124,6 +124,14 @@ pub struct Session {
     /// for one session (`session.get`), never on list rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forks: Vec<ForkRef>,
+    /// The session that launched it (`create_session` or `fork_session`
+    /// from a worker: its launch spec's `launched_by`), and that
+    /// session's name as it is now (None when it is gone). None for the
+    /// overlord's and the user's launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by_name: Option<String>,
 }
 
 /// A session forked from another (`Session::forks`).

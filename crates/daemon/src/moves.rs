@@ -423,8 +423,8 @@ pub fn plan_move(
     refuse_overlord(s, "moved")?;
     let by = match params["by"].as_str() {
         None => "user",
-        Some(b @ ("user" | "overlord")) => b,
-        Some(other) => bail!("by: user or overlord, not {other}"),
+        Some(b @ ("user" | "overlord" | "session")) => b,
+        Some(other) => bail!("by: user, overlord or session, not {other}"),
     };
     if s.agent != Agent::Claude.name() {
         bail!(
