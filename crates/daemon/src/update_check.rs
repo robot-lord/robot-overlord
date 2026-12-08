@@ -7,7 +7,8 @@
 //! `[update] check = false`: never asked.
 //!
 //! A failed check is silent (logged at debug): the last answer stays, and
-//! the next try is a day later, like a successful one.
+//! its time isn't kept, so the next hourly wake tries again. A successful
+//! one waits a day.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,12 +63,10 @@ fn tick(d: &Daemon, now: i64, fetch: impl FnOnce() -> Result<Vec<Release>>) -> b
     record(&db, now, found, releases::dev_builds(&cfg.update.channel))
 }
 
-/// Keep a check's result: the time always; the newest release only when
-/// the check worked and found one. Whether it changed.
+/// Keep a check's result when it worked: its time, and the newest release
+/// when it found one. A failure keeps nothing (tried again next wake).
+/// Whether the newest release changed.
 fn record(db: &Db, now: i64, found: Result<Vec<Release>>, dev_builds: bool) -> bool {
-    if let Err(e) = db.kv_set(LAST_AT, &now.to_string()) {
-        tracing::debug!(error = %e, "saving the update check's time");
-    }
     let newest = match found {
         Ok(list) => releases::newest(&list, dev_builds),
         Err(e) => {
@@ -75,6 +74,9 @@ fn record(db: &Db, now: i64, found: Result<Vec<Release>>, dev_builds: bool) -> b
             return false;
         }
     };
+    if let Err(e) = db.kv_set(LAST_AT, &now.to_string()) {
+        tracing::debug!(error = %e, "saving the update check's time");
+    }
     let Some(newest) = newest else {
         return false;
     };
@@ -128,13 +130,23 @@ mod tests {
         assert_eq!(status(&d).unwrap()["checked_at"], t0);
         // Not due within the day: no fetch at all.
         assert!(!tick(&d, t0 + day - 1, || panic!("fetched before a day")));
-        // A day on, a failure: silent, the answer stays, the time moves.
+        // A day on, a failure: silent, the answer and its time stay.
         assert!(!tick(&d, t0 + day, || Err(anyhow!("offline"))));
         assert_eq!(status(&d).unwrap()["latest"], "1.21.0");
-        assert_eq!(status(&d).unwrap()["checked_at"], t0 + day);
-        assert!(!tick(&d, t0 + day + 1, || panic!("retried within the day")));
+        assert_eq!(status(&d).unwrap()["checked_at"], t0);
+        // So the next wake (an hour on) tries again, not a day later.
+        let hour = 60 * 60 * 1000;
+        let mut fetched = false;
+        let again = || {
+            fetched = true;
+            canned()
+        };
         // The same answer again: nothing changed.
-        assert!(!tick(&d, t0 + 2 * day, canned));
+        assert!(!tick(&d, t0 + day + hour, again));
+        assert!(fetched, "a failure is retried at the next wake");
+        assert_eq!(status(&d).unwrap()["checked_at"], t0 + day + hour);
+        // That success waits a day.
+        assert!(!tick(&d, t0 + 2 * day, || panic!("fetched before a day")));
     }
 
     #[test]

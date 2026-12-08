@@ -990,7 +990,7 @@ command that updates your copy (by how you installed it):
 ↑ 1.21.0 available · brew upgrade rlord
 ```
 
-A failed look stays quiet and is tried again the next day. To turn the
+A failed look stays quiet and is tried again an hour later. To turn the
 check off (no network call, no notice):
 
 ```toml
