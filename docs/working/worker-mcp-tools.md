@@ -383,6 +383,71 @@ arrays and booleans; a bad object errs), `context_help` first line.
   session. Inside Codex's sandbox the socket may be refused: record what
   the agent sees.
 
+#### Results (2026-12-08, run by a Claude agent)
+
+Scratch rlord built from `3bcefe8` (debug), own XDG dirs under
+`/tmp/rvw3`, tmux socket `rlv3`, `RLORD_NO_LOGIN_SHELL=1`, stand-in
+`SHELL`. Real agents through wrappers that unset the scratch XDG dirs
+(Claude also `DISABLE_AUTOUPDATER=1`; `~/.local/bin/claude` unchanged
+before and after). Agents: Claude Code 2.1.340 (Sonnet), codex-cli
+0.169.0 (its daemon 0.174.0), OpenCode 2.2.7. One prompt per run; every
+prompt declined except one OpenCode approval to see attribution.
+
+- **V1, Codex in-pane: pass. The fallback is not needed**
+  (`CODEX_PROMPT_DEFAULT` stays `true`). The primary form (default
+  `"prompt"`, every tool named) worked. `session_brief` ran without a
+  prompt. `update_session` showed: `Allow the rlord_session MCP server to
+  run tool "update_session"?` with `› 1. Allow  Run the tool and
+  continue` / `2. Cancel  Cancel this tool call`. Cancel gave `Error:
+  user cancelled MCP tool call`. With `-c approval_policy="never"`
+  (the run's flag, not the user's config, which doesn't set it):
+  `session_brief` ran, and `update_session` was refused without a
+  prompt: `Error: MCP tool call requires approval, but approval policy
+  is never`. So a `prompt` tool fails closed under `never`. (The trust
+  prompt was avoided with a per-run `-c projects=…` override for the
+  scratch folder.)
+- **V2, Claude: pass, with one finding.** `--permission-mode default`:
+  `session_brief` ran unasked; `create_session` asked: `rlord_session —
+  Create Session Tool: (MCP)` / `prompt: "say hi"` / `Do you want to
+  proceed? ❯ 1. Yes  2. No`. Declined ("The user doesn't want to
+  proceed with this tool use"). `acceptEdits` (footer `⏵⏵ accept edits
+  on`): the same prompt; declined. Bypass not run (no `--dangerously-*`
+  flags in these checks). **Finding:** the user's own default mode is
+  `auto` (`~/.claude/settings.json` `defaultMode`). Under it
+  `create_session` ran with no prompt: the auto classifier allowed it,
+  and it failed only on `no repo or project given and no default_repo
+  configured`. So under `auto`, action tools are gated by Claude's
+  classifier, not a prompt, as with Bash. rlord can't change that
+  without overriding the user's mode (`--permission-mode`), which this
+  design rules out; Brandon's call whether the guide should say so.
+- **V3, OpenCode: pass.** No background (manual launch), so the command
+  was given in the prompt. OpenCode's bash permission asked: `△
+  Permission required` / `$ /tmp/rvw3/bin/rlord context --token-file …
+  --socket … create_session --json '{"prompt":"say hi","project":"…"}'`
+  / `Allow once  Always allow  Reject`. Approved once: the new session
+  started, and was stopped right away. Attribution as designed:
+  `launched` payload `"launched_by":"<v3-opencode id>",
+  "launched_by_name":"v3-opencode"`; event `worker_tool
+  {"by":…,"by_name":"v3-opencode","target":<new id>,"tool":"create_session"}`
+  on the new session; its first prompt starts `[rlord] Started by
+  session "v3-opencode"`.
+- **V3, daemon-mode Codex: fail (no prompt, call refused).** Set up
+  with `[session] codex_daemon = true` in the scratch config, on the
+  user's running Codex daemon (not restarted or updated), in this
+  worktree (trusted through the repo). Codex ran the command in its
+  sandbox without asking, and the socket was refused: `Error: connecting
+  to daemon at /tmp/rvw3/run/robot-overlord/daemon.sock (is rlord daemon
+  running?) Caused by: Operation not permitted (os error 1)`. Codex
+  didn't retry outside the sandbox, so the user never saw a prompt and
+  the tool can't be used. Nothing reached rlord. Smallest fix (not
+  made): say in the CLI case's text (`session_tools::lookup_section`
+  and `context help`'s first line) that `rlord context` needs the
+  daemon's socket, so a sandboxed shell must run it outside the sandbox
+  (in Codex, ask for escalated permissions). Codex's command approval
+  then becomes the gate. Re-check it live. Daemon-mode sessions from the
+  manual form also get no background at all (already owed), so they
+  aren't told about `rlord context` anyway.
+
 ## Implementation steps (in order)
 
 1. **Classification.** `mcp.rs`: add `WORKER_HIDDEN`, `WORKER_PREAPPROVED`,
