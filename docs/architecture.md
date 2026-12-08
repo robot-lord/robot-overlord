@@ -953,7 +953,8 @@ The third, `rlord mcp --session --token-file <p>` (server
 (`session_tools.rs`), bound to one session by a token. RPC `sctx.tools`
 / `sctx.call` take the token and nothing else naming a session. `rlord
 context <tool> key=value… [--json '{…}']` is the same surface through
-the shell. Workers get the overlord's tools as well as their own
+the shell (each pair typed by the tool's schema: booleans, numbers,
+comma lists). Workers get the overlord's tools as well as their own
 look-ups: the read-only limit was never a boundary (a worker has a
 shell, the CLI and the socket), and what really differs between a tool
 and a CLI call is the permission prompt. So: **only look-ups are
@@ -967,7 +968,9 @@ shell gets.
   without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
   `mark_reviewed`, `recall`, the form answers `confirm_setup` /
   `confirm_new_session`, `propose_session` (its form's submit counts as
-  the overlord's proposal), `set_auto_resume`, the import flow, and the
+  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  (overlord upkeep that fans out to every limited session), the import
+  flow, and the
   overlord's own `search_history` / `read_history`). Descriptions in the
   overlord's voice are replaced (`WORKER_WORDING`); every `session`
   parameter offers `self`; `annotations.readOnlyHint` is true exactly for
@@ -980,16 +983,19 @@ shell gets.
   the tool must be on the worker list; `self` in `session`, `sessions`,
   `related`, `add_related` and `changes[].session` becomes the caller's id
   (no id from the arguments ever says who calls). Then refusals in plain
-  code: `session_action` stop/archive/restart on itself (it would end the
-  turn making the call), `send_to_session` to itself, and any prompting
-  tool on an overlord or a session in an overlord's folder. Then the
+  code: `session_action` stop/archive/restart on itself and
+  `remote_control` on/off on itself (either restarts it, ending the turn
+  making the call), `send_to_session` to itself, and any tool, look-ups
+  included, naming an overlord or a session in an overlord's folder. Then
+  the
   limits, then its own look-up (`run`) or `mcp::call_as(d,
   &Caller::Session{..}, …)`. The overlord's `mcp::call` is `call_as(…,
   &Caller::Overlord, …)`.
 - **Attribution.** A worker's action is that session's, never the
   overlord's or the user's. A prompting tool that succeeds leaves a
   `worker_tool` event (`tool`, `by`, `by_name`, `target`) on its target
-  (the new session for `create_session`), else on the caller. Sends carry
+  (the new session for `create_session`; the parent and the fork for
+  `fork_session`), else on the caller. Sends carry
   `from` (`session.send`): framed `[rlord] From session "<name>" (another
   agent session, not the user):` with its context labelled as that
   session's (`context::frame_message`; queued parts keep one header per
@@ -1000,7 +1006,10 @@ shell gets.
   `session` under its name (`From session "<name>": …`), the first prompt
   prefixed `[rlord] Started by session "<name>" (an agent, not the
   user):` (stripped again for the "first prompt" excerpt,
-  `first_prompt::task`), and the background opens with a header saying a
+  `first_prompt::task`) and marked as rlord's own (`own::mark`, source
+  `launch`: it moves `last_rlord_msg_at`, not the user's), the note cap
+  holding with the name put first and the link within `LINKS_MAX`; and
+  the background opens with a header saying a
   session, not the overlord, launched it, without the "you are the
   session the user asked for" paragraph (kv `context_on` = `session`).
   `update_session add_context` from a worker is stored the same way.
@@ -1057,7 +1066,7 @@ shell gets.
   dropped): 30 calls a minute and 300 an hour per session; launches
   (`create_session`, `fork_session`) 10 an hour per session and 20 an
   hour for all workers together (a launched session can launch);
-  sends (`send_to_session`, `resume_after_limit`) 30 an hour per session.
+  sends (`send_to_session`) 30 an hour per session.
   A refused call counts nowhere. They are the plain-code backstop for a
   session in a no-prompt permission mode. Answers, forwarded ones too,
   are at most 16,000 chars.

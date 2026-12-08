@@ -750,18 +750,20 @@ the schema changed").
   says it is from that session, not from you or the overlord; a session
   it starts says who started it in its log, its background and its
   first prompt, and is linked to it.
-- A session can't stop, restart or message itself, or touch the
-  overlord. rlord caps how many sessions sessions start (10 an hour
+- A session can't stop, restart or message itself (Remote Control on
+  or off restarts it too), or touch or read the overlord. rlord caps how many sessions sessions start (10 an hour
   from one, 20 from all of them) and how many messages one sends (30
   an hour), as a backstop for a session running without prompts.
 - The overlord's own upkeep tools (`triage`, `recall`, the forms, the
-  import flow, the auto-resume setting) aren't served to sessions.
-- Look-ups can read any session's screen and history unasked: text from
-  one session can reach another's context.
+  import flow, resuming sessions after a usage limit and the
+  auto-resume setting) aren't served to sessions.
+- Look-ups can read any other session's screen and history unasked:
+  text from one session can reach another's context.
 - Codex on its background server and OpenCode get no MCP server (it
   would mean writing your agent config). They call the same tools
   through their shell, `rlord context <tool>` (`rlord context help`
-  lists them; `--json '{…}'` for lists and switches), and every call
+  lists them; `key=value` pairs take `true`/`false`, numbers and comma
+  lists where the tool wants them, or pass `--json '{…}'`), and every call
   goes through their shell's permission prompt, look-ups included.
 
 ## Remote Control (from your phone)

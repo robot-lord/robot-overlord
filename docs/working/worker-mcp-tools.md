@@ -540,6 +540,23 @@ Built as planned in one branch; what differs or was settled on the way:
   dir) aren't run through `call_as`; the note path is covered by
   `launcher_rows` and `launch_file_text_rows` with a fake base.
 
+## Review round 1 (PR #102)
+
+Fixed: `rlord context` pairs typed by the tool's schema; `remote_control`
+on/off on itself refused (it restarts the caller); `resume_after_limit`
+hidden from workers (overlord upkeep fanning out to every limited
+session; the send cap now counts `send_to_session` only); look-ups
+refuse overlord targets too; a session-launched session's first prompt
+marked as rlord's own (`own::Source::Launch`, on argv's text or the
+whole prompt); the note cap applied after the `From session` prefix and
+the launcher's link kept within `LINKS_MAX` (a fork never cuts the
+launcher's copied link); `send::framed` picks the header by
+`from.session` (name, else id); a worker's fork logs `worker_tool` on
+the fork too; one launch-attribution helper set
+(`methods::launcher_of`, `launch_header`, `launch_words`, `own_first`);
+worker tool names cached (`LazyLock`). Each new test was checked to fail
+without its fix.
+
 ## Open questions (answered: see "Decisions taken")
 
 Needed Brandon's decision:
@@ -558,7 +575,8 @@ Needed Brandon's decision:
    though they are not in `READ_ONLY_TOOLS` (they run agent CLIs, change
    nothing)?
 4. **The caps**: launches 10 an hour per session and 20 for all workers,
-   sends 30 an hour per session. Right order of magnitude, or
+   sends 30 an hour per session (`send_to_session` only, after review
+   round 1 hid `resume_after_limit`). Right order of magnitude, or
    configurable (`[session]` in config)?
 
 For the implementer to settle and record here:
