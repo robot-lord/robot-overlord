@@ -1,6 +1,8 @@
-//! A session's own look-ups: read-only tools its agent can call to pull
-//! its background and what related sessions did, on demand, instead of the
-//! overlord copying it into the prompt.
+//! A worker session's rlord toolset: the overlord's tools (minus a hidden
+//! few) and its own look-ups, bound to the session by a token, with only
+//! look-ups pre-approved. Every tool that changes something goes through
+//! the agent's own permission prompt, the same gate a CLI call through
+//! its shell gets.
 //!
 //! - **Token.** Each session (never an overlord) gets a random token at its
 //!   start, kept across restarts (kv `session_token:<id>` and the 0600 file
@@ -9,18 +11,24 @@
 //!   the caller.
 //! - **Front ends.** `rlord mcp --session --token-file <p>` (an MCP server
 //!   named `rlord_session`, wired into Claude and in-pane Codex at every
-//!   start: `wiring`) and `rlord context <tool>` (any agent's shell).
-//! - **Surface.** The tools in `tools()`, over the session's visible set
-//!   (`visible`): itself, the sessions linked to it (background links, its
-//!   fork parent and forks), sessions in the same repo, and sessions
-//!   sharing a tag. Archived ones count; overlords never do. This is a
-//!   separate dispatch from `mcp::call`: no overlord tool is reachable.
-//! - **Bounds.** Plain code: no model, agent CLI or tmux. Per session 30
-//!   calls a minute and 300 an hour; any answer is at most 16,000 chars.
+//!   start: `wiring`) and `rlord context <tool>` (any agent's shell; the
+//!   only way for daemon-mode Codex and OpenCode).
+//! - **Three sets** (`mcp.rs`): the session's own look-ups (`tools`,
+//!   answered here over its visible set, `visible`), `mcp::WORKER_HIDDEN`
+//!   (never listed or callable), `mcp::WORKER_PREAPPROVED` (in the
+//!   agent's allow flags); the rest ask. `mcp::worker_tools` is the list.
+//! - **Dispatch** (`call`): `self` is the token's session; refusals in
+//!   plain code (`refuse`: stopping or messaging itself, acting on an
+//!   overlord); the limits (`Limiter`); then `run` or `mcp::call_as` as
+//!   this session, so sends, launches, forks, notes and moves are
+//!   recorded as its own; a prompting tool leaves a `worker_tool` event.
+//! - **Bounds.** Per session 30 calls a minute and 300 an hour; launches
+//!   10 an hour per session and 20 for all workers; sends 30 an hour per
+//!   session; any answer is at most 16,000 chars.
 //!
 //! Not a boundary against a process running as the same user (it can read
-//! any token file and call the socket): what it gives is a read-only
-//! surface, bound to the worker, that can't be steered into other sessions.
+//! any token file and call the socket): what it gives is attribution, the
+//! refusals, and the agent's permission prompt on every action.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};

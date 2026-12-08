@@ -34,7 +34,13 @@ When a change touches anything the overlord can see or do, update
 `overlord.md` in the same change:
 
 - **New or changed MCP tool** (`crates/daemon/src/mcp.rs`): describe what it's
-  for and when to use it. A test fails if a tool isn't mentioned.
+  for and when to use it. A test fails if a tool isn't mentioned. Place it
+  for worker sessions too (they get the overlord's tools over
+  `rlord_session`): read-only or not (`READ_ONLY_TOOLS`), pre-approved
+  (`WORKER_PREAPPROVED`, look-ups only), hidden (`WORKER_HIDDEN`, with
+  why), or, by default, asking through the agent's permission prompt;
+  reword it in `WORKER_WORDING` if its description speaks as the
+  overlord. A test fails if a tool isn't classified.
 - **New session meta-context** (a field, tags, groups, notes, a state): say
   how the overlord should maintain it, so upkeep stays its job rather than the
   user's.

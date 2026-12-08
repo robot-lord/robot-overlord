@@ -1,8 +1,10 @@
-//! Passing a message to an existing session: the overlord's
-//! `send_to_session` tool (`session.send`). Any agent the overlord runs on
-//! can use it, and any agent's session can receive it. The text is framed
-//! by code (`context::frame_message`): the user's words, then the
-//! overlord's optional `context`, labelled as not the user's.
+//! Passing a message to an existing session: the `send_to_session` tool
+//! (`session.send`), the overlord's and a worker session's. Any agent the
+//! overlord runs on can use it, and any agent's session can receive it.
+//! The text is framed by code (`context::frame_message`): the user's
+//! words, then the overlord's optional `context`, labelled as not the
+//! user's; or, from a worker (`from`), that session's words and context,
+//! labelled as its own.
 //!
 //! How it gets there, per agent:
 //!

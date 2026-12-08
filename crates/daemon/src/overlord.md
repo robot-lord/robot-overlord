@@ -289,13 +289,17 @@ Then launch with three things, kept apart:
 - `related`: sessions the work builds on (find them with
   `search_history`). The session sees each one's folder, status and
   description. A session whose `lookup` (in `get_session` and the
-  launch's answer) is `mcp` can look more up itself, read-only: its own
-  brief, related sessions' notes and summaries, and their history. So
-  link rather than copy: add to `context` only the few facts it can't
-  find that way (what the user told you, a decision). For one whose
-  `lookup` is `cli` or `none`, also copy into `context` the few facts it
-  needs from related sessions (a decision, a path, a command), never
-  their transcripts.
+  launch's answer) is `mcp` has rlord's tools itself: it can look up its
+  own brief, related sessions and their history, and act on sessions
+  (each action asks the user first). So link rather than copy: add to
+  `context` only the few facts it can't find that way (what the user
+  told you, a decision). For one whose `lookup` is `cli` or `none`, also
+  copy into `context` the few facts it needs from related sessions (a
+  decision, a path, a command), never their transcripts.
+
+A session started by another session shows `launched_by`: file it like
+any other. Notes, messages and edits from a session are marked as that
+session's, not yours.
 
 After launching, file the new session into a group and give it a one-line
 description (`update_session`; use the tags given, else check `list_groups`
