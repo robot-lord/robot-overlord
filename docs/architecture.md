@@ -1765,6 +1765,22 @@ right, `stack`), `list_width_pct`, `preview_refresh_ms`, `usage` (what the
 Usage column shows), `[keys]` (every TUI action), `[tmux]` (the three
 navigation bindings).
 
+### The update check (`daemon/src/update_check.rs`)
+
+Plain code: a daemon thread
+wakes hourly and, when `[update] check` is on and the last check
+(`update_check:last_at` in kv) is a day old, asks GitHub for the releases
+(`rlord_core::releases::fetch`: `gh release list` when `gh` is logged in,
+else `curl` to the public API, each cut off after 10 s, no lock held). The
+newest on the `[update] channel` (dev builds only on `dev`, on macOS) goes
+in `update_check:latest`. A failure is logged at debug and keeps the last
+answer; either way the next try is a day later. The TUI reads it through
+`update.status` (at its first refresh, then every ten minutes) and shows
+`↑ X.Y.Z available · <command>` in the header's first row when it is newer
+than the TUI's own version (the daemon may be on another one), the command
+by how the TUI's binary was installed (`releases::update_command`), muted,
+shortened or dropped when there's no room.
+
 ### Setup: the code folder
 
 `[session] code_dir` is where the user keeps repos. The finder always

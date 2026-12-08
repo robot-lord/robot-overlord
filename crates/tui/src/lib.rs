@@ -367,6 +367,13 @@ struct App {
     preview_scroll: usize,
     preview_scroll_max: std::cell::Cell<usize>,
     preview_len: usize,
+    /// The newest rlord release the daemon's daily check found
+    /// (`update.status`), and when it was last asked: the header says
+    /// when it's newer than this TUI.
+    update_latest: Option<String>,
+    update_asked: Option<Instant>,
+    /// How this copy of rlord is updated (by how it was installed).
+    update_command: &'static str,
 }
 
 impl App {
@@ -442,6 +449,9 @@ impl App {
             preview_scroll: 0,
             preview_scroll_max: Default::default(),
             preview_len: 0,
+            update_latest: None,
+            update_asked: None,
+            update_command: rlord_core::releases::own_update_command(),
         }
     }
 
@@ -624,8 +634,22 @@ impl App {
             }
         }
         self.report_view();
+        self.ask_update_status();
         self.dirty = false;
         self.refresh_preview();
+    }
+
+    /// The daemon's newest known release (`update.status`): at the first
+    /// refresh, then at most every `UPDATE_ASK`. Quiet on failure (an
+    /// older daemon has no such method).
+    fn ask_update_status(&mut self) {
+        if self.update_asked.is_some_and(|t| t.elapsed() < UPDATE_ASK) {
+            return;
+        }
+        self.update_asked = Some(Instant::now());
+        if let Ok(v) = client_call(&paths::socket_path(), "update.status", json!({})) {
+            self.update_latest = v["latest"].as_str().map(str::to_string);
+        }
     }
 
     /// Tell the daemon what the list shows (and whether the overlord is up),
@@ -3182,6 +3206,9 @@ fn fresh_short(c: &Value, width: usize) -> String {
 fn is_overlord_role(s: &Value) -> bool {
     rlord_daemon::overlord::is_overlord_role(s["role"].as_str().unwrap_or(""))
 }
+
+/// Between two asks for the newest release (the daemon checks daily).
+const UPDATE_ASK: Duration = Duration::from_secs(10 * 60);
 
 /// How long the highlight must rest before its preview loads.
 const PREVIEW_SETTLE: Duration = Duration::from_millis(80);

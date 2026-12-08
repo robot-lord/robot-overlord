@@ -34,6 +34,7 @@ pub mod stash;
 pub mod summary;
 pub mod triage;
 pub mod ui;
+pub mod update_check;
 pub mod usage;
 pub mod warm;
 
@@ -1078,6 +1079,7 @@ impl Daemon {
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
+            "update.status" => update_check::status(self),
             // The list's selected session: set with `id`, read without.
             "ui.selected" => match params.get("id").and_then(Value::as_str) {
                 Some(id) => self

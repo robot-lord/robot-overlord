@@ -978,6 +978,26 @@ sometimes come out between stable releases; to get them, set in `~/.config/robot
 channel = "dev"
 ```
 
+Once a day (and when the daemon starts, if the last look is older than
+that) the daemon asks GitHub for the newest release on your channel: `gh
+release list` when the GitHub CLI is logged in, else GitHub's public
+releases API (`api.github.com`) through `curl`. Nothing else is sent and
+nothing is installed. When that release is newer than the `rlord` you are
+running, the list's header says so in its top-right corner, with the
+command that updates your copy (by how you installed it):
+
+```
+↑ 1.21.0 available · brew upgrade rlord
+```
+
+A failed look stays quiet and is tried again the next day. To turn the
+check off (no network call, no notice):
+
+```toml
+[update]
+check = false
+```
+
 ## The daemon
 
 You never start it by hand: like tmux, the first `rlord` command that finds

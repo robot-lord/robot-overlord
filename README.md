@@ -209,7 +209,8 @@ rlord update
 ```
 
 Homebrew updates the usual way; for a `.deb` or `.rpm`, install the newer
-release's package.
+release's package. The list's header says when a new release is out
+(checked once a day; `[update] check = false` turns it off).
 
 ## Status
 
