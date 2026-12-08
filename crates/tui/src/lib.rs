@@ -339,13 +339,15 @@ struct App {
     /// seconds: never on this thread), and the form it came from
     /// (`poll_launch`).
     launch_send: Option<newform::LaunchSend>,
-    /// That form (or an `n` form whose request wasn't delivered), to
-    /// reopen with its error once nothing else is open.
+    /// That form, to reopen with its error once nothing else is open.
     launch_retry: Option<Box<newform::NewForm>>,
     /// An `n` form's request on its way to the overlord (a stopped one
     /// takes a while to start), and the form it came from
     /// (`poll_request`).
     request_send: Option<newform::LaunchSend>,
+    /// `n` forms whose request wasn't delivered, oldest first, each to
+    /// reopen with its error once nothing else is open.
+    request_retry: std::collections::VecDeque<Box<newform::NewForm>>,
     /// The overlay a form opened after sending the overlord a request
     /// (`land_in_overlord`): only its error is said.
     landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
@@ -436,6 +438,7 @@ impl App {
             launch_send: None,
             launch_retry: None,
             request_send: None,
+            request_retry: Default::default(),
             landing: None,
             #[cfg(test)]
             rpc: TestRpc::default(),
@@ -3079,8 +3082,19 @@ fn edit_in_editor(
     r
 }
 
-/// The session list's column widths, shared by the list (what to draw) and
-/// the side layout (how much width the list needs).
+/// A background call's answer (`App::spawn_call`), once it has come:
+/// None while it hasn't; a sender gone without one reads as `lost`.
+fn try_reply<T>(
+    rx: &mpsc::Receiver<std::result::Result<T, String>>,
+    lost: &str,
+) -> Option<std::result::Result<T, String>> {
+    match rx.try_recv() {
+        Ok(r) => Some(r),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(lost.into())),
+    }
+}
+
 /// Tests' stand-in for the daemon socket (`App::call`, `App::spawn_call`).
 #[cfg(test)]
 #[derive(Default)]
@@ -3119,12 +3133,14 @@ impl TestRpc {
         let forced = self
             .spawned
             .iter()
-            .any(|(m, p, _)| m == "ui.overlord" && p["show"] == true);
+            .any(|(m, p, _)| m == "ui.overlord" && p["show"] == true && p["landing"] == true);
         let waited = self.calls.iter().any(|(m, _)| m == "ui.overlord");
         forced && !waited
     }
 }
 
+/// The session list's column widths, shared by the list (what to draw) and
+/// the side layout (how much width the list needs).
 mod list_cols {
     /// The Groups column at its widest; it shrinks to `TAGS_MIN` (room
     /// for a count, `#12`) before a name gives up its readable width.

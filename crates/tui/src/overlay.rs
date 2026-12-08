@@ -18,6 +18,7 @@
 //! status bar's hints can't be clicked while it is up; this is the mouse
 //! way out.
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ansi_to_tui::IntoText;
@@ -27,7 +28,7 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::style::{Color, Stylize};
-use ratatui::text::Text;
+use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use serde_json::json;
 
@@ -40,8 +41,9 @@ use rlord_daemon::overlord;
 const FRAME_MS: u64 = 40;
 
 /// `token` identifies this overlay to the daemon (it was minted when the
-/// daemon opened the popup).
-pub fn run(token: Option<u64>) -> Result<()> {
+/// daemon opened the popup). `outbox`: a form just sent the overlord a
+/// request; its top row says so until it is delivered.
+pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
@@ -61,7 +63,8 @@ pub fn run(token: Option<u64>) -> Result<()> {
         &cfg.theme,
         rlord_core::themes::system_is_dark(),
     ));
-    let r = show(&mut terminal, &keys);
+    let outbox = outbox.then(watch_outbox);
+    let r = show(&mut terminal, &keys, outbox.as_ref());
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         DisableBracketedPaste,
@@ -74,7 +77,11 @@ pub fn run(token: Option<u64>) -> Result<()> {
 
 /// Show the active overlord until the overlay is closed; when the user
 /// switches, the newly active one, in the same overlay.
-fn show(terminal: &mut ratatui::DefaultTerminal, keys: &OverlayKeys) -> Result<()> {
+fn show(
+    terminal: &mut ratatui::DefaultTerminal,
+    keys: &OverlayKeys,
+    outbox: Option<&mpsc::Receiver<Option<Line<'static>>>>,
+) -> Result<()> {
     // Why the last switch didn't happen (shown in the switcher).
     let mut notice: Option<String> = None;
     loop {
@@ -84,7 +91,7 @@ fn show(terminal: &mut ratatui::DefaultTerminal, keys: &OverlayKeys) -> Result<(
         let prefix = tmux::session_option(&view.tmux, "prefix")
             .ok()
             .and_then(|p| parse_key(&p));
-        let exit = run_loop(terminal, &view, &pane, keys, prefix);
+        let exit = run_loop(terminal, &view, &pane, keys, prefix, outbox);
         // Never leave the overlord in copy mode: what's sent to it next
         // would be taken by the mode's keys.
         let _ = tmux::cancel_mode(&pane);
@@ -265,14 +272,66 @@ impl SwitchBar {
     }
 }
 
-/// Shown for `HINT_FOR` when the switch key is pressed with only one
-/// overlord.
-/// How often the overlay asks whether a form's request is on its way.
+/// How often the overlay asks whether a form's request is on its way,
+/// and how long it waits for the answer.
 const OUTBOX_MS: u64 = 500;
+const OUTBOX_TIMEOUT_MS: u64 = 400;
+/// How long it waits for a delivery to start (the form's send and the
+/// overlay are asked for at the same time).
+const OUTBOX_GRACE: Duration = Duration::from_secs(5);
+
+/// Ask the daemon, on another thread, whether a form's request is on its
+/// way (`overlord.outbox`), and send each answer as the top row's line.
+/// Stops once there is none (after the grace, or once one was seen), or
+/// when the overlay closes.
+fn watch_outbox() -> mpsc::Receiver<Option<Line<'static>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut seen = false;
+        loop {
+            let v = rlord_daemon::client_call_within(
+                &paths::socket_path(),
+                "overlord.outbox",
+                json!({}),
+                Some(Duration::from_millis(OUTBOX_TIMEOUT_MS)),
+            )
+            .unwrap_or_default();
+            let line = outbox_line(&v);
+            seen |= line.is_some();
+            let done = outbox_done(line.is_some(), seen, start.elapsed());
+            if tx.send(line).is_err() || done {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(OUTBOX_MS));
+        }
+    });
+    rx
+}
+
+/// Whether `watch_outbox` can stop: nothing on its way now, and either
+/// something was (delivered, or its failure shown and gone) or nothing
+/// started within the grace.
+fn outbox_done(now: bool, seen: bool, waited: Duration) -> bool {
+    !now && (seen || waited > OUTBOX_GRACE)
+}
+
+/// The top row: the switcher (its notices and hints kept, and its
+/// clickable places where they are), then a request on its way.
+fn top_line(switcher: Option<&Line<'static>>, outbox: Option<&Line<'static>>) -> Line<'static> {
+    let mut line = switcher.cloned().unwrap_or_default();
+    if let Some(o) = outbox {
+        if !line.spans.is_empty() {
+            line.spans.push(ratatui::text::Span::raw("  "));
+        }
+        line.spans.extend(o.spans.iter().cloned());
+    }
+    line
+}
 
 /// The top row while a form's request is on its way to the overlord, or
 /// just failed (`overlord.outbox`): None when there is none.
-fn outbox_line(v: &serde_json::Value) -> Option<ratatui::text::Line<'static>> {
+fn outbox_line(v: &serde_json::Value) -> Option<Line<'static>> {
     use ratatui::style::Style;
     let what = v["what"].as_str()?;
     Some(match v["error"].as_str() {
@@ -287,6 +346,8 @@ fn outbox_line(v: &serde_json::Value) -> Option<ratatui::text::Line<'static>> {
     })
 }
 
+/// Shown for `HINT_FOR` when the switch key is pressed with only one
+/// overlord.
 const ONLY_ONE: &str = "only one overlord: open :overlord <agent> to add another";
 const HINT_FOR: Duration = Duration::from_secs(4);
 
@@ -311,6 +372,7 @@ fn run_loop(
     pane: &str,
     keys: &OverlayKeys,
     prefix: Option<(bool, bool, char)>,
+    outbox_rx: Option<&mpsc::Receiver<Option<Line<'static>>>>,
 ) -> Result<Exit> {
     let target = view.tmux.as_str();
     // The switcher takes the top row; the overlord's pane gets the rest.
@@ -394,9 +456,8 @@ fn run_loop(
     let mut cursor: Option<(u16, u16)> = None;
     let mut error: Option<String> = None;
     let mut last = Instant::now() - Duration::from_secs(1);
-    // A form's request on its way here, shown in place of the switcher.
-    let mut outbox: Option<ratatui::text::Line<'static>> = None;
-    let mut outbox_at = Instant::now() - Duration::from_secs(1);
+    // A form's request on its way here, shown after the switcher.
+    let mut outbox: Option<Line<'static>> = None;
     // When a passing hint on the switcher goes.
     let mut hint_until: Option<Instant> = None;
     loop {
@@ -428,11 +489,11 @@ fn run_loop(
             }
             last = Instant::now() - Duration::from_secs(1);
         }
-        if outbox_at.elapsed() >= Duration::from_millis(OUTBOX_MS) {
-            outbox_at = Instant::now();
-            outbox = client_call(&paths::socket_path(), "overlord.outbox", json!({}))
-                .ok()
-                .and_then(|v| outbox_line(&v));
+        // (The newest word from `watch_outbox`, never waited on.)
+        if let Some(rx) = outbox_rx {
+            while let Ok(line) = rx.try_recv() {
+                outbox = line;
+            }
         }
         if last.elapsed() >= Duration::from_millis(FRAME_MS) {
             last = Instant::now();
@@ -479,12 +540,7 @@ fn run_loop(
             // room for it.
             let top = u16::from(has_top(full.height));
             if top == 1 {
-                let line = outbox.clone().unwrap_or_else(|| {
-                    switcher
-                        .as_ref()
-                        .map(|(l, _)| l.clone())
-                        .unwrap_or_default()
-                });
+                let line = top_line(switcher.as_ref().map(|(l, _)| l), outbox.as_ref());
                 f.render_widget(
                     Paragraph::new(line).style(
                         ratatui::style::Style::default()
@@ -706,18 +762,18 @@ fn run_loop(
                         return Ok(Exit::Close);
                     }
                     // A click on an agent in the switcher: its overlord.
-                    // (Not while a request's line covers it.)
                     MouseEventKind::Down(MouseButton::Left) if m.row == 0 => {
-                        let shown = switcher.as_ref().filter(|_| outbox.is_none());
-                        let picked = shown.zip(view.bar.as_ref()).and_then(|((_, hits), bar)| {
-                            let (_, _, agent) =
-                                hits.iter().find(|(a, b, _)| (*a..*b).contains(&m.column))?;
-                            // (The active one: already here.)
-                            bar.agents
-                                .iter()
-                                .any(|x| &x.0 == agent && !x.2)
-                                .then(|| agent.clone())
-                        });
+                        let picked = switcher.as_ref().zip(view.bar.as_ref()).and_then(
+                            |((_, hits), bar)| {
+                                let (_, _, agent) =
+                                    hits.iter().find(|(a, b, _)| (*a..*b).contains(&m.column))?;
+                                // (The active one: already here.)
+                                bar.agents
+                                    .iter()
+                                    .any(|x| &x.0 == agent && !x.2)
+                                    .then(|| agent.clone())
+                            },
+                        );
                         match picked {
                             Some(agent) => return Ok(Exit::Switch(agent)),
                             None => continue,
@@ -1272,6 +1328,31 @@ mod tests {
                                              "error": "no overlord yet"}))
         .unwrap();
         assert!(failed.contains("wasn't sent: no overlord yet"), "{failed}");
+    }
+
+    /// The request's line goes after the switcher, whose notice or hint
+    /// stays; the watch stops once nothing is on its way.
+    #[test]
+    fn the_request_line_keeps_the_switchers_notice() {
+        use ratatui::text::Line;
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let sw = Line::from(format!(" claude  {}", super::ONLY_ONE));
+        let o = super::outbox_line(&serde_json::json!({"what": "your request"})).unwrap();
+        let both = text(super::top_line(Some(&sw), Some(&o)));
+        assert!(both.starts_with(" claude  only one overlord"), "{both}");
+        assert!(both.contains("your request is on its way"), "{both}");
+        assert_eq!(text(super::top_line(Some(&sw), None)), text(sw.clone()));
+        assert!(text(super::top_line(None, Some(&o))).starts_with(" ◆ your request"));
+        let s = std::time::Duration::from_secs;
+        assert!(!super::outbox_done(true, true, s(1)), "on its way");
+        assert!(!super::outbox_done(false, false, s(1)), "not started yet");
+        assert!(super::outbox_done(false, true, s(1)), "delivered");
+        assert!(super::outbox_done(false, false, s(6)), "never started");
     }
 
     /// The switcher: every agent on the row, clickable where it is drawn;

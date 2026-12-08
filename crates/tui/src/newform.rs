@@ -1321,36 +1321,37 @@ impl App {
 
     /// The `n` form's request, once delivered (the event loop asks on
     /// each pass): said in the status line; on failure the form comes back
-    /// with the error, once nothing else is open (`poll_launch` reopens
-    /// it). True when the screen changed.
+    /// with the error, once nothing else is open (several wait their
+    /// turn: a description is never lost). True when the screen changed.
     pub(crate) fn poll_request(&mut self) -> bool {
-        let Some((rx, _)) = &self.request_send else {
-            return false;
-        };
-        let r = match rx.try_recv() {
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => Err("the request was lost".into()),
-        };
-        let (_, mut f) = self.request_send.take().expect("checked");
-        match r {
-            Ok(_) => {
-                self.status_line = if f.confirmed {
-                    "confirmed — the overlord is launching it".into()
-                } else {
-                    "sent to the overlord".into()
-                };
-            }
-            Err(e) => {
-                self.status_line = format!("not sent to the overlord: {e}");
-                // (A failed launch already waiting to reopen keeps its place.)
-                if self.launch_retry.is_none() {
+        let mut changed = false;
+        let reply = self
+            .request_send
+            .as_ref()
+            .and_then(|(rx, _)| try_reply(rx, "the request was lost"));
+        if let Some(r) = reply {
+            let (_, mut f) = self.request_send.take().expect("checked");
+            changed = true;
+            match r {
+                Ok(_) => {
+                    self.status_line = if f.confirmed {
+                        "confirmed — the overlord is launching it".into()
+                    } else {
+                        "sent to the overlord".into()
+                    };
+                }
+                Err(e) => {
+                    self.status_line = format!("not sent to the overlord: {e}");
                     f.error = Some(format!("not sent: {e}"));
-                    self.launch_retry = Some(f);
+                    self.request_retry.push_back(f);
                 }
             }
         }
-        true
+        if !self.request_retry.is_empty() && matches!(self.mode, Mode::Normal) {
+            self.mode = Mode::NewSession(self.request_retry.pop_front().expect("checked"));
+            changed = true;
+        }
+        changed
     }
 
     fn submit_manual(&mut self, mut f: Box<NewForm>) -> Result<Option<Box<NewForm>>> {
@@ -1386,12 +1387,7 @@ impl App {
             return Ok(Some(f));
         }
         // Off this thread: the launch may wait on a fetch (its base).
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let r = client_call(&paths::socket_path(), "session.new", params)
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(r);
-        });
+        let rx = self.spawn_call("session.new", params);
         self.status_line = "launching…".into();
         self.launch_send = Some((rx, f));
         Ok(None)
@@ -1403,10 +1399,8 @@ impl App {
     /// screen changed.
     pub(crate) fn poll_launch(&mut self) -> bool {
         if let Some((rx, _)) = &self.launch_send {
-            let r = match rx.try_recv() {
-                Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => Err("the launch was lost".into()),
+            let Some(r) = try_reply(rx, "the launch was lost") else {
+                return false;
             };
             let (_, mut f) = self.launch_send.take().expect("checked");
             match r {
@@ -2432,7 +2426,12 @@ mod tests {
         again.prompt = "another".into();
         let kept = app.submit_request(again).unwrap().expect("kept open");
         assert!(kept.error.as_deref().unwrap().contains("still on its way"));
-        // Not delivered: the form comes back with its text and why.
+        // Not delivered: the form comes back with its text and why, even
+        // with a failed manual launch waiting to reopen too (both kept).
+        let mut launch = form(&mut app);
+        launch.kind = FormKind::Manual;
+        launch.error = Some("not launched".into());
+        app.launch_retry = Some(launch);
         let tx = app.rpc.spawned[0].2.clone();
         tx.send(Err("the overlord is waiting on you".into()))
             .unwrap();
@@ -2442,7 +2441,7 @@ mod tests {
             "{}",
             app.status_line
         );
-        assert!(app.poll_launch());
+        assert!(app.launch_retry.is_some(), "the launch's form is kept");
         let Mode::NewSession(back) = &app.mode else {
             panic!("form not back")
         };
@@ -2458,5 +2457,23 @@ mod tests {
         assert!(app.poll_request());
         assert_eq!(app.status_line, "sent to the overlord");
         assert!(matches!(app.mode, Mode::Normal));
+        // Two failing while something else is open: both wait, in order.
+        for p in ["one", "two"] {
+            let mut f = form(&mut app);
+            f.prompt = p.into();
+            app.submit_request(f).unwrap();
+            app.mode = Mode::Help;
+            let n = app.rpc.spawned.len();
+            app.rpc.spawned[n - 2].2.send(Err(p.into())).unwrap();
+            assert!(app.poll_request());
+        }
+        assert_eq!(app.request_retry.len(), 2);
+        app.mode = Mode::Normal;
+        assert!(app.poll_request());
+        let Mode::NewSession(back) = &app.mode else {
+            panic!("form not back")
+        };
+        assert_eq!(back.prompt, "one");
+        assert_eq!(app.request_retry.len(), 1);
     }
 }

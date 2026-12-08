@@ -753,7 +753,10 @@ impl App {
     /// another thread: the daemon starts a stopped overlord first, and the
     /// list doesn't wait on that.
     pub(crate) fn land_in_overlord(&mut self) {
-        let rx = self.spawn_call("ui.overlord", overlay_params(Some(true)));
+        let mut params = overlay_params(Some(true));
+        // (The overlay then shows the request on its way.)
+        params["landing"] = json!(true);
+        let rx = self.spawn_call("ui.overlord", params);
         self.landing = Some(rx);
     }
 
@@ -763,10 +766,8 @@ impl App {
         let Some(rx) = &self.landing else {
             return false;
         };
-        let r = match rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Disconnected) => Ok(Value::Null),
+        let Some(r) = try_reply(rx, "the request was lost") else {
+            return false;
         };
         self.landing = None;
         match r {

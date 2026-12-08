@@ -64,11 +64,7 @@ impl App {
             self.overlay_after_offer();
         }
         if let Some(rx) = &self.import_send {
-            let r = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the request was lost".into())),
-            };
+            let r = try_reply(rx, "the request was lost");
             if let Some(r) = r {
                 self.import_send = None;
                 changed = true;

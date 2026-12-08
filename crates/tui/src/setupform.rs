@@ -707,10 +707,8 @@ impl App {
     /// True when the screen changed.
     pub(crate) fn poll_setup_send(&mut self) -> bool {
         if let Some((rx, _)) = &self.setup_send {
-            let r = match rx.try_recv() {
-                Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => Err("the request was lost".into()),
+            let Some(r) = try_reply(rx, "the request was lost") else {
+                return false;
             };
             let (_, mut f) = self.setup_send.take().expect("checked");
             match r {

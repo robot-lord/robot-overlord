@@ -1697,8 +1697,10 @@ including when the active one hits a usage limit.
   message opens with a `(From rlord's …)` line for the user
   (`ask::preface`), which `overlord.md` tells the overlord to ignore.
   While it is on its way (`ask::deliver`), the overlay's top row says so
-  (`overlord.outbox`, polled twice a second); a failure stays there 30s,
-  and the form comes back with it.
+  after the switcher: an overlay opened this way (`rlord overlay
+  --outbox`) asks `overlord.outbox` on another thread, with a short
+  timeout, until nothing is on its way. A failure stays there 30s, and
+  the form comes back with it.
   The overlord launches with the description as `prompt` and its own
   findings as `context` and `related`, never inside the prompt ("Session
   background"); `overlord.md` says so, and a test checks it no longer
