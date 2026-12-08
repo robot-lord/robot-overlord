@@ -2707,20 +2707,33 @@ fn context_cli(
         print!("{}", context_help(&tools));
         return Ok(());
     }
+    // The tool's schema types its key=value pairs (lists, booleans,
+    // numbers); a tool not listed is refused by the daemon anyway.
+    let tools = client_call(&socket, "sctx.tools", json!({"token": token}))?;
+    let props = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["name"] == tool)
+        .map(|t| t["inputSchema"]["properties"].clone());
     let r = client_call(
         &socket,
         "sctx.call",
-        json!({"token": token, "name": tool, "arguments": context_args(json_args, args)?}),
+        json!({"token": token, "name": tool,
+               "arguments": context_args(json_args, args, props.as_ref())?}),
     )?;
     println!("{}", serde_json::to_string_pretty(&r)?);
     Ok(())
 }
 
-/// A tool's arguments: the `--json` object, if given (lists, booleans),
-/// then `key=value` pairs on top. In a pair only the count arguments
-/// (`line`, `before`, `after`, `limit`, `lines`) are numbers; everything
-/// else (a session named `2024`, a query) stays a string.
-fn context_args(json_args: Option<&str>, args: &[String]) -> Result<Value> {
+/// A tool's arguments: the `--json` object, if given, then `key=value`
+/// pairs on top, each typed by the tool's schema (`props`, its
+/// `inputSchema.properties`): `boolean` takes true/false, `integer` and
+/// `number` a number, `array` a comma list; a string stays a string (a
+/// session named `2024`). A key the schema doesn't name: true/false are
+/// booleans, the count arguments (`line`, `before`, `after`, `limit`,
+/// `lines`) numbers, anything else a string.
+fn context_args(json_args: Option<&str>, args: &[String], props: Option<&Value>) -> Result<Value> {
     let mut m = match json_args {
         None => serde_json::Map::new(),
         Some(j) => match serde_json::from_str::<Value>(j).context("--json: not valid JSON")? {
@@ -2733,17 +2746,41 @@ fn context_args(json_args: Option<&str>, args: &[String]) -> Result<Value> {
             .split_once('=')
             .with_context(|| format!("'{a}': arguments are key=value"))?;
         let k = k.trim();
-        let v = if matches!(k, "line" | "before" | "after" | "limit" | "lines") {
-            json!(v
-                .trim()
-                .parse::<u64>()
-                .with_context(|| format!("{k}: a whole number"))?)
-        } else {
-            json!(v)
-        };
-        m.insert(k.to_string(), v);
+        let kind = props
+            .and_then(|p| p[k]["type"].as_str())
+            .unwrap_or(match v.trim() {
+                "true" | "false" => "boolean",
+                _ if matches!(k, "line" | "before" | "after" | "limit" | "lines") => "integer",
+                _ => "string",
+            });
+        m.insert(k.to_string(), typed_arg(k, v, kind)?);
     }
     Ok(Value::Object(m))
+}
+
+/// One `key=value` value as the schema's `kind` says.
+fn typed_arg(k: &str, v: &str, kind: &str) -> Result<Value> {
+    Ok(match kind {
+        "boolean" => match v.trim() {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => anyhow::bail!("{k}: true or false"),
+        },
+        "integer" => json!(v
+            .trim()
+            .parse::<i64>()
+            .with_context(|| format!("{k}: a whole number"))?),
+        "number" => json!(v
+            .trim()
+            .parse::<f64>()
+            .with_context(|| format!("{k}: a number"))?),
+        "array" => json!(v
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()),
+        _ => json!(v),
+    })
 }
 
 /// The tool list as `rlord context help` prints it.
@@ -2781,11 +2818,43 @@ mod context_cli_tests {
         let v = context_args(
             None,
             &["session=2024".into(), "limit=3".into(), "query=42".into()],
+            None,
         )
         .unwrap();
         assert_eq!(v, json!({"session": "2024", "limit": 3, "query": "42"}));
-        assert!(context_args(None, &["line=x".into()]).is_err());
-        assert!(context_args(None, &["oops".into()]).is_err());
+        assert!(context_args(None, &["line=x".into()], None).is_err());
+        assert!(context_args(None, &["oops".into()], None).is_err());
+    }
+
+    /// Pairs are typed by the tool's schema: booleans, numbers and comma
+    /// lists, never strings where the tool wants something else; a
+    /// string stays a string.
+    #[test]
+    fn context_pairs_follow_the_schema() {
+        let props = json!({
+            "session": {"type": "string"}, "pinned": {"type": "boolean"},
+            "add_tags": {"type": "array", "items": {"type": "string"}},
+            "lines": {"type": "integer"},
+        });
+        let v = context_args(
+            None,
+            &[
+                "session=2024".into(),
+                "pinned=true".into(),
+                "add_tags=web, api".into(),
+                "lines=40".into(),
+            ],
+            Some(&props),
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"session": "2024", "pinned": true, "add_tags": ["web", "api"], "lines": 40})
+        );
+        assert!(context_args(None, &["pinned=yes".into()], Some(&props)).is_err());
+        // A key the schema doesn't name: true/false are still booleans.
+        let v = context_args(None, &["cancel=false".into()], Some(&props)).unwrap();
+        assert_eq!(v, json!({"cancel": false}));
     }
 
     /// `--json` takes lists and booleans; pairs go on top; a bad object
@@ -2795,14 +2864,15 @@ mod context_cli_tests {
         let v = context_args(
             Some(r#"{"add_tags": ["web", "api"], "pinned": true, "session": "x"}"#),
             &["session=self".into()],
+            None,
         )
         .unwrap();
         assert_eq!(
             v,
             json!({"add_tags": ["web", "api"], "pinned": true, "session": "self"})
         );
-        assert!(context_args(Some("[1, 2]"), &[]).is_err());
-        assert!(context_args(Some("{oops"), &[]).is_err());
+        assert!(context_args(Some("[1, 2]"), &[], None).is_err());
+        assert!(context_args(Some("{oops"), &[], None).is_err());
     }
 
     #[test]

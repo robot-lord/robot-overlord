@@ -345,8 +345,8 @@ pub(crate) fn context_store_by(
         Some(name) => {
             let notes: Vec<String> = note
                 .iter()
-                .map(|n| context::from_session(name, n))
-                .collect();
+                .map(|n| context::session_note(name, n))
+                .collect::<Result<_>>()?;
             context::store_rows(
                 db,
                 &s.id,
@@ -818,20 +818,13 @@ pub(crate) fn session_new_with(
     // Launched by a worker session (`mcp::call_as`: its id, never from a
     // tool's arguments): its notes are that session's, it is linked to
     // it, and its first prompt says who wrote it.
-    let launcher = match p_opt("launched_by") {
-        Some(by) => Some(db.resolve_ref(&by)?),
-        None => None,
-    };
-    let launch_rows = launcher_rows(launcher.as_ref(), note, links);
+    let launcher = launcher_of(db, params)?;
+    let launch_rows = launcher_rows(launcher.as_ref(), note, links)?;
     // Launched by the overlord (`create_session`, or its proposal the user
     // launched), or by a session: its background says so even with no
     // notes.
     let background = context::needs_background(params);
-    let header = if launcher.is_some() {
-        context::Header::Session
-    } else {
-        context::Header::Worker
-    };
+    let header = launch_header(launcher.as_ref());
 
     // (Worked out before the DB lock, `repo_latest::set_launch_base`; a
     // direct call works it out here.)
@@ -928,10 +921,7 @@ pub(crate) fn session_new_with(
     args.extend(context::launch_args(carried, &bg_file));
     // With no words of the user's, the pointer line alone is the prompt.
     // A session's words go in under a line saying whose they are.
-    let words = match (&launcher, &prompt) {
-        (Some(l), Some(p)) => Some(context::started_by(&l.name, p)),
-        _ => prompt.clone(),
-    };
+    let words = launch_words(launcher.as_ref(), prompt.as_deref());
     let first = context::launch_prompt(words.as_deref(), carried, &bg_file);
     // The user's words leave the command line (`first_prompt`).
     let placed = crate::first_prompt::place(&base, &id, agent, first.as_deref(), prompt.is_some());
@@ -946,6 +936,12 @@ pub(crate) fn session_new_with(
         None => tmux_name_for(db, &name, None),
     };
     let launch_spec = spec.to_string();
+    // (What the agent will report as its first prompt: argv's text, else
+    // the whole prompt from its stdin or server file.)
+    let own = own_first(
+        launcher.as_ref(),
+        placed.argv.as_deref().or(first.as_deref()),
+    );
     let started = start(
         db,
         Start {
@@ -964,6 +960,7 @@ pub(crate) fn session_new_with(
             tmux_name: &tmux_name,
             daemon,
             forked_from: None,
+            own_first: own,
             kv: Vec::new(),
             background: delivery.map(|mode| Background {
                 mode,
@@ -1014,24 +1011,75 @@ pub(crate) struct Background<'a> {
 /// A new session's background rows from its launcher: the overlord's
 /// note and links as they are; a worker session's note under its name
 /// (`context::from_session`, source `session`) and a link to it.
+/// (The note's cap holds with the name put first; the link to the
+/// launcher is added only within `LINKS_MAX`.)
 pub(crate) fn launcher_rows(
     launcher: Option<&Session>,
     note: Option<String>,
     mut links: Vec<String>,
-) -> Vec<context::NewRow> {
-    match launcher {
+) -> Result<Vec<context::NewRow>> {
+    Ok(match launcher {
         None => context::rows_from(note.as_slice(), &links, "overlord"),
         Some(l) => {
             let notes: Vec<String> = note
                 .iter()
-                .map(|n| context::from_session(&l.name, n))
-                .collect();
-            if !links.contains(&l.id) {
+                .map(|n| context::session_note(&l.name, n))
+                .collect::<Result<_>>()?;
+            if !links.contains(&l.id) && links.len() < context::LINKS_MAX {
                 links.push(l.id.clone());
             }
             context::rows_from(&notes, &links, context::SESSION_SOURCE)
         }
+    })
+}
+
+// ---- launch attribution (a worker's create_session / fork_session) ----
+
+/// The worker session that launched a new session or fork
+/// (`launched_by`, set only by `mcp::call_as`), if one did.
+pub(crate) fn launcher_of(db: &Db, params: &Value) -> Result<Option<Session>> {
+    match params["launched_by"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(by) => Ok(Some(db.resolve_ref(by)?)),
+        None => Ok(None),
     }
+}
+
+/// Its background's header: a session's, else the overlord's.
+pub(crate) fn launch_header(launcher: Option<&Session>) -> context::Header {
+    if launcher.is_some() {
+        context::Header::Session
+    } else {
+        context::Header::Worker
+    }
+}
+
+/// Its first prompt's words: a session's under a line saying whose they
+/// are (`context::started_by`), else as given.
+pub(crate) fn launch_words(launcher: Option<&Session>, prompt: Option<&str>) -> Option<String> {
+    match (launcher, prompt) {
+        (Some(l), Some(p)) => Some(context::started_by(&l.name, p)),
+        (_, p) => p.map(str::to_string),
+    }
+}
+
+/// The first prompt to mark as rlord's own (`own::mark`) when a session
+/// launched it: those are its words, not the user's. None for the
+/// overlord's and the user's launches (that prompt is the user's).
+pub(crate) fn own_first(launcher: Option<&Session>, first: Option<&str>) -> Option<String> {
+    launcher.and(first).map(str::to_string)
+}
+
+/// Mark a session-launched session's first prompt as rlord's own, so its
+/// report moves `last_rlord_msg_at`, not `last_user_msg_at`.
+pub(crate) fn mark_own_first(db: &Db, id: &str, text: Option<&str>, now: i64) -> Result<()> {
+    if let Some(t) = text {
+        crate::own::mark(db, id, t, crate::own::Source::Launch, now)?;
+    }
+    Ok(())
 }
 
 /// A launch or fork event's detail, with the session that launched it
@@ -1069,6 +1117,9 @@ pub(crate) struct Start<'a> {
     pub daemon: bool,
     /// A fork's parent (its rlord id).
     pub forked_from: Option<&'a str>,
+    /// Its first prompt, when it is rlord's own and not the user's (a
+    /// session launched it: `own_first`).
+    pub own_first: Option<String>,
     /// kv keys written with its row, before its pane starts (a fork's
     /// `bind_fork`, `fork_pending`): a running session never lacks them.
     pub kv: Vec<(String, String)>,
@@ -1114,6 +1165,7 @@ pub(crate) fn start(db: &Db, s: Start) -> Result<()> {
     }
     hold_deferred(db, id, &launch)?;
     note_first_prompt(db, id, agent, s.first.argv.as_deref(), now)?;
+    mark_own_first(db, id, s.own_first.as_deref(), now)?;
     crate::first_prompt::hold(db, id, s.first.server.as_deref(), now)?;
     if let Some(bg) = &s.background {
         context::turn_on_as(db, id, bg.header)?;
@@ -2698,6 +2750,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// A session-launched session's first prompt is rlord's own when its
+    /// agent reports it, never the user's; the overlord's launch's is the
+    /// user's.
+    #[test]
+    fn a_first_prompt_from_a_session_is_rlords_own() {
+        let db = Db::open_in_memory().unwrap();
+        for id in ["l1", "n1", "n2"] {
+            db.insert_session(&rlord_core::db::NewSession {
+                id,
+                name: id,
+                agent: "claude",
+                agent_session: None,
+                project_path: "/tmp",
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        }
+        let l = db.resolve_ref("l1").unwrap();
+        let first = launch_words(Some(&l), Some("fix the login")).unwrap();
+        let mark = rlord_core::types::PromptMark::of(&first);
+        mark_own_first(&db, "n1", own_first(Some(&l), Some(&first)).as_deref(), 100).unwrap();
+        let (kind, source) =
+            crate::own::prompt(&db, "n1", Some(&mark), 200, crate::own::Via::Hook).unwrap();
+        assert_eq!((kind, source.as_deref()), ("rlord_prompt", Some("launch")));
+        // The overlord's launch: nothing marked, the user's prompt.
+        let words = rlord_core::types::PromptMark::of("fix the login");
+        mark_own_first(
+            &db,
+            "n2",
+            own_first(None, Some("fix the login")).as_deref(),
+            100,
+        )
+        .unwrap();
+        let (kind, _) =
+            crate::own::prompt(&db, "n2", Some(&words), 200, crate::own::Via::Hook).unwrap();
+        assert_eq!(kind, "prompt_submitted");
+    }
 
     /// A prompt clears why a session waits only if it stops waiting.
     #[test]

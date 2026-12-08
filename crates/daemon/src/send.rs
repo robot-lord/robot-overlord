@@ -784,7 +784,16 @@ fn claim_out(db: &Db, id: &str) -> Result<bool> {
 /// sender (the overlord, or a worker session: `from`), so parts from
 /// different senders never merge under one header.
 pub(crate) fn framed(parts: &[Value]) -> String {
-    let sender = |p: &Value| p["from"]["name"].as_str().map(str::to_string);
+    // (By `from.session`, as the log has it; its name, else its id.)
+    let sender = |p: &Value| {
+        p["from"]["session"].as_str().map(|id| {
+            p["from"]["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(id)
+                .to_string()
+        })
+    };
     let mut out = String::new();
     let mut last: Option<Option<String>> = None;
     for p in parts {
@@ -1801,6 +1810,14 @@ mod tests {
             framed(&[json!({"text": "a"})]),
             crate::context::frame_message(None, "a", None)
         );
+        // A part from a session with no name is still that session's,
+        // never framed as the user's words.
+        let nameless = framed(&[json!({"text": "hi", "from": {"session": "01X"}})]);
+        assert!(
+            nameless.starts_with("[rlord] From session \"01X\""),
+            "{nameless}"
+        );
+        assert!(!nameless.contains("for the user"), "{nameless}");
         assert_eq!(parts_sender(&parts), "mixed");
         assert_eq!(parts_sender(&parts[1..3]), "session");
         // A queued message from a session is logged as that session's.

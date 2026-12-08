@@ -453,10 +453,11 @@ pub(crate) fn want_in(db: &Db, params: &Value, git: Option<&GitNames>) -> Result
         .filter(|r| db.resolve_ref(r).map_or(true, |s| s.id != parent.id))
         .collect();
     let (note, related) = context::check(db, p_opt("context").as_deref(), &refs, None)?;
-    let launcher = match p_opt("launched_by") {
-        Some(by) => Some(db.resolve_ref(&by)?),
-        None => None,
-    };
+    let launcher = methods::launcher_of(db, params)?;
+    // (The cap holds with its name put first.)
+    if let (Some(l), Some(n)) = (&launcher, &note) {
+        context::session_note(&l.name, n)?;
+    }
     let wants_worktree = params["workspace"] == true;
     // (As `rlord fork --branch` needs `--worktree`.)
     if p_opt("branch").is_some() && !wants_worktree {
@@ -581,7 +582,7 @@ pub(crate) fn rows(
                 .map(|n| context::from_session(&l.name, n))
                 .collect();
             let mut links = want.related.clone();
-            if l.id != p.id && !links.contains(&l.id) {
+            if l.id != p.id && !links.contains(&l.id) && links.len() < context::LINKS_MAX {
                 links.push(l.id.clone());
             }
             add.extend(context::rows_from(&notes, &links, context::SESSION_SOURCE));
@@ -609,7 +610,9 @@ pub(crate) fn rows(
             copied_links
                 .iter()
                 .copied()
+                // (Never the launcher's link: it may be the copied one.)
                 .filter(|r| !want.related.contains(&r.body))
+                .filter(|r| want.launcher.as_ref().is_none_or(|l| l.id != r.body))
                 .take(over),
         )
         .map(|r| r.id)
@@ -749,11 +752,7 @@ pub(crate) fn finish(
     // Its flags and look-ups (the token first: its background names it).
     let spec = spec_of(want);
     let mut args = methods::start_args(db, base, id, agent, &spec, "", &project, false);
-    let header = if want.launcher.is_some() {
-        context::Header::Session
-    } else {
-        context::Header::Worker
-    };
+    let header = methods::launch_header(want.launcher.as_ref());
     let text = context::launch_file_text_rows(db, base, id, &name, &copied, &add, now, header);
     let carried = match context::write_file(base, id, &text) {
         Ok(_) => Some(mode),
@@ -764,10 +763,7 @@ pub(crate) fn finish(
     };
     args.extend(context::launch_args(carried, &bg_file));
     // A session's words go in under a line saying whose they are.
-    let words = match (&want.launcher, &want.prompt) {
-        (Some(l), Some(p)) => Some(context::started_by(&l.name, p)),
-        _ => want.prompt.clone(),
-    };
+    let words = methods::launch_words(want.launcher.as_ref(), want.prompt.as_deref());
     let first = context::launch_prompt(words.as_deref(), carried, &bg_file);
     // The user's words leave the command line (`first_prompt`).
     let placed =
@@ -775,6 +771,11 @@ pub(crate) fn finish(
     let launch = launch(want, made, &project, placed.argv.as_deref(), &args)?;
     let tmux_name = methods::tmux_name_for(db, &name, None);
     let launch_spec = spec.to_string();
+    // (What the agent will report as its first prompt.)
+    let own = methods::own_first(
+        want.launcher.as_ref(),
+        placed.argv.as_deref().or(first.as_deref()),
+    );
     methods::start(
         db,
         Start {
@@ -793,6 +794,7 @@ pub(crate) fn finish(
             tmux_name: &tmux_name,
             daemon: false,
             forked_from: Some(&parent.id),
+            own_first: own,
             kv: fork_keys(want, id),
             background: Some(Background {
                 mode,

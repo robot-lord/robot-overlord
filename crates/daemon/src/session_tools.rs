@@ -317,12 +317,12 @@ pub fn codex_approvals() -> Vec<String> {
     ))
     .chain(
         crate::mcp::worker_names()
-            .into_iter()
+            .iter()
             .filter(|t| CODEX_PROMPT_DEFAULT || mode(t) == "prompt")
             .map(|t| {
                 format!(
                     "mcp_servers.{SERVER}.tools.{t}.approval_mode=\"{}\"",
-                    mode(&t)
+                    mode(t)
                 )
             }),
     )
@@ -360,12 +360,12 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
 /// so a per-session cap alone doesn't bound a chain.
 pub const LAUNCHES_PER_HOUR: usize = 10;
 pub const LAUNCHES_ALL_PER_HOUR: usize = 20;
-/// Messages (`send_to_session`, `resume_after_limit`) an hour per calling
-/// session.
+/// Messages (`send_to_session`) an hour per calling session.
+/// (`resume_after_limit` is the overlord's: hidden from workers.)
 pub const SENDS_PER_HOUR: usize = 30;
 
 const LAUNCH_TOOLS: &[&str] = &["create_session", "fork_session"];
-const SEND_TOOLS: &[&str] = &["send_to_session", "resume_after_limit"];
+const SEND_TOOLS: &[&str] = &["send_to_session"];
 
 /// Each session's recent tool calls, launches and sends, and all
 /// workers' launches (one per `Daemon`; in memory).
@@ -713,13 +713,11 @@ fn targets(args: &Value) -> Vec<String> {
 }
 
 /// What a worker may not do, refused in plain code before anything runs:
-/// stop, archive or restart itself (it would end the turn making the
-/// call), message itself, or act on an overlord (or a session in an
-/// overlord's folder) with any tool that isn't a look-up.
+/// stop, archive or restart itself (`session_action`, or `remote_control`
+/// on or off, which restarts it: either would end the turn making the
+/// call), message itself, or name an overlord (or a session in an
+/// overlord's folder) with any tool, look-ups included.
 fn refuse(d: &Daemon, me: &Session, name: &str, args: &Value) -> Result<()> {
-    if crate::mcp::worker_preapproved(name) {
-        return Ok(());
-    }
     let resolved: Vec<Session> = {
         let db = d.db();
         targets(args)
@@ -745,6 +743,13 @@ fn refuse(d: &Daemon, me: &Session, name: &str, args: &Value) -> Result<()> {
              ask the user"
         );
     }
+    // (Turning Remote Control on or off restarts a running session.)
+    if on_me && name == "remote_control" && args["on"].is_boolean() {
+        bail!(
+            "you can't turn Remote Control on or off for your own session (it restarts it \
+             and would end this turn): ask the user"
+        );
+    }
     if on_me && name == "send_to_session" {
         bail!("that is your own session: nothing to send");
     }
@@ -756,22 +761,28 @@ fn refuse(d: &Daemon, me: &Session, name: &str, args: &Value) -> Result<()> {
 /// effort: the action is done either way.
 fn log_action(d: &Daemon, me: &Session, name: &str, args: &Value, answer: &Value) {
     let db = d.db();
-    let target = match name {
-        "create_session" => answer["id"].as_str().map(str::to_string),
-        _ => match targets(args).as_slice() {
-            [one] => db.resolve_ref(one).ok().map(|s| s.id),
-            _ => None,
-        },
+    let new = answer["id"].as_str().map(str::to_string);
+    let named = match targets(args).as_slice() {
+        [one] => db.resolve_ref(one).ok().map(|s| s.id),
+        _ => None,
     };
-    let on = target.clone().unwrap_or_else(|| me.id.clone());
-    let payload = json!({"tool": name, "by": me.id, "by_name": me.name, "target": target});
-    if let Err(e) = db.insert_event(
-        &on,
-        rlord_core::types::now_ms(),
-        "worker_tool",
-        &payload.to_string(),
-    ) {
-        tracing::warn!(session = %me.id, error = %e, "logging a session's tool call");
+    // A fork is logged on its parent and on the fork itself.
+    let targets: Vec<Option<String>> = match name {
+        "create_session" => vec![new],
+        "fork_session" => vec![named, new],
+        _ => vec![named],
+    };
+    for target in targets {
+        let on = target.clone().unwrap_or_else(|| me.id.clone());
+        let payload = json!({"tool": name, "by": me.id, "by_name": me.name, "target": target});
+        if let Err(e) = db.insert_event(
+            &on,
+            rlord_core::types::now_ms(),
+            "worker_tool",
+            &payload.to_string(),
+        ) {
+            tracing::warn!(session = %me.id, error = %e, "logging a session's tool call");
+        }
     }
 }
 
@@ -1110,8 +1121,12 @@ mod tests {
             ),
             ("session_summary", json!({"session": "01OVER"})),
         ] {
-            let e = call(&d, &token, tool, &args).unwrap_err();
-            assert!(e.to_string().contains("can see"), "{tool}: {e}");
+            let e = call(&d, &token, tool, &args).unwrap_err().to_string();
+            // (An overlord is refused before its look-up runs.)
+            assert!(
+                e.contains("can see") || e.contains("overlord's sessions"),
+                "{tool}: {e}"
+            );
         }
         let r = call(&d, &token, "related_sessions", &json!({})).unwrap();
         assert!(!r.to_string().contains("secret plans"), "{r}");
@@ -1317,6 +1332,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
+    /// Turning Remote Control on or off restarts a session: not on itself.
+    #[test]
+    fn a_worker_cannot_restart_itself_through_remote_control() {
+        let (d, b, token) = daemon("d12");
+        for on in [true, false] {
+            for who in ["self", "01ME"] {
+                let e = call(
+                    &d,
+                    &token,
+                    "remote_control",
+                    &json!({"session": who, "on": on}),
+                )
+                .unwrap_err()
+                .to_string();
+                assert!(e.contains("your own session"), "{who} {on}: {e}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Look-ups never name the overlord either.
+    #[test]
+    fn look_ups_never_name_the_overlord() {
+        let (d, b, token) = daemon("d13");
+        for tool in ["get_session", "read_screen"] {
+            let e = call(&d, &token, tool, &json!({"session": "01OVER"}))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("overlord's sessions"), "{tool}: {e}");
+        }
+        assert!(call(&d, &token, "get_session", &json!({"session": "01LINKED"})).is_ok());
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
     /// A worker's action is logged on its target as that session's; a
     /// look-up isn't logged.
     #[test]
@@ -1372,7 +1421,7 @@ mod tests {
             s.admit_call("01A", "send_to_session", t).unwrap();
         }
         let e = s
-            .admit_call("01A", "resume_after_limit", t + Duration::from_secs(61))
+            .admit_call("01A", "send_to_session", t + Duration::from_secs(61))
             .unwrap_err();
         assert!(e.to_string().contains("messages"), "{e}");
         s.admit_call("01B", "send_to_session", t).unwrap();
@@ -1645,21 +1694,22 @@ mod tests {
                 "mcp_servers.rlord_session.default_tools_approval_mode={default}"
             )));
             for t in crate::mcp::worker_names() {
-                let want = if pre.contains(&t) {
+                let want = if pre.contains(t) {
                     "\"approve\""
                 } else {
                     "\"prompt\""
                 };
-                match mode_of(&t) {
+                match mode_of(t) {
                     Some(m) => assert_eq!(m, want, "{t}"),
                     // (The fallback form names only the tools that ask.)
-                    None => assert!(!CODEX_PROMPT_DEFAULT && pre.contains(&t), "{t}"),
+                    None => assert!(!CODEX_PROMPT_DEFAULT && pre.contains(t), "{t}"),
                 }
             }
             // The tools that run unasked are exactly the pre-approved.
             let approved: BTreeSet<String> = crate::mcp::worker_names()
-                .into_iter()
+                .iter()
                 .filter(|t| mode_of(t).map_or(!CODEX_PROMPT_DEFAULT, |m| m == "\"approve\""))
+                .cloned()
                 .collect();
             assert_eq!(approved, pre);
             for (h, _) in crate::mcp::WORKER_HIDDEN {

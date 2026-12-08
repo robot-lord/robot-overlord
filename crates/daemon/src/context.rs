@@ -183,6 +183,20 @@ pub fn from_session(name: &str, note: &str) -> String {
     format!("From session \"{}\": {note}", one_line(name, 80))
 }
 
+/// `from_session`, refused when the note with its name put first is over
+/// `NOTE_MAX` (the cap holds for what is stored).
+pub fn session_note(name: &str, note: &str) -> Result<String> {
+    let body = from_session(name, note);
+    let len = body.chars().count();
+    if len > NOTE_MAX {
+        bail!(
+            "context is {len} characters with the line naming your session; at most \
+             {NOTE_MAX}. Keep it to facts and pointers the session can't find itself"
+        );
+    }
+    Ok(body)
+}
+
 /// The head of a session-launched session's first prompt.
 pub const STARTED_BY_HEAD: &str = "[rlord] Started by session \"";
 
@@ -1429,7 +1443,8 @@ mod tests {
             Some(&launcher),
             Some("the API lives in api/".into()),
             Vec::new(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             rows,
             vec![
@@ -1473,6 +1488,21 @@ mod tests {
         // The overlord's launch keeps its header.
         let o = launch_file_text_rows(&db, base, "n", "new", &[], &[], 5, Header::Worker);
         assert!(o.contains("You are the session the user asked for"), "{o}");
+    }
+
+    /// The note cap holds with the launcher's name put first; the link to
+    /// the launcher stays within the links cap.
+    #[test]
+    fn a_launchers_note_and_link_keep_the_caps() {
+        let db = Db::open_in_memory().unwrap();
+        session(&db, "l", "launcher", "");
+        let l = db.resolve_ref("l").unwrap();
+        let full = "x".repeat(NOTE_MAX);
+        assert!(crate::methods::launcher_rows(Some(&l), Some(full), Vec::new()).is_err());
+        let links: Vec<String> = (0..LINKS_MAX).map(|i| format!("r{i}")).collect();
+        let rows = crate::methods::launcher_rows(Some(&l), None, links).unwrap();
+        assert_eq!(rows.len(), LINKS_MAX);
+        assert!(!rows.iter().any(|r| r.body == "l"));
     }
 
     #[test]

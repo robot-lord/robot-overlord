@@ -99,6 +99,10 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
         "a user setting the overlord changes only on the user's explicit word",
     ),
     (
+        "resume_after_limit",
+        "overlord upkeep that fans out to every limited session",
+    ),
+    (
         "scan_agent_sessions",
         "the import flow, run by the overlord's import subagent",
     ),
@@ -278,21 +282,26 @@ fn offer_self(props: &mut Value) {
     }
 }
 
-/// Names of the worker tools.
-pub fn worker_names() -> Vec<String> {
-    worker_tools()
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t["name"].as_str().map(str::to_string))
-        .collect()
+/// Names of the worker tools (worked out once: every worker call checks
+/// them).
+pub fn worker_names() -> &'static [String] {
+    static NAMES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        worker_tools()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    });
+    &NAMES
 }
 
 /// The worker tools that go through the agent's permission prompt.
 pub fn worker_prompting() -> Vec<String> {
     worker_names()
-        .into_iter()
+        .iter()
         .filter(|n| !worker_preapproved(n))
+        .cloned()
         .collect()
 }
 
