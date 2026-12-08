@@ -693,7 +693,7 @@ pub fn current_client() -> Option<String> {
 /// Open a popup on `client` running `cmd`, without waiting for it to close
 /// (`display-popup` blocks until then). Closes any popup already open there.
 /// `border` is a tmux style for the popup's border (`fg=#cba6f7`), `style`
-/// the popup's own (`bg=#1d1828`; without it tmux paints the window style).
+/// the popup's own (`plain_popup_style`).
 #[allow(clippy::too_many_arguments)]
 pub fn open_popup(
     client: &str,
@@ -1224,6 +1224,19 @@ fn parse_version(v: &str) -> Option<(u32, u32)> {
         .take_while(char::is_ascii_digit)
         .collect();
     Some((major, minor.parse().ok()?))
+}
+
+/// A popup in the terminal's own colours, so what runs in it looks as it
+/// does in a plain terminal whatever its theme. tmux 3.8's default
+/// `popup-style` is a grey block (`bg=themedarkgrey`): `terminal` names
+/// the terminal's own colour there. Older tmux has no `terminal` colour
+/// and a plain default popup style.
+pub fn plain_popup_style() -> &'static str {
+    if has_themes() {
+        "bg=terminal,fg=terminal"
+    } else {
+        "bg=default,fg=default"
+    }
 }
 
 /// Whether this tmux has client themes (3.8 and later). Asked once.
@@ -1911,6 +1924,12 @@ mod tests {
         assert_eq!(opt("status").trim(), "on");
         assert_eq!(opt("status-right").trim(), HINTS_REF);
         assert!(opt(HINTS_OPT).contains("⌥d list"));
+        // The overlay's style is one this tmux accepts (and it isn't the
+        // default grey popup block).
+        run(&["set-option", "-g", "popup-style", plain_popup_style()]).unwrap();
+        let ps = run(&["show-options", "-gv", "popup-style"]).unwrap();
+        assert_eq!(ps.trim(), plain_popup_style());
+        run(&["set-option", "-gu", "popup-style"]).unwrap();
         // The bar reads the theme hooks' style; none reported yet: plain.
         assert_eq!(opt("status-style").trim(), BAR_STYLE);
         assert_eq!(opt("status-left").trim(), BAR_LEFT.trim());
