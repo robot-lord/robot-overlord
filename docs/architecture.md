@@ -1774,7 +1774,7 @@ releases (`rlord_core::releases::fetch`: `gh release list`, else on any gh
 error `curl` to the public API; each cut off after 10 s, no lock held).
 The newest published one (never a draft) on the channel goes in
 `update_check:latest`, or it is cleared when none is. Dev builds count only
-on `dev`, on macOS, for a copy get.sh or `rlord update` installed (Homebrew,
+on `dev`, on an Apple Silicon Mac, for a copy get.sh or `rlord update` installed (Homebrew,
 cargo and the packages only get stable releases). A failure is logged at
 debug, keeps the last answer and isn't recorded as a check, so the next
 hourly wake tries again; after a success the next is a day later. A new

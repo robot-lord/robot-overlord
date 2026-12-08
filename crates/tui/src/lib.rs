@@ -650,8 +650,16 @@ impl App {
         if self.update_asked.is_some_and(|t| t.elapsed() < UPDATE_ASK) {
             return;
         }
-        self.update_asked = Some(Instant::now());
-        if let Ok(v) = client_call(&paths::socket_path(), "update.status", json!({})) {
+        let r = client_call(&paths::socket_path(), "update.status", json!({}));
+        self.took_update_status(r);
+    }
+
+    /// `update.status`'s answer: kept, and the next ask waits
+    /// `UPDATE_ASK`. A failed call waits for nothing (the next refresh
+    /// asks again).
+    fn took_update_status(&mut self, r: Result<Value>) {
+        if let Ok(v) = r {
+            self.update_asked = Some(Instant::now());
             self.update_latest = v["latest"].as_str().map(str::to_string);
         }
     }

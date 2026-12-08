@@ -117,11 +117,13 @@ pub fn newest(releases: &[Release], dev_builds: bool) -> Option<String> {
 }
 
 /// Whether `[update] channel` takes development builds for this install:
-/// `dev`, on macOS (the only platform they are built for, as `update.sh`),
+/// `dev`, on an Apple Silicon Mac (the only platform they are built for),
 /// installed by get.sh or `rlord update` (the only way to get one:
 /// Homebrew, cargo and the packages only ever have stable releases).
 pub fn dev_builds(channel: &str, install: Install) -> bool {
-    channel.trim() == "dev" && cfg!(target_os = "macos") && install == Install::Script
+    channel.trim() == "dev"
+        && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && install == Install::Script
 }
 
 /// `gh release list --json tagName,isPrerelease,isDraft`.
@@ -186,7 +188,7 @@ pub fn fetch_with(mut run: impl FnMut(&str, &[&str]) -> Result<String>) -> Resul
             "-R",
             REPO,
             "--limit",
-            "50",
+            "100",
             "--json",
             "tagName,isPrerelease,isDraft",
         ],
@@ -196,7 +198,7 @@ pub fn fetch_with(mut run: impl FnMut(&str, &[&str]) -> Result<String>) -> Resul
         Ok(list) => Ok(list),
         Err(e) => {
             tracing::debug!(error = %e, "gh release list: trying the API");
-            let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=50");
+            let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=100");
             let out = run(
                 "curl",
                 &[
@@ -341,7 +343,7 @@ mod tests {
         assert!(!dev_builds("stable", Install::Script));
         assert_eq!(
             dev_builds("dev", Install::Script),
-            cfg!(target_os = "macos")
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
         );
         // Only get.sh's copy can get a dev build.
         for i in [Install::Homebrew, Install::Cargo, Install::Package] {

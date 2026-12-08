@@ -763,6 +763,20 @@ mod tests {
         assert!(update_notice(Some("1.21.0"), "1.21.0-dev.2", "rlord update", 80).is_some());
     }
 
+    /// A failed `update.status` is asked again at the next refresh; an
+    /// answer waits `UPDATE_ASK`.
+    #[test]
+    fn a_failed_update_status_is_asked_again() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let keys = KeyMap::from_config(&Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.took_update_status(Err(anyhow::anyhow!("no daemon")));
+        assert!(app.update_asked.is_none(), "not stamped");
+        app.took_update_status(Ok(json!({"latest": "99.0.0"})));
+        assert!(app.update_asked.is_some());
+        assert_eq!(app.update_latest.as_deref(), Some("99.0.0"));
+    }
+
     /// Drawn in the header's first row, right of the name, muted; never
     /// over the logo or the name, and gone when the window is too narrow.
     #[test]

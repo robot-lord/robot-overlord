@@ -246,7 +246,7 @@ mod tests {
         assert!(super::tick(&d, 1, Install::Script, canned).unwrap());
         assert_eq!(
             status(&d).unwrap()["latest"],
-            if cfg!(target_os = "macos") {
+            if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
                 "1.22.0-dev.1"
             } else {
                 "1.21.0"
