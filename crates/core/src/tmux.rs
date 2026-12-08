@@ -1144,13 +1144,14 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         }
         return Ok(());
     }
-    run(&[
-        "set-option",
-        "-t",
-        &t,
-        HINTS_OPT,
-        &format!("#[fg=colour245] {hints} #[default]"),
-    ])?;
+    // In the user's own bar: muted grey, whatever their colours. In
+    // rlord's bar: the bar's own text colour.
+    let styled = if profile_on {
+        format!("#[fg=colour245] {hints} #[default]")
+    } else {
+        format!(" {hints} ")
+    };
+    run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
     if profile_on {
         if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
             return Ok(()); // their profile hides the bar: respect it
@@ -1174,10 +1175,15 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         }
         return Ok(());
     }
+    let (style, left) = if themed_bar() {
+        (BAR_STYLE, " #[fg=default]#S ")
+    } else {
+        (BAR_STYLE_PLAIN, " #S ")
+    };
     for (opt, val) in [
         ("status", "on"),
-        ("status-style", "bg=default,fg=colour245"),
-        ("status-left", " #S "),
+        ("status-style", style),
+        ("status-left", left),
         ("status-left-length", "40"),
         ("status-right", HINTS_REF),
         ("status-right-length", "60"),
@@ -1187,6 +1193,37 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         run(&["set-option", "-t", &t, opt, val])?;
     }
     Ok(())
+}
+
+/// The agent session bar's colours (no profile): a soft band, a shade off
+/// the terminal's background, with muted text and the session's name in
+/// the terminal's own text colour. tmux 3.8's theme colours follow the
+/// light or dark background each client reports (an unknown one counts
+/// as dark), so the bar suits both. rlord's server is its own, so two of
+/// tmux's theme slots are taken for it: dark grey is the band, light grey
+/// its text.
+const BAR_THEME: [(&str, &str); 4] = [
+    ("dark-theme-dark-grey", "#2a2c33"),
+    ("light-theme-dark-grey", "#e3e5ea"),
+    ("dark-theme-light-grey", "#9a9eaa"),
+    ("light-theme-light-grey", "#636875"),
+];
+const BAR_STYLE: &str = "bg=themedarkgrey,fg=themelightgrey";
+/// A tmux without theme colours: no band, muted text (as before).
+const BAR_STYLE_PLAIN: &str = "bg=default,fg=colour245";
+
+/// Set the bar's theme colours on rlord's server (one tmux call; cheap and
+/// idempotent, so a restarted server gets them back). False on a tmux
+/// without theme colours: the plain bar then.
+fn themed_bar() -> bool {
+    let mut args: Vec<&str> = Vec::new();
+    for (i, (opt, val)) in BAR_THEME.iter().enumerate() {
+        if i > 0 {
+            args.push(";");
+        }
+        args.extend(["set-option", "-g", opt, val]);
+    }
+    run(&args).is_ok()
 }
 
 /// Session option holding the styled key hints, and how status-right
@@ -1852,6 +1889,13 @@ mod tests {
         assert_eq!(opt("status").trim(), "on");
         assert_eq!(opt("status-right").trim(), HINTS_REF);
         assert!(opt(HINTS_OPT).contains("⌥d list"));
+        // A soft band where tmux has theme colours, the plain bar elsewhere.
+        let want = if themed_bar() {
+            BAR_STYLE
+        } else {
+            BAR_STYLE_PLAIN
+        };
+        assert_eq!(opt("status-style").trim(), want);
         // ...and in front of the profile's own status-right, once.
         run(&[
             "set-option",
