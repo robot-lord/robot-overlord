@@ -1763,7 +1763,11 @@ fn update(tag: Option<String>, force: bool, channel: Option<String>) -> Result<(
     // copy that would leave two, the older one shadowing or shadowed.
     if std::env::var_os("RLORD_INSTALL_DIR").is_none() {
         let exe = std::env::current_exe().and_then(|e| e.canonicalize());
-        if let Some(how) = exe.as_deref().ok().and_then(installed_by) {
+        if let Some(how) = exe
+            .as_deref()
+            .ok()
+            .and_then(|e| rlord_core::releases::Install::of(e).how())
+        {
             anyhow::bail!(
                 "this rlord ({}) came from {how}; `rlord update` only updates the copy \
                  get.sh installs in ~/.local/bin",
@@ -2321,6 +2325,8 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::recheck::start(&daemon);
         // Who waits on the user: the queue, in shadow (attention.rs).
         rlord_daemon::attention::start(&daemon);
+        // A new rlord release out? Asked of GitHub once a day.
+        rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.
         std::thread::spawn(rlord_core::agents::install::warm);
@@ -3014,25 +3020,6 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-/// How rlord was installed when it wasn't by get.sh or `rlord update`
-/// (which own ~/.local/bin), and how to update it that way. `exe` is the
-/// canonical path of the running binary.
-fn installed_by(exe: &std::path::Path) -> Option<&'static str> {
-    let p = exe.to_string_lossy();
-    if p.contains("/Cellar/") {
-        Some("Homebrew: update it with `brew upgrade rlord`")
-    } else if p.starts_with("/usr/bin/") {
-        Some(
-            "a .deb or .rpm package: install the newer release's package the same way \
-             (https://github.com/robot-lord/robot-overlord/releases)",
-        )
-    } else if p.contains("/.cargo/bin/") {
-        Some("cargo: update it with `cargo install robot-overlord`")
-    } else {
-        None
-    }
-}
-
 /// What `rlord fork` prints: the fork, then each warning on its own line
 /// (`rlord_core::forked`, as the TUI says it).
 fn fork_lines(r: &Value) -> String {
@@ -3188,22 +3175,5 @@ mod tests {
         assert_eq!(absolute_folder("/a/", Path::new("/c")).unwrap(), "/a");
         assert_eq!(absolute_folder("b", Path::new("/c")).unwrap(), "/c/b");
         assert!(absolute_folder("/", Path::new("/c")).is_err());
-    }
-
-    #[test]
-    fn knows_package_managed_installs() {
-        assert!(installed_by(Path::new("/usr/bin/rlord")).is_some_and(|h| h.contains(".deb")));
-        assert!(
-            installed_by(Path::new("/opt/homebrew/Cellar/rlord/1.0.0/bin/rlord"))
-                .is_some_and(|h| h.contains("brew upgrade"))
-        );
-        assert!(installed_by(Path::new("/home/me/.cargo/bin/rlord")).is_some());
-        assert_eq!(installed_by(Path::new("/home/me/.local/bin/rlord")), None);
-        assert_eq!(installed_by(Path::new("/usr/local/bin/rlord")), None);
-        // A dev symlink resolves into the checkout.
-        assert_eq!(
-            installed_by(Path::new("/src/rlord/target/release/rlord")),
-            None
-        );
     }
 }

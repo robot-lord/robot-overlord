@@ -34,6 +34,7 @@ pub mod stash;
 pub mod summary;
 pub mod triage;
 pub mod ui;
+pub mod update_check;
 pub mod usage;
 pub mod warm;
 
@@ -67,6 +68,7 @@ pub struct Daemon {
     pub(crate) latest: repo_latest::Latest,
     /// Push stream to subscribers, one JSON line per message:
     /// `{"notify":"changed"}` — coarse tick, refetch what you display;
+    /// `{"notify":"update"}` — a new newest release (`update.status`);
     /// `{"notify":"ui","cmd":{...}}` — a UI command for the TUI (set_view,
     /// new_session) issued by the overlord.
     notify: tokio::sync::broadcast::Sender<String>,
@@ -176,6 +178,12 @@ impl Daemon {
 
     pub(crate) fn changed(&self) {
         let _ = self.notify.send(r#"{"notify":"changed"}"#.to_string());
+    }
+
+    /// The update check found another newest release: a TUI asks for it
+    /// now (`update.status`). Older TUIs take it as `changed`.
+    pub(crate) fn notify_update(&self) {
+        let _ = self.notify.send(r#"{"notify":"update"}"#.to_string());
     }
 
     /// Hold the overlord's session (`sessions`), if there is one: around
@@ -1078,6 +1086,7 @@ impl Daemon {
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
+            "update.status" => update_check::status(self),
             // The list's selected session: set with `id`, read without.
             "ui.selected" => match params.get("id").and_then(Value::as_str) {
                 Some(id) => self

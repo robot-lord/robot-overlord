@@ -137,6 +137,8 @@ fn restore_terminal() {
 enum Push {
     Changed,
     Ui(Value),
+    /// The daemon's update check found a new newest release.
+    Update,
 }
 
 /// Background thread: hold an `events.subscribe` connection (as a TUI, so
@@ -154,6 +156,7 @@ fn spawn_subscriber() -> mpsc::Receiver<Push> {
                     let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let push = match v["notify"].as_str() {
                         Some("ui") => Push::Ui(v["cmd"].clone()),
+                        Some("update") => Push::Update,
                         _ => Push::Changed,
                     };
                     if tx.send(push).is_err() {
@@ -367,6 +370,13 @@ struct App {
     preview_scroll: usize,
     preview_scroll_max: std::cell::Cell<usize>,
     preview_len: usize,
+    /// The newest rlord release the daemon's daily check found
+    /// (`update.status`), and when it was last asked: the header says
+    /// when it's newer than this TUI.
+    update_latest: Option<String>,
+    update_asked: Option<Instant>,
+    /// How this copy of rlord is updated (by how it was installed).
+    update_command: &'static str,
 }
 
 impl App {
@@ -442,6 +452,9 @@ impl App {
             preview_scroll: 0,
             preview_scroll_max: Default::default(),
             preview_len: 0,
+            update_latest: None,
+            update_asked: None,
+            update_command: rlord_core::releases::Install::own().command(),
         }
     }
 
@@ -624,8 +637,31 @@ impl App {
             }
         }
         self.report_view();
+        self.ask_update_status();
         self.dirty = false;
         self.refresh_preview();
+    }
+
+    /// The daemon's newest known release (`update.status`): at the first
+    /// refresh, then at most every `UPDATE_ASK`, and right after the daemon
+    /// says it found a new one (`Push::Update`). Quiet on failure (an
+    /// older daemon has no such method).
+    fn ask_update_status(&mut self) {
+        if self.update_asked.is_some_and(|t| t.elapsed() < UPDATE_ASK) {
+            return;
+        }
+        let r = client_call(&paths::socket_path(), "update.status", json!({}));
+        self.took_update_status(r);
+    }
+
+    /// `update.status`'s answer: kept, and the next ask waits
+    /// `UPDATE_ASK`. A failed call waits for nothing (the next refresh
+    /// asks again).
+    fn took_update_status(&mut self, r: Result<Value>) {
+        if let Ok(v) = r {
+            self.update_asked = Some(Instant::now());
+            self.update_latest = v["latest"].as_str().map(str::to_string);
+        }
     }
 
     /// Tell the daemon what the list shows (and whether the overlord is up),
@@ -943,8 +979,11 @@ impl App {
             let mut pushed = false;
             while let Ok(p) = self.rx.try_recv() {
                 pushed = true;
-                if let Push::Ui(cmd) = p {
-                    self.handle_ui_cmd(cmd);
+                match p {
+                    Push::Ui(cmd) => self.handle_ui_cmd(cmd),
+                    // Asked for at the refresh this push brings.
+                    Push::Update => self.update_asked = None,
+                    Push::Changed => {}
                 }
             }
             if pushed {
@@ -3182,6 +3221,9 @@ fn fresh_short(c: &Value, width: usize) -> String {
 fn is_overlord_role(s: &Value) -> bool {
     rlord_daemon::overlord::is_overlord_role(s["role"].as_str().unwrap_or(""))
 }
+
+/// Between two asks for the newest release (the daemon checks daily).
+const UPDATE_ASK: Duration = Duration::from_secs(10 * 60);
 
 /// How long the highlight must rest before its preview loads.
 const PREVIEW_SETTLE: Duration = Duration::from_millis(80);

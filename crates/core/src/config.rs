@@ -717,19 +717,24 @@ impl Default for LimitsConfig {
     }
 }
 
-/// `rlord update`: which releases it installs.
+/// `rlord update`: which releases it installs; the daily check for a new
+/// one (the list's "available" notice).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
     /// `stable` (X.Y.Z, every platform) or `dev`: the newest release of
     /// either kind, development builds (X.Y.Z-dev.N, macOS only) included.
     pub channel: String,
+    /// Look for a new release on GitHub once a day (the daemon). False:
+    /// never, no notice.
+    pub check: bool,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
         UpdateConfig {
             channel: "stable".into(),
+            check: true,
         }
     }
 }
@@ -1152,9 +1157,12 @@ opencode_summary_model = ""     # for OpenCode sessions too big to summarize
 summary_max_tokens = 150000   # bigger conversations: summarized from excerpts
 
 # `rlord update`: "stable" releases, or "dev" for the newest of any kind
-# (development builds, macOS only, included).
+# (development builds, macOS only, included). Once a day the daemon asks
+# GitHub for the newest release on that channel and the list's header
+# says when one is out; check = false turns that off.
 [update]
 channel = "stable"
+check = true
 
 # A session stopped by a usage limit shows "limited until <time>". Ask the
 # overlord (or `rlord resume-after-limit`) to pick it up when the limit
