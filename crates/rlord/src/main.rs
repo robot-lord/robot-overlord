@@ -2787,7 +2787,9 @@ fn typed_arg(k: &str, v: &str, kind: &str) -> Result<Value> {
 fn context_help(tools: &Value) -> String {
     let mut out = String::from(
         "rlord context <tool> [key=value ...] [--json '{...}']  (rlord tools for this session; \
-         actions ask the user)\n\n",
+         actions ask the user)\n\
+         It needs rlord's socket: in a sandbox, run it outside the sandbox (ask to escalate, \
+         or run it unsandboxed).\n\n",
     );
     for t in tools.as_array().into_iter().flatten() {
         out.push_str(&format!(
@@ -2884,6 +2886,7 @@ mod context_cli_tests {
             h.lines().next().unwrap().contains("actions ask the user"),
             "{h}"
         );
+        assert!(h.contains("outside the sandbox"), "{h}");
         assert!(h.contains("read_history: Read it."), "{h}");
         assert!(h.contains("  session=...  Which"), "{h}");
     }

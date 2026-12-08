@@ -676,6 +676,14 @@ For the implementer to settle and record here:
   (`rlord context --json` from OpenCode and daemon-mode Codex, attribution,
   Codex sandbox and the socket); results go in section 10. Flip
   `CODEX_PROMPT_DEFAULT` if V1 needs the fallback.
+- V2 note (expected, not a bug): Claude in the user's `auto` permission
+  mode ran `create_session` with no prompt (its classifier allowed it),
+  the same as it would a Bash call. The caps are the backstop there.
+- V3 follow-up: daemon-mode Codex ran `rlord context` inside its sandbox
+  without asking and the socket was refused (`Operation not permitted`).
+  The background section and `rlord context help` now tell a sandboxed
+  agent to run it outside the sandbox; re-check that Codex then asks to
+  escalate.
 - A restart of a session-launched Pointer-mode session (Codex without
   hooks, OpenCode) re-sends the background pointer with the overlord's
   wording (`context::restart_prompt` has no launcher at hand).

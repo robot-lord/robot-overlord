@@ -348,7 +348,9 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
          CLI. Look-ups run unasked; anything that changes a session or the \
          user's screen asks the user first. `self` names your own session. \
          With no `{SERVER}` tools, run `{} context --token-file {} --socket {} \
-         help` (each call asks the user).\n",
+         help` (each call asks the user). It needs rlord's socket: in a \
+         sandbox, run it outside the sandbox (ask to escalate, or run it \
+         unsandboxed).\n",
         q(&crate::methods::rlord_bin()),
         q(&token.to_string_lossy()),
         q(&rlord_core::paths::socket_path().to_string_lossy())
@@ -1565,6 +1567,9 @@ mod tests {
         // Use the tools, not the CLI; actions ask the user.
         assert!(tail.contains("not the `rlord`"), "{tail}");
         assert!(tail.contains("asks the user"), "{tail}");
+        // A sandboxed agent (daemon-mode Codex) runs the CLI outside its
+        // sandbox: the socket is refused inside.
+        assert!(tail.contains("outside the sandbox"), "{tail}");
         let rows: Vec<rlord_core::db::ContextRow> = (0..50)
             .map(|i| rlord_core::db::ContextRow {
                 id: i + 1,

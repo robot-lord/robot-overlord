@@ -764,7 +764,9 @@ the schema changed").
   through their shell, `rlord context <tool>` (`rlord context help`
   lists them; `key=value` pairs take `true`/`false`, numbers and comma
   lists where the tool wants them, or pass `--json '{…}'`), and every call
-  goes through their shell's permission prompt, look-ups included.
+  goes through their shell's permission prompt, look-ups included. It
+  needs rlord's socket, so a sandboxed agent (Codex) is told to run it
+  outside its sandbox.
 
 ## Remote Control (from your phone)
 
