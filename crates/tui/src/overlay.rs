@@ -267,6 +267,26 @@ impl SwitchBar {
 
 /// Shown for `HINT_FOR` when the switch key is pressed with only one
 /// overlord.
+/// How often the overlay asks whether a form's request is on its way.
+const OUTBOX_MS: u64 = 500;
+
+/// The top row while a form's request is on its way to the overlord, or
+/// just failed (`overlord.outbox`): None when there is none.
+fn outbox_line(v: &serde_json::Value) -> Option<ratatui::text::Line<'static>> {
+    use ratatui::style::Style;
+    let what = v["what"].as_str()?;
+    Some(match v["error"].as_str() {
+        Some(e) => ratatui::text::Line::from(ratatui::text::Span::styled(
+            format!(" {what} wasn't sent: {e}"),
+            Style::default().fg(crate::theme::red()),
+        )),
+        None => ratatui::text::Line::from(ratatui::text::Span::styled(
+            format!(" ◆ {what} is on its way: it shows up here once the overlord is ready"),
+            Style::default().bold().fg(crate::theme::overlord()),
+        )),
+    })
+}
+
 const ONLY_ONE: &str = "only one overlord: open :overlord <agent> to add another";
 const HINT_FOR: Duration = Duration::from_secs(4);
 
@@ -374,6 +394,9 @@ fn run_loop(
     let mut cursor: Option<(u16, u16)> = None;
     let mut error: Option<String> = None;
     let mut last = Instant::now() - Duration::from_secs(1);
+    // A form's request on its way here, shown in place of the switcher.
+    let mut outbox: Option<ratatui::text::Line<'static>> = None;
+    let mut outbox_at = Instant::now() - Duration::from_secs(1);
     // When a passing hint on the switcher goes.
     let mut hint_until: Option<Instant> = None;
     loop {
@@ -404,6 +427,12 @@ fn run_loop(
                 error = Some(format!("{e:#}"));
             }
             last = Instant::now() - Duration::from_secs(1);
+        }
+        if outbox_at.elapsed() >= Duration::from_millis(OUTBOX_MS) {
+            outbox_at = Instant::now();
+            outbox = client_call(&paths::socket_path(), "overlord.outbox", json!({}))
+                .ok()
+                .and_then(|v| outbox_line(&v));
         }
         if last.elapsed() >= Duration::from_millis(FRAME_MS) {
             last = Instant::now();
@@ -450,10 +479,12 @@ fn run_loop(
             // room for it.
             let top = u16::from(has_top(full.height));
             if top == 1 {
-                let line = switcher
-                    .as_ref()
-                    .map(|(l, _)| l.clone())
-                    .unwrap_or_default();
+                let line = outbox.clone().unwrap_or_else(|| {
+                    switcher
+                        .as_ref()
+                        .map(|(l, _)| l.clone())
+                        .unwrap_or_default()
+                });
                 f.render_widget(
                     Paragraph::new(line).style(
                         ratatui::style::Style::default()
@@ -675,18 +706,18 @@ fn run_loop(
                         return Ok(Exit::Close);
                     }
                     // A click on an agent in the switcher: its overlord.
+                    // (Not while a request's line covers it.)
                     MouseEventKind::Down(MouseButton::Left) if m.row == 0 => {
-                        let picked = switcher.as_ref().zip(view.bar.as_ref()).and_then(
-                            |((_, hits), bar)| {
-                                let (_, _, agent) =
-                                    hits.iter().find(|(a, b, _)| (*a..*b).contains(&m.column))?;
-                                // (The active one: already here.)
-                                bar.agents
-                                    .iter()
-                                    .any(|x| &x.0 == agent && !x.2)
-                                    .then(|| agent.clone())
-                            },
-                        );
+                        let shown = switcher.as_ref().filter(|_| outbox.is_none());
+                        let picked = shown.zip(view.bar.as_ref()).and_then(|((_, hits), bar)| {
+                            let (_, _, agent) =
+                                hits.iter().find(|(a, b, _)| (*a..*b).contains(&m.column))?;
+                            // (The active one: already here.)
+                            bar.agents
+                                .iter()
+                                .any(|x| &x.0 == agent && !x.2)
+                                .then(|| agent.clone())
+                        });
                         match picked {
                             Some(agent) => return Ok(Exit::Switch(agent)),
                             None => continue,
@@ -1218,6 +1249,30 @@ fn tmux_key(k: &KeyEvent) -> Option<TmuxKey> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A form's request on its way takes the top row; a failure says why;
+    /// nothing pending leaves the switcher.
+    #[test]
+    fn the_top_row_says_a_request_is_on_its_way() {
+        let text = |v: serde_json::Value| {
+            super::outbox_line(&v).map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+        };
+        assert_eq!(text(serde_json::Value::Null), None);
+        let on = text(serde_json::json!({"what": "your new-session request"})).unwrap();
+        assert!(
+            on.contains("your new-session request is on its way"),
+            "{on}"
+        );
+        let failed = text(serde_json::json!({"what": "your new-session request",
+                                             "error": "no overlord yet"}))
+        .unwrap();
+        assert!(failed.contains("wasn't sent: no overlord yet"), "{failed}");
+    }
 
     /// The switcher: every agent on the row, clickable where it is drawn;
     /// the key goes round them.

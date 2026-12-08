@@ -118,7 +118,7 @@ pub(crate) struct SetupForm {
 
 /// A setup request on its way to the overlord: its result, and the form
 /// it came from (`App::poll_setup_send`).
-pub(crate) type SetupSend = (mpsc::Receiver<Result<(), String>>, Box<SetupForm>);
+pub(crate) type SetupSend = (mpsc::Receiver<Result<Value, String>>, Box<SetupForm>);
 
 /// What Save does.
 #[derive(Debug, Clone, PartialEq)]
@@ -714,7 +714,7 @@ impl App {
             };
             let (_, mut f) = self.setup_send.take().expect("checked");
             match r {
-                Ok(()) => self.status_line = "sent to the overlord".into(),
+                Ok(_) => self.status_line = "sent to the overlord".into(),
                 Err(e) => {
                     self.setup_reply_flags = None;
                     self.status_line = format!("couldn't reach the overlord: {e}");
@@ -962,13 +962,7 @@ impl App {
                 }
                 // In the background: a stopped overlord can take a while.
                 // The form is kept until it's delivered (`poll_setup_send`).
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = client_call(&paths::socket_path(), "overlord.setup_request", p)
-                        .map(|_| ())
-                        .map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(r);
-                });
+                let rx = self.spawn_call("overlord.setup_request", p);
                 // The overlord's answer reopens it as this form was (first
                 // run, overlay after).
                 self.setup_reply_flags = Some((f.auto, f.then_overlord));
@@ -976,7 +970,7 @@ impl App {
                 // Its answer reopens the form; nothing parked is current.
                 self.pending_setup = None;
                 self.status_line = "sending to the overlord…".into();
-                self.show_overlord();
+                self.land_in_overlord();
             }
         }
     }
@@ -1654,9 +1648,30 @@ mod tests {
         let (tx, srx) = mpsc::channel();
         let f = SetupForm::from_suggest(&sugg(None, &[]), true, false);
         app.setup_send = Some((srx, Box::new(f)));
-        tx.send(Ok(())).unwrap();
+        tx.send(Ok(json!({"sent": true}))).unwrap();
         assert!(!app.poll_setup_send());
         assert_eq!(app.status_line, "sent to the overlord");
+    }
+
+    /// A described folder is sent to the overlord, and the user lands in
+    /// it at once (its overlay forced open, nothing waited on).
+    #[test]
+    fn a_setup_request_lands_in_the_overlord() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.rpc
+            .answers
+            .insert("overlord.status".into(), json!({"exists": true}));
+        let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &[]), true, false);
+        f.describe = Some("mine are in ~/ko".into());
+        app.save_setup_form(Box::new(f));
+        assert_eq!(
+            app.rpc.spawned_methods(),
+            ["overlord.setup_request", "ui.overlord"]
+        );
+        assert!(app.rpc.landed(), "{:?}", app.rpc.calls);
+        assert!(app.setup_send.is_some());
     }
 
     /// ←/→ on the roots row cycles the overlord's proposal, only the code

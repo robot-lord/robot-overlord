@@ -12,6 +12,23 @@
 use super::*;
 use ratatui::widgets::Clear;
 
+/// `ui.overlord`'s params from this terminal: `show` None toggles it,
+/// Some forces it.
+fn overlay_params(show: Option<bool>) -> Value {
+    // (Not asked in tests: that runs rlord's tmux.)
+    #[cfg(not(test))]
+    let mut p = json!({
+        "client": tmux::current_client(),
+        "from": tmux::current_session(),
+    });
+    #[cfg(test)]
+    let mut p = json!({});
+    if let Some(show) = show {
+        p["show"] = json!(show);
+    }
+    p
+}
+
 /// First-run setup: everything defaulted, Enter launches. One overlord:
 /// its agent, model, effort and Remote Control, each pickable.
 pub(crate) struct Setup {
@@ -726,11 +743,39 @@ impl App {
     /// `rlord overlay`); the daemon starts it if needed. No overlord yet →
     /// the setup dialog.
     pub(crate) fn show_overlord(&mut self) {
-        let params = json!({
-            "client": tmux::current_client(),
-            "from": tmux::current_session(),
-        });
+        let params = overlay_params(None);
         self.call("ui.overlord", params);
+    }
+
+    /// A form just sent the overlord a request: land the user in it, to
+    /// watch it arrive. Forced open (`show: true`: never the toggle,
+    /// which would close an overlay the daemon thinks is up), and from
+    /// another thread: the daemon starts a stopped overlord first, and the
+    /// list doesn't wait on that.
+    pub(crate) fn land_in_overlord(&mut self) {
+        let rx = self.spawn_call("ui.overlord", overlay_params(Some(true)));
+        self.landing = Some(rx);
+    }
+
+    /// The overlay `land_in_overlord` asked for: said only if it
+    /// couldn't open. True when the screen changed.
+    pub(crate) fn poll_landing(&mut self) -> bool {
+        let Some(rx) = &self.landing else {
+            return false;
+        };
+        let r = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Disconnected) => Ok(Value::Null),
+        };
+        self.landing = None;
+        match r {
+            Err(e) => {
+                self.status_line = format!("couldn't open the overlord: {e}");
+                true
+            }
+            Ok(_) => false,
+        }
     }
 
     pub(crate) fn draw_setup(&self, f: &mut Frame, s: &Setup) {

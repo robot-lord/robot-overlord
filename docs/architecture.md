@@ -1689,6 +1689,16 @@ including when the active one hits a usage limit.
   `confirm_new_session` command) with corrected hints marked; sending it
   back says `confirmed: yes`. This describe → propose → confirm loop is the
   pattern for config-style input (CLAUDE.md). `rlord overlord ask` is the CLI.
+  Every TUI flow that hands the overlord the user's words (the `n` form
+  and its confirm round, the code-folder form's description, the import
+  offer's `y`) lands the user in the overlord: `App::land_in_overlord`
+  asks `ui.overlord` with `show: true` (reopened, never toggled shut) on
+  another thread, so the list never waits on the overlord starting. The
+  message opens with a `(From rlord's …)` line for the user
+  (`ask::preface`), which `overlord.md` tells the overlord to ignore.
+  While it is on its way (`ask::deliver`), the overlay's top row says so
+  (`overlord.outbox`, polled twice a second); a failure stays there 30s,
+  and the form comes back with it.
   The overlord launches with the description as `prompt` and its own
   findings as `context` and `related`, never inside the prompt ("Session
   background"); `overlord.md` says so, and a test checks it no longer
