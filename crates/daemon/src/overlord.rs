@@ -641,12 +641,6 @@ pub fn roster_rows(db: &Db) -> Result<(Vec<Session>, Option<String>)> {
     Ok((all(db)?, session(db)?.map(|s| s.id)))
 }
 
-/// The overlay popup's style: a wash of the overlord's colour.
-pub fn overlay_style(cfg: &Config) -> String {
-    let p = themes::resolve(&cfg.theme, themes::system_is_dark());
-    format!("bg={}", p.overlay_bg().tmux())
-}
-
 /// The overlord's color in the current theme (tmux spelling).
 pub fn color(cfg: &Config) -> String {
     themes::resolve(&cfg.theme, themes::system_is_dark())

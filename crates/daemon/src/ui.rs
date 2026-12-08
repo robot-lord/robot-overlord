@@ -262,7 +262,10 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         &d.config().overlord.height,
         &title,
         &format!("fg={}", crate::overlord::color(&d.config())),
-        &crate::overlord::overlay_style(&d.config()),
+        // The terminal's own colours: the agent inside picked its text
+        // colours for those (a painted background clashed with them). The
+        // overlord's colour is on the border and title.
+        tmux::plain_popup_style(),
         &cmd,
     )?;
     *d.overlay.lock().expect("ui mutex") = Some((client, token));

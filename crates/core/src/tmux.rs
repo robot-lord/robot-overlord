@@ -78,6 +78,7 @@ pub fn write_conf() -> Result<()> {
             shell_quote(&profile.to_string_lossy())
         ));
     }
+    conf.push_str(THEME_HOOKS);
     if local.exists() {
         conf.push_str(&format!(
             "source-file {}\n",
@@ -690,7 +691,7 @@ pub fn current_client() -> Option<String> {
 /// Open a popup on `client` running `cmd`, without waiting for it to close
 /// (`display-popup` blocks until then). Closes any popup already open there.
 /// `border` is a tmux style for the popup's border (`fg=#cba6f7`), `style`
-/// the popup's own (`bg=#1d1828`; without it tmux paints the window style).
+/// the popup's own (`plain_popup_style`).
 #[allow(clippy::too_many_arguments)]
 pub fn open_popup(
     client: &str,
@@ -1144,13 +1145,14 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         }
         return Ok(());
     }
-    run(&[
-        "set-option",
-        "-t",
-        &t,
-        HINTS_OPT,
-        &format!("#[fg=colour245] {hints} #[default]"),
-    ])?;
+    // In the user's own bar: muted grey, whatever their colours. In
+    // rlord's bar: the bar's own text colour.
+    let styled = if profile_on {
+        format!("#[fg=colour245] {hints} #[default]")
+    } else {
+        format!(" {hints} ")
+    };
+    run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
     if profile_on {
         if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
             return Ok(()); // their profile hides the bar: respect it
@@ -1176,8 +1178,8 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
     }
     for (opt, val) in [
         ("status", "on"),
-        ("status-style", "bg=default,fg=colour245"),
-        ("status-left", " #S "),
+        ("status-style", BAR_STYLE),
+        ("status-left", BAR_LEFT),
         ("status-left-length", "40"),
         ("status-right", HINTS_REF),
         ("status-right-length", "60"),
@@ -1187,6 +1189,55 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         run(&["set-option", "-t", &t, opt, val])?;
     }
     Ok(())
+}
+
+/// The agent session bar (no profile): a soft band a shade off the
+/// terminal's background, muted text, the session's name in the
+/// terminal's own text colour. tmux (3.6 and later) reports each client's
+/// light or dark background through the `client-light-theme` / `client-dark-theme`
+/// hooks; rlord's server config (`THEME_HOOKS`) has them set
+/// `@rlord-bar-style`, and the bar reads it. Until a terminal reports its
+/// theme (or on an older tmux), the option is unset: the plain bar, no
+/// band.
+const BAR_STYLE: &str = "#{?@rlord-bar-style,#{@rlord-bar-style},bg=default#,fg=colour245}";
+const BAR_LEFT: &str = " #{?@rlord-bar-style,#[fg=terminal],}#S ";
+
+/// The hooks behind `BAR_STYLE`, for a server whose tmux runs them (3.6
+/// and later, as the profile import also assumes: `tmux_profile`). Gated
+/// in the config on the server's own `#{version}`, since the tmux on PATH
+/// may be newer than the running server. Index 90 (as the presence hooks):
+/// the light/dark hooks an imported profile brings keep index 0. Before
+/// `tmux.local.conf`, so the user's own lines win. The option is
+/// server-wide: with two terminals attached, the last to report a theme
+/// sets the band for both.
+const THEME_HOOKS: &str = r##"%if "#{m/r:^(next-)?(3[.]([6-9]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}"
+set-hook -g client-light-theme[90] 'set -g @rlord-bar-style "bg=#e3e5ea,fg=#636875"'
+set-hook -g client-dark-theme[90] 'set -g @rlord-bar-style "bg=#2a2c33,fg=#9a9eaa"'
+%endif
+"##;
+
+/// Whether the running rlord server's tmux is 3.8 or later (a regex over
+/// its `#{version}`; one tmux call).
+fn server_at_least_3_8() -> bool {
+    run(&[
+        "display-message",
+        "-p",
+        r"#{m/r:^(next-)?(3[.]([89]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}",
+    ])
+    .is_ok_and(|v| v.trim() == "1")
+}
+
+/// A popup in the terminal's own colours, so what runs in it looks as it
+/// does in a plain terminal whatever its theme. tmux 3.8's default
+/// `popup-style` is a grey block (`bg=themedarkgrey`): `terminal` names
+/// the terminal's own colour there. Older tmux has no `terminal` colour
+/// and a plain default popup style.
+pub fn plain_popup_style() -> &'static str {
+    if server_at_least_3_8() {
+        "bg=terminal,fg=terminal"
+    } else {
+        "bg=default,fg=default"
+    }
 }
 
 /// Session option holding the styled key hints, and how status-right
@@ -1852,6 +1903,39 @@ mod tests {
         assert_eq!(opt("status").trim(), "on");
         assert_eq!(opt("status-right").trim(), HINTS_REF);
         assert!(opt(HINTS_OPT).contains("⌥d list"));
+        // The overlay's style is one this tmux accepts (and it isn't the
+        // default grey popup block).
+        run(&["set-option", "-g", "popup-style", plain_popup_style()]).unwrap();
+        let ps = run(&["show-options", "-gv", "popup-style"]).unwrap();
+        assert_eq!(ps.trim(), plain_popup_style());
+        run(&["set-option", "-gu", "popup-style"]).unwrap();
+        // The bar reads the theme hooks' style; none reported yet: plain.
+        assert_eq!(opt("status-style").trim(), BAR_STYLE);
+        assert_eq!(opt("status-left").trim(), BAR_LEFT.trim());
+        let shown =
+            |f: &str| run(&["display-message", "-p", "-t", &format!("={name}:"), f]).unwrap();
+        assert_eq!(shown(BAR_STYLE).trim(), "bg=default,fg=colour245");
+        // The generated hook lines load (on this tmux, if it has them),
+        // at index 90, leaving index 0 to the user's.
+        let conf = std::env::temp_dir().join(format!("rlord-hooks-{}.conf", std::process::id()));
+        std::fs::write(&conf, THEME_HOOKS).unwrap();
+        run(&["source-file", &conf.to_string_lossy()]).unwrap();
+        let _ = std::fs::remove_file(&conf);
+        let hooks = run(&["show-hooks", "-g"]).unwrap();
+        if server_at_least_3_8() {
+            assert!(hooks.contains("client-light-theme[90]"), "{hooks}");
+            assert!(hooks.contains("@rlord-bar-style"), "{hooks}");
+            // What the light-theme hook runs, then the band.
+            run(&[
+                "set-option",
+                "-g",
+                "@rlord-bar-style",
+                "bg=#e3e5ea,fg=#636875",
+            ])
+            .unwrap();
+            assert_eq!(shown(BAR_STYLE).trim(), "bg=#e3e5ea,fg=#636875");
+            run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+        }
         // ...and in front of the profile's own status-right, once.
         run(&[
             "set-option",

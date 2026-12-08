@@ -1163,8 +1163,15 @@ Deliberately thin — no business logic; if the TUI dies the fleet doesn't care.
 
 All tmux use goes to a dedicated server, `tmux -L rlord`, started with a
 generated `<data>/tmux.conf`. That config turns the status bar off, sets no
-prefix, unbinds the prefix table, and turns mouse and extended keys on. It
-sources `tmux.local.conf` if present. The only root-table bindings are
+prefix, unbinds the prefix table, and turns mouse and extended keys on. On a tmux that reports the terminal's light or dark background (3.6+,
+gated by `%if` on the server's `#{version}`), it adds
+`client-light-theme[90]` / `client-dark-theme[90]` hooks that set the
+server-wide `@rlord-bar-style`, which the agent session bar reads (plain
+until a terminal reports; index 90 leaves index 0 to an imported
+profile's hooks). Last, it sources `tmux.local.conf` if present, so the
+user's lines win. The overlord overlay popup uses the terminal's own
+colours (`tmux::plain_popup_style`), never a painted background: the
+agent inside picked its text colours for those. The only root-table bindings are
 rlord's navigation keys. Every tmux invocation goes through
 `core::tmux::tmux_cmd()`. It adds `-L rlord -f <conf>` and drops an enclosing
 `TMUX` that points at the user's own server (it keeps one pointing at ours,
