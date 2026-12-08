@@ -1193,8 +1193,8 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
 
 /// The agent session bar (no profile): a soft band a shade off the
 /// terminal's background, muted text, the session's name in the
-/// terminal's own text colour. tmux 3.8 reports each client's light or
-/// dark background through the `client-light-theme` / `client-dark-theme`
+/// terminal's own text colour. tmux (3.6 and later) reports each client's
+/// light or dark background through the `client-light-theme` / `client-dark-theme`
 /// hooks; rlord's server config (`THEME_HOOKS`) has them set
 /// `@rlord-bar-style`, and the bar reads it. Until a terminal reports its
 /// theme (or on an older tmux), the option is unset: the plain bar, no
@@ -1210,7 +1210,7 @@ const BAR_LEFT: &str = " #{?@rlord-bar-style,#[fg=terminal],}#S ";
 /// `tmux.local.conf`, so the user's own lines win. The option is
 /// server-wide: with two terminals attached, the last to report a theme
 /// sets the band for both.
-const THEME_HOOKS: &str = r##"%if "#{m/r:^(next-)?(3\.([6-9]|[1-9][0-9])|[4-9]\.|[1-9][0-9]+\.),#{version}}"
+const THEME_HOOKS: &str = r##"%if "#{m/r:^(next-)?(3[.]([6-9]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}"
 set-hook -g client-light-theme[90] 'set -g @rlord-bar-style "bg=#e3e5ea,fg=#636875"'
 set-hook -g client-dark-theme[90] 'set -g @rlord-bar-style "bg=#2a2c33,fg=#9a9eaa"'
 %endif
@@ -1222,7 +1222,7 @@ fn server_at_least_3_8() -> bool {
     run(&[
         "display-message",
         "-p",
-        r"#{m/r:^(next-)?(3\.([89]|[1-9][0-9])|[4-9]\.|[1-9][0-9]+\.),#{version}}",
+        r"#{m/r:^(next-)?(3[.]([89]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}",
     ])
     .is_ok_and(|v| v.trim() == "1")
 }

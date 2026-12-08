@@ -22,8 +22,6 @@ impl Rgb {
     }
 }
 
-impl Palette {}
-
 const fn h(hex: u32) -> Rgb {
     Rgb::Hex((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
