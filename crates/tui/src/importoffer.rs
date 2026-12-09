@@ -64,16 +64,12 @@ impl App {
             self.overlay_after_offer();
         }
         if let Some(rx) = &self.import_send {
-            let r = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the request was lost".into())),
-            };
+            let r = try_reply(rx, "the request was lost");
             if let Some(r) = r {
                 self.import_send = None;
                 changed = true;
                 match r {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.status_line =
                             "sent to the overlord: it proposes a list for you to approve".into();
                     }
@@ -111,21 +107,11 @@ impl App {
                 // Sent in the background; `poll_import_offer` says how it
                 // went. The daemon records the answer only once it's sent.
                 self.import_offer_error = None;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = client_call(
-                        &paths::socket_path(),
-                        "setup.import_answer",
-                        json!({"answer": "yes"}),
-                    )
-                    .map(drop)
-                    .map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(r);
-                });
+                let rx = self.spawn_call("setup.import_answer", json!({"answer": "yes"}));
                 self.import_send = Some(rx);
                 self.status_line = "sending to the overlord…".into();
                 self.import_then_overlord = false;
-                self.show_overlord();
+                self.land_in_overlord();
             }
             KeyCode::Char('d') => {
                 match client_call(
@@ -214,5 +200,29 @@ impl App {
             )));
         }
         self.draw_timed(f, shown, WIDTH, "Import your sessions", lines);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `y` sends the overlord the import request and lands the user in
+    /// it at once (its overlay forced open, nothing waited on).
+    #[test]
+    fn yes_lands_in_the_overlord() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.handle_import_offer(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            Shown::seen_long_ago(),
+        );
+        assert_eq!(
+            app.rpc.spawned_methods(),
+            ["setup.import_answer", "ui.overlord"]
+        );
+        assert!(app.rpc.landed(), "{:?}", app.rpc.calls);
+        assert!(app.import_send.is_some());
     }
 }

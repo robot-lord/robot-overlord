@@ -83,6 +83,9 @@ pub struct Daemon {
     /// clear its successor).
     pub(crate) overlay: Mutex<Option<(String, u64)>>,
     pub(crate) overlay_seq: std::sync::atomic::AtomicU64,
+    /// A form's request on its way to the overlord, for the overlay
+    /// (`ask::deliver`).
+    pub(crate) outbox: ask::Outbox,
     /// Held while text is pasted into the overlord, and while an idle one
     /// is restarted fresh: the two must not overlap. (Taken before
     /// `sessions` and the DB.)
@@ -129,6 +132,7 @@ impl Daemon {
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
+            outbox: Default::default(),
             overlord_send: Mutex::new(()),
             sessions: Default::default(),
             warm: Default::default(),
@@ -1081,6 +1085,9 @@ impl Daemon {
             "setup.import_answer" => import_offer::answer(self, params),
             "ui.confirm_setup" => setup::confirm(self, params),
             "overlord.setup_request" => ask::setup_request(self, params),
+            // (Cheap, and not `ui.`: the overlay asks twice a second, and
+            // a `ui.` call wakes the attention watcher.)
+            "overlord.outbox" => Ok(self.outbox.view()),
             "keys.list" => ui::keys_list(self),
             "config.reload" => self.reload_config(),
             "ui.view.set" => ui::set_view(self, params),

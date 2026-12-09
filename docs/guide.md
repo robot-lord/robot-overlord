@@ -97,8 +97,10 @@ without checking, so create it yourself; your home folder itself is
 taken only after a second `enter`, since the finder then scans all of
 it; a system folder or a repo is refused). `enter` saves
 it. With an overlord, an optional box lets you describe it in your own
-words instead ("work in ~/ko, personal in ~/proj"): the overlord reopens
-the form with its reading of that, and saving saves what it shows. `esc`
+words instead ("work in ~/ko, personal in ~/proj"): saving then sends
+it to the overlord as a message and opens its overlay, and the overlord
+reopens the form with its reading of that. Saving that saves what it
+shows. `esc`
 puts it off until the next start; `ctrl-d` there stops asking (with no code
 folder, the finder then lists only repos you've used, unless `repo_roots`
 is set). `:setup` opens it any time, `rlord setup [PATH]` does the same
@@ -339,8 +341,12 @@ want, as long as you like, and adjust the defaults (repo, or "let the
 overlord pick"; model; worktree; tags, prefilled with the group you're
 viewing). `Enter` adds a new line in the
 request; `shift-enter` (or `ctrl-s`) sends it. The overlord names the session and launches it.
-It may ask a quick question or do a little groundwork first (its overlay
-opens so you see it); say "launch as is" in the request to skip that. The
+Sending it takes you straight to the overlord's overlay: the form only
+sends it a message, and you can type the same request there yourself.
+The overlay's top row says so while the request is on its way (the
+overlord may still be starting) and for a moment after; if it can't be
+sent, the form comes back with why. It may ask a quick question or do a little
+groundwork first; say "launch as is" in the request to skip that. The
 session's first prompt is your request word for word. What the overlord
 found (file paths, your answers to its questions, related sessions) goes
 to the session separately, as **background**: labelled as the overlord's
@@ -653,8 +659,8 @@ and thread index), so it doesn't matter what started them.
 
 - **Offered on first run**: while rlord has no sessions besides the
   overlord and Claude Code or Codex conversations exist, it offers this
-  once the code-folder form closes. `y` opens the
-  overlord and asks it to import your sessions, `d` stops asking, Esc asks
+  once the code-folder form closes. `y` sends the overlord a message
+  asking it to import your sessions and opens it, `d` stops asking, Esc asks
   again next start.
 - **Ask the overlord**: "import my sessions from the last month". It proposes
   which to import, archive or skip, with names and groups. Nothing is

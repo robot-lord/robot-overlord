@@ -308,7 +308,7 @@ struct App {
     /// The offer applies, waiting for nothing else to be open.
     import_offer_ready: bool,
     /// A `y` on its way to the overlord (`poll_import_offer`).
-    import_send: Option<mpsc::Receiver<Result<(), String>>>,
+    import_send: Option<mpsc::Receiver<Result<Value, String>>>,
     /// `setup.import_offer` on its way (None inside: not reached).
     import_offer_rx: Option<mpsc::Receiver<Option<Value>>>,
     /// Why the last `y` wasn't sent, shown when the offer reopens.
@@ -341,6 +341,19 @@ struct App {
     launch_send: Option<newform::LaunchSend>,
     /// That form, to reopen with its error once nothing else is open.
     launch_retry: Option<Box<newform::NewForm>>,
+    /// An `n` form's request on its way to the overlord (a stopped one
+    /// takes a while to start), and the form it came from
+    /// (`poll_request`).
+    request_send: Option<newform::LaunchSend>,
+    /// `n` forms whose request wasn't delivered, oldest first, each to
+    /// reopen with its error once nothing else is open.
+    request_retry: std::collections::VecDeque<Box<newform::NewForm>>,
+    /// The overlay asked for (`show_overlord`, `land_in_overlord`): only
+    /// its error is said.
+    landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
+    /// Tests: the daemon calls made, and canned answers (no socket).
+    #[cfg(test)]
+    rpc: TestRpc,
     /// The sent form's (first run, overlay after), for the overlord's
     /// answer (`open_setup_from`).
     setup_reply_flags: Option<(bool, bool)>,
@@ -424,6 +437,11 @@ impl App {
             setup_rx: None,
             launch_send: None,
             launch_retry: None,
+            request_send: None,
+            request_retry: Default::default(),
+            landing: None,
+            #[cfg(test)]
+            rpc: TestRpc::default(),
             setup_put_off: false,
             auto_resume_asked: false,
             auto_resume_pending: false,
@@ -459,13 +477,42 @@ impl App {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Option<Value> {
-        match client_call(&paths::socket_path(), method, params) {
+        #[cfg(not(test))]
+        let r = client_call(&paths::socket_path(), method, params);
+        // (Tests never reach a daemon: recorded, and answered from
+        // `rpc.answers` or as if no daemon ran.)
+        #[cfg(test)]
+        let r = self.rpc.call(method, params);
+        match r {
             Ok(v) => Some(v),
             Err(e) => {
                 self.status_line = format!("error: {e:#}");
                 None
             }
         }
+    }
+
+    /// `method` on another thread, so the list never waits on it (the
+    /// overlord may be starting): its answer comes on the receiver.
+    fn spawn_call(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> mpsc::Receiver<std::result::Result<Value, String>> {
+        let (tx, rx) = mpsc::channel();
+        // (Tests: recorded with its sender, for the test to answer.)
+        #[cfg(test)]
+        self.rpc.spawned.push((method.to_string(), params, tx));
+        #[cfg(not(test))]
+        {
+            let method = method.to_string();
+            std::thread::spawn(move || {
+                let r = client_call(&paths::socket_path(), &method, params)
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+            });
+        }
+        rx
     }
 
     /// Make `agent`'s overlord the active one (the row's menu,
@@ -992,7 +1039,9 @@ impl App {
             if self.poll_setup()
                 || self.poll_setup_send()
                 || self.poll_fork()
+                || self.poll_request()
                 || self.poll_launch()
+                || self.poll_landing()
                 || self.poll_import_offer()
                 || self.poll_auto_resume()
             {
@@ -3031,6 +3080,63 @@ fn edit_in_editor(
     };
     let _ = std::fs::remove_file(&path);
     r
+}
+
+/// A background call's answer (`App::spawn_call`), once it has come:
+/// None while it hasn't; a sender gone without one reads as `lost`.
+fn try_reply<T>(
+    rx: &mpsc::Receiver<std::result::Result<T, String>>,
+    lost: &str,
+) -> Option<std::result::Result<T, String>> {
+    match rx.try_recv() {
+        Ok(r) => Some(r),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(lost.into())),
+    }
+}
+
+/// Tests' stand-in for the daemon socket (`App::call`, `App::spawn_call`).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestRpc {
+    /// Calls made on the UI thread.
+    pub calls: Vec<(String, Value)>,
+    /// What those calls answer, by method (missing: an error).
+    pub answers: std::collections::HashMap<String, Value>,
+    /// Calls made on another thread, with the sender to answer each.
+    #[allow(clippy::type_complexity)]
+    pub spawned: Vec<(
+        String,
+        Value,
+        mpsc::Sender<std::result::Result<Value, String>>,
+    )>,
+}
+
+#[cfg(test)]
+impl TestRpc {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.calls.push((method.to_string(), params));
+        self.answers
+            .get(method)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no daemon in tests"))
+    }
+
+    /// The methods called on another thread, in order.
+    pub fn spawned_methods(&self) -> Vec<&str> {
+        self.spawned.iter().map(|(m, ..)| m.as_str()).collect()
+    }
+
+    /// The overlay was asked for the way a form's request lands the user
+    /// in the overlord: forced open (never the toggle), off the UI thread.
+    pub fn landed(&self) -> bool {
+        let forced = self
+            .spawned
+            .iter()
+            .any(|(m, p, _)| m == "ui.overlord" && p["show"] == true && p["landing"] == true);
+        let waited = self.calls.iter().any(|(m, _)| m == "ui.overlord");
+        forced && !waited
+    }
 }
 
 /// The session list's column widths, shared by the list (what to draw) and

@@ -12,6 +12,23 @@
 use super::*;
 use ratatui::widgets::Clear;
 
+/// `ui.overlord`'s params from this terminal: `show` None toggles it,
+/// Some forces it.
+fn overlay_params(show: Option<bool>) -> Value {
+    // (Not asked in tests: that runs rlord's tmux.)
+    #[cfg(not(test))]
+    let mut p = json!({
+        "client": tmux::current_client(),
+        "from": tmux::current_session(),
+    });
+    #[cfg(test)]
+    let mut p = json!({});
+    if let Some(show) = show {
+        p["show"] = json!(show);
+    }
+    p
+}
+
 /// First-run setup: everything defaulted, Enter launches. One overlord:
 /// its agent, model, effort and Remote Control, each pickable.
 pub(crate) struct Setup {
@@ -725,12 +742,42 @@ impl App {
     /// Open the overlord over this terminal (a tmux popup running
     /// `rlord overlay`); the daemon starts it if needed. No overlord yet →
     /// the setup dialog.
+    /// From another thread: the daemon starts a stopped overlord first,
+    /// and the list doesn't wait on that (`poll_landing` says an error).
     pub(crate) fn show_overlord(&mut self) {
-        let params = json!({
-            "client": tmux::current_client(),
-            "from": tmux::current_session(),
-        });
-        self.call("ui.overlord", params);
+        let rx = self.spawn_call("ui.overlord", overlay_params(None));
+        self.landing = Some(rx);
+    }
+
+    /// A form just sent the overlord a request: land the user in it, to
+    /// watch it arrive. Forced open (`show: true`: never the toggle,
+    /// which would close an overlay the daemon thinks is up), and like
+    /// `show_overlord` from another thread.
+    pub(crate) fn land_in_overlord(&mut self) {
+        let mut params = overlay_params(Some(true));
+        // (The overlay then shows the request on its way.)
+        params["landing"] = json!(true);
+        let rx = self.spawn_call("ui.overlord", params);
+        self.landing = Some(rx);
+    }
+
+    /// The overlay `land_in_overlord` asked for: said only if it
+    /// couldn't open. True when the screen changed.
+    pub(crate) fn poll_landing(&mut self) -> bool {
+        let Some(rx) = &self.landing else {
+            return false;
+        };
+        let Some(r) = try_reply(rx, "the request was lost") else {
+            return false;
+        };
+        self.landing = None;
+        match r {
+            Err(e) => {
+                self.status_line = format!("couldn't open the overlord: {e}");
+                true
+            }
+            Ok(_) => false,
+        }
     }
 
     pub(crate) fn draw_setup(&self, f: &mut Frame, s: &Setup) {
@@ -1163,6 +1210,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Option-O and the startup paths open the overlay off the UI thread
+    /// too (the daemon may start the overlord first), as a toggle.
+    #[test]
+    fn showing_the_overlord_never_waits() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.show_overlord();
+        assert_eq!(app.rpc.spawned_methods(), ["ui.overlord"]);
+        assert!(app.rpc.spawned[0].1.get("show").is_none(), "a toggle");
+        assert!(app.rpc.calls.is_empty(), "{:?}", app.rpc.calls);
+        app.rpc.spawned[0]
+            .2
+            .send(Err("no terminal".into()))
+            .unwrap();
+        assert!(app.poll_landing());
+        assert!(app.status_line.contains("no terminal"));
+    }
 
     /// The limit offer opens only when the daemon says to ask, and lists
     /// where to go.

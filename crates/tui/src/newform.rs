@@ -1306,16 +1306,52 @@ impl App {
             ));
             return Ok(Some(f));
         }
-        std::thread::spawn(move || {
-            let _ = client_call(&paths::socket_path(), "overlord.new_session", params);
-        });
-        self.status_line = if f.confirmed {
-            "confirmed — the overlord is launching it".into()
-        } else {
-            "sent to the overlord".into()
-        };
-        self.show_overlord();
+        // One at a time: a second waits for the first's answer.
+        if self.request_send.is_some() {
+            f.error = Some("a request is still on its way: try again in a moment".into());
+            return Ok(Some(f));
+        }
+        let rx = self.spawn_call("overlord.new_session", params);
+        // Kept until it's delivered: a failure brings it back.
+        self.request_send = Some((rx, f));
+        self.status_line = "sending to the overlord…".into();
+        self.land_in_overlord();
         Ok(None)
+    }
+
+    /// The `n` form's request, once delivered (the event loop asks on
+    /// each pass): said in the status line; on failure the form comes back
+    /// with the error, once nothing else is open (several wait their
+    /// turn: a description is never lost). True when the screen changed.
+    pub(crate) fn poll_request(&mut self) -> bool {
+        let mut changed = false;
+        let reply = self
+            .request_send
+            .as_ref()
+            .and_then(|(rx, _)| try_reply(rx, "the request was lost"));
+        if let Some(r) = reply {
+            let (_, mut f) = self.request_send.take().expect("checked");
+            changed = true;
+            match r {
+                Ok(_) => {
+                    self.status_line = if f.confirmed {
+                        "confirmed — the overlord is launching it".into()
+                    } else {
+                        "sent to the overlord".into()
+                    };
+                }
+                Err(e) => {
+                    self.status_line = format!("not sent to the overlord: {e}");
+                    f.error = Some(format!("not sent: {e}"));
+                    self.request_retry.push_back(f);
+                }
+            }
+        }
+        if !self.request_retry.is_empty() && matches!(self.mode, Mode::Normal) {
+            self.mode = Mode::NewSession(self.request_retry.pop_front().expect("checked"));
+            changed = true;
+        }
+        changed
     }
 
     fn submit_manual(&mut self, mut f: Box<NewForm>) -> Result<Option<Box<NewForm>>> {
@@ -1351,12 +1387,7 @@ impl App {
             return Ok(Some(f));
         }
         // Off this thread: the launch may wait on a fetch (its base).
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let r = client_call(&paths::socket_path(), "session.new", params)
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(r);
-        });
+        let rx = self.spawn_call("session.new", params);
         self.status_line = "launching…".into();
         self.launch_send = Some((rx, f));
         Ok(None)
@@ -1368,10 +1399,8 @@ impl App {
     /// screen changed.
     pub(crate) fn poll_launch(&mut self) -> bool {
         if let Some((rx, _)) = &self.launch_send {
-            let r = match rx.try_recv() {
-                Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => return false,
-                Err(mpsc::TryRecvError::Disconnected) => Err("the launch was lost".into()),
+            let Some(r) = try_reply(rx, "the launch was lost") else {
+                return false;
             };
             let (_, mut f) = self.launch_send.take().expect("checked");
             match r {
@@ -2370,5 +2399,81 @@ mod tests {
         assert_eq!(theme::wrapped_rows("aaaa bbbb cc", 10), 2);
         // A word too long for a row breaks across rows.
         assert_eq!(theme::wrapped_rows(&"x".repeat(25), 10), 3);
+    }
+
+    /// Sending the `n` form lands the user in the overlord at once (its
+    /// overlay forced open, nothing waited on), and a request that
+    /// wasn't delivered brings the form back with why.
+    #[test]
+    fn sending_a_request_lands_in_the_overlord() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let keys = KeyMap::from_config(&Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.rpc
+            .answers
+            .insert("overlord.status".into(), json!({"exists": true}));
+        let mut f = form(&mut app);
+        f.prompt = "fix the login flake".into();
+        assert!(app.submit_request(f).unwrap().is_none(), "form closed");
+        assert_eq!(
+            app.rpc.spawned_methods(),
+            ["overlord.new_session", "ui.overlord"]
+        );
+        assert!(app.rpc.landed(), "{:?}", app.rpc.calls);
+        assert_eq!(app.status_line, "sending to the overlord…");
+        // A second, while the first is on its way: kept, not sent.
+        let mut again = form(&mut app);
+        again.prompt = "another".into();
+        let kept = app.submit_request(again).unwrap().expect("kept open");
+        assert!(kept.error.as_deref().unwrap().contains("still on its way"));
+        // Not delivered: the form comes back with its text and why, even
+        // with a failed manual launch waiting to reopen too (both kept).
+        let mut launch = form(&mut app);
+        launch.kind = FormKind::Manual;
+        launch.error = Some("not launched".into());
+        app.launch_retry = Some(launch);
+        let tx = app.rpc.spawned[0].2.clone();
+        tx.send(Err("the overlord is waiting on you".into()))
+            .unwrap();
+        assert!(app.poll_request());
+        assert!(
+            app.status_line.contains("waiting on you"),
+            "{}",
+            app.status_line
+        );
+        assert!(app.launch_retry.is_some(), "the launch's form is kept");
+        let Mode::NewSession(back) = &app.mode else {
+            panic!("form not back")
+        };
+        assert_eq!(back.prompt, "fix the login flake");
+        assert!(back.error.as_deref().unwrap().contains("waiting on you"));
+        // Delivered: said so.
+        app.mode = Mode::Normal;
+        let mut f = form(&mut app);
+        f.prompt = "x".into();
+        app.submit_request(f).unwrap();
+        let (_, _, tx) = &app.rpc.spawned[app.rpc.spawned.len() - 2];
+        tx.send(Ok(json!({"sent": true}))).unwrap();
+        assert!(app.poll_request());
+        assert_eq!(app.status_line, "sent to the overlord");
+        assert!(matches!(app.mode, Mode::Normal));
+        // Two failing while something else is open: both wait, in order.
+        for p in ["one", "two"] {
+            let mut f = form(&mut app);
+            f.prompt = p.into();
+            app.submit_request(f).unwrap();
+            app.mode = Mode::Help;
+            let n = app.rpc.spawned.len();
+            app.rpc.spawned[n - 2].2.send(Err(p.into())).unwrap();
+            assert!(app.poll_request());
+        }
+        assert_eq!(app.request_retry.len(), 2);
+        app.mode = Mode::Normal;
+        assert!(app.poll_request());
+        let Mode::NewSession(back) = &app.mode else {
+            panic!("form not back")
+        };
+        assert_eq!(back.prompt, "one");
+        assert_eq!(app.request_retry.len(), 1);
     }
 }

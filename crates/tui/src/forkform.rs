@@ -178,13 +178,7 @@ impl App {
         // Off the UI thread (OpenCode's fork call, a worktree, the hooks
         // check take a while): the list stays live and says so.
         self.status_line = format!("forking {}…", f.parent_name);
-        let (tx, rx) = mpsc::channel();
-        let params = f.params();
-        std::thread::spawn(move || {
-            let r = client_call(&paths::socket_path(), "session.fork", params)
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(r);
-        });
+        let rx = self.spawn_call("session.fork", f.params());
         self.fork_send = Some((rx, f));
     }
 
@@ -194,12 +188,7 @@ impl App {
     pub(crate) fn poll_fork(&mut self) -> bool {
         let mut changed = false;
         if let Some((rx, _)) = &self.fork_send {
-            let r = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the request was lost".into())),
-            };
-            if let Some(r) = r {
+            if let Some(r) = try_reply(rx, "the request was lost") {
                 let (_, mut f) = self.fork_send.take().expect("checked");
                 match r {
                     Ok(v) => {

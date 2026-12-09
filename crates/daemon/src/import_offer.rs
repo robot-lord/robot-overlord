@@ -72,7 +72,7 @@ pub(crate) fn answer(d: &Daemon, params: &Value) -> Result<Value> {
     // Sent first: if it can't be, nothing is recorded and it's offered
     // again next start.
     if a == "yes" {
-        ask::send(d, REQUEST)?;
+        ask::deliver(d, "Your yes to the import offer", REQUEST)?;
     }
     d.db().kv_set(KV, &format!("{a}:{}", now_ms()))?;
     Ok(json!({"ok": true}))

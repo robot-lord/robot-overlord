@@ -227,12 +227,27 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         hide_overlord(d);
         return Ok(json!({"overlord": "hidden"}));
     }
+    // Forced open (a form just sent the overlord a request): opened again
+    // on this terminal, never toggled shut. A record of one open here may
+    // be stale (a terminal closed with the overlay up leaves it behind),
+    // and tmux opens no second popup over one still up: this terminal's
+    // is closed first (others' are left alone).
+    if show == Some(true) {
+        let _ = tmux::close_popup(&client);
+    }
     let token = d
         .overlay_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // `landing`: a form just sent the overlord a request; the overlay
+    // shows it on its way (`overlord.outbox`).
     let cmd = format!(
-        "exec {} overlay --token {token}",
+        "exec {} overlay --token {token}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if params["landing"] == true {
+            " --outbox"
+        } else {
+            ""
+        },
     );
     // When this conversation started and how many came before: the
     // overlord restarts on a fresh one after sitting idle. (With several

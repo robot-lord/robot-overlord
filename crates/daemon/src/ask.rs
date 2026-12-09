@@ -14,6 +14,12 @@
 //! `overlord.setup_request` is the code-folder form's description, sent as
 //! a `[rlord setup request]`: the overlord answers with `confirm_setup`,
 //! and the user's confirm on the form saves it (no second round).
+//!
+//! Each form opens the overlord's overlay as it sends. While its message
+//! is on its way, and for a moment after (`deliver`), the overlay's top
+//! row says the form only sent the overlord a message (`Outbox`). (Not
+//! in the message itself: the agents fold a multi-line paste into a
+//! placeholder.)
 
 use std::time::{Duration, Instant};
 
@@ -30,6 +36,94 @@ use crate::{overlord, Daemon};
 /// How long to wait for a just-(re)started overlord to accept input.
 /// (A first start on a big model can take a while.)
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// A form's request on its way to the overlord (`deliver`), for the
+/// overlay to show: the overlord may take a while to start.
+#[derive(Default)]
+pub struct Outbox(std::sync::Mutex<OutboxSlot>);
+
+#[derive(Default)]
+struct OutboxSlot {
+    /// Deliveries started (a later one takes the slot over).
+    seq: u64,
+    pending: Option<Pending>,
+}
+
+/// The request in the outbox.
+struct Pending {
+    n: u64,
+    /// What sent it, as the overlay says it ("Your new-session form").
+    what: String,
+    /// How it ended, and when: None (delivered) or why it wasn't sent.
+    ended: Option<(Option<String>, Instant)>,
+}
+
+/// How long the overlay keeps a delivered request's line, and a failed one's.
+const DELIVERED_FOR: Duration = Duration::from_secs(10);
+const FAILED_FOR: Duration = Duration::from_secs(30);
+
+impl Outbox {
+    fn start(&self, what: &str) -> u64 {
+        let mut slot = self.0.lock().expect("outbox");
+        slot.seq += 1;
+        let n = slot.seq;
+        slot.pending = Some(Pending {
+            n,
+            what: what.to_string(),
+            ended: None,
+        });
+        n
+    }
+
+    /// Delivery `n` ended (`error`: why it wasn't sent): kept a while.
+    /// (A later delivery has the slot: left to it.)
+    fn finish(&self, n: u64, error: Option<String>) {
+        let mut slot = self.0.lock().expect("outbox");
+        if let Some(p) = slot.pending.as_mut().filter(|p| p.n == n) {
+            p.ended = Some((error, Instant::now()));
+        }
+    }
+
+    /// `{"what", "state": "sending" | "delivered" | "failed", "error"?}`
+    /// while a request is on its way or just ended; Null otherwise
+    /// (`overlord.outbox`).
+    pub fn view(&self) -> Value {
+        let mut slot = self.0.lock().expect("outbox");
+        let expired = slot
+            .pending
+            .as_ref()
+            .and_then(|p| p.ended.as_ref())
+            .is_some_and(|(e, at)| {
+                at.elapsed()
+                    > if e.is_some() {
+                        FAILED_FOR
+                    } else {
+                        DELIVERED_FOR
+                    }
+            });
+        if expired {
+            slot.pending = None;
+        }
+        match &slot.pending {
+            Some(p) => match &p.ended {
+                None => json!({"what": p.what, "state": "sending"}),
+                Some((None, _)) => json!({"what": p.what, "state": "delivered"}),
+                Some((Some(e), _)) => json!({"what": p.what, "state": "failed", "error": e}),
+            },
+            None => Value::Null,
+        }
+    }
+}
+
+/// `send`, shown on the overlay as from `what` ("Your new-session form")
+/// while on its way and for a moment after.
+pub fn deliver(d: &Daemon, what: &str, text: &str) -> Result<Value> {
+    let n = d.outbox.start(what);
+    let r = send(d, text);
+    d.outbox
+        .finish(n, r.as_ref().err().map(|e| format!("{e:#}")));
+    r
+}
 
 pub fn ask(d: &Daemon, params: &Value) -> Result<Value> {
     let text = params
@@ -207,7 +301,7 @@ pub fn new_session(d: &Daemon, params: &Value) -> Result<Value> {
             "prefer": params["prefer"],
         })),
     )?;
-    let r = match send(d, &text) {
+    let r = match deliver(d, "Your new-session form", &text) {
         Ok(r) => r,
         Err(e) => {
             // Never delivered: nothing will answer it.
@@ -315,7 +409,7 @@ pub fn format_request(p: &Value) -> Result<String> {
 /// `{description, code_dir, code_dir_source, roots, roots_source}` from
 /// the code-folder form (`tui/src/setupform.rs`).
 pub fn setup_request(d: &Daemon, params: &Value) -> Result<Value> {
-    send(d, &format_setup_request(params)?)
+    deliver(d, "Your code-folder form", &format_setup_request(params)?)
 }
 
 /// The `[rlord setup request]` message: the form's hints, whose they
@@ -428,6 +522,51 @@ mod tests {
         .unwrap();
         assert!(m.contains("the code folder only (rlord's default; "), "{m}");
         assert!(format_setup_request(&json!({"description": " "})).is_err());
+    }
+
+    /// The overlay's line: on while a request is on its way, then
+    /// delivered (for a moment) or why it wasn't sent (a while longer);
+    /// a later request owns it.
+    #[test]
+    fn the_outbox_follows_a_delivery() {
+        let o = Outbox::default();
+        assert!(o.view().is_null());
+        let a = o.start("Your new-session form");
+        assert_eq!(o.view()["what"], "Your new-session form");
+        assert_eq!(o.view()["state"], "sending");
+        o.finish(a, None);
+        assert_eq!(o.view()["state"], "delivered");
+        let ago = |d: Duration| Instant::now() - d - Duration::from_secs(1);
+        o.0.lock().unwrap().pending.as_mut().unwrap().ended = Some((None, ago(DELIVERED_FOR)));
+        assert!(o.view().is_null());
+        let b = o.start("one");
+        let c = o.start("two");
+        // The first's end leaves the second's line.
+        o.finish(b, Some("boom".into()));
+        assert_eq!(o.view()["what"], "two");
+        assert_eq!(o.view()["state"], "sending");
+        o.finish(c, Some("waiting on you".into()));
+        assert_eq!(o.view()["error"], "waiting on you");
+        // Still there past a delivered line's time; gone after its own.
+        o.0.lock().unwrap().pending.as_mut().unwrap().ended =
+            Some((Some("x".into()), ago(DELIVERED_FOR)));
+        assert_eq!(o.view()["state"], "failed");
+        o.0.lock().unwrap().pending.as_mut().unwrap().ended =
+            Some((Some("x".into()), ago(FAILED_FOR)));
+        assert!(o.view().is_null());
+        // A request that can't be sent (no overlord: nothing typed, no
+        // tmux) says why on the overlay.
+        let d = Daemon::new(
+            rlord_core::db::Db::open_in_memory().unwrap(),
+            rlord_core::config::Config::default(),
+        );
+        assert!(deliver(&d, "Your yes to the import offer", "x").is_err());
+        let v = d.outbox.view();
+        assert_eq!(v["what"], "Your yes to the import offer");
+        assert!(
+            v["error"].as_str().unwrap().contains("no overlord yet"),
+            "{v}"
+        );
     }
 
     #[test]

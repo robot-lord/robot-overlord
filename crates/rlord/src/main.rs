@@ -477,6 +477,9 @@ enum Command {
     Overlay {
         #[arg(long)]
         token: Option<u64>,
+        /// A form's request is on its way: show it until delivered.
+        #[arg(long)]
+        outbox: bool,
     },
 }
 
@@ -714,7 +717,7 @@ fn main() -> Result<()> {
             channel,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
-        Command::Overlay { token } => rlord_tui::run_overlay(token),
+        Command::Overlay { token, outbox } => rlord_tui::run_overlay(token, outbox),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()

@@ -137,7 +137,10 @@ terminal form to fill in:
 The user stays in control of every option without having to set any of
 them. A new form or option should follow this loop: a describe field, hint
 fields with defaults, a `confirm_*` MCP tool that reopens the form, and
-`overlord.md` rules for when to use it. Reference implementation: `n` in the
+`overlord.md` rules for when to use it. Anything that sends the overlord
+the user's words lands them in it (`App::land_in_overlord`) and sends
+through `ask::deliver`, so the overlay says it was only a message they
+could have typed. Reference implementation: `n` in the
 list (`tui/src/newform.rs`, `confirm_new_session`, `ask::format_request`).
 A manual form (`N`) can exist alongside it for users who want no overlord.
 The code-folder form (`tui/src/setupform.rs`, `confirm_setup`) is the
