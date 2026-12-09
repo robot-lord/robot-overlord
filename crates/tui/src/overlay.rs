@@ -1660,8 +1660,21 @@ mod tests {
 
     #[test]
     fn option_keys_close_the_overlay() {
-        let keys = OverlayKeys::from_config(&rlord_core::config::Config::default());
+        use rlord_core::config::{Config, OptionChars};
+        // (Never "auto" here: that asks the Mac's keyboard layout.)
+        let mut cfg = Config::default();
+        cfg.tmux.option_chars = OptionChars::Off;
+        let keys = OverlayKeys::from_config(&cfg);
         let k = |c, m| keys.closes(&ev(KeyCode::Char(c), m));
+        // The fallback characters only when it's on (and on a Mac).
+        assert!(!k('∂', KeyModifiers::NONE));
+        cfg.tmux.option_chars = OptionChars::On;
+        let on = OverlayKeys::from_config(&cfg);
+        assert_eq!(
+            on.closes(&ev(KeyCode::Char('∂'), KeyModifiers::NONE)),
+            cfg!(target_os = "macos")
+        );
+        assert!(!on.closes(&ev(KeyCode::Char('d'), KeyModifiers::NONE)));
         assert!(k('o', KeyModifiers::ALT));
         assert!(k('d', KeyModifiers::ALT));
         // (Once the overlord's other session's key: now the overlord's own.)

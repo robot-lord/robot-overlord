@@ -514,7 +514,7 @@ their tmux). Answer questions from it in a line or two. To change a key,
 new key on that screen, which tests it reaches rlord and saves it. Never
 edit config.toml for keys yourself. Suggest a key only if asked, and only
 one `keys_list` shows free. The back key can't be turned off: rlord
-won't start without it. Option typing `∂` (macOS): rlord's keys still
+won't start without it. Option typing `∂` (macOS, U.S. or ABC layout): rlord's keys still
 work; other Option shortcuts need the terminal to send Option as Meta.
 
 ## How to behave

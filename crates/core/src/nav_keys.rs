@@ -6,8 +6,8 @@
 //! on it (`Issue::blocks`) and says how to fix it. The overlord key only
 //! gets a warning: the list opens the overlord too.
 //!
-//! Pure logic: callers hand in what tmux reported (`tmux::bind_nav_keys`'
-//! conflicts) and the imported profile's prefixes.
+//! `bind_and_check` is the one entry point (the TUI's start, `rlord tmux
+//! bind`, the daemon): it binds the keys and reports. The rest is pure.
 
 use crate::config::{Config, ProfileMode, TmuxKeys};
 use crate::keys::Key;
@@ -18,6 +18,9 @@ use crate::tmux::KeyConflict;
 pub enum Problem {
     /// Set to `""` in config.toml.
     Off,
+    /// Not a key tmux knows (`alt-d`; what tmux said, or how tmux spells
+    /// it).
+    Invalid(String),
     /// Something else holds it; what, said briefly ("it's your tmux
     /// prefix", "it's bound to `copy-mode`").
     Taken(String),
@@ -41,41 +44,50 @@ impl Issue {
 
     /// What to tell the user, in one line: the key, why it doesn't work,
     /// and the fix. `config` is config.toml's path; `suggest` a free key
-    /// (`suggest`).
-    pub fn message(&self, config: &str, suggest: &str) -> String {
-        let what = if self.field == "back" {
+    /// (`suggest`; None: none of the usual ones is).
+    pub fn message(&self, config: &str, suggest: Option<&str>) -> String {
+        let what = if self.blocks() {
             "rlord's key back to the list"
         } else {
             "rlord's overlord key"
         };
         let field = self.field;
-        match &self.problem {
-            Problem::Off => format!(
-                "{what} is off ([tmux] {field} is empty in {config}), so nothing brings you \
-                 back from an agent session. Set it to a free key, e.g. {field} = \"{suggest}\""
-            ),
-            Problem::Taken(by) => {
-                let label = crate::tmux::key_label(&self.key);
-                let then = if self.blocks() {
-                    "Nothing would bring you back from an agent session"
-                } else {
-                    "It won't open the overlord (the list still does)"
-                };
-                format!(
-                    "{what}, {label} ([tmux] {field} = \"{}\"), is taken: {by}. {then}. Set \
-                     [tmux] {field} in {config} to a free key, e.g. {field} = \"{suggest}\"",
-                    self.key
-                )
+        let then = if self.blocks() {
+            "Nothing would bring you back from an agent session"
+        } else {
+            "It won't open the overlord (the list still does)"
+        };
+        let fix = match suggest {
+            Some(s) => {
+                format!("Set [tmux] {field} in {config} to a free key, e.g. {field} = \"{s}\"")
             }
+            None => format!(
+                "Set [tmux] {field} in {config} to a key nothing else uses (rlord's usual \
+                 choices are all taken: pick a free key)"
+            ),
+        };
+        match &self.problem {
+            Problem::Off => format!("{what} is off ([tmux] {field} = \"\"). {then}. {fix}"),
+            Problem::Invalid(why) => format!(
+                "{what}, \"{}\" ([tmux] {field}), isn't a key tmux knows ({why}). {then}. {fix}",
+                self.key
+            ),
+            Problem::Taken(by) => format!(
+                "{what}, {} ([tmux] {field} = \"{}\"), is taken: {by}. {then}. {fix}",
+                crate::tmux::key_label(&self.key),
+                self.key
+            ),
         }
     }
 }
 
 /// What stops `back` and `overlord`. `conflicts`: what
-/// `tmux::bind_nav_keys` refused to take over; `profile_prefixes`: the
+/// `tmux::bind_nav_keys` refused or tmux rejected; `profile_prefixes`: the
 /// imported profile's prefixes when sessions use it (`profile_prefixes`),
 /// which tmux reads before any binding. An `overlord` set to `""` is the
-/// user's choice, not an issue.
+/// user's choice, not an issue. An Option-character fallback never takes
+/// a key of rlord's (`tmux::bind_nav_keys`: primary keys win), so a key
+/// that is another key's fallback character is fine.
 pub fn issues(
     keys: &TmuxKeys,
     conflicts: &[KeyConflict],
@@ -95,6 +107,10 @@ pub fn issues(
             }
             continue;
         }
+        if let Some(why) = misspelled(key) {
+            out.push(issue(Problem::Invalid(why)));
+            continue;
+        }
         // rlord's own keys bind in order (`TmuxKeys::bindings`): a later
         // one on the same key takes it.
         if field == "back" {
@@ -111,12 +127,17 @@ pub fn issues(
             }
         }
         if let Some(c) = conflicts.iter().find(|c| same(&c.key, key)) {
-            let by = if c.bound_to == "your tmux prefix" {
-                "it's your tmux prefix".to_string()
+            let problem = if c.rejected {
+                Problem::Invalid(format!("tmux says: {}", clip(&c.bound_to)))
+            } else if c.bound_to == "your tmux prefix" {
+                Problem::Taken("it's your tmux prefix".into())
             } else {
-                format!("your tmux config binds it to `{}`", clip(&c.bound_to))
+                Problem::Taken(format!(
+                    "your tmux config binds it to `{}`",
+                    clip(&c.bound_to)
+                ))
             };
-            out.push(issue(Problem::Taken(by)));
+            out.push(issue(problem));
             continue;
         }
         if profile_prefixes.iter().any(|p| same(p, key)) {
@@ -126,6 +147,23 @@ pub fn issues(
         }
     }
     out
+}
+
+/// A key spelled the list's way (`alt-d`, `ctrl-x`), which tmux rejects:
+/// how tmux spells it. Cheap, without tmux; anything subtler is left to
+/// tmux itself (`KeyConflict::rejected`).
+fn misspelled(key: &str) -> Option<String> {
+    let lower = key.to_ascii_lowercase();
+    let listy = ["alt-", "ctrl-", "meta-", "shift-"]
+        .iter()
+        .any(|m| lower.starts_with(m) || lower.contains(&format!("-{m}")));
+    if !listy {
+        return None;
+    }
+    Some(match Key::parse(key) {
+        Some(k) => format!("tmux writes it {}", k.tmux()),
+        None => "tmux writes keys like M-d, C-x, F5".into(),
+    })
 }
 
 /// The imported profile's prefixes, when agent sessions get the profile
@@ -140,39 +178,139 @@ pub fn profile_prefixes(cfg: &Config, env: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A key to suggest for `[tmux] back`: the first of a few that isn't
-/// `bad` or in `busy` (rlord's other keys, prefixes, tmux bindings).
-pub fn suggest(bad: &str, busy: &[String]) -> &'static str {
+/// A key to suggest for an issue: the first of a few that isn't `bad`
+/// or in `busy` (rlord's other keys, prefixes, every key bound on rlord's
+/// server). None when none is free.
+pub fn suggest(bad: &str, busy: &[String]) -> Option<&'static str> {
     const CANDIDATES: &[&str] = &["M-d", "M-q", "M-h", "M-j", "F12"];
     CANDIDATES
         .iter()
         .find(|c| !same(c, bad) && !busy.iter().any(|b| same(b, c)))
         .copied()
-        .unwrap_or("F12")
 }
 
-/// The keys an issue's suggestion must avoid: rlord's other keys,
-/// what tmux refused, and the profile's prefixes.
+/// The keys a suggestion for `field` must avoid: rlord's other keys
+/// (not `field`'s own), the overlay's switch key, what tmux refused, the
+/// profile's prefixes, and `root`: every key bound on rlord's server.
 pub fn busy(
     keys: &TmuxKeys,
+    field: &str,
     conflicts: &[KeyConflict],
     profile_prefixes: &[String],
+    root: &[String],
 ) -> Vec<String> {
-    keys.bindings()
+    let all = [
+        ("back", &keys.back),
+        ("next", &keys.next),
+        ("prev", &keys.prev),
+        ("overlord", &keys.overlord),
+    ];
+    let own = all
         .iter()
-        .map(|(k, _)| k.to_string())
+        .find(|(f, _)| *f == field)
+        .map_or("", |(_, k)| k.as_str());
+    all.iter()
+        .filter(|(f, k)| *f != field && !k.trim().is_empty())
+        .map(|(_, k)| k.to_string())
         .chain(std::iter::once(keys.overlord_switch.clone()))
         .chain(conflicts.iter().map(|c| c.key.clone()))
         .chain(profile_prefixes.iter().cloned())
+        // (Its own binding is rlord's, not in the way.)
+        .chain(root.iter().filter(|k| !same(k, own)).cloned())
         .collect()
 }
 
-/// Each issue's message, with a suggestion that avoids `busy`.
-pub fn messages(issues: &[Issue], config: &str, busy: &[String]) -> Vec<(bool, String)> {
-    issues
-        .iter()
-        .map(|i| (i.blocks(), i.message(config, suggest(&i.key, busy))))
-        .collect()
+/// What `bind_and_check` found.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The back key's problem: rlord won't run.
+    pub blocked: Option<String>,
+    /// The overlord key's.
+    pub warnings: Vec<String>,
+    /// Other keys tmux didn't take (`next`, `prev`), for the log.
+    pub skipped: Vec<String>,
+}
+
+impl Report {
+    /// Every message for the user: the blocking one first.
+    pub fn messages(&self) -> Vec<String> {
+        self.blocked.iter().chain(&self.warnings).cloned().collect()
+    }
+}
+
+/// Whether `bind_and_check` reads the imported profile's prefixes.
+#[derive(Debug, Clone, Copy)]
+pub enum Profile<'a> {
+    /// No (tests: never the user's profile).
+    Skip,
+    /// Yes, with this `RLORD_TMUX_PROFILE`.
+    Read(Option<&'a str>),
+}
+
+/// Bind rlord's nav keys on its tmux server with `bin` (`None`: leave
+/// tmux alone, as before tmux starts or in tests), then check what stops
+/// `back` and `overlord`. The one check the TUI's start, `rlord tmux
+/// bind` and the daemon share. No tmux server: only what the config
+/// shows.
+pub fn bind_and_check(cfg: &Config, bin: Option<&str>, profile: Profile) -> Report {
+    let (conflicts, root) = match bin {
+        Some(bin) => match crate::tmux::bind_nav_keys(
+            bin,
+            &cfg.tmux.bindings(),
+            cfg.tmux.mouse,
+            cfg.tmux.option_chars_on(),
+        ) {
+            Ok(c) => (c, crate::tmux::root_keys()),
+            Err(e) => {
+                tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)");
+                (vec![], vec![])
+            }
+        },
+        None => (vec![], vec![]),
+    };
+    let prefixes = match profile {
+        Profile::Skip => vec![],
+        Profile::Read(env) => profile_prefixes(cfg, env),
+    };
+    let config = crate::paths::config_path().display().to_string();
+    report(&cfg.tmux, &conflicts, &prefixes, &root, &config)
+}
+
+/// `bind_and_check`'s report from what tmux said (pure).
+pub fn report(
+    keys: &TmuxKeys,
+    conflicts: &[KeyConflict],
+    profile_prefixes: &[String],
+    root: &[String],
+    config: &str,
+) -> Report {
+    let mut r = Report::default();
+    for i in issues(keys, conflicts, profile_prefixes) {
+        let busy = busy(keys, i.field, conflicts, profile_prefixes, root);
+        // A misspelled key's own tmux spelling is the best fix, if free.
+        let respelled = Key::parse(&i.key).map(|k| k.tmux()).filter(|t| {
+            matches!(i.problem, Problem::Invalid(_)) && !busy.iter().any(|b| same(b, t))
+        });
+        let m = match respelled {
+            Some(t) => i.message(config, Some(&t)),
+            None => i.message(config, suggest(&i.key, &busy)),
+        };
+        if i.blocks() {
+            r.blocked.get_or_insert(m);
+        } else {
+            r.warnings.push(m);
+        }
+    }
+    let ours = [keys.back.trim(), keys.overlord.trim()];
+    for c in conflicts {
+        if !ours.iter().any(|k| same(k, &c.key)) {
+            r.skipped.push(format!(
+                "nav key {} skipped: {} (change [tmux] in config.toml)",
+                c.key, c.bound_to
+            ));
+        }
+    }
+    r
 }
 
 /// The same key, however spelled (`M-d`, `alt-d`).
@@ -212,12 +350,15 @@ mod tests {
         KeyConflict {
             key: key.into(),
             bound_to: by.into(),
+            rejected: false,
         }
     }
 
     #[test]
     fn the_defaults_have_no_issues() {
         assert!(issues(&TmuxKeys::default(), &[], &[]).is_empty());
+        let r = report(&TmuxKeys::default(), &[], &[], &[], "cfg");
+        assert_eq!(r, Report::default());
     }
 
     /// `back = ""` blocks; `overlord = ""` is the user's choice.
@@ -228,9 +369,14 @@ mod tests {
         assert_eq!(i[0].field, "back");
         assert_eq!(i[0].problem, Problem::Off);
         assert!(i[0].blocks());
-        let m = i[0].message("/c/config.toml", "M-d");
-        assert!(m.contains("[tmux] back is empty in /c/config.toml"), "{m}");
-        assert!(m.ends_with("back = \"M-d\""), "{m}");
+        let m = i[0].message("/c/config.toml", Some("M-d"));
+        assert!(m.contains("is off ([tmux] back = \"\")"), "{m}");
+        assert!(
+            m.ends_with("Set [tmux] back in /c/config.toml to a free key, e.g. back = \"M-d\""),
+            "{m}"
+        );
+        let m = i[0].message("cfg", None);
+        assert!(m.contains("pick a free key") && !m.contains("e.g."), "{m}");
     }
 
     /// A key the user's tmux holds (a binding, the prefix), or the
@@ -249,11 +395,11 @@ mod tests {
             Problem::Taken("your tmux config binds it to `copy-mode -u`".into())
         );
         assert_eq!(i[1].problem, Problem::Taken("it's your tmux prefix".into()));
-        let m = i[1].message("cfg", "M-q");
+        let m = i[1].message("cfg", Some("M-q"));
         assert!(m.contains("won't open the overlord"), "{m}");
 
         // The profile's prefix, however it's spelled.
-        let i = issues(&keys("alt-d", ""), &[], &["M-d".into()]);
+        let i = issues(&keys("m-d", ""), &[], &["M-d".into()]);
         assert_eq!(i.len(), 1);
         assert!(
             matches!(&i[0].problem, Problem::Taken(by) if by.contains("imported tmux profile"))
@@ -264,7 +410,31 @@ mod tests {
         assert!(matches!(&i[0].problem, Problem::Taken(by) if by.chars().count() < 90));
     }
 
+    /// The list's spelling (`alt-d`) is caught without tmux, and the fix
+    /// is tmux's spelling; a key tmux itself rejected is invalid too.
+    #[test]
+    fn keys_tmux_cant_read() {
+        let i = issues(&keys("alt-d", "M-o"), &[], &[]);
+        assert_eq!(i[0].problem, Problem::Invalid("tmux writes it M-d".into()));
+        let r = report(&keys("alt-d", "M-o"), &[], &[], &[], "cfg");
+        let m = r.blocked.unwrap();
+        assert!(m.ends_with("back = \"M-d\""), "{m}");
+        assert!(misspelled("C-alt-x").is_some());
+        assert!(misspelled("M-d").is_none() && misspelled("F12").is_none());
+
+        let rejected = KeyConflict {
+            key: "Hyper-d".into(),
+            bound_to: "unknown key: Hyper-d".into(),
+            rejected: true,
+        };
+        let r = report(&keys("Hyper-d", "M-o"), &[rejected], &[], &[], "cfg");
+        let m = r.blocked.unwrap();
+        assert!(m.contains("tmux says: unknown key: Hyper-d"), "{m}");
+        assert!(m.ends_with("back = \"M-d\""), "{m}");
+    }
+
     /// Back on the same key as a later rlord key: that one wins in tmux.
+    /// On another key's Option character: primary keys win, no issue.
     #[test]
     fn back_shared_with_another_rlord_key() {
         let i = issues(&keys("M-o", "M-o"), &[], &[]);
@@ -273,20 +443,45 @@ mod tests {
             i[0].problem,
             Problem::Taken("it's also [tmux] overlord, which wins".into())
         );
+        assert!(issues(&keys("ø", "M-o"), &[], &[]).is_empty());
     }
 
-    /// The suggestion skips the bad key and anything busy.
+    /// The suggestion is never the bad key, never busy (rlord's keys, the
+    /// server's bindings); none free: none named.
     #[test]
     fn suggestions_are_free_keys() {
-        assert_eq!(suggest("", &[]), "M-d");
-        assert_eq!(suggest("M-d", &[]), "M-q");
-        assert_eq!(suggest("M-d", &["alt-q".into()]), "M-h");
+        assert_eq!(suggest("", &[]), Some("M-d"));
+        assert_eq!(suggest("M-d", &[]), Some("M-q"));
+        assert_eq!(suggest("M-d", &["alt-q".into()]), Some("M-h"));
         let k = TmuxKeys::default();
-        let b = busy(&k, &[conflict("M-q", "x")], &["M-h".into()]);
-        assert_eq!(suggest("M-d", &b), "M-j");
+        let b = busy(&k, "back", &[conflict("M-q", "x")], &["M-h".into()], &[]);
+        assert_eq!(suggest("M-d", &b), Some("M-j"));
+        let all: Vec<String> = ["M-q", "M-h", "M-j", "F12"].map(String::from).to_vec();
+        assert_eq!(suggest("M-d", &all), None);
+
+        // The server's bindings count; back's own doesn't.
         let off = keys("", "M-o");
-        let m = messages(&issues(&off, &[], &[]), "cfg", &busy(&off, &[], &[]));
-        assert_eq!(m.len(), 1);
-        assert!(m[0].0 && m[0].1.ends_with("back = \"M-d\""), "{:?}", m);
+        let root: Vec<String> = ["M-d", "M-o", "MouseDown1Status"]
+            .map(String::from)
+            .to_vec();
+        let r = report(&off, &[], &[], &root, "cfg");
+        assert!(r.blocked.unwrap().ends_with("back = \"M-q\""));
+        let taken = keys("M-d", "M-o");
+        let r = report(&taken, &[conflict("M-d", "x")], &[], &root, "cfg");
+        assert!(r.blocked.unwrap().ends_with("back = \"M-q\""));
+        let r = report(&off, &[], &[], &[root, all].concat(), "cfg");
+        assert!(r.blocked.unwrap().contains("pick a free key"));
+    }
+
+    /// `next`/`prev` keys tmux didn't take are for the log only.
+    #[test]
+    fn other_skipped_keys_are_logged_not_blocking() {
+        let k = TmuxKeys {
+            next: "M-g".into(),
+            ..TmuxKeys::default()
+        };
+        let r = report(&k, &[conflict("M-g", "copy-mode")], &[], &[], "cfg");
+        assert!(r.blocked.is_none() && r.warnings.is_empty());
+        assert_eq!(r.skipped.len(), 1);
     }
 }

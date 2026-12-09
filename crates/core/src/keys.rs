@@ -734,6 +734,40 @@ pub fn from_option_char(k: &Key) -> Option<Key> {
     option_char(c).map(|l| Key::char(l, false, true))
 }
 
+/// Whether the Mac's selected keyboard layout is U.S. or ABC, the layouts
+/// `OPTION_CHARS` is right for (`[tmux] option_chars = "auto"`). Asked
+/// once per process (`defaults read`, read-only); anything it can't tell
+/// is false. Never asked from tests.
+pub fn us_layout() -> bool {
+    static US: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *US.get_or_init(|| {
+        if cfg!(test) || !cfg!(target_os = "macos") {
+            return false;
+        }
+        std::process::Command::new("defaults")
+            .args(["read", "com.apple.HIToolbox", "AppleSelectedInputSources"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| layout_is_us(&String::from_utf8_lossy(&o.stdout)))
+    })
+}
+
+/// `layout_is_us` on `defaults read com.apple.HIToolbox
+/// AppleSelectedInputSources`' output: every keyboard layout selected
+/// (`"KeyboardLayout Name" = …;`) is U.S. or ABC, and there is one.
+/// Input methods beside it (the emoji palette) don't count.
+pub fn layout_is_us(defaults: &str) -> bool {
+    let names: Vec<&str> = defaults
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("\"KeyboardLayout Name\""))
+        .filter_map(|r| r.trim().strip_prefix('='))
+        .map(|v| v.trim().trim_end_matches(';').trim().trim_matches('"'))
+        .collect();
+    !names.is_empty() && names.iter().all(|n| matches!(*n, "U.S." | "US" | "ABC"))
+}
+
 /// How to make Option send Meta in the user's terminal (`term` is tmux's
 /// `client_termtype`, e.g. `iTerm2 3.5.0`, `ghostty 1.1.0`).
 pub fn option_as_meta_fix(term: &str) -> String {
@@ -875,6 +909,32 @@ mod tests {
         assert_eq!(from_option_char(&typed), Key::parse("M-d"));
         assert_eq!(from_option_char(&Key::char('d', false, false)), None);
         assert_eq!(from_option_char(&Key::char('∂', false, true)), None);
+    }
+
+    /// U.S. or ABC only, quoted or not; another layout beside it, or
+    /// none, is not.
+    #[test]
+    fn keyboard_layouts_from_defaults() {
+        let one = |name: &str| {
+            format!(
+                "(\n        {{\n        InputSourceKind = \"Keyboard Layout\";\n        \
+                 \"KeyboardLayout ID\" = 0;\n        \"KeyboardLayout Name\" = {name};\n    }}\n)\n"
+            )
+        };
+        assert!(layout_is_us(&one("\"U.S.\"")));
+        assert!(layout_is_us(&one("ABC")));
+        assert!(!layout_is_us(&one("Norwegian")));
+        assert!(!layout_is_us(&one("German")));
+        assert!(!layout_is_us(&one("\"ABC - Extended\"")));
+        let with_palette = format!(
+            "{}\n{{ \"Bundle ID\" = \"com.apple.CharacterPaletteIM\"; }}",
+            one("\"U.S.\"")
+        );
+        assert!(layout_is_us(&with_palette));
+        let two = format!("{}{}", one("\"U.S.\""), one("Danish"));
+        assert!(!layout_is_us(&two));
+        assert!(!layout_is_us(""));
+        assert!(!us_layout()); // (never asked from tests)
     }
 
     /// Every `M-` key rlord binds in tmux by default has an Option

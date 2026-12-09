@@ -1017,23 +1017,25 @@ Option-O are bindings in rlord's own tmux server (`rlord tmux bind|unbind`).
 
 **The back key always works, or rlord doesn't start.** Without it nothing
 brings you back from an agent session, so rlord refuses to start when
-`[tmux] back` is `""`, when your tmux holds it (a binding in
-`tmux.local.conf`, your prefix, or the prefix of your imported profile), or
-when another rlord key shares it. The message names the key, what holds it,
-and a free key to put in `config.toml`. If that happens while rlord runs (a
-config edit, a re-import), the list says so in its status line. The
-overlord key gets only a warning: the list opens the overlord too.
+`[tmux] back` is `""`, when tmux can't read it (write `M-d`, not `alt-d`),
+when your tmux holds it (a binding in `tmux.local.conf`, your prefix, or
+the prefix of your imported profile), or when another rlord key shares
+it. The message names the key, what holds it, and a free key to put in
+`config.toml`. If that happens while rlord runs (a config edit, a
+re-import), the list says so in its status line, and clears it once
+fixed. The overlord key gets only a warning: the list opens the overlord
+too.
 
 **Option keys on macOS.** Terminal.app and iTerm2 type `∂` for Option-D
 unless Option is set to send Meta (Terminal: Settings → Profiles →
 Keyboard → "Use Option as Meta key"; iTerm2: Profiles → Keys → Left Option
-key: Esc+; kitty: `macos_option_as_alt both`). rlord's Option keys work
-either way: each is also bound to the character Option types for it on
-the US layout (`∂` for Option-D, `ø` for Option-O), and the first time one
-arrives that way the list says how to set your terminal, so every other
-Option shortcut works too. Other keyboard layouts type other characters
-and aren't covered. If you type those characters yourself (ø, å, ß, ç),
-turn it off with `[tmux] option_chars = false`.
+key: Esc+; kitty: `macos_option_as_alt both`). With a U.S. or ABC keyboard
+layout, rlord's Option keys work either way: each is also bound to the
+character Option types for it (`∂` for Option-D, `ø` for Option-O), and
+the first time one arrives that way your terminal's status line says how
+to set it, so every other Option shortcut works too. On other layouts
+those characters are letters you type (ø, ß), so rlord leaves them alone
+(`[tmux] option_chars = "auto"`); `true` or `false` forces it on or off.
 
 The footer shows only the everyday keys. `?` opens a cheat sheet of every
 key; `:` opens a command launcher for the rest (`:keys`, `:setup`, `:sort created`,

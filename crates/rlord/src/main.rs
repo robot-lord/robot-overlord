@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use rlord_core::agents::{transcript, Agent};
 use rlord_core::config::Config;
+use rlord_core::nav_keys::{self, Profile};
 use rlord_core::timefmt::{fmt_ts, rel_age};
 use rlord_core::{paths, tmux};
 use rlord_daemon::{autostart, client_call, methods, spool_hook_event, Daemon};
@@ -614,8 +615,9 @@ fn main() -> Result<()> {
                 // No way back from a session: refuse here, in the plain
                 // terminal, where the message stays readable (what tmux
                 // holds is checked inside, once it runs).
-                let (blocked, _) = nav_key_check(&cfg, &[], &[]);
-                if let Some(why) = blocked {
+                let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+                let checked = nav_keys::bind_and_check(&cfg, None, Profile::Read(env.as_deref()));
+                if let Some(why) = checked.blocked {
                     anyhow::bail!(why);
                 }
                 ensure_daemon_current();
@@ -634,24 +636,17 @@ fn main() -> Result<()> {
                     .exec();
                 return Err(err).context("exec tmux failed");
             }
-            let conflicts = tmux::bind_nav_keys(
-                &methods::rlord_bin(),
-                &cfg.tmux.bindings(),
-                cfg.tmux.mouse,
-                cfg.tmux.option_chars_on(),
-            )
-            .unwrap_or_default();
-            let (root, _, _) = tmux::key_env();
-            let root: Vec<String> = root.into_iter().map(|(k, _)| k).collect();
-            let (blocked, warnings) = nav_key_check(&cfg, &conflicts, &root);
-            if let Some(why) = blocked {
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            if let Some(why) = checked.blocked {
                 // Before the list takes the screen: the user reads it here,
                 // in rlord's tmux, then this session ends.
                 eprintln!("rlord: {why}\n\nPress Enter to close rlord.");
                 let _ = std::io::stdin().read_line(&mut String::new());
                 anyhow::bail!(why);
             }
-            rlord_tui::run(cfg, warnings.into_iter().next())
+            rlord_tui::run(cfg, checked.warnings.into_iter().next())
         }
         Command::Config(ConfigCmd::Init) => {
             let path = paths::config_path();
@@ -684,27 +679,13 @@ fn main() -> Result<()> {
         }
         Command::Tmux(TmuxCmd::Bind) => {
             let cfg = Config::load()?;
-            let b = cfg.tmux.bindings();
-            let conflicts = tmux::bind_nav_keys(
-                &methods::rlord_bin(),
-                &b,
-                cfg.tmux.mouse,
-                cfg.tmux.option_chars_on(),
-            )?;
-            for (k, v) in &b {
-                match conflicts.iter().find(|c| c.key == *k) {
-                    Some(c) => println!("{k:<6} SKIPPED — already bound to: {}", c.bound_to),
-                    None => println!("{k:<6} → rlord nav {v}"),
-                }
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            for (k, v) in cfg.tmux.bindings() {
+                println!("{k:<6} → rlord nav {v}");
             }
-            if !conflicts.is_empty() {
-                println!(
-                    "edit [tmux] in {} to pick other keys",
-                    paths::config_path().display()
-                );
-            }
-            let (blocked, warnings) = nav_key_check(&cfg, &conflicts, &[]);
-            for m in blocked.iter().chain(&warnings) {
+            for m in checked.messages().iter().chain(&checked.skipped) {
                 println!("{m}");
             }
             Ok(())
@@ -730,10 +711,7 @@ fn main() -> Result<()> {
                 }
             };
             if nav.option_char {
-                // The daemon says once how to fix the terminal (no daemon:
-                // nowhere to say it).
-                let term = tmux::client_termtype();
-                let _ = call_running("keys.option_char", json!({"term": term}));
+                option_char_notice();
             }
             r
         }
@@ -2635,33 +2613,31 @@ fn nav_home() -> Result<()> {
     }
 }
 
-/// rlord's back and overlord keys against what holds them
-/// (`nav_keys::issues`): the back key's problem (rlord won't run without
-/// it), then the others' (warnings). `conflicts`: what
-/// `tmux::bind_nav_keys` refused; `root`: keys bound on rlord's server,
-/// which the suggested key avoids.
-fn nav_key_check(
-    cfg: &Config,
-    conflicts: &[tmux::KeyConflict],
-    root: &[String],
-) -> (Option<String>, Vec<String>) {
-    use rlord_core::nav_keys;
-    let env = std::env::var("RLORD_TMUX_PROFILE").ok();
-    let prefixes = nav_keys::profile_prefixes(cfg, env.as_deref());
-    let issues = nav_keys::issues(&cfg.tmux, conflicts, &prefixes);
-    let mut busy = nav_keys::busy(&cfg.tmux, conflicts, &prefixes);
-    busy.extend(root.iter().cloned());
-    let path = paths::config_path().display().to_string();
-    let mut blocked = None;
-    let mut warnings = Vec::new();
-    for (blocks, m) in nav_keys::messages(&issues, &path, &busy) {
-        if blocks {
-            blocked.get_or_insert(m);
-        } else {
-            warnings.push(m);
-        }
+/// A nav key arrived as its Option character (`∂`): the first time ever,
+/// say on the pressing terminal how to make Option send Meta. Cheap once
+/// said: a flag on rlord's tmux server, then the daemon's record (kv
+/// `option_char_notice`), marked only once the message was shown. No
+/// daemon: said next time.
+fn option_char_notice() {
+    const SAID: &str = "@rlord-option-notice";
+    if tmux::server_flag(SAID) {
+        return;
     }
-    (blocked, warnings)
+    let Ok(v) = call_running("keys.option_char", json!({})) else {
+        return;
+    };
+    if v["shown"] != true {
+        let fix = rlord_core::keys::option_as_meta_fix(&tmux::client_termtype());
+        let text = format!(
+            "rlord: your terminal sends ⌥ as characters. rlord's keys still work; \
+             for every ⌥ shortcut: {fix}"
+        );
+        if tmux::display_message_for(&text, 15_000).is_err() {
+            return;
+        }
+        let _ = call_running("keys.option_char", json!({"mark": true}));
+    }
+    let _ = tmux::set_server_flag(SAID);
 }
 
 /// `nav overlord` (Option-O): in the TUI, toggle the overlord overlay;

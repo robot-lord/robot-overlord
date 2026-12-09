@@ -141,9 +141,10 @@ pub struct TmuxKeys {
     pub bar_tint: BarTint,
     /// macOS: each `M-<letter>` key above is also bound to the character
     /// Option+letter types when the terminal doesn't send Option as Meta
-    /// (`∂` for `M-d`, US layout; `keys::option_fallback`). Off for users
-    /// who type those characters (ø, å, ß, ç) in agent sessions.
-    pub option_chars: bool,
+    /// (`∂` for `M-d`, US layout; `keys::option_fallback`). `"auto"`: only
+    /// while the Mac's keyboard layout is U.S. or ABC (elsewhere those are
+    /// letters people type: ø, ß); `true`/`false` force it.
+    pub option_chars: OptionChars,
     /// `RLORD_TMUX_PROFILE` (`default`, `keys` or `imported`) as the `rlord` that
     /// opened the list had it: a testing override that wins over the
     /// config and each session's own choice. Never read from or written
@@ -151,6 +152,55 @@ pub struct TmuxKeys {
     /// it across reloads.
     #[serde(skip)]
     pub profile_env: Option<String>,
+}
+
+/// `[tmux] option_chars`: `"auto"`, `true` or `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionChars {
+    /// On while the Mac's keyboard layout is U.S. or ABC
+    /// (`keys::us_layout`); off when it can't tell.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Serialize for OptionChars {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            OptionChars::Auto => s.serialize_str("auto"),
+            OptionChars::On => s.serialize_bool(true),
+            OptionChars::Off => s.serialize_bool(false),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OptionChars {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = OptionChars;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("\"auto\", true or false")
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if v { OptionChars::On } else { OptionChars::Off })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                match v {
+                    "auto" => Ok(OptionChars::Auto),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// The tint of rlord's agent session bar (`[tmux] bar_tint`).
@@ -231,7 +281,7 @@ impl Default for TmuxKeys {
             profile: ProfileMode::Full,
             mouse: true,
             bar_tint: BarTint::Mix,
-            option_chars: true,
+            option_chars: OptionChars::Auto,
             profile_env: None,
         }
     }
@@ -278,9 +328,15 @@ impl TmuxKeys {
     }
 
     /// Whether rlord's `M-` keys also answer to their Option characters
-    /// (`option_chars`, macOS only).
+    /// (`option_chars`, macOS only; `"auto"` asks the keyboard layout,
+    /// once per process).
     pub fn option_chars_on(&self) -> bool {
-        cfg!(target_os = "macos") && self.option_chars
+        cfg!(target_os = "macos")
+            && match self.option_chars {
+                OptionChars::On => true,
+                OptionChars::Off => false,
+                OptionChars::Auto => crate::keys::us_layout(),
+            }
     }
 }
 
@@ -1234,9 +1290,9 @@ mouse = true     # click and scroll in the list, the overlay and agent panes
                  # agent sessions.
 bar_tint = "mix" # agent sessions' bar: "iris", "teal", "slate", or "mix"
                  # (each session one of them, the same one every time)
-option_chars = true # macOS: an Alt key (M-d) also works as the character
-                    # Option types without Option as Meta (∂; US layout).
-                    # Off if you type those characters (ø, å, ß, ç).
+option_chars = "auto" # macOS: an Alt key (M-d) also works as the character
+                      # Option types without Option as Meta (∂). "auto": only
+                      # on a U.S. or ABC keyboard layout; true/false force it.
 
 # Archiving a session writes a short summary of what it did (once, in the
 # background, on a cheap model), shown and searched with archived sessions.

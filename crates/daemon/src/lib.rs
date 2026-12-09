@@ -51,8 +51,16 @@ use tokio::net::{UnixListener, UnixStream};
 
 use rlord_core::config::Config;
 use rlord_core::db::Db;
-use rlord_core::{paths, tmux};
+use rlord_core::{nav_keys, paths, tmux};
 use rpc::{Request, Response};
+
+/// `Daemon::nav_problems`' memory.
+#[derive(Default)]
+struct NavState {
+    logged: Vec<String>,
+    /// Delivered to a list (not parked).
+    said: Vec<String>,
+}
 
 pub struct Daemon {
     db: Mutex<Db>,
@@ -78,9 +86,9 @@ pub struct Daemon {
     /// Last UI command sent while no TUI was subscribed, replayed to the
     /// next TUI that starts (if fresh).
     pending_ui: Mutex<Option<(std::time::Instant, Value)>>,
-    /// What `nav_problems` last said about rlord's keys: said again in
-    /// the list only when it changes.
-    nav_said: Mutex<Vec<String>>,
+    /// What `nav_problems` last logged and said in the list about
+    /// rlord's keys: each again only when it changes.
+    nav_state: Mutex<NavState>,
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -133,7 +141,7 @@ impl Daemon {
             notify,
             ui_view: Mutex::new(Value::Null),
             pending_ui: Mutex::new(None),
-            nav_said: Mutex::new(Vec::new()),
+            nav_state: Mutex::new(NavState::default()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -283,11 +291,6 @@ impl Daemon {
     /// every session launch.
     pub fn bind_nav_keys(&self) -> Vec<String> {
         let cfg = self.config();
-        let bindings = cfg.tmux.bindings();
-        if let Some(verb) = cfg.tmux.switch_overlap() {
-            tracing::warn!(key = %cfg.tmux.overlord_switch, bound_to = verb,
-                "[tmux] overlord_switch is also another rlord key, so the overlay's switch key is off: change one in config.toml");
-        }
         // Terminals moving or changing focus tell the attention queue.
         // (Never from tests: they must not touch rlord's own server.)
         let hooks = if cfg!(test) {
@@ -298,85 +301,71 @@ impl Daemon {
         if let Err(e) = hooks {
             tracing::debug!(error = %e, "presence hooks not set (no tmux server yet?)");
         }
-        // (Never from tests either.)
-        let bound = if cfg!(test) {
-            Ok(vec![])
+        // (Never from tests either, nor the user's imported profile.)
+        let bin = (!cfg!(test)).then(methods::rlord_bin);
+        let profile = if cfg!(test) {
+            nav_keys::Profile::Skip
         } else {
-            tmux::bind_nav_keys(
-                &methods::rlord_bin(),
-                &bindings,
-                cfg.tmux.mouse,
-                cfg.tmux.option_chars_on(),
-            )
+            nav_keys::Profile::Read(cfg.tmux.profile_env.as_deref())
         };
-        match bound {
-            Ok(conflicts) => {
-                for c in &conflicts {
-                    tracing::warn!(key = %c.key, bound_to = %c.bound_to,
-                        "nav key skipped: already taken — change [tmux] in config.toml");
-                }
-                self.nav_problems(&cfg, &conflicts)
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)");
-                vec![]
-            }
+        let report = nav_keys::bind_and_check(&cfg, bin.as_deref(), profile);
+        let mut other = report.skipped.clone();
+        if let Some(verb) = cfg.tmux.switch_overlap() {
+            other.push(format!(
+                "[tmux] overlord_switch ({}) is also the {verb} key, so the overlay's \
+                 switch key is off: change one in config.toml",
+                cfg.tmux.overlord_switch
+            ));
         }
+        self.nav_problems(&report, other)
     }
 
-    /// What stops rlord's back and overlord keys (`nav_keys`), each a
-    /// message: logged, and said in the list when they change. rlord
-    /// refuses to start on a back key that doesn't work; this covers what
-    /// changes while it runs (config.toml edited and reloaded, a profile
-    /// re-imported with that key as its prefix).
-    fn nav_problems(&self, cfg: &Config, conflicts: &[tmux::KeyConflict]) -> Vec<String> {
-        use rlord_core::nav_keys;
-        let prefixes = if cfg!(test) {
-            vec![] // (never the user's imported profile)
-        } else {
-            nav_keys::profile_prefixes(cfg, cfg.tmux.profile_env.as_deref())
-        };
-        let issues = nav_keys::issues(&cfg.tmux, conflicts, &prefixes);
-        let busy = nav_keys::busy(&cfg.tmux, conflicts, &prefixes);
-        let path = paths::config_path().display().to_string();
-        let msgs = nav_keys::messages(&issues, &path, &busy);
-        for (blocks, m) in &msgs {
-            if *blocks {
+    /// What stops rlord's back and overlord keys (`nav_keys::Report`):
+    /// logged once while it stays the same, and said in the list when it
+    /// changes. rlord refuses to start on a back key that doesn't work;
+    /// this covers what changes while it runs (config.toml edited and
+    /// reloaded, a profile re-imported with that key as its prefix). Once
+    /// fixed, the list's stale notice is cleared.
+    fn nav_problems(&self, report: &nav_keys::Report, other: Vec<String>) -> Vec<String> {
+        let msgs = report.messages();
+        let mut st = self.nav_state.lock().expect("nav mutex");
+        let logged: Vec<String> = msgs.iter().chain(&other).cloned().collect();
+        if st.logged != logged {
+            if let Some(m) = &report.blocked {
                 tracing::error!("{m}");
-            } else {
+            }
+            for m in report.warnings.iter().chain(&other) {
                 tracing::warn!("{m}");
             }
+            st.logged = logged;
         }
-        let msgs: Vec<String> = msgs.into_iter().map(|(_, m)| m).collect();
-        let mut last = self.nav_said.lock().expect("nav mutex");
-        if *last != msgs {
-            if let Some(first) = msgs.first() {
-                self.ui_cmd(json!({"cmd": "notice", "text": first}));
-            }
-            last.clone_from(&msgs);
+        // Said only to a list that is up (never parked: a list starting
+        // later checks for itself), and marked said only then.
+        if st.said != msgs && self.tui_count() > 0 {
+            let cmd = match msgs.first() {
+                Some(first) => json!({"cmd": "notice", "text": first}),
+                None => json!({"cmd": "notice", "clear": st.said.first()}),
+            };
+            let _ = self
+                .notify
+                .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+            st.said.clone_from(&msgs);
         }
         msgs
     }
 
-    /// A nav key was pressed as its Option character (`rlord nav …
-    /// --option-char`): the first time ever, say in the list how to make
-    /// the terminal send Option as Meta (`term`: its `client_termtype`).
+    /// `keys.option_char`: whether the one-time Option-as-Meta notice was
+    /// shown (kv `option_char_notice`); `mark: true` records that it now
+    /// was. The `rlord nav` that saw the character shows it on its
+    /// terminal and marks it only once shown.
     fn option_char_seen(&self, params: &Value) -> Result<Value> {
         const SHOWN: &str = "option_char_notice";
-        {
-            let db = self.db();
-            if db.kv_get(SHOWN)?.is_some() {
-                return Ok(json!({"shown": false}));
-            }
+        let db = self.db();
+        if params["mark"] == true {
             db.kv_set(SHOWN, &rlord_core::types::now_ms().to_string())?;
+            return Ok(json!({"shown": true}));
         }
-        let fix = rlord_core::keys::option_as_meta_fix(params["term"].as_str().unwrap_or(""));
-        let text = format!(
-            "Your terminal sends ⌥ as characters. rlord's keys still work; for every ⌥ \
-             shortcut, make Option send Meta · {fix}"
-        );
-        self.ui_cmd(json!({"cmd": "notice", "text": text}));
-        Ok(json!({"shown": true}))
+        Ok(json!({"shown": db.kv_get(SHOWN)?.is_some()}))
     }
 
     /// Startup housekeeping: drain spooled hook events, then reconcile
