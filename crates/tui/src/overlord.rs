@@ -712,45 +712,6 @@ impl App {
                 self.open_keys(cmd["row"].as_str());
                 self.status_line = "the overlord opened the key screen".into();
             }
-            // Never over something the user is typing into.
-            // (A setup form the user is working in counts as busy too.)
-            Some("setup")
-                if !matches!(self.mode, Mode::Normal | Mode::Help | Mode::Setup(_))
-                    || matches!(&self.mode, Mode::Setup(f) if f.is_touched()) =>
-            {
-                self.pending_setup = Some(cmd.clone());
-                self.status_line =
-                    "the overlord wants to open setup: finish here, then :setup".into();
-            }
-            Some("setup") => {
-                // At startup it is the first-run form, and the end of the
-                // startup sequence (no second form after it).
-                let first = std::mem::take(&mut self.startup_chain);
-                self.open_setup_from(&cmd);
-                if first {
-                    if let Mode::Setup(f) = &mut self.mode {
-                        f.auto = cmd["status"]["needed"] == true;
-                    }
-                }
-                self.status_line =
-                    "the overlord proposed a code folder — check it, then save".into();
-            }
-            Some("confirm_new_session") => {
-                self.open_new_form(newform::FormKind::Overlord);
-                if let Mode::NewSession(form) = &mut self.mode {
-                    form.prefill_confirm(&cmd["prefill"]);
-                }
-                self.status_line =
-                    "the overlord updated your new session — check it, then send".into();
-            }
-            Some("new_session") => {
-                self.open_new_form(newform::FormKind::Proposal);
-                if let Mode::NewSession(form) = &mut self.mode {
-                    form.prefill(&cmd["prefill"]);
-                }
-                self.status_line =
-                    "overlord proposed a session — review, then enter to launch".into();
-            }
             _ => {}
         }
     }

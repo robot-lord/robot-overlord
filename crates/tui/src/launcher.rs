@@ -254,12 +254,9 @@ impl App {
                 self.do_action(a, terminal)?;
             }
             Cmd::Keys => self.open_keys(None),
-            Cmd::Setup => match self.pending_setup.take() {
-                Some(cmd) => self.open_parked(cmd, None),
-                None => {
-                    self.open_setup(false);
-                }
-            },
+            Cmd::Setup => {
+                self.open_setup(false);
+            }
             Cmd::Sort(s) => {
                 // As a header click: a new sort starts in its natural direction.
                 if self.sort != s {

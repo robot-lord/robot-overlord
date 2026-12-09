@@ -1,22 +1,24 @@
 //! The code-folder form: where the user keeps repos (`[session] code_dir`).
 //! The repo finder scans it and new repos go there.
 //!
-//! Describe, then confirm: an optional description for the overlord, and
+//! Describe, then hand off: an optional description for the overlord, and
 //! the folder and what the finder scans as hints with rlord's suggestion
-//! filled in. Sending goes to the overlord (`overlord.setup_request`),
-//! description or not; it checks the folder and reopens the form with its
-//! proposal (`confirm_setup`), and the user's confirm of that is saved by
-//! plain code (`setup.apply`). Nothing is saved without the overlord (the
-//! user's call, 2026-12-09): with none set up, the form says so.
+//! filled in. Every send goes to the overlord (`overlord.setup_request`),
+//! description or not, and lands the user in it; the overlord checks the
+//! folder, asks there if something is unclear, and saves it itself
+//! (`set_code_folder`). No form comes back. Nothing is saved without the
+//! overlord (the user's call, 2026-12-09): with none set up, the form says
+//! so.
 //!
-//! Opened on first run (after the overlord's own dialog), by `:setup`, and
-//! by the overlord.
+//! Opened on first run (after the overlord's own dialog) and by `:setup`.
+//! On first run, ctrl-d records the skip by plain code (`setup.apply
+//! {skip: true}`): the user declining, not a save.
 //!
 //! While `[limits] auto_resume` is unset it also offers that as an
 //! optional hint (the Auto-resume row, default "ask me later": left unset,
 //! and the list asks at the first limit). On or off picked there is saved
-//! with the folder (`setup.apply`'s `auto_resume`), or (`limits.auto_resume`)
-//! once the form is on its way to the overlord.
+//! by plain code (`limits.auto_resume`) as the form is sent: the user's
+//! own pick of a yes/no setting, with nothing for the overlord to check.
 
 use super::*;
 use ratatui::widgets::Clear;
@@ -29,8 +31,6 @@ pub(crate) enum Roots {
     Follow,
     /// The user's configured roots, as they are.
     Keep(Vec<String>),
-    /// These (from the overlord).
-    Set(Vec<String>),
 }
 
 /// A suggested folder: its path (with `~`) and what it rests on.
@@ -57,7 +57,7 @@ pub(crate) struct SetupForm {
     describe: Option<String>,
     /// The folder, shown with `~`.
     code_dir: String,
-    /// The user edited or picked it (or the overlord set it).
+    /// The user edited or picked it.
     code_dir_chosen: bool,
     /// The suggestion, then alternatives.
     choices: Vec<Choice>,
@@ -66,15 +66,8 @@ pub(crate) struct SetupForm {
     roots: Roots,
     /// `repo_roots` as configured.
     configured: Vec<String>,
-    /// The Roots row is shown: explicit roots other than the code folder,
-    /// or roots the overlord set.
+    /// The Roots row is shown: explicit roots other than the code folder.
     roots_row: bool,
-    /// From `confirm_setup`: the hints it changed, and why.
-    changed: Vec<String>,
-    note: Option<String>,
-    /// Reopened by the overlord, description untouched since: saving
-    /// saves what is shown.
-    confirmed: bool,
     /// Opened by the first run: Esc is remembered (`setup.apply skip`).
     pub(crate) auto: bool,
     /// Open the overlord's overlay when this closes (first run).
@@ -87,19 +80,8 @@ pub(crate) struct SetupForm {
     /// The user moved or typed since it opened: a late suggestion keeps
     /// their place.
     touched: bool,
-    /// The folder the user was told doesn't exist; saving it again
-    /// creates it.
-    confirm_create: Option<String>,
-    /// Reopened with an overlord proposal (`prefill`): a late suggestion
-    /// doesn't replace it.
-    proposal: bool,
     /// The roots edit is rlord's default (`roots_default`), not a pick.
     roots_from_default: bool,
-    /// The overlord's proposed roots, kept so ←/→ can come back to them.
-    proposed_roots: Option<Vec<String>>,
-    /// The folder `$HOME` was confirmed for ("scans your whole home
-    /// folder"): saving it again goes ahead.
-    confirm_home: Option<String>,
     /// The code folder as configured now (with `~`; "" when unset): shown
     /// as the current setting, not as the user's pick.
     current: String,
@@ -120,19 +102,6 @@ pub(crate) struct SetupForm {
 /// A setup request on its way to the overlord: its result, and the form
 /// it came from (`App::poll_setup_send`).
 pub(crate) type SetupSend = (mpsc::Receiver<Result<Value, String>>, Box<SetupForm>);
-
-/// What Save does.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SaveCall {
-    /// `setup.apply` with these params.
-    Apply(Value),
-    /// `overlord.setup_request` with these params.
-    Request(Value),
-    /// The folder doesn't exist: ask before creating it.
-    AskCreate(String),
-    /// The folder is `$HOME`: say the finder scans all of it, ask again.
-    AskHome(String),
-}
 
 impl SetupForm {
     /// The form for a `setup.suggest` answer. `overlord`: one exists (the
@@ -189,17 +158,12 @@ impl SetupForm {
             roots,
             configured,
             roots_row: false,
-            changed: Vec::new(),
-            note: None,
-            confirmed: false,
             auto,
             then_overlord: false,
             row: 0,
             error: None,
             loading: false,
             touched: false,
-            confirm_create: None,
-            confirm_home: None,
             roots_from_default,
             current: if current.is_empty() {
                 String::new()
@@ -207,15 +171,13 @@ impl SetupForm {
                 contract_tilde(current)
             },
             homes: rlord_core::privacy::home_paths(),
-            proposal: false,
-            proposed_roots: None,
             guard: rlord_core::privacy::Guard::new(),
             hint: String::new(),
             auto_resume_row: false,
             auto_resume: None,
         };
         f.roots_row = f.roots_differ();
-        // With a folder filled in, Enter saves it; with none, type one.
+        // With a folder filled in, Enter sends it; with none, type one.
         let start = if f.code_dir.is_empty() {
             Row::Folder
         } else {
@@ -265,7 +227,7 @@ impl SetupForm {
         }
         self.loading = false;
         self.roots_row = self.roots_row || self.roots_differ();
-        self.row = if self.touched || self.proposal {
+        self.row = if self.touched {
             self.rows().iter().position(|r| *r == at).unwrap_or(0)
         } else {
             // As a fresh form starts: on Save with a folder, else on it.
@@ -282,64 +244,6 @@ impl SetupForm {
     /// The configured roots are explicit and aren't just the code folder.
     fn roots_differ(&self) -> bool {
         rlord_core::config::roots_beyond_code_dir(&self.configured, &self.code_dir)
-    }
-
-    /// Reopened by the overlord (`confirm_setup`): its proposal, the
-    /// user's description, what it changed and why.
-    pub(crate) fn prefill(&mut self, p: &Value) {
-        if let Some(d) = p["code_dir"].as_str().filter(|d| !d.is_empty()) {
-            self.code_dir = contract_tilde(d);
-        }
-        if let Some(r) = p["repo_roots"].as_array() {
-            let r: Vec<String> = r
-                .iter()
-                .filter_map(Value::as_str)
-                .map(contract_tilde)
-                .collect();
-            // `[]`: only the code folder.
-            self.roots = if r.is_empty() {
-                Roots::Follow
-            } else {
-                self.proposed_roots = Some(r.clone());
-                Roots::Set(r)
-            };
-            self.roots_from_default = false;
-            self.roots_row = true;
-        } else {
-            // No roots proposed: the configured ones stay, whatever the
-            // first-run default would do (`["~"]` included).
-            self.roots = if self.configured.is_empty() {
-                Roots::Follow
-            } else {
-                Roots::Keep(self.configured.clone())
-            };
-            self.roots_row = self.roots_differ();
-        }
-        self.proposal = true;
-        if let Some(d) = p["description"].as_str() {
-            self.describe = Some(d.to_string());
-        }
-        self.changed = p["changed"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.note = p["note"]
-            .as_str()
-            .filter(|n| !n.is_empty())
-            .map(str::to_string);
-        self.refresh_hint();
-        self.confirmed = true;
-        self.error = None;
-        self.row = self
-            .rows()
-            .iter()
-            .position(|r| *r == Row::Save)
-            .unwrap_or(0);
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -360,14 +264,6 @@ impl SetupForm {
 
     fn current(&self) -> Row {
         self.rows()[self.row.min(self.rows().len() - 1)]
-    }
-
-    /// The description changed after the overlord reopened the form: it
-    /// is a new request again.
-    fn description_changed(&mut self) {
-        self.confirmed = false;
-        self.changed.clear();
-        self.note = None;
     }
 
     /// ← / → on the folder row: the next or previous suggestion.
@@ -392,14 +288,10 @@ impl SetupForm {
     }
 
     /// ← / → on the roots row: the code folder or the configured roots.
-    /// The roots row's choices, in order: the overlord's proposal (if
-    /// any), only the code folder, the configured roots (if any).
+    /// The roots row's choices, in order: only the code folder, the
+    /// configured roots (if any).
     fn roots_options(&self) -> Vec<Roots> {
-        let mut v = Vec::new();
-        if let Some(p) = &self.proposed_roots {
-            v.push(Roots::Set(p.clone()));
-        }
-        v.push(Roots::Follow);
+        let mut v = vec![Roots::Follow];
         if !self.configured.is_empty() {
             v.push(Roots::Keep(self.configured.clone()));
         }
@@ -437,85 +329,38 @@ impl SetupForm {
         self.auto_resume.filter(|_| self.auto_resume_row)
     }
 
-    /// What Save does, or why it can't. `exists`: whether a folder is
-    /// there (None: can't tell without risking a macOS prompt).
-    pub(crate) fn save_call(
-        &self,
-        exists: &dyn Fn(&str) -> Option<bool>,
-    ) -> std::result::Result<SaveCall, String> {
+    /// The `overlord.setup_request` params, or why it can't be sent.
+    pub(crate) fn save_call(&self) -> std::result::Result<Value, String> {
         let dir = self.code_dir.trim();
         if dir.is_empty() && self.loading {
             return Err("still finding a suggestion: type a folder, or wait a moment".into());
         }
-        if !self.confirmed {
-            if self.describe.is_none() {
-                return Err(
-                    "no overlord yet: set one up first (rlord asks on start), then send this"
-                        .into(),
-                );
-            }
-            let source = if dir.is_empty() {
-                "not set"
-            } else if self.code_dir_chosen {
-                "picked by the user"
-            } else if dir == self.current {
-                "current setting"
-            } else if self.proposal {
-                "proposed by the overlord"
-            } else {
-                "suggested by rlord"
-            };
-            let (roots, roots_source) = match &self.roots {
-                Roots::Follow if self.roots_from_default => (json!("follow"), "default"),
-                Roots::Follow => (json!("follow"), "user"),
-                Roots::Keep(r) => (json!(r), "config"),
-                Roots::Set(r) => (json!(r), "user"),
-            };
-            return Ok(SaveCall::Request(json!({
-                "description": self.describe.as_deref().unwrap_or("").trim(),
-                "code_dir": if dir.is_empty() { String::new() } else { expand_tilde(dir) },
-                "code_dir_source": source,
-                "roots": roots,
-                "roots_source": roots_source,
-            })));
+        if self.describe.is_none() {
+            return Err(
+                "no overlord yet: set one up first (rlord asks on start), then send this".into(),
+            );
         }
-        if dir.is_empty() {
-            return Err(if self.loading {
-                "still finding a suggestion: type a folder, or wait a moment".into()
-            } else {
-                "type the folder you keep your repos in".into()
-            });
-        }
-        let path = clean_dir(dir);
-        // `$HOME` itself: the finder would scan all of it; asked first.
-        let home = self.is_home(&path);
-        if home && self.confirm_home.as_deref() != Some(path.as_str()) {
-            return Ok(SaveCall::AskHome(path));
-        }
-        // A new folder is created only once the user said so (as the CLI
-        // asks). One not looked at here (`exists` None) is checked by the
-        // daemon; if it isn't there, the user is asked then.
-        let confirmed = self.confirm_create.as_deref() == Some(path.as_str());
-        let missing = exists(&path) == Some(false);
-        if missing && !confirmed {
-            return Ok(SaveCall::AskCreate(path));
-        }
-        let create = missing || confirmed;
-        let roots = match &self.roots {
-            Roots::Follow => json!("follow"),
-            Roots::Keep(_) => json!("leave"),
-            Roots::Set(r) => json!(r),
+        let source = if dir.is_empty() {
+            "not set"
+        } else if self.code_dir_chosen {
+            "picked by the user"
+        } else if dir == self.current {
+            "current setting"
+        } else {
+            "suggested by rlord"
         };
-        let mut p = json!({
-            "code_dir": path,
+        let (roots, roots_source) = match &self.roots {
+            Roots::Follow if self.roots_from_default => (json!("follow"), "default"),
+            Roots::Follow => (json!("follow"), "user"),
+            Roots::Keep(r) => (json!(r), "config"),
+        };
+        Ok(json!({
+            "description": self.describe.as_deref().unwrap_or("").trim(),
+            "code_dir": if dir.is_empty() { String::new() } else { expand_tilde(dir) },
+            "code_dir_source": source,
             "roots": roots,
-            "create": create,
-            "allow_home": home,
-        });
-        if let Some(on) = self.auto_resume_pick() {
-            p["auto_resume"] = json!(on);
-        }
-        Ok(SaveCall::Apply(p))
+            "roots_source": roots_source,
+        }))
     }
 
     /// `path` is `$HOME` (as given or resolved).
@@ -529,15 +374,10 @@ impl SetupForm {
 
     /// Whether this (UI) thread may look at `path` on disk: only under
     /// `$HOME`, and only where no macOS prompt guards. Anything else is
-    /// left to the daemon's check on save.
+    /// left to the daemon's check.
     fn may_stat(&self, path: &std::path::Path) -> bool {
         self.homes.iter().any(|h| self.guard.is_within(path, h))
             && self.guard.prompts(path).is_none()
-    }
-
-    /// The user has typed or moved in it.
-    pub(crate) fn is_touched(&self) -> bool {
-        self.touched
     }
 
     /// A click on row `i`: select it. True when it already was.
@@ -549,7 +389,7 @@ impl SetupForm {
         false
     }
 
-    /// The Save row is focused (a click on it saves).
+    /// The Send row is focused (a click on it sends).
     pub(crate) fn on_save(&self) -> bool {
         self.current() == Row::Save
     }
@@ -559,32 +399,16 @@ impl App {
     /// First run: open the code-folder form when setup is needed. True
     /// when it opened.
     pub(crate) fn check_setup(&mut self) -> bool {
-        // Put off with Esc this run: not again until the next start (a
-        // parked overlord proposal still opens).
-        if self.setup_put_off && self.pending_setup.is_none() {
+        // Put off with Esc: not again until the next start.
+        if self.setup_put_off {
             return false;
         }
         // (A cheap look-up; the suggestion is worked out only if needed,
         // and off this thread.)
         match self.call("setup.status", Value::Null) {
-            Some(st) => self.check_setup_from(st),
+            Some(st) => st["needed"] == true && self.open_setup_with(&st, true),
             None => false,
         }
-    }
-
-    /// `check_setup` with `setup.status` in hand.
-    fn check_setup_from(&mut self, st: Value) -> bool {
-        let needed = st["needed"] == true;
-        // The overlord proposed one while something else was open: that
-        // one, not rlord's own suggestion (even if the form was put off).
-        if let Some(cmd) = self.pending_setup.take() {
-            self.open_parked(cmd, Some(st));
-            if let Mode::Setup(f) = &mut self.mode {
-                f.auto = needed;
-            }
-            return true;
-        }
-        needed && self.open_setup_with(&st, true)
     }
 
     /// The startup sequence (the overlord's dialogs, a pending command)
@@ -607,16 +431,6 @@ impl App {
                 _ => self.show_overlord_after_offer(),
             }
         }
-    }
-
-    /// Open a proposal the overlord parked while something else was open,
-    /// with what is configured now (`status`, or asked for here), not what
-    /// was configured when it was queued. The proposal's own fields stay.
-    pub(crate) fn open_parked(&mut self, mut cmd: Value, status: Option<Value>) {
-        if let Some(st) = status.or_else(|| self.call("setup.status", Value::Null)) {
-            cmd["status"] = st;
-        }
-        self.open_setup_from(&cmd);
     }
 
     /// Open the code-folder form now, showing "finding…" while rlord's
@@ -654,7 +468,7 @@ impl App {
     /// Work out rlord's suggestion on another thread (it reads the agents'
     /// files); `poll_setup` fills the open form with it.
     /// Only the first open in a run asks the daemon: the answer is kept for
-    /// the run and reused (reopening, an overlord round trip).
+    /// the run and reused (reopening).
     fn load_suggestion(&mut self) {
         if let Some(v) = self.last_suggestion.clone() {
             if let Mode::Setup(f) = &mut self.mode {
@@ -706,9 +520,10 @@ impl App {
         }
     }
 
-    /// The setup request's delivery: said once it's done; on failure the
-    /// form comes back with the user's text, once nothing else is open.
-    /// True when the screen changed.
+    /// The setup request's delivery: said once it's done (then the import
+    /// offer, as after any close); on failure the form comes back with the
+    /// user's text, once nothing else is open. True when the screen
+    /// changed.
     pub(crate) fn poll_setup_send(&mut self) -> bool {
         if let Some((rx, _)) = &self.setup_send {
             let Some(r) = try_reply(rx, "the request was lost") else {
@@ -716,9 +531,13 @@ impl App {
             };
             let (_, mut f) = self.setup_send.take().expect("checked");
             match r {
-                Ok(_) => self.status_line = "sent to the overlord".into(),
+                Ok(_) => {
+                    self.status_line = "sent to the overlord".into();
+                    if !self.setup_put_off {
+                        self.start_import_offer();
+                    }
+                }
                 Err(e) => {
-                    self.setup_reply_flags = None;
                     self.status_line = format!("couldn't reach the overlord: {e}");
                     f.error = Some(format!("not sent: {e}"));
                     self.setup_retry = Some(f);
@@ -732,28 +551,7 @@ impl App {
         false
     }
 
-    /// The overlord's `confirm_setup`: the form, reopened with its proposal.
-    /// (It replaces any proposal parked for `:setup`.)
-    pub(crate) fn open_setup_from(&mut self, cmd: &Value) {
-        self.pending_setup = None;
-        // Replacing the first-run form: it stays the first-run form (Esc,
-        // then the overlay, as before).
-        let (auto, then_overlord) = match &self.mode {
-            Mode::Setup(f) => (f.auto, f.then_overlord),
-            // (The form that asked the overlord was sent away: its own.)
-            _ => self.setup_reply_flags.take().unwrap_or((false, false)),
-        };
-        // What is configured now came with the command (cheap); rlord's own
-        // suggestion, for ←/→, loads in the background.
-        self.drop_stale_suggestion(&cmd["status"]);
-        let mut f = SetupForm::loading(true, auto, &cmd["status"]);
-        f.then_overlord = then_overlord;
-        f.prefill(&cmd["prefill"]);
-        self.mode = Mode::Setup(Box::new(f));
-        self.load_suggestion();
-    }
-
-    /// The form closed (saved, sent or put off).
+    /// The form closed without sending (put off, skipped, or closed).
     fn close_setup(&mut self, f: &SetupForm) {
         // The import offer comes next (the daemon says whether it
         // applies). Put off with Esc: both wait for the next start.
@@ -803,7 +601,6 @@ impl App {
                 if let Some(d) = &mut f.describe {
                     d.push('\n');
                 }
-                f.description_changed();
             }
             KeyCode::Enter => return self.save_setup_form(f),
             KeyCode::Left | KeyCode::Right if row == Row::Folder => {
@@ -830,7 +627,6 @@ impl App {
                     if let Some(d) = &mut f.describe {
                         d.pop();
                     }
-                    f.description_changed();
                 }
                 Row::Folder => {
                     f.code_dir.pop();
@@ -845,7 +641,6 @@ impl App {
                     if let Some(d) = &mut f.describe {
                         d.push(c);
                     }
-                    f.description_changed();
                 }
                 Row::Folder => {
                     f.code_dir.push(c);
@@ -864,119 +659,39 @@ impl App {
     }
 
     fn save_setup_form(&mut self, mut f: Box<SetupForm>) {
-        let exists = |p: &str| {
-            let p = std::path::Path::new(p);
-            f.may_stat(p).then(|| p.is_dir())
-        };
-        let call = f.save_call(&exists);
-        match call {
-            Ok(SaveCall::AskHome(path)) => {
-                f.error = Some(format!(
-                    "{} is your whole home folder: the repo finder scans all of it. \
-                     Enter again to use it anyway",
-                    contract_tilde(&path)
-                ));
-                f.confirm_home = Some(path);
-                f.row = f.rows().iter().position(|r| *r == Row::Save).unwrap_or(0);
-                self.mode = Mode::Setup(f);
-            }
-            Ok(SaveCall::AskCreate(path)) => {
-                f.error = Some(format!(
-                    "{} doesn't exist: enter again to create it",
-                    contract_tilde(&path)
-                ));
-                f.confirm_create = Some(path);
-                f.row = f.rows().iter().position(|r| *r == Row::Save).unwrap_or(0);
-                self.mode = Mode::Setup(f);
-            }
+        let p = match f.save_call() {
+            Ok(p) => p,
             Err(e) => {
                 f.error = Some(e);
                 f.row = f.rows().iter().position(|r| *r == Row::Folder).unwrap_or(0);
                 self.mode = Mode::Setup(f);
+                return;
             }
-            Ok(SaveCall::Apply(p)) => match client_call(&paths::socket_path(), "setup.apply", p) {
-                Ok(r) => {
-                    if let Ok(c) = Config::load() {
-                        self.config = c;
-                    }
-                    let roots: Vec<String> = r["repo_roots"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(contract_tilde)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let dir = contract_tilde(r["code_dir"].as_str().unwrap_or(""));
-                    // Saved: a proposal parked for `:setup`, and the kept
-                    // suggestion, are stale now.
-                    self.pending_setup = None;
-                    self.last_suggestion = None;
-                    self.status_line = if roots == [dir.clone()] {
-                        format!("code folder: {dir} · the repo finder scans it")
-                    } else {
-                        format!(
-                            "code folder: {dir} · the repo finder scans {}",
-                            roots.join(", ")
-                        )
-                    };
-                    if r["checked"] == false {
-                        self.status_line.push_str(
-                            " · not checked: macOS guards this folder; create it yourself if it doesn't exist",
-                        );
-                    }
-                    self.close_setup(&f);
-                }
-                Err(e) => {
-                    // Not looked at here, and the daemon found it missing:
-                    // ask, as for one seen missing here.
-                    let path = clean_dir(&f.code_dir);
-                    if format!("{e:#}").contains("doesn't exist") {
-                        f.error = Some(format!(
-                            "{} doesn't exist: enter again to create it",
-                            contract_tilde(&path)
-                        ));
-                        f.confirm_create = Some(path);
-                    } else {
-                        f.error = Some(format!("{e:#}"));
-                    }
-                    self.mode = Mode::Setup(f);
-                }
-            },
-            Ok(SaveCall::Request(p)) => {
-                let exists = self
-                    .call("overlord.status", Value::Null)
-                    .is_some_and(|st| st["exists"] == true);
-                if !exists {
-                    f.error = Some(
-                        "no overlord yet: set one up first (rlord asks on start), then send this"
-                            .into(),
-                    );
-                    self.mode = Mode::Setup(f);
-                    return;
-                }
-                // The overlord's reopened form doesn't carry the
-                // auto-resume pick: saved now it is going.
-                if let Some(on) = f.auto_resume_pick() {
-                    if self.call("limits.auto_resume", json!({"on": on})).is_some() {
-                        self.config.limits.auto_resume = Some(on);
-                        f.auto_resume_row = false;
-                    }
-                }
-                // In the background: a stopped overlord can take a while.
-                // The form is kept until it's delivered (`poll_setup_send`).
-                let rx = self.spawn_call("overlord.setup_request", p);
-                // The overlord's answer reopens it as this form was (first
-                // run, overlay after).
-                self.setup_reply_flags = Some((f.auto, f.then_overlord));
-                self.setup_send = Some((rx, f));
-                // Its answer reopens the form; nothing parked is current.
-                self.pending_setup = None;
-                self.status_line = "sending to the overlord…".into();
-                self.land_in_overlord();
+        };
+        let exists = self
+            .call("overlord.status", Value::Null)
+            .is_some_and(|st| st["exists"] == true);
+        if !exists {
+            f.error = Some(
+                "no overlord yet: set one up first (rlord asks on start), then send this".into(),
+            );
+            self.mode = Mode::Setup(f);
+            return;
+        }
+        // The overlord isn't asked about auto-resume: the user's pick is
+        // saved now it is going.
+        if let Some(on) = f.auto_resume_pick() {
+            if self.call("limits.auto_resume", json!({"on": on})).is_some() {
+                self.config.limits.auto_resume = Some(on);
+                f.auto_resume_row = false;
             }
         }
+        // In the background: a stopped overlord can take a while.
+        // The form is kept until it's delivered (`poll_setup_send`).
+        let rx = self.spawn_call("overlord.setup_request", p);
+        self.setup_send = Some((rx, f));
+        self.status_line = "sending to the overlord…".into();
+        self.land_in_overlord();
     }
 
     pub(crate) fn draw_setup_form(&self, f: &mut Frame, s: &SetupForm) {
@@ -992,49 +707,35 @@ impl App {
             Line::from(Span::styled("  and updates your settings.", muted)),
             Line::from(""),
         ];
-        if let Some(n) = &s.note {
-            lines.push(Line::from(vec![
-                Span::styled("  ✦ ", accent.bold()),
-                Span::styled(n.clone(), accent),
-            ]));
-            lines.push(Line::from(Span::styled(
-                "    Check it, then save: rlord saves it as shown.",
-                muted,
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                "  The folder you keep your repos in. The repo finder scans it,",
-                Style::default().fg(theme::text()),
-            )));
-            lines.push(Line::from(Span::styled(
-                "  and new repos go there.",
-                Style::default().fg(theme::text()),
-            )));
-        }
-        lines.push(Line::from(""));
         let rows = s.rows();
         let mut starts = Vec::new();
-        let label = |focused: bool, name: &str| {
-            vec![
-                Span::styled(if focused { "▌ " } else { "  " }, accent),
-                Span::styled(
-                    format!("{name:<19}"),
-                    if focused {
-                        Style::default().fg(theme::yellow()).bold()
-                    } else {
-                        Style::default().bold()
-                    },
-                ),
-            ]
+        // (`optional`: a faint marker after the name, in its column.)
+        let label = |focused: bool, name: &str, optional: bool| {
+            let style = if focused {
+                Style::default().fg(theme::yellow()).bold()
+            } else {
+                Style::default().bold()
+            };
+            let mut v = vec![Span::styled(if focused { "▌ " } else { "  " }, accent)];
+            if optional {
+                let pad = 19usize.saturating_sub(name.chars().count() + " optional".len());
+                v.push(Span::styled(name.to_string(), style));
+                v.push(Span::styled(
+                    format!(" optional{:pad$}", ""),
+                    theme::faint(),
+                ));
+            } else {
+                v.push(Span::styled(format!("{name:<19}"), style));
+            }
+            v
         };
-        let marker = |key: &str| s.changed.iter().any(|c| c == key);
         for (i, row) in rows.iter().enumerate() {
             let focused = s.row == i;
             starts.push(lines.len());
             match row {
                 Row::Describe => {
                     let d = s.describe.as_deref().unwrap_or("");
-                    let mut spans = label(focused, "Tell the overlord");
+                    let mut spans = label(focused, "Describe", true);
                     let mut body: Vec<String> = d
                         .lines()
                         .flat_map(|l| {
@@ -1057,7 +758,7 @@ impl App {
                             accent,
                         ));
                         spans.push(Span::styled(
-                            "(optional) e.g. \"work in ~/ko, personal in ~/proj\"",
+                            "e.g. \"work in ~/ko, personal in ~/proj\"",
                             theme::faint(),
                         ));
                         lines.push(Line::from(spans));
@@ -1076,12 +777,8 @@ impl App {
                     }
                 }
                 Row::Folder => {
-                    let mut spans = label(focused, "Code folder");
-                    let style = if marker("code_dir") {
-                        accent
-                    } else {
-                        Style::default().fg(theme::text())
-                    };
+                    let mut spans = label(focused, "Code folder", false);
+                    let style = Style::default().fg(theme::text());
                     let shown = if focused && s.choices.len() > 1 {
                         format!("◀ {}▏ ▶", s.code_dir)
                     } else if focused {
@@ -1090,9 +787,6 @@ impl App {
                         s.code_dir.clone()
                     };
                     spans.push(Span::styled(shown, style));
-                    if marker("code_dir") {
-                        spans.push(Span::styled("  ✦ updated", accent));
-                    }
                     lines.push(Line::from(spans));
                     let hint = s.hint.clone();
                     // (A long hint starts further left, to fit.)
@@ -1107,7 +801,7 @@ impl App {
                     )));
                 }
                 Row::Roots => {
-                    let mut spans = label(focused, "Repo finder scans");
+                    let mut spans = label(focused, "Repo finder scans", false);
                     let (value, was) = match &s.roots {
                         Roots::Follow => (
                             "the code folder".to_string(),
@@ -1118,13 +812,8 @@ impl App {
                             format!("the code folder and {} (as configured)", r.join(", ")),
                             None,
                         ),
-                        Roots::Set(r) => (format!("the code folder and {}", r.join(", ")), None),
                     };
-                    let style = if marker("repo_roots") {
-                        accent
-                    } else {
-                        Style::default().fg(theme::text())
-                    };
+                    let style = Style::default().fg(theme::text());
                     spans.push(Span::styled(
                         if focused {
                             format!("◀ {value} ▶")
@@ -1136,13 +825,10 @@ impl App {
                     if let Some(w) = was {
                         spans.push(Span::styled(w, theme::faint()));
                     }
-                    if marker("repo_roots") {
-                        spans.push(Span::styled("  ✦ updated", accent));
-                    }
                     lines.push(Line::from(spans));
                 }
                 Row::AutoResume => {
-                    let mut spans = label(focused, "Auto-resume");
+                    let mut spans = label(focused, "Auto-resume", false);
                     let value = match s.auto_resume {
                         None => "ask me later (when a session first hits a limit)",
                         Some(true) => "on: limited sessions carry on when the limit resets",
@@ -1174,11 +860,7 @@ impl App {
                     lines.push(Line::from(""));
                     starts.pop();
                     starts.push(lines.len());
-                    let text = if !s.confirmed {
-                        "[ Send to the overlord ]"
-                    } else {
-                        "[ Save ]"
-                    };
+                    let text = "[ Send to the overlord ]";
                     lines.push(Line::from(vec![
                         Span::styled(if focused { "▌ " } else { "  " }, accent),
                         Span::styled(
@@ -1195,7 +877,7 @@ impl App {
             lines.push(Line::from(""));
         }
         lines.push(keys_line(&[
-            ("enter", "save", Cap::Context),
+            ("enter", "send", Cap::Context),
             ("tab", "move", Cap::Global),
             ("←/→", "other suggestions", Cap::Global),
             if s.auto {
@@ -1300,8 +982,14 @@ mod tests {
         })
     }
 
+    fn app() -> App {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        App::new(rx, Config::default(), keys)
+    }
+
     #[test]
-    fn focus_starts_on_save_with_a_suggestion() {
+    fn focus_starts_on_send_with_a_suggestion() {
         let f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &[]), true, true);
         assert_eq!(f.current(), Row::Save);
         assert_eq!(f.rows(), [Row::Describe, Row::Folder, Row::Save]);
@@ -1313,47 +1001,27 @@ mod tests {
         assert_eq!(f.current(), Row::Folder);
         assert_eq!(f.rows(), [Row::Folder, Row::Save]);
         assert!(f.hint.starts_with("rlord found no projects yet"));
-        assert!(f.save_call(&|_| Some(true)).is_err());
+        assert!(f.save_call().is_err());
     }
 
     /// `[limits] auto_resume` unset: an optional hint, "ask me later" by
-    /// default, which never blocks saving or sending; on or off picked is
-    /// sent. Set: the row isn't there.
+    /// default, never part of the request (saved by plain code as the
+    /// form is sent). Set: the row isn't there.
     #[test]
     fn auto_resume_is_an_optional_hint_while_unset() {
         let status = json!({"code_dir": "/elsewhere/ko", "repo_roots": [],
                             "roots_default": "leave", "auto_resume": null});
         let mut f = SetupForm::loading(false, true, &status);
         assert_eq!(f.rows(), [Row::Folder, Row::AutoResume, Row::Save]);
-        // No overlord: nothing is saved without it.
-        assert!(f
-            .save_call(&|_| Some(true))
-            .unwrap_err()
-            .contains("no overlord"));
-        // (The overlord's proposal, confirmed: saved by plain code.)
-        f.confirmed = true;
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("expected a save");
-        };
-        assert!(p.get("auto_resume").is_none(), "left unset: {p}");
-        f.confirmed = false;
+        // No overlord: nothing is saved or sent without it.
+        assert!(f.save_call().unwrap_err().contains("no overlord"));
         f.describe = Some("work in ~/ko".into());
-        assert!(matches!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::Request(_)
-        ));
-        f.describe = None;
-        f.confirmed = true;
         f.toggle_auto_resume();
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("expected a save");
-        };
-        assert_eq!(p["auto_resume"], true);
+        let p = f.save_call().unwrap();
+        assert!(p.get("auto_resume").is_none(), "{p}");
+        assert_eq!(f.auto_resume_pick(), Some(true));
         f.toggle_auto_resume();
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("expected a save");
-        };
-        assert_eq!(p["auto_resume"], false);
+        assert_eq!(f.auto_resume_pick(), Some(false));
         f.toggle_auto_resume();
         assert_eq!(f.auto_resume_pick(), None, "back to ask me later");
         for set in [json!(true), json!(false)] {
@@ -1361,12 +1029,38 @@ mod tests {
             st["auto_resume"] = set;
             let mut f = SetupForm::loading(false, true, &st);
             assert_eq!(f.rows(), [Row::Folder, Row::Save]);
-            f.confirmed = true;
-            let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-                panic!("expected a save");
-            };
-            assert!(p.get("auto_resume").is_none());
+            f.auto_resume = Some(true);
+            assert_eq!(f.auto_resume_pick(), None, "no row, no pick");
         }
+    }
+
+    /// The pick is saved by plain code as the request goes, which then
+    /// lands in the overlord.
+    #[test]
+    fn the_auto_resume_pick_is_saved_as_the_form_is_sent() {
+        let mut app = app();
+        app.rpc
+            .answers
+            .insert("overlord.status".into(), json!({"exists": true}));
+        app.rpc
+            .answers
+            .insert("limits.auto_resume".into(), json!({"ok": true}));
+        let status = json!({"code_dir": "/elsewhere/ko", "repo_roots": [],
+                            "roots_default": "leave", "auto_resume": null});
+        let mut f = SetupForm::loading(true, false, &status);
+        f.loading = false;
+        f.auto_resume = Some(true);
+        app.save_setup_form(Box::new(f));
+        assert!(app
+            .rpc
+            .calls
+            .iter()
+            .any(|(m, p)| m == "limits.auto_resume" && p["on"] == true));
+        assert_eq!(app.config.limits.auto_resume, Some(true));
+        assert_eq!(
+            app.rpc.spawned_methods(),
+            ["overlord.setup_request", "ui.overlord"]
+        );
     }
 
     #[test]
@@ -1391,82 +1085,25 @@ mod tests {
         assert!(!f.roots_row);
     }
 
+    /// Every send, description or not, is a request to the overlord with
+    /// each hint's source.
     #[test]
-    fn prefill_from_the_overlord_and_editing_clears_confirmed() {
-        let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &[]), true, false);
-        f.prefill(
-            &json!({"code_dir": "/elsewhere/ko", "repo_roots": ["/elsewhere/ko", "/p"],
-                          "description": "both", "changed": ["repo_roots"], "note": "Both"}),
-        );
-        assert!(f.confirmed && f.roots_row);
-        assert_eq!(f.note.as_deref(), Some("Both"));
-        assert_eq!(f.changed, ["repo_roots"]);
-        assert_eq!(f.current(), Row::Save);
-        // Confirmed: Save saves what is shown.
-        assert_eq!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::Apply(json!({"code_dir": "/elsewhere/ko",
-                                   "roots": ["/elsewhere/ko", "/p"], "create": false, "allow_home": false}))
-        );
-        f.description_changed();
-        assert!(!f.confirmed && f.changed.is_empty());
-        assert!(matches!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::Request(_)
-        ));
-    }
-
-    #[test]
-    fn save_asks_the_overlord_then_applies_its_confirmed_proposal() {
+    fn send_asks_the_overlord() {
         let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &["~"]), true, true);
-        // Unconfirmed, description or not: to the overlord.
-        let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not a request")
-        };
+        let p = f.save_call().unwrap();
         assert_eq!(p["description"], "");
         assert_eq!(p["code_dir"], "/elsewhere/ko");
-        // The overlord's proposal, confirmed: saved by plain code.
-        f.confirmed = true;
-        assert_eq!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::Apply(
-                json!({"code_dir": "/elsewhere/ko", "roots": "follow", "create": false, "allow_home": false})
-            )
-        );
-        // A folder that isn't there: asked first, created on the second save.
-        assert_eq!(
-            f.save_call(&|_| Some(false)).unwrap(),
-            SaveCall::AskCreate("/elsewhere/ko".into())
-        );
-        f.confirm_create = Some("/elsewhere/ko".into());
-        assert_eq!(
-            f.save_call(&|_| Some(false)).unwrap(),
-            SaveCall::Apply(
-                json!({"code_dir": "/elsewhere/ko", "roots": "follow", "create": true, "allow_home": false})
-            )
-        );
-        // Another folder typed since: asked again.
-        f.code_dir = "/elsewhere/kode".into();
-        assert!(matches!(
-            f.save_call(&|_| Some(false)).unwrap(),
-            SaveCall::AskCreate(_)
-        ));
-        // Can't tell (macOS would ask): saved as given, not created.
-        assert_eq!(
-            f.save_call(&|_| None).unwrap(),
-            SaveCall::Apply(
-                json!({"code_dir": "/elsewhere/kode", "roots": "follow", "create": false, "allow_home": false})
-            )
-        );
-        f.code_dir = "/elsewhere/ko".into();
-        f.confirmed = false;
-        f.describe = Some("mine are in ~/proj".into());
-        let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not a request")
-        };
         assert_eq!(p["code_dir_source"], "suggested by rlord");
+        f.describe = Some("mine are in ~/proj".into());
+        let p = f.save_call().unwrap();
         assert_eq!(p["roots"], "follow");
         assert_eq!(p["description"], "mine are in ~/proj");
+        f.code_dir = "/elsewhere/kode".into();
+        f.code_dir_chosen = true;
+        assert_eq!(
+            f.save_call().unwrap()["code_dir_source"],
+            "picked by the user"
+        );
     }
 
     /// The form opens at once; the suggestion lands later, keeping what
@@ -1476,10 +1113,7 @@ mod tests {
         let mut f = SetupForm::loading(true, true, &Value::Null);
         assert!(f.loading && f.code_dir.is_empty());
         assert_eq!(f.hint, "finding where your projects are…");
-        assert!(f
-            .save_call(&|_| Some(true))
-            .unwrap_err()
-            .contains("still finding"));
+        assert!(f.save_call().unwrap_err().contains("still finding"));
         f.fill(&sugg(Some("/elsewhere/ko"), &[]));
         assert!(!f.loading);
         assert_eq!(
@@ -1505,21 +1139,20 @@ mod tests {
         assert!(f.hint.starts_with("rlord found no projects yet"));
     }
 
-    /// Saved before the suggestion arrives: the configured roots (from
-    /// the cheap status) are kept, never replaced by "follow".
+    /// Sent before the suggestion arrives: the configured roots (from the
+    /// cheap status) are sent as configured, never replaced by "follow".
     #[test]
-    fn an_early_save_keeps_configured_roots() {
+    fn an_early_send_keeps_configured_roots() {
         let st =
             json!({"needed": true, "code_dir": "", "repo_roots": ["/x"], "roots_default": "leave"});
         let mut f = SetupForm::loading(true, true, &st);
         assert_eq!(f.roots, Roots::Keep(vec!["/x".into()]));
         f.code_dir = "/c".into();
-        // (Confirmed: the overlord's proposal, saved by plain code.)
-        f.confirmed = true;
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(p["roots"], "leave");
+        let p = f.save_call().unwrap();
+        assert_eq!(
+            (p["roots"].clone(), p["roots_source"].clone()),
+            (json!(["/x"]), json!("config"))
+        );
         // The current code folder is shown at once too.
         let st = json!({"code_dir": "/c", "repo_roots": [], "done": true});
         assert_eq!(SetupForm::loading(false, false, &st).code_dir, "/c");
@@ -1541,75 +1174,28 @@ mod tests {
         );
     }
 
-    /// The suggestion failed (Null): the configured roots stay, and Save
-    /// leaves them.
+    /// The suggestion failed (Null): the configured roots stay.
     #[test]
     fn a_failed_suggestion_keeps_the_roots() {
         let st = json!({"code_dir": "", "repo_roots": ["/x"], "roots_default": "leave"});
-        let mut f = SetupForm::loading(false, true, &st);
+        let mut f = SetupForm::loading(true, true, &st);
         f.fill(&Value::Null);
         assert!(!f.loading);
         assert_eq!(f.roots, Roots::Keep(vec!["/x".into()]));
         f.code_dir = "/c".into();
-        // (Confirmed: the overlord's proposal, saved by plain code.)
-        f.confirmed = true;
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(p["roots"], "leave");
+        assert_eq!(f.save_call().unwrap()["roots_source"], "config");
     }
 
     /// Put off with Esc: not opened again this run by `check_setup` (a
-    /// dialog closing); `:setup` and the overlord still open it.
+    /// dialog closing).
     #[test]
     fn a_form_put_off_stays_off_this_run() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
         app.setup_put_off = true;
         // (No daemon is asked: it returns before any call.)
         assert!(!app.check_setup());
         assert!(matches!(app.mode, Mode::Normal));
-        app.open_setup_from(&json!({"cmd": "setup", "prefill": {"code_dir": "/p"},
-                                    "status": {"code_dir": "", "repo_roots": []}}));
-        assert!(matches!(app.mode, Mode::Setup(_)));
-    }
-
-    /// An overlord proposal that names no roots leaves `["~"]` alone, even
-    /// on first run where rlord's own suggestion would drop it; a late
-    /// suggestion doesn't change that.
-    #[test]
-    fn a_proposal_without_roots_leaves_home_roots() {
-        let st = json!({"code_dir": "", "repo_roots": ["~"], "roots_default": "follow"});
-        let mut f = SetupForm::loading(true, true, &st);
-        assert_eq!(f.roots, Roots::Follow);
-        f.prefill(&json!({"code_dir": "/elsewhere/ko", "note": "n"}));
-        assert_eq!(f.roots, Roots::Keep(vec!["~".into()]));
-        let mut s = sugg(Some("/elsewhere/work"), &["~"]);
-        s["roots_default"] = json!("follow");
-        f.fill(&s);
-        assert_eq!(f.roots, Roots::Keep(vec!["~".into()]));
-        assert_eq!(f.code_dir, "/elsewhere/ko");
-        assert!(f.confirmed && f.note.as_deref() == Some("n"));
-        assert_eq!(f.current(), Row::Save);
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(p["roots"], "leave");
-    }
-
-    /// The overlord's `repo_roots: []`: only the code folder.
-    #[test]
-    fn an_empty_roots_proposal_scans_only_the_code_folder() {
-        let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &["/x"]), true, false);
-        f.prefill(
-            &json!({"code_dir": "/elsewhere/ko", "repo_roots": [], "changed": ["repo_roots"]}),
-        );
-        assert!(f.roots_row && f.roots == Roots::Follow);
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(p["roots"], "follow");
+        assert!(app.rpc.calls.is_empty());
     }
 
     /// The hint is worked out on edits, not on every frame.
@@ -1624,34 +1210,19 @@ mod tests {
         assert_eq!(f.hint, "a full path, like ~/code");
     }
 
-    /// The overlord replacing the first-run form keeps it the first-run
-    /// form.
-    #[test]
-    fn a_proposal_over_the_first_run_form_keeps_its_place() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        let mut first = SetupForm::from_suggest(&sugg(None, &[]), true, true);
-        first.then_overlord = true;
-        app.mode = Mode::Setup(Box::new(first));
-        app.open_setup_from(&json!({"cmd": "setup", "prefill": {"code_dir": "/new"},
-                                    "status": {"code_dir": "", "repo_roots": []}}));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert!(f.auto && f.then_overlord);
-    }
-
-    /// The suggestion is asked for once a run: a reopened form (and an
-    /// overlord round trip) reuses it.
+    /// The suggestion is asked for once a run: a reopened form reuses it.
     #[test]
     fn the_suggestion_is_reused_within_a_run() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
+        app.rpc.answers.insert(
+            "setup.status".into(),
+            json!({"code_dir": "", "repo_roots": []}),
+        );
+        app.rpc
+            .answers
+            .insert("overlord.get".into(), json!({"id": "o"}));
         app.last_suggestion = Some(sugg(Some("/elsewhere/ko"), &[]));
-        app.open_setup_from(&json!({"cmd": "setup", "prefill": {"note": "n"},
-                                    "status": {"code_dir": "", "repo_roots": []}}));
+        assert!(app.open_setup(false));
         let Mode::Setup(f) = &app.mode else {
             panic!("form not open")
         };
@@ -1663,9 +1234,7 @@ mod tests {
     /// user's text, and says why.
     #[test]
     fn a_failed_request_reopens_the_form() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
         let mut f = SetupForm::from_suggest(&sugg(None, &[]), true, false);
         f.describe = Some("mine are in ~/ko".into());
         let (tx, srx) = mpsc::channel();
@@ -1686,15 +1255,14 @@ mod tests {
         tx.send(Ok(json!({"sent": true}))).unwrap();
         assert!(!app.poll_setup_send());
         assert_eq!(app.status_line, "sent to the overlord");
+        assert!(matches!(app.mode, Mode::Normal));
     }
 
     /// A described folder is sent to the overlord, and the user lands in
     /// it at once (its overlay forced open, nothing waited on).
     #[test]
     fn a_setup_request_lands_in_the_overlord() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
         app.rpc
             .answers
             .insert("overlord.status".into(), json!({"exists": true}));
@@ -1707,61 +1275,34 @@ mod tests {
         );
         assert!(app.rpc.landed(), "{:?}", app.rpc.calls);
         assert!(app.setup_send.is_some());
+        assert!(matches!(app.mode, Mode::Normal));
+        // No overlord: the form says so, and nothing is sent or saved.
+        let mut app = self::app();
+        app.rpc
+            .answers
+            .insert("overlord.status".into(), json!({"exists": false}));
+        let f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &[]), true, false);
+        app.save_setup_form(Box::new(f));
+        let Mode::Setup(f) = &app.mode else {
+            panic!("form closed")
+        };
+        assert!(f.error.as_deref().unwrap().contains("no overlord yet"));
+        assert!(app.rpc.spawned_methods().is_empty());
     }
 
-    /// ←/→ on the roots row cycles the overlord's proposal, only the code
-    /// folder, and the configured roots; a default Follow is sent as such.
+    /// ←/→ on the roots row cycles only the code folder and the configured
+    /// roots; a default Follow is sent as such.
     #[test]
-    fn roots_cycle_keeps_the_proposal() {
+    fn roots_cycle_between_follow_and_configured() {
         let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &["~"]), true, false);
         assert!(f.roots_from_default);
         f.describe = Some("x".into());
-        let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not a request")
-        };
-        assert_eq!(p["roots_source"], "default");
-        f.prefill(&json!({"code_dir": "/elsewhere/ko", "repo_roots": ["/p"]}));
-        assert_eq!(f.roots, Roots::Set(vec!["/p".into()]));
-        f.toggle_roots();
-        assert_eq!(f.roots, Roots::Follow);
+        assert_eq!(f.save_call().unwrap()["roots_source"], "default");
         f.toggle_roots();
         assert_eq!(f.roots, Roots::Keep(vec!["~".into()]));
         f.toggle_roots();
-        assert_eq!(f.roots, Roots::Set(vec!["/p".into()]));
-    }
-
-    /// A setup command at startup is the first-run form, and ends the
-    /// startup sequence (no second form after it).
-    #[test]
-    fn a_setup_command_at_startup_is_the_first_run_form() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        app.startup_chain = true;
-        app.handle_ui_cmd(json!({"cmd": "setup", "prefill": {"code_dir": "/p"},
-                                 "status": {"needed": true, "code_dir": "", "repo_roots": []}}));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert!(f.auto);
-        assert!(!app.startup_chain);
-    }
-
-    /// The overlord's answer to a first-run form's request opens as the
-    /// first-run form.
-    #[test]
-    fn the_answer_to_a_first_run_request_is_first_run() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        app.setup_reply_flags = Some((true, true));
-        app.open_setup_from(&json!({"cmd": "setup", "prefill": {"code_dir": "/p"},
-                                    "status": {"code_dir": "", "repo_roots": []}}));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert!(f.auto && f.then_overlord);
-        assert!(app.setup_reply_flags.is_none());
+        assert_eq!(f.roots, Roots::Follow);
+        assert_eq!(f.save_call().unwrap()["roots_source"], "user");
     }
 
     /// A path with `..` is resolved before the guard and the home rule
@@ -1773,29 +1314,16 @@ mod tests {
         f.guard = rlord_core::privacy::Guard::with(Some(std::path::Path::new("/h")), false);
         f.code_dir = "/h/src/../Documents/code".into();
         f.refresh_hint();
-        f.confirmed = true;
         assert!(f.hint.starts_with("macOS will ask"), "{}", f.hint);
-        // Saved as resolved, never stat-ed (guarded).
-        let SaveCall::Apply(p) = f
-            .save_call(&|p: &str| (!p.contains("..")).then_some(true))
-            .unwrap()
-        else {
-            panic!("not saved")
-        };
-        assert_eq!(p["code_dir"], "/h/Documents/code");
         f.code_dir = "/h/x/..".into();
-        assert_eq!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::AskHome("/h".into())
-        );
+        f.refresh_hint();
+        assert!(f.hint.contains("whole home folder"), "{}", f.hint);
     }
 
     /// A kept suggestion made for another config is dropped on open.
     #[test]
     fn a_stale_suggestion_is_dropped() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
         app.last_suggestion = Some(sugg(Some("/elsewhere/ko"), &[]));
         app.drop_stale_suggestion(&json!({"code_dir": "", "repo_roots": []}));
         assert!(app.last_suggestion.is_some());
@@ -1804,38 +1332,18 @@ mod tests {
     }
 
     /// Outside `$HOME` the form doesn't look at the disk: "not checked
-    /// here", and Save leaves the check to the daemon. `$HOME` itself is
-    /// asked about twice.
+    /// here". `$HOME` itself is called out.
     #[test]
     fn only_home_folders_are_looked_at_here() {
         let mut f = SetupForm::from_suggest(&sugg(None, &[]), false, false);
         f.homes = vec![std::path::PathBuf::from("/h")];
         f.code_dir = "/srv/code".into();
         f.refresh_hint();
-        f.confirmed = true;
         assert!(f.hint.starts_with("not checked here"), "{}", f.hint);
         assert!(!f.may_stat(std::path::Path::new("/srv/code")));
-        // Save: unknown (None), so no create unless the daemon says so.
-        let SaveCall::Apply(p) = f.save_call(&|_| None).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(
-            (p["create"].as_bool(), p["allow_home"].as_bool()),
-            (Some(false), Some(false))
-        );
-        // Home: a warning, then confirmed.
         f.code_dir = "/h".into();
         f.refresh_hint();
         assert!(f.hint.contains("whole home folder"), "{}", f.hint);
-        assert_eq!(
-            f.save_call(&|_| Some(true)).unwrap(),
-            SaveCall::AskHome("/h".into())
-        );
-        f.confirm_home = Some("/h".into());
-        let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not saved")
-        };
-        assert_eq!(p["allow_home"], true);
     }
 
     /// A configured folder is the current setting, not the user's pick.
@@ -1846,55 +1354,19 @@ mod tests {
         let mut f = SetupForm::from_suggest(&s, true, false);
         assert!(!f.code_dir_chosen);
         f.describe = Some("x".into());
-        let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
-            panic!("not a request")
-        };
-        assert_eq!(p["code_dir_source"], "current setting");
-    }
-
-    /// A form the user is working in isn't replaced by a proposal: it is
-    /// parked for `:setup`.
-    #[test]
-    fn a_proposal_waits_while_the_user_works_in_the_form() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &[]), false, false);
-        f.touched = true;
-        f.code_dir = "/mine".into();
-        app.mode = Mode::Setup(Box::new(f));
-        app.handle_ui_cmd(json!({"cmd": "setup", "prefill": {"code_dir": "/p"},
-                                 "status": {"code_dir": "", "repo_roots": []}}));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form gone")
-        };
-        assert_eq!(f.code_dir, "/mine");
-        assert!(app.pending_setup.is_some());
-        assert!(app.status_line.contains(":setup"));
+        assert_eq!(f.save_call().unwrap()["code_dir_source"], "current setting");
     }
 
     /// Startup: a pending command's screen first; the code folder once
     /// nothing is open; nothing mid-session.
     #[test]
     fn setup_follows_the_startup_sequence_only() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
+        let mut app = app();
         app.startup_chain = true;
         // A pending command's screen is open: wait.
         app.mode = Mode::Help;
         app.continue_startup();
         assert!(app.startup_chain);
-        // Its form, when it was a parked proposal, opens as the first-run
-        // form when setup is needed.
-        app.mode = Mode::Normal;
-        app.pending_setup = Some(json!({"cmd": "setup", "prefill": {"code_dir": "/p"}}));
-        let st = json!({"needed": true, "code_dir": "", "repo_roots": []});
-        assert!(app.check_setup_from(st));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert!(f.auto);
         // Closed, the sequence ends (put off: no daemon call is made).
         app.mode = Mode::Normal;
         app.setup_put_off = true;
@@ -1906,47 +1378,10 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
     }
 
-    /// A parked proposal opens with what is configured now, keeping its
-    /// own fields.
-    #[test]
-    fn a_parked_proposal_opens_with_fresh_status() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        let cmd = json!({"cmd": "setup", "prefill": {"code_dir": "/p", "note": "n"},
-                         "status": {"code_dir": "", "repo_roots": []}});
-        let fresh = json!({"code_dir": "/now", "repo_roots": ["/x"], "roots_default": "leave"});
-        app.open_parked(cmd, Some(fresh));
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert_eq!(f.configured, ["/x"]);
-        assert_eq!(f.roots, Roots::Keep(vec!["/x".into()]));
-        assert_eq!((f.code_dir.as_str(), f.note.as_deref()), ("/p", Some("n")));
-    }
-
-    /// A proposal parked for `:setup` is dropped once a newer one opens.
-    #[test]
-    fn a_newer_proposal_clears_the_parked_one() {
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let mut app = App::new(rx, Config::default(), keys);
-        app.pending_setup = Some(json!({"cmd": "setup", "prefill": {"code_dir": "/old"}}));
-        app.open_setup_from(&json!({"cmd": "setup", "prefill": {"code_dir": "/new"},
-                                    "status": {"code_dir": "", "repo_roots": []}}));
-        assert!(app.pending_setup.is_none());
-        let Mode::Setup(f) = &app.mode else {
-            panic!("form not open")
-        };
-        assert_eq!(f.code_dir, "/new");
-    }
-
     #[test]
     fn draws_the_form() {
         use ratatui::backend::TestBackend;
-        let (_tx, rx) = mpsc::channel();
-        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
-        let app = App::new(rx, Config::default(), keys);
+        let app = app();
         let mut s = sugg(None, &[]);
         s["alternatives"] = json!([]);
         let f = SetupForm::from_suggest(&s, true, true);
@@ -1963,11 +1398,22 @@ mod tests {
             .collect();
         for want in [
             "Where do you keep your code?",
-            "Tell the overlord",
+            "Sends this to the overlord, which checks the folder",
+            "and updates your settings.",
+            "Describe optional",
+            "e.g. \"work in ~/ko, personal in ~/proj\"",
             "Code folder",
             "rlord found no projects yet",
+            "Send to the overlord",
         ] {
             assert!(out.contains(want), "{want:?} missing:\n{out}");
+        }
+        for gone in [
+            "The folder you keep",
+            "Tell the overlord",
+            "(optional) e.g.",
+        ] {
+            assert!(!out.contains(gone), "{gone:?}:\n{out}");
         }
     }
 }

@@ -302,14 +302,14 @@ mod tests {
         assert_eq!(app.config.limits.auto_resume, None);
     }
 
-    /// A form the overlord pushes over the question doesn't lose it: it
+    /// A view the overlord pushes over the question doesn't lose it: it
     /// opens again once the list is back.
     #[test]
-    fn a_pushed_form_keeps_the_question_pending() {
+    fn a_pushed_view_keeps_the_question_pending() {
         let mut app = app();
         app.all = vec![json!({"id": "a", "limit": {"until": "3:00pm"}})];
         app.mode = Mode::AutoResume(Shown::default());
-        app.handle_ui_cmd(json!({"cmd": "new_session", "prefill": {}}));
+        app.handle_ui_cmd(json!({"cmd": "set_view", "view": {}}));
         assert!(!matches!(app.mode, Mode::AutoResume(_)));
         assert!(app.auto_resume_pending);
         app.mode = Mode::Normal;

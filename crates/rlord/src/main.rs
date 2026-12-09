@@ -2795,7 +2795,7 @@ fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
                 "instructions": if scoped {
                     "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session."
                 } else if overlord {
-                    "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, propose or create sessions)."
+                    "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, create and fork sessions)."
                 } else {
                     "Robot Overlord look-ups (read-only): list rlord's agent sessions, read their screens, search and read their history."
                 },

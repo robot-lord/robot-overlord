@@ -1,10 +1,11 @@
 //! The fork form (`f` in the list): a new session that goes on from a copy
 //! of the selected session's conversation (`session.fork`).
 //!
-//! The describe-then-confirm shape, small: what the fork should do first
-//! (the user's words, optional), then hints with their defaults (its name,
-//! where it works). Enter forks by plain code, with no overlord turn: the
-//! options are few and each has a safe default.
+//! The describe shape, small: what the fork should do first (the user's
+//! words, optional), then hints with their defaults (its name, where it
+//! works). Enter forks by plain code, with no overlord turn: a direct
+//! action on the selected session, whose few options each have a safe
+//! default.
 
 use super::*;
 use ratatui::widgets::Clear;

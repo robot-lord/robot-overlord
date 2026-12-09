@@ -205,8 +205,7 @@ enum Mode {
     RenameGroup(String),
     NewSession(Box<NewForm>),
     OverlordSetup(Box<overlord::Setup>),
-    /// The code-folder form (first run, `:setup`, the overlord's
-    /// `confirm_setup`).
+    /// The code-folder form (first run, `:setup`).
     Setup(Box<setupform::SetupForm>),
     /// The fork form (`f`).
     Fork(Box<forkform::ForkForm>),
@@ -305,9 +304,6 @@ struct App {
     conv_text: Option<(String, String)>,
     /// Session to select once the next refresh lands (set by the overlord).
     pending_select: Option<String>,
-    /// The overlord asked to open the code-folder form while the user was
-    /// busy in another one: `:setup` opens it then.
-    pending_setup: Option<Value>,
     /// The code-folder form's suggestion, being worked out on another
     /// thread (`App::open_setup`).
     setup_rx: Option<mpsc::Receiver<Value>>,
@@ -354,16 +350,10 @@ struct App {
     fork_send: Option<forkform::ForkSend>,
     /// That form with its error, to reopen once nothing else is open.
     fork_retry: Option<Box<forkform::ForkForm>>,
-    /// A proposal's launch on its way (`session.new` may fetch for a few
-    /// seconds: never on this thread), and the form it came from
-    /// (`poll_launch`).
-    launch_send: Option<newform::LaunchSend>,
-    /// That form, to reopen with its error once nothing else is open.
-    launch_retry: Option<Box<newform::NewForm>>,
     /// An `n` form's request on its way to the overlord (a stopped one
     /// takes a while to start), and the form it came from
     /// (`poll_request`).
-    request_send: Option<newform::LaunchSend>,
+    request_send: Option<newform::RequestSend>,
     /// `n` forms whose request wasn't delivered, oldest first, each to
     /// reopen with its error once nothing else is open.
     request_retry: std::collections::VecDeque<Box<newform::NewForm>>,
@@ -373,9 +363,6 @@ struct App {
     /// Tests: the daemon calls made, and canned answers (no socket).
     #[cfg(test)]
     rpc: TestRpc,
-    /// The sent form's (first run, overlay after), for the overlord's
-    /// answer (`open_setup_from`).
-    setup_reply_flags: Option<(bool, bool)>,
     /// The selection as last saved with the daemon (kept across restarts).
     saved_sel: Option<String>,
     /// Last view reported to the daemon (so the overlord sees what we show).
@@ -452,10 +439,7 @@ impl App {
             conv_sel: 0,
             conv_text: None,
             pending_select: None,
-            pending_setup: None,
             setup_rx: None,
-            launch_send: None,
-            launch_retry: None,
             request_send: None,
             request_retry: Default::default(),
             landing: None,
@@ -479,7 +463,6 @@ impl App {
             setup_retry: None,
             fork_send: None,
             fork_retry: None,
-            setup_reply_flags: None,
             saved_sel: None,
             reported_view: Value::Null,
             hits: Default::default(),
@@ -1061,7 +1044,6 @@ impl App {
                 || self.poll_setup_send()
                 || self.poll_fork()
                 || self.poll_request()
-                || self.poll_launch()
                 || self.poll_landing()
                 || self.poll_import_offer()
                 || self.poll_auto_resume()
@@ -1291,7 +1273,7 @@ impl App {
                 Tab::Groups => Tab::Sessions,
             }),
             Action::Tags => self.open_tags_form(),
-            Action::New => self.open_new_form(newform::FormKind::Overlord),
+            Action::New => self.open_new_form(),
             Action::Fork => self.open_fork_form(),
             // Esc peels one layer (`esc_target`).
             Action::Cancel => match self.esc_target() {
