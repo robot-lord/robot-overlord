@@ -84,13 +84,7 @@ pub fn pick(setting: BarTint, session_id: &str) -> &'static Tint {
         BarTint::Iris => &TINTS[0],
         BarTint::Teal => &TINTS[1],
         BarTint::Slate => &TINTS[2],
-        BarTint::Mix => {
-            // djb2 (xor), as the list's tag colours: stable across builds.
-            let h = session_id
-                .bytes()
-                .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-            &TINTS[h as usize % TINTS.len()]
-        }
+        BarTint::Mix => &TINTS[crate::themes::stable_hash(session_id) as usize % TINTS.len()],
     }
 }
 
@@ -279,6 +273,20 @@ fn right_plain(hints: &[Hint]) -> String {
     format!("{} ", keys.join("   "))
 }
 
+/// The tmux options rlord's bar sets on a session (besides its own `@`
+/// ones): unset when the bar goes (no keys bound) or the user's whole
+/// profile brings theirs.
+pub const BAR_OPTIONS: [&str; 8] = [
+    "status",
+    "status-style",
+    "status-left",
+    "status-left-length",
+    "status-right",
+    "status-right-length",
+    "window-status-format",
+    "window-status-current-format",
+];
+
 /// Every session option rlord's bar needs on an agent session (`agent`:
 /// its agent's name; `tint`: `pick`'s), besides the name and status the
 /// daemon keeps current. In the order to set them.
@@ -414,6 +422,13 @@ mod tests {
             "#[range=user|home]#[bold]⌥d#[nobold] list#[norange]   #[bold]⌥o#[nobold] overlord "
         );
         assert_eq!(get("status-left"), *STATUS_LEFT);
+        // Every tmux option it sets is one `BAR_OPTIONS` names.
+        let native: Vec<&str> = opts
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !n.starts_with('@'))
+            .collect();
+        assert_eq!(native, BAR_OPTIONS);
         // The formats pick by `@rlord-theme`, plain when unset.
         assert_eq!(
             *STATUS_STYLE,

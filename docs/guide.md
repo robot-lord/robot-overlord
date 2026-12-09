@@ -870,8 +870,8 @@ and one session's profile never affects another.
   prefix, key bindings, copy-mode keys and behaviour options (mouse,
   history, window numbering and the like), but keep rlord's status bar and
   colours. Your light/dark theme hooks are left out too.
-- The overlord keeps its own bar but gets your keys (as with `"keys"`)
-  whenever agent sessions get your profile.
+- The overlord keeps its own bar but gets your key bindings, prefix and
+  copy-mode keys whenever agent sessions get your profile.
 - Agent sessions show rlord's keys on their status bar (`⌥d list · ⌥o
   overlord`): in front of your status-right with the whole profile on, or
   on rlord's own bar (above) without it or with `"keys"`. The hints are

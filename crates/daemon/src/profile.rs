@@ -52,7 +52,7 @@ fn mode_name(m: ProfileMode) -> &'static str {
 /// sessions get any of the profile. An agent session that is on: the
 /// whole profile, or its keys with `[tmux] profile = "keys"` (an explicit
 /// "on" in a config of `false` is the whole profile).
-fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> {
+pub(crate) fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> {
     let (m, _) = mode(cfg);
     if overlord::is_overlord_role(&s.role) {
         return Ok(if m == ProfileMode::Off {
@@ -86,6 +86,8 @@ pub fn profile_mode(d: &Daemon, params: &Value) -> Result<Value> {
         // (Compared and set under one lock: two at once can't both miss.)
         let changed = d.update_config(|c| {
             let changed = c.tmux.profile_env != env;
+            // (The server config the daemon writes follows it too.)
+            tmux::use_profile_env(env.as_deref());
             c.tmux.profile_env = env;
             changed
         });
@@ -109,19 +111,26 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     if on != ProfileMode::Off && (on != want || refresh) {
         tmux::set_profile(name, ProfileMode::Off)?;
     }
+    let overlord = overlord::is_overlord_role(&s.role);
     if want != ProfileMode::Off && (on != want || refresh) {
-        tmux::set_profile(name, want)?;
+        if overlord {
+            // Only the user's prefix, copy-mode keys and key table.
+            tmux::set_overlord_keys(name)?;
+        } else {
+            tmux::set_profile(name, want)?;
+        }
     }
     // The overlord keeps its own bar (keys only never touches it).
-    if overlord::is_overlord_role(&s.role) {
+    if overlord {
         tmux::name_agent_window(name, &s.name)?;
         return Ok(());
     }
     // The session's bar (after the profile: turning it on or off resets
     // the bar): rlord's own (`tmux_bar`), or with the whole profile
     // rlord's keys in the user's bar. Its name, and its stored status
-    // only on a bar that has none yet; `bar::forget` has the daemon's
-    // thread push the status the list shows at once (`bar.rs`).
+    // only on a bar that has none yet; when rlord's bar was (re)built,
+    // `bar::forget` has the daemon's thread push the status the list
+    // shows at once (`bar.rs`).
     let hints = hints(cfg);
     let status = tmux_bar::status_value(s.status.as_str(), 0);
     let bar = tmux::AgentBar {
@@ -131,8 +140,9 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
         name: &s.name,
         status: &status,
     };
-    tmux::set_hint_bar(name, &bar, want == ProfileMode::Full)?;
-    crate::bar::forget(name);
+    if tmux::set_hint_bar(name, &bar, want == ProfileMode::Full)? {
+        crate::bar::forget(name);
+    }
     // Last: turning the profile off unsets window options, this included.
     tmux::name_agent_window(name, &s.name)?;
     Ok(())

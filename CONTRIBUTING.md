@@ -54,8 +54,9 @@ unix socket lives under it.) It sets `RLORD_NO_LOGIN_SHELL=1` (rlord then
 never asks your login shell where an agent is, so only the stand-ins on the
 demo's PATH exist) and a stand-in `SHELL`: set both in any scratch rlord you
 build yourself, so it can never launch a real agent. Each demo runs its
-own tmux server (`rlord-demo-<DIR's name>`, in its `env.sh`), so a demo
-left running never mixes with a new one. `scripts/demo/screenshots.sh DIR` retakes the
+own tmux server (`rlord-demo-<hash of DIR's path>`, in its `env.sh`), so a
+demo left running never mixes with a new one. Setting up a demo again in
+the same DIR stops the old one and wipes its files first. `scripts/demo/screenshots.sh DIR` retakes the
 README's images in `docs/images` with [vhs](https://github.com/charmbracelet/vhs).
 
 To review a UI change, `cargo xtask ui-shots [--out DIR] [--keep]` builds

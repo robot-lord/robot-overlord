@@ -309,6 +309,9 @@ impl Daemon {
     /// DB state against the live tmux server.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
+        // The server config follows the `RLORD_TMUX_PROFILE` the list
+        // reports (`tmux.profile_mode`), never this process's own.
+        rlord_core::tmux::use_profile_env(self.config().tmux.profile_env.as_deref());
         // (Said once, here.)
         if let Some(why) = self.config().session.base_problem() {
             tracing::warn!("{why}: change it in config.toml");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A throwaway rlord full of made-up sessions, for screenshots and trying the
 # UI. Fully separate from a real install: its own data, config and tmux
-# server (rlord-demo-<DIR's name>, one per demo); "claude", "codex" and
+# server (rlord-demo-<hash of DIR>, one per demo); "claude", "codex" and
 # "opencode" are stand-ins (scripts/demo/bin) that draw a screen and report
 # state as the real ones would (rlord's hooks; OpenCode: its session
 # database), with no model.
@@ -24,7 +24,7 @@ if [[ ${1:-} == --stop ]]; then
 fi
 
 d=${1:-$(mktemp -d "${TMPDIR:-/tmp}/rlord-demo.XXXXXX")}
-mkdir -p "$d"/{data,config/robot-overlord,run,state,claude,codex,bin,src,screens,states,summaries,usage}
+mkdir -p "$d"
 d=$(cd "$d" && pwd)
 # The daemon's socket lives under it, and a unix socket's path is short
 # (about 100 bytes): say so here, not as a daemon that "isn't answering".
@@ -32,11 +32,24 @@ if (( $(printf '%s' "$d/run/robot-overlord/daemon.sock" | wc -c) > 100 )); then
   echo "demo dir path too long for a unix socket; use a shorter DIR: $d" >&2
   exit 1
 fi
-# A demo already set up here: stopped first, never reused.
-if [[ -f $d/env.sh ]]; then "$here/demo.sh" --stop "$d"; fi
-# Its own tmux server: a demo left running elsewhere never mixes in.
-name=$(basename "$d")
-sock=rlord-demo-${name#rlord-demo.}
+parts=(data config run state claude codex bin src screens states summaries usage)
+# A demo already set up here: stopped, and its files wiped (only a demo's:
+# its env.sh names this very dir), so it starts fresh.
+if [[ -f $d/env.sh ]]; then
+  if ! awk -v want="RLORD_DEMO_DIR=$d" '{ for (i = 1; i <= NF; i++) if ($i == want) f = 1 }
+      END { exit !f }' "$d/env.sh"; then
+    echo "$d/env.sh isn't this demo's; not touching $d" >&2
+    exit 1
+  fi
+  "$here/demo.sh" --stop "$d"
+  for p in "${parts[@]}"; do rm -rf "${d:?}/$p"; done
+  rm -f "$d/env.sh"
+fi
+mkdir -p "$d"/{data,config/robot-overlord,run,state,claude,codex,bin,src,screens,states,summaries,usage}
+# Its own tmux server, named by a short hash of the dir's full path: a
+# demo left running elsewhere (even in a dir of the same name) never
+# mixes in, and the name stays short for tmux's socket path.
+sock=rlord-demo-$(printf '%s' "$d" | cksum | awk '{printf "%x", $1}')
 
 # The rlord to demo: this checkout's release build.
 (cd "$root" && cargo build --release -q -p robot-overlord)

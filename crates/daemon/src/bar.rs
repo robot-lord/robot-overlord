@@ -5,7 +5,8 @@
 //!
 //! Off every hot path: a thread of its own sleeps until the daemon says
 //! something changed (`wake`, from `Daemon::changed`; a burst is one
-//! pass) or a slow fallback, reads the live sessions' shown status, and
+//! pass) or a slow fallback, reads the shown status of the live sessions
+//! on rlord's bar (not those on the user's whole profile), and
 //! makes one tmux call per session whose bar text differs from what it
 //! last pushed. A tmux error is logged and not retried until the value
 //! changes again or the session is set up again (`forget`).
@@ -17,6 +18,7 @@ use std::time::Duration;
 use anyhow::Result;
 use serde_json::{json, Value};
 
+use rlord_core::config::ProfileMode;
 use rlord_core::types::Session;
 use rlord_core::{tmux, tmux_bar};
 
@@ -121,7 +123,15 @@ pub fn start(d: &Arc<Daemon>) {
 }
 
 fn pass(d: &Daemon) -> Result<()> {
-    let sessions = d.db().running_sessions()?;
+    // Not those on the user's whole profile: their bar is theirs.
+    let sessions: Vec<Session> = {
+        let db = d.db();
+        let cfg = d.config();
+        db.running_sessions()?
+            .into_iter()
+            .filter(|s| crate::profile::wanted(&db, &cfg, s).is_ok_and(|m| m != ProfileMode::Full))
+            .collect()
+    };
     let mut rows: Vec<Value> = sessions
         .iter()
         .map(|s| json!({"id": s.id, "status": s.status.as_str()}))

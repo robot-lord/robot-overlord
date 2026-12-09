@@ -212,10 +212,7 @@ pub fn background_short(n: &str) -> String {
 /// A stable color per tag, so a group reads the same everywhere.
 pub fn tag_color(tag: &str) -> Color {
     let palette = palette().tag_colors();
-    let h = tag
-        .bytes()
-        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-    color(palette[h as usize % palette.len()])
+    color(palette[themes::stable_hash(tag) as usize % palette.len()])
 }
 
 /// `#tag` spans, space-separated.

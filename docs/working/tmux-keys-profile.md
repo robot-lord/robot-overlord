@@ -101,12 +101,24 @@ their imported tmux keys but rlord's default look.
   `forget` can't be undone; `set_hint_bar` writes the stored status only
   where the session has none (`set-option -o`).
 
+- Review round 2: imports write theme hooks at `[0]`, and loading them
+  at run time re-applies rlord's `[90]` hooks (`tmux.hooks.conf`, also
+  sourced by the server config); Off/Keys to Full unsets rlord's bar
+  first (`tmux_bar::BAR_OPTIONS`); a session with no tracking record
+  (marked by an older rlord) is turned off the old broad way; the
+  daemon's `RLORD_TMUX_PROFILE` (`tmux::use_profile_env`) decides the
+  config it writes; `appearance_shell_checks` honours `RLORD_APPEARANCE`
+  and shares its shell strings; the overlord gets only key table,
+  prefix, prefix2 and mode-keys (`tmux::set_overlord_keys`); the bar
+  thread skips sessions on the whole profile and `forget` runs only when
+  rlord's bar was rebuilt; one `themes::stable_hash`; demo sockets named
+  by a hash of the dir's path, and a rerun in the same dir wipes the
+  demo's own folders; the gated test uses a thread-local data dir
+  (`paths::with_test_data_dir`) instead of setting `XDG_DATA_HOME`.
+
 ## Owed
 
 - `ui-shots` on Linux is untested (vhs, fonts).
-- Sessions put on a profile by a build before review round 1 carry no
-  `@rlord_profile_set`: turning them off unsets only the key table and
-  hook until their tmux session restarts. No migration (project rule).
 - With no rlord keys bound (`back` and `overlord` both ""), agent sessions
   still get no bar at all, as before; now that the bar carries the name and
   status, the user may want it shown anyway. Needs their call.

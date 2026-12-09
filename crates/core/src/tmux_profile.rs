@@ -184,15 +184,14 @@ pub fn is_look(name: &str) -> bool {
 /// A session or window file (`set-option [-w] name value` lines) without
 /// its look options.
 pub fn keys_only(text: &str) -> String {
-    let mut out = String::new();
-    for line in text.lines() {
-        if line_option(line).is_some_and(is_look) {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+    text.lines()
+        .filter(|l| not_look(l))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+fn not_look(line: &str) -> bool {
+    !line_option(line).is_some_and(is_look)
 }
 
 /// The option a `set-option [-w] name value` line sets.
@@ -219,16 +218,38 @@ pub fn option_names(text: &str) -> Vec<&str> {
 /// `[tmux] profile = "keys"`: rewritten from the imported ones when they
 /// differ, so an existing import works without a re-run.
 pub fn keys_paths() -> Result<(PathBuf, PathBuf)> {
-    for (from, to) in [
-        (session_path(), session_keys_path()),
-        (window_path(), window_keys_path()),
-    ] {
-        let want = keys_only(&std::fs::read_to_string(&from)?);
-        if std::fs::read_to_string(&to).ok().as_deref() != Some(want.as_str()) {
-            std::fs::write(&to, want)?;
+    derived((session_keys_path(), window_keys_path()), not_look)
+}
+
+/// The session and window files with only what the overlord gets: the
+/// prefix keys and the copy-mode keys (`tmux::set_overlord_keys`).
+pub fn overlord_paths() -> Result<(PathBuf, PathBuf)> {
+    derived(
+        (
+            paths::data_dir().join("tmux.user.session.overlord.conf"),
+            paths::data_dir().join("tmux.user.window.overlord.conf"),
+        ),
+        |l| line_option(l).is_some_and(|n| OVERLORD_OPTIONS.contains(&n)),
+    )
+}
+
+/// The options the overlord takes from the profile.
+pub const OVERLORD_OPTIONS: [&str; 3] = ["prefix", "prefix2", "mode-keys"];
+
+/// The session and window files with only the lines `keep` keeps, written
+/// to `to` when they differ.
+fn derived(to: (PathBuf, PathBuf), keep: impl Fn(&str) -> bool) -> Result<(PathBuf, PathBuf)> {
+    for (from, to) in [(session_path(), &to.0), (window_path(), &to.1)] {
+        let mut want = String::new();
+        for line in std::fs::read_to_string(&from)?.lines().filter(|l| keep(l)) {
+            want.push_str(line);
+            want.push('\n');
+        }
+        if std::fs::read_to_string(to).ok().as_deref() != Some(want.as_str()) {
+            std::fs::write(to, want)?;
         }
     }
-    Ok((session_keys_path(), window_keys_path()))
+    Ok(to)
 }
 
 /// Remove the imported profile.
@@ -240,6 +261,8 @@ pub fn remove() -> Result<()> {
         window_path(),
         session_keys_path(),
         window_keys_path(),
+        paths::data_dir().join("tmux.user.session.overlord.conf"),
+        paths::data_dir().join("tmux.user.window.overlord.conf"),
         report_path(),
     ] {
         if p.exists() {
@@ -768,7 +791,9 @@ fn classify(user: &Dump, base: &Dump, reserved: &[&str]) -> Profile {
         .filter(|(_, cmd)| !cmd.is_empty())
         .collect();
     for (name, cmd) in &theme_hooks {
-        theme.push_str(&format!("set-hook -g {name} {}\n", tmux_quote(cmd)));
+        // At index 0: a hook set without an index replaces the whole
+        // array, rlord's own `[90]` with it.
+        theme.push_str(&format!("set-hook -g {name}[0] {}\n", tmux_quote(cmd)));
     }
     let hook_cmd = |n: &str| theme_hooks.iter().find(|(h, _)| *h == n).map(|(_, c)| *c);
     if let (Some(dark), Some(light)) = (
@@ -777,7 +802,7 @@ fn classify(user: &Dump, base: &Dump, reserved: &[&str]) -> Profile {
     ) {
         theme.push_str(&format!(
             "if-shell {} {} {}\n",
-            tmux_quote(crate::themes::dark_shell_check()),
+            tmux_quote(&crate::themes::dark_shell_check()),
             tmux_quote(dark),
             tmux_quote(light)
         ));
@@ -1026,7 +1051,7 @@ mod tests {
         // set don't freeze.
         assert!(p
             .theme
-            .contains("set-hook -g client-light-theme 'source-file /h/light.conf'\n"));
+            .contains("set-hook -g client-light-theme[0] 'source-file /h/light.conf'\n"));
         assert!(!p.keys.contains("set-hook") && !p.keys.contains("if-shell"));
         assert!(p.theme.contains(&format!(
             "if-shell '{}' 'source-file /h/dark.conf' 'source-file /h/light.conf'\n",

@@ -1313,7 +1313,10 @@ The output files:
   in the `rlord` writing the config). On a running server the daemon
   switches it (`tmux::set_profile_theme`, marked `@rlord_profile_theme`):
   on while any live agent session gets the whole profile (the mode, or
-  one turned on by itself with `rlord tmux profile on`);
+  one turned on by itself with `rlord tmux profile on`), re-applying
+  rlord's own hooks after it (`tmux.hooks.conf`: an older import sets its
+  hooks without an index, which would replace them; imports now write
+  index 0);
   off unsets the hooks at index 0 and the pane colours they manage, then
   re-reads `tmux.local.conf`.
 - `tmux.user.{session,window}.conf` are applied per session with
@@ -1333,13 +1336,18 @@ Per session, tmux options do the scoping:
   exactly those (and the key table and hook), on the session and each
   window. rlord's own options (its bar, the overlord's pinned
   `window-size`) are never touched, and a re-import in between doesn't
-  change what is undone.
+  change what is undone. A session an older rlord put on its profile has
+  no record: off then unsets every local option except rlord's own, as
+  before. Turning the whole profile on first unsets rlord's bar
+  (`tmux_bar::BAR_OPTIONS`), so none of it shows through the user's.
 
 The on/off choice:
 - A per-session choice is stored in `kv` (`tmux_profile:<id>`); otherwise the
   `[tmux] profile` default applies. "On" means the whole profile, or keys
-  only when `[tmux] profile = "keys"`. The overlord gets keys only
-  whenever agent sessions get any of the profile, through the same path.
+  only when `[tmux] profile = "keys"`. The overlord gets its narrowest
+  part whenever agent sessions get any of the profile: the key table,
+  prefix and copy-mode keys (`tmux::set_overlord_keys`, tracked and undone
+  like the rest), never behaviour options or the new-window hook.
 - The daemon applies it on session new/restart, on startup, on reset, and
   after an import (`tmux.reload`).
 - The agent pane is pinned as `@rlord_pane`, because a user's
