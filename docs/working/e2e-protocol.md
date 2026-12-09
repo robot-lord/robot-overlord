@@ -41,6 +41,26 @@ built from the pin. TLS must validate for the origin's host against
 `webpki-roots` plus `[remote] ca_file` when set. No channel binding to TLS
 in v1.
 
+TLS 1.3 only (the user's decision, 2026-12-09): the relay's files mode,
+the host's link and the device engine's offer and accept nothing older,
+and rustls's TLS 1.2 isn't compiled into any of them (`check-deps`). A
+relay behind a proxy we don't configure (Tailscale Serve) may accept 1.2
+from others; hosts and devices still hold their own links to 1.3.
+
+The TLS key exchange is X25519 or P-256 (ring has no ML-KEM). Adding the
+hybrid `X25519MLKEM768` is not a small change: rustls ships it only in
+its aws-lc-rs provider (default and preferred with `prefer-post-quantum`),
+so it means switching the relay, host and engine to aws-lc-rs (a C build,
+also for iOS) or writing a custom key-exchange group on ring plus a
+pure-Rust ML-KEM. Not done; the content layer already mixes in ML-KEM-768,
+so TLS's classical exchange only guards metadata.
+
+**Watch: ECDLP claims (2026-12).** No action now. If attacks on 256-bit
+prime-field curves are confirmed, add post-quantum or hybrid
+authentication of the static keys (the Noise statics and the relay's
+P-256 key), have every device pair again, and rotate the relay's P-256
+keys.
+
 ### The relay address and the pin
 
 `https://relay.example.com#k=<base64url fingerprint>`: the origin and

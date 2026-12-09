@@ -4,8 +4,8 @@
 //!
 //! Exactly one URL, built from the pin; tungstenite never follows a
 //! redirect (a 3xx fails the upgrade) and offers no `permessage-deflate`.
-//! TLS validates the origin's host against `webpki-roots` plus `[remote]
-//! ca_file`. Plain `ws://` only for a loopback `http` origin (the address
+//! TLS (1.3 only) validates the origin's host against `webpki-roots` plus
+//! `[remote] ca_file`. Plain `ws://` only for a loopback `http` origin (the address
 //! parser refuses any other).
 
 use std::sync::Arc;
@@ -85,8 +85,9 @@ pub fn closed(code: u16, reason: &str) -> Failure {
     }
 }
 
-/// The TLS setup: ring, webpki's roots, plus the PEM certificates in
-/// `ca_file` (a private CA) when set.
+/// The TLS setup: ring, TLS 1.3 only (rustls's TLS 1.2 isn't compiled in
+/// either: `cargo xtask check-deps`), webpki's roots, plus the PEM
+/// certificates in `ca_file` (a private CA) when set.
 pub fn tls_config(ca_file: &str) -> Result<rustls::ClientConfig, String> {
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore {
@@ -104,7 +105,7 @@ pub fn tls_config(ca_file: &str) -> Result<rustls::ClientConfig, String> {
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -303,5 +304,36 @@ mod tests {
     fn tls_config_takes_a_ca_file() {
         assert!(tls_config("").is_ok());
         assert!(tls_config("/nonexistent/ca.pem").is_err());
+    }
+
+    /// A TLS 1.2 server's ServerHello (no `supported_versions`, an ECDHE
+    /// suite), as one record.
+    fn tls12_server_hello() -> Vec<u8> {
+        let mut body = vec![0x03, 0x03];
+        body.extend([7u8; 32]); // random
+        body.push(0); // empty session id
+        body.extend([0xc0, 0x2b, 0x00]); // ECDHE_ECDSA_AES_128_GCM_SHA256, no compression
+        let mut hs = vec![0x02, 0, 0, body.len() as u8];
+        hs.extend(body);
+        let mut rec = vec![0x16, 0x03, 0x03, 0, hs.len() as u8];
+        rec.extend(hs);
+        rec
+    }
+
+    #[test]
+    fn the_link_refuses_a_tls12_relay() {
+        let cfg = Arc::new(tls_config("").unwrap());
+        let name = rustls::pki_types::ServerName::try_from("relay.example.com").unwrap();
+        let mut c = rustls::ClientConnection::new(cfg, name).unwrap();
+        let mut hello = Vec::new();
+        c.write_tls(&mut hello).unwrap();
+        assert!(!hello.is_empty());
+        c.read_tls(&mut tls12_server_hello().as_slice()).unwrap();
+        assert_eq!(
+            c.process_new_packets().unwrap_err(),
+            rustls::Error::PeerIncompatible(
+                rustls::PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig
+            )
+        );
     }
 }

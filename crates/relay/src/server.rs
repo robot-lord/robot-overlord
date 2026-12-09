@@ -124,7 +124,7 @@ impl TlsFiles {
     }
 }
 
-/// A rustls server config (ring, TLS 1.3 and 1.2) from PEM files.
+/// A rustls server config (ring, TLS 1.3 only) from PEM files.
 pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -140,7 +140,7 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig
     let mut c = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+    .with_protocol_versions(&[&rustls::version::TLS13])?
     .with_no_client_auth()
     .with_single_cert(certs, key)
     .context("the certificate and key don't make a TLS configuration")?;
