@@ -540,8 +540,8 @@ the three front ends, then docs.
 
 - `rlord setup [PATH] [--describe]` already goes to the overlord:
   unchanged but for its closing line. `--allow-home`, if still parsed,
-  goes (the overlord asks). Remove the remaining `setup.apply` calls
-  (`main.rs` 2187, 2279) unless they are the first-run skip.
+  goes (the overlord asks). Remove any `setup.apply` call left in
+  `main.rs` (another agent is editing it now: check at the time).
 
 ### Docs
 
