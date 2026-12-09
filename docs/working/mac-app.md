@@ -838,3 +838,19 @@ sooner.
 11. **The app's name and icon.** Recommend "rlord" (as the phone app),
     bundle id `com.robot-lord.rlord.mac`, the robot icon at the sizes
     macOS wants (the 512 px one is owed anyway).
+
+## User's calls (2026-12-09)
+
+1. Minimum macOS 15: yes.
+2. `web::API` 4: yes.
+3. Code-folder form over the relay: yes, make it remote. The user's reasoning: users already talk to agents running on their machine; keeping a form local-only adds no security. Apply the same reasoning to the other form/overlord ops listed as "stay local" (`overlord.ask`, `form.setup`, `overlord.setup_request`). Pairing, confirming and revoking devices (`device.*`) stay local-only: that is CLAUDE.md's hard rule, not this call.
+4. Cmd-W: pending (explained to the user, awaiting answer).
+5. Pairing by pasted code: yes.
+6. Remote link stays up with the window closed: yes.
+7. Menus: no separate menu-bar item and no app-specific UI. The app shows the same UI as the web page (minus native extras such as notifications and the dock badge). The only extra native UI is choosing the target rlord server: this Mac (local) and/or one or more paired remotes. Keep only the standard macOS main menu the app needs to work (app menu with Quit, Edit for copy/paste, Window).
+8. `rlord app install` beside the Homebrew cask: yes.
+9. One notarization upload while `feature/web` is dark: yes, with a heads-up before it runs.
+10. Dev builds don't carry the app: yes.
+11. Name "rlord", bundle id `com.robot-lord.rlord.mac`: yes.
+
+Guiding principle (user): same UI as the web app wherever possible; it simplifies development, and the goal is easy first-class access to rlord.
