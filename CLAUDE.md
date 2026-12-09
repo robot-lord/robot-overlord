@@ -34,7 +34,13 @@ When a change touches anything the overlord can see or do, update
 `overlord.md` in the same change:
 
 - **New or changed MCP tool** (`crates/daemon/src/mcp.rs`): describe what it's
-  for and when to use it. A test fails if a tool isn't mentioned.
+  for and when to use it. A test fails if a tool isn't mentioned. Place it
+  for worker sessions too (they get the overlord's tools over
+  `rlord_session`): read-only or not (`READ_ONLY_TOOLS`), pre-approved
+  (`WORKER_PREAPPROVED`, look-ups only), hidden (`WORKER_HIDDEN`, with
+  why), or, by default, asking through the agent's permission prompt;
+  reword it in `WORKER_WORDING` if its description speaks as the
+  overlord. A test fails if a tool isn't classified.
 - **New session meta-context** (a field, tags, groups, notes, a state): say
   how the overlord should maintain it, so upkeep stays its job rather than the
   user's.
@@ -131,7 +137,10 @@ terminal form to fill in:
 The user stays in control of every option without having to set any of
 them. A new form or option should follow this loop: a describe field, hint
 fields with defaults, a `confirm_*` MCP tool that reopens the form, and
-`overlord.md` rules for when to use it. Reference implementation: `n` in the
+`overlord.md` rules for when to use it. Anything that sends the overlord
+the user's words lands them in it (`App::land_in_overlord`) and sends
+through `ask::deliver`, so the overlay says it was only a message they
+could have typed. Reference implementation: `n` in the
 list (`tui/src/newform.rs`, `confirm_new_session`, `ask::format_request`).
 A manual form (`N`) can exist alongside it for users who want no overlord.
 The code-folder form (`tui/src/setupform.rs`, `confirm_setup`) is the
@@ -141,6 +150,15 @@ overlord turn. The fork form (`f`, `tui/src/forkform.rs`) has the same
 shape but no overlord turn and no `confirm_*` tool at all: it forks by
 plain code (`session.fork`), since its few options each have a safe
 default (the user's decision). Give it a `confirm_fork` if options grow.
+
+## Show visible changes before asking the user to try them
+
+After a change to anything the user sees in rlord (the TUI, tmux bars and
+styles, the overlay, popups), run `cargo xtask ui-shots`. It shoots the
+demo fleet from this checkout in a dark and a light terminal and writes
+one review page (`target/ui-shots/index.html`, images inline). Publish
+that page for the user (as an Artifact, if you have the tool; otherwise
+give its path) before asking them to try the change.
 
 ## Review every PR before it merges
 
@@ -302,3 +320,9 @@ get handled without the user looking. For each one:
   (the one exception: a device may unpair itself, `device.leave`).
   A change to the protocol updates `docs/working/e2e-protocol.md` and the
   vectors (`cargo xtask e2e vectors`).
+- rlord's tmux keys: every Alt/Meta (`M-`) key rlord binds goes through
+  `tmux::bind_nav_keys`, which adds its macOS Option-character fallback
+  (`keys::option_fallback`); never `bind-key` one directly. The back key
+  must stay guarded: rlord refuses to start without it
+  (`core/src/nav_keys.rs`). "Navigation between rlord and agent panes" in
+  `docs/architecture.md` has both.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # A throwaway rlord full of made-up sessions, for screenshots and trying the
 # UI. Fully separate from a real install: its own data, config and tmux
-# server (rlord-demo, or $RLORD_DEMO_SOCKET for a second demo beside
-# it); "claude", "codex" and "opencode" are stand-ins
-# (scripts/demo/bin) that draw a screen and report state as the real ones
-# would (rlord's hooks; OpenCode: its session database), with no model.
+# server (rlord-demo-<hash of DIR>, one per demo, or $RLORD_DEMO_SOCKET);
+# "claude", "codex" and "opencode" are stand-ins (scripts/demo/bin) that
+# draw a screen and report state as the real ones would (rlord's hooks;
+# OpenCode: its session database), with no model.
 #
 #   scripts/demo/demo.sh [--web] [--real-claude] [DIR]  # set up (DIR default: a new temp dir)
 #   source DIR/env.sh && rlord          # look around
@@ -48,7 +48,7 @@ while [[ ${1:-} == --* ]]; do
 done
 
 d=${1:-$(mktemp -d "${TMPDIR:-/tmp}/rlord-demo.XXXXXX")}
-mkdir -p "$d"/{data,config/robot-overlord,run,state,claude,codex,bin,src,screens,states,summaries,usage}
+mkdir -p "$d"
 d=$(cd "$d" && pwd)
 # The daemon's socket lives under it, and a unix socket's path is short
 # (about 100 bytes): say so here, not as a daemon that "isn't answering".
@@ -56,6 +56,26 @@ if (( $(printf '%s' "$d/run/robot-overlord/daemon.sock" | wc -c) > 100 )); then
   echo "demo dir path too long for a unix socket; use a shorter DIR: $d" >&2
   exit 1
 fi
+parts=(data config run state claude codex bin src screens states summaries usage)
+# A demo already set up here: stopped, and its files wiped (only a demo's:
+# its env.sh names this very dir), so it starts fresh.
+if [[ -f $d/env.sh ]]; then
+  if ! awk -v want="RLORD_DEMO_DIR=$d" '{ for (i = 1; i <= NF; i++) if ($i == want) f = 1 }
+      END { exit !f }' "$d/env.sh"; then
+    echo "$d/env.sh isn't this demo's; not touching $d" >&2
+    exit 1
+  fi
+  "$here/demo.sh" --stop "$d"
+  for p in "${parts[@]}"; do rm -rf "${d:?}/$p"; done
+  rm -f "$d/env.sh"
+fi
+mkdir -p "$d"/{data,config/robot-overlord,run,state,claude,codex,bin,src,screens,states,summaries,usage}
+# Its own tmux server, named by a short hash of the dir's full path: a
+# demo left running elsewhere (even in a dir of the same name) never
+# mixes in, and the name stays short for tmux's socket path.
+# (bash's printf for the hex: older mawk caps awk's %x at 7fffffff.)
+# $RLORD_DEMO_SOCKET names it instead.
+sock=${RLORD_DEMO_SOCKET:-rlord-demo-$(printf '%x' "$(printf '%s' "$d" | cksum | cut -d' ' -f1)")}
 
 # The rlord to demo: this checkout's release build.
 (cd "$root" && cargo build --release -q -p robot-overlord)
@@ -88,7 +108,7 @@ chmod +x "$d/bin/demo-shell"
 cat > "$d/env.sh" <<EOF
 export XDG_DATA_HOME=$d/data XDG_CONFIG_HOME=$d/config XDG_RUNTIME_DIR=$d/run
 export XDG_STATE_HOME=$d/state CLAUDE_CONFIG_DIR=$d/claude CODEX_HOME=$d/codex
-export RLORD_TMUX_SOCKET=${RLORD_DEMO_SOCKET:-rlord-demo} RLORD_DEMO_DIR=$d
+export RLORD_TMUX_SOCKET=$sock RLORD_DEMO_DIR=$d
 # Only the stand-in agents: never ask a login shell where a real one is.
 export RLORD_NO_LOGIN_SHELL=1 SHELL=$d/bin/demo-shell
 export PATH=$d/bin:\$PATH

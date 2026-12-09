@@ -396,6 +396,7 @@ impl App {
             area.y + bar_row,
             pieces.iter().map(|(s, h)| (s.width() as u16, h.clone())),
         );
+        let bar_w = width(&pieces) as u16;
         let bar: Vec<Span<'static>> = pieces.into_iter().map(|(s, _)| s).collect();
         if compact {
             let row = Rect {
@@ -405,6 +406,7 @@ impl App {
                 ..area
             };
             f.render_widget(Paragraph::new(Line::from(bar)), row);
+            self.draw_update_notice(f, area, left + bar_w);
             return;
         }
 
@@ -452,7 +454,35 @@ impl App {
                 Line::from(l3),
             ]
         };
+        // Past what the first row holds: the logo's top and (wide) the name's.
+        let used = lines[0].width() as u16;
         f.render_widget(Paragraph::new(lines), area);
+        self.draw_update_notice(f, area, used);
+    }
+
+    /// "↑ X.Y.Z available · <how to update>", muted, at the right of the
+    /// header's first row, past its first `used` columns: when the daemon's
+    /// check found a release newer than this TUI. Shortened, then left
+    /// out, when there's no room.
+    fn draw_update_notice(&self, f: &mut Frame, area: Rect, used: u16) {
+        let room = area.width.saturating_sub(used + 3) as usize;
+        let Some(text) = update_notice(
+            self.update_latest.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+            self.update_command,
+            room,
+        ) else {
+            return;
+        };
+        let text = Span::styled(text, theme::muted());
+        let w = text.width() as u16;
+        let row = Rect {
+            x: area.x + area.width - 1 - w,
+            y: area.y,
+            width: w,
+            height: 1,
+        };
+        f.render_widget(Paragraph::new(text), row);
     }
 
     /// The groups tab: group column + the selected group's sessions.
@@ -632,6 +662,109 @@ impl App {
             block.style(theme::base().bg(theme::archived_bg()))
         } else {
             block
+        }
+    }
+}
+
+/// The header's update notice: `latest` is newer than `current` (this
+/// TUI's version), in at most `room` columns: with `command` (how to
+/// update), else without it, else none.
+pub(crate) fn update_notice(
+    latest: Option<&str>,
+    current: &str,
+    command: &str,
+    room: usize,
+) -> Option<String> {
+    let latest = latest.filter(|l| rlord_core::releases::newer(l, current))?;
+    let short = format!("↑ {latest} available");
+    [format!("{short} · {command}"), short]
+        .into_iter()
+        .find(|t| t.chars().count() <= room)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_update_notice_shows_only_a_newer_release() {
+        let n = |l: Option<&str>, room| update_notice(l, "1.20.0", "brew upgrade rlord", room);
+        assert_eq!(
+            n(Some("1.21.0"), 80).as_deref(),
+            Some("↑ 1.21.0 available · brew upgrade rlord")
+        );
+        assert_eq!(n(Some("1.20.0"), 80), None, "the same");
+        assert_eq!(n(Some("1.19.3"), 80), None, "older");
+        assert_eq!(n(Some("1.20.0-dev.4"), 80), None, "its own dev build");
+        assert_eq!(n(None, 80), None, "not known");
+        assert_eq!(n(Some("garbage"), 80), None);
+        // Short of room: the command goes, then all of it.
+        assert_eq!(n(Some("1.21.0"), 20).as_deref(), Some("↑ 1.21.0 available"));
+        assert_eq!(n(Some("1.21.0"), 10), None);
+        // A dev build sees its release.
+        assert!(update_notice(Some("1.21.0"), "1.21.0-dev.2", "rlord update", 80).is_some());
+    }
+
+    /// A failed `update.status` is asked again at the next refresh; an
+    /// answer waits `UPDATE_ASK`.
+    #[test]
+    fn a_failed_update_status_is_asked_again() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let keys = KeyMap::from_config(&Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.took_update_status(Err(anyhow::anyhow!("no daemon")));
+        assert!(app.update_asked.is_none(), "not stamped");
+        app.took_update_status(Ok(json!({"latest": "99.0.0"})));
+        assert!(app.update_asked.is_some());
+        assert_eq!(app.update_latest.as_deref(), Some("99.0.0"));
+    }
+
+    /// Drawn in the header's first row, right of the name, muted; never
+    /// over the logo or the name, and gone when the window is too narrow.
+    #[test]
+    fn the_update_notice_sits_in_the_header() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let keys = KeyMap::from_config(&Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.update_command = "brew upgrade rlord";
+        let header = |app: &App, w: u16, h: u16| -> Vec<String> {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            term.draw(|f| app.draw_bars(f, f.area())).unwrap();
+            let buf = term.backend().buffer();
+            (0..h)
+                .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+                .collect()
+        };
+        let notice = "↑ 99.0.0 available · brew upgrade rlord";
+        app.update_latest = Some("99.0.0".into());
+        let rows = header(&app, 120, 4);
+        assert!(
+            rows[0].contains("╦═╗╔═╗") && rows[0].contains(notice),
+            "{rows:#?}"
+        );
+        assert!(rows[1..].iter().all(|r| !r.contains("available")));
+        // Narrow: beside the logo's top; short: the command goes.
+        let rows = header(&app, 50, 4);
+        assert!(
+            rows[0].contains("╔▲▲▲╗") && rows[0].contains(notice),
+            "{rows:#?}"
+        );
+        let rows = header(&app, 75, 4);
+        assert!(rows[0].contains("↑ 99.0.0 available") && !rows[0].contains("brew"));
+        let rows = header(&app, 60, 4);
+        assert!(!rows[0].contains("available"), "no room: {rows:#?}");
+        // Compact: after the toolbar, if it fits.
+        let rows = header(&app, 200, 1);
+        assert!(
+            rows[0].contains("sessions") && rows[0].contains(notice),
+            "{rows:#?}"
+        );
+        // Not newer, or not known: nothing.
+        for latest in [Some(env!("CARGO_PKG_VERSION")), Some("0.1.0"), None] {
+            app.update_latest = latest.map(str::to_string);
+            let rows = header(&app, 120, 4);
+            assert!(rows.iter().all(|r| !r.contains("available")), "{latest:?}");
         }
     }
 }

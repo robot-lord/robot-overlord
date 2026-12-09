@@ -19,7 +19,7 @@ pub const MEANINGS: [(&str, &str); 6] = [
     ("idle", "it finished; the next prompt is yours"),
     ("starting", "the agent is starting"),
     ("stopped", "not running (can be resumed)"),
-    ("error", "the agent failed"),
+    ("error", "it failed to start (Enter starts it again)"),
 ];
 
 /// The status the list shows: a usage limit, then background work, else
@@ -35,6 +35,27 @@ pub fn shown(s: &Value) -> &str {
 pub fn status_sentence(s: &Value, now: i64) -> String {
     let l = &s["limit"];
     let shown = shown(s);
+    // A failed start: what its pane showed when it died.
+    if shown == "error" && !s["start_error"].is_null() {
+        let e = &s["start_error"];
+        let exit = e["exit"]
+            .as_i64()
+            .map(|c| format!(" (exit {c})"))
+            .unwrap_or_default();
+        let said: Vec<&str> = e["text"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", said.join(" · "))
+        };
+        return format!("it failed to start{exit}{said}. Enter starts it again.");
+    }
     if shown == "limited" {
         let until = l["until"].as_str().unwrap_or("?");
         let resume = if l["resume"] == true {

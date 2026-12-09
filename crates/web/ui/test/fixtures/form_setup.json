@@ -1,5 +1,6 @@
 {
   "status": {
+    "auto_resume": null,
     "code_dir": "",
     "done": false,
     "needed": true,

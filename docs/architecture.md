@@ -321,6 +321,58 @@ nothing it could change; OpenCode: its server's `generate` call, which
 adds nothing to the conversation, else a throwaway archived session that
 is deleted afterwards).
 
+### Sessions that change folder (`daemon/src/moves.rs`)
+
+A session's folder (`project_path`, with `repo_path`, `workspace_path`
+and `branch`) is where its agent files the conversation, not where its
+shell is: that is where a resume finds it.
+
+| | Bound to a folder by | Moves | What rlord does |
+|---|---|---|---|
+| Claude Code | its transcript at `<config>/projects/<slug of the folder>/<id>.jsonl`; `--resume` looks under the slug of the folder it runs in | it can enter another worktree itself: same id, transcript now under the new slug | follows it (hook, restart look), `rlord move` |
+| Codex | its thread (rollouts by date, not folder) | never by itself | a restart in a missing folder is refused |
+| OpenCode | its session row's `directory` on its server | not from outside OpenCode | a restart in a missing folder is refused |
+
+- **A move (Claude)**: a hook of the session's own conversation whose
+  `transcript_path` sits in a project directory that isn't the slug of
+  the row's folder. `cwd` alone is never the test (a `cd` into a
+  subfolder or another repo changes it, not where the transcript is
+  filed). The new folder is the nearest ancestor of the hook's `cwd`
+  whose slug is that directory's name (the slug is lossy; `cwd` gives the
+  candidates), and must be a directory; else nothing changes yet.
+  Worked out before the DB lock (`moves::from_hook`, git for the new
+  place) on `SessionStart`, `UserPromptSubmit`, `Stop` and `StopFailure`,
+  applied only if the row is still where it was read. Never from a
+  replayed hook, another conversation, or a hook from outside the pane.
+- **At a restart** (`moves::restart_place`, looked at before the DB lock:
+  `Daemon::restart_look`): a Claude conversation's current transcript is
+  the stored `transcripts.source_path`, else the newest copy in any
+  project directory (one `read_dir`, a stat each). Under the row's folder:
+  as is (not just any copy there: a move missed while rlord was down
+  leaves an older one behind; the stored one there is checked first, with
+  no look through the projects). Elsewhere: repoint to its folder (a
+  `cwd` in it matching its directory, `import::claude_folder_of`), or
+  refuse when that folder is gone, with the `git worktree add` line that
+  brings it back (that folder's branch from the transcript's `gitBranch`,
+  else left out and said so). A move goes by the same transcript. Nowhere, folder there: a new conversation under the same id,
+  said in the `restarted` event (`conversation`). Every agent: a folder
+  that isn't a directory refuses the restart (tmux would start the pane
+  somewhere else). Nothing is written before the pane starts: the move
+  is recorded once it is up (`moves::settle_restart`).
+- **By hand**: `rlord move <session> [path]`, MCP `move_session`
+  (`session.move`, under the session's lock; checked before the DB lock,
+  `moves::plan_move`, applied under it if the row is unchanged). Claude
+  sessions only. Without a path, the folder its conversation is filed
+  under. Refused: a path that isn't a folder, a conversation filed under
+  another folder (named; when that folder is gone, how to put it back:
+  Claude resumes it only from there), and a running session unless its
+  conversation is under the path.
+- A repoint writes the four columns and logs `moved` `{from, to, by:
+  hook|restart|user|overlord}`. It changes rlord's record only: nothing
+  in an agent's own storage is moved or written. Overlords are never
+  repointed (their folder is rlord's), nor is a fork still to be made
+  (`fork::pending`). A moved parent is forked from its new folder.
+
 ### Codex on its shared background server (daemon mode)
 
 Codex runs one app-server daemon per user; a TUI started without
@@ -446,7 +498,9 @@ A stored status moves only when an event moves it. An agent that crashed
 without its `SessionEnd` leaves a live status behind on a dead pane.
 Once at daemon start and then every minute, plain code looks at the
 sessions that follow hooks (Claude, and Codex with trusted hooks;
-`discover` and `opencode.rs` watch their own):
+`discover` and `opencode.rs` watch their own). In between, every 3s, a
+fast pass looks only at the ones that went `starting` in the last minute
+(none: no tmux call), so a start that fails shows within seconds:
 
 - One `list-panes -a` a pass reads each tmux session's agent pane where
   it is certain: the pinned `@rlord_pane` when it is in the session;
@@ -470,6 +524,22 @@ sessions that follow hooks (Claude, and Codex with trusted hooks;
   renamed outside rlord: the startup reconcile handles a missing one),
   and any tmux failure, "no server running" included (the counts start
   again).
+- **A failed start.** A pane that died with a nonzero exit status while
+  its session was still `starting`, within a minute of the start
+  (`discover::just_started`: the state time, restamped at every restart,
+  else `created_at` for a new session or fork; later, its hooks never
+  came and its agent ran). Exit 0 (a quit before any hook) or a status
+  tmux can't give (a signal, the pane gone) is an ordinary stop. From
+  this check's stop, `discover`'s or `opencode.rs`'s (one
+  `discover::stop_from_pane`), is stored `stopped` all the same, so Enter
+  restarts it, but logged `start_failed` and kept under kv
+  `start_failed:<id>` `{at, exit, text}` (the pane's exit status and last
+  lines, clipped to 400 chars: `tmux::dead_pane_report`, read before the
+  DB lock). The list shows it as `error` (`start_error` on the row, first
+  in `shown_status`'s precedence; `status:error` filters it; the
+  overlord's rows carry it clipped, and triage counts it as news). Any
+  live status, or an archive, drops the key. Storing `error` instead would break the many places that
+  read "not stopped" as running.
 
 ### Usage limits (`daemon/src/limits.rs`)
 
@@ -534,9 +604,31 @@ hooks and `discover` keep the stored status to themselves.
   limit until …"); with `when_idle`, and for a message already queued,
   it waits for the reset plus a minute, as a resume does
   (`send::refusal`/`next`, from `limits::limited`). Its hook state reads `idle` all the same.
-- **Resuming is only ever asked for** (`limits.resume`: the
+- **Resuming is asked for** (`limits.resume`: the
   `resume_after_limit` tool, `rlord resume-after-limit`, the list's
-  menu). Each session gets a job in kv `limit_resume`, so a daemon
+  menu), **or automatic** with `[limits] auto_resume = true`
+  (`limits::auto_schedule`, on the same tick): each limit of a session
+  other than an overlord gets the same job, once per limit (kv
+  `limit_auto`: `{id: limit at}`, written whenever a job is made or
+  rescheduled, whatever the setting, so turning it on later doesn't
+  revive a cancelled resume), so a cancelled or given-up job isn't
+  remade, and an automatic job (`auto: true`) is never made over a job
+  or for a limit marked meanwhile (both checked under the session's
+  lock). With the setting off (however: the dialog, a reload, a
+  restart), the next tick drops the `auto` jobs, logged as
+  `limit_resume_cancelled`; asked-for ones stay. The resume message
+  fallback is `LimitsConfig::message`. Unset is off; the first-run setup
+  form offers it as an optional hint ("ask me later" by default;
+  `setup.apply {auto_resume}`, one config write with the folder), and a
+  dialog asks when a listed session is limited and `limits.auto_resume {on}` writes the
+  answer to rlord's `config.toml` and takes it without a restart. The
+  overlord's `set_auto_resume` tool calls the same method, only on the
+  user's explicit request (the user's decision). Turning it off also
+  clears the `limit_auto` markers of dropped jobs never sent, so turning
+  it back on during the same limit makes them again.
+  `limits::native_auto_resume` is the per-agent stand-down slot: true
+  for an agent that resumes by itself, and then rlord neither schedules
+  nor sends. It is false for all three today. Each session gets a job in kv `limit_resume`, so a daemon
   restart keeps it. `limits::step` decides each tick: wait until reset +
   60s; drop the job if the conversation went on since the limit; else
   type `[limits] resume_message` in through `send::type_message` (under
@@ -544,7 +636,10 @@ hooks and `discover` keep the stored status to themselves.
   on `idle`, and on `working` too: the untouched limit record is where
   the turn ended, so a session whose `StopFailure` hook is missing
   (older install) still resumes. Not on `waiting_input`, which is
-  blocked on a prompt. Scheduling takes the session's lock, and a job
+  blocked on a prompt. For OpenCode, `type_into` holds a resume while the
+  status lines under its prompt box show "retrying in <n>"
+  (`opencode::retrying`, `send::resume_held`), so the message doesn't
+  stack on OpenCode's own retry. Scheduling takes the session's lock, and a job
   only writes back over itself (same `limit_at` and `asked_at`), so
   asking again while a job runs replaces it cleanly. After
   sending, a newer untouched limit record within 15 minutes reschedules
@@ -858,64 +953,145 @@ keeps an agent that added plain `rlord mcp` to look-ups, but it is no
 boundary against local processes, which can reach the socket anyway.
 
 The third, `rlord mcp --session --token-file <p>` (server
-`rlord_session`), is a session's own look-ups (`session_tools.rs`):
-`session_brief`, `related_sessions`, `session_summary`,
-`search_history`, `read_history`, read-only and bound to one session by
-a token. `rlord context <tool> key=value…` is the same through the
-shell. RPC `sctx.tools` / `sctx.call` take the token and nothing else
-naming a session; it is a dispatch of its own, so no overlord tool is
-reachable through it.
+`rlord_session`), is a worker session's rlord toolset
+(`session_tools.rs`), bound to one session by a token. RPC `sctx.tools`
+/ `sctx.call` take the token and nothing else naming a session. `rlord
+context <tool> key=value… [--json '{…}']` is the same surface through
+the shell (each pair typed by the tool's schema: booleans, numbers,
+comma lists). Workers get the overlord's tools as well as their own
+look-ups: the read-only limit was never a boundary (a worker has a
+shell, the CLI and the socket), and what really differs between a tool
+and a CLI call is the permission prompt. So: **only look-ups are
+pre-approved; every tool that changes something goes through the
+agent's own permission prompt**, the same gate a CLI call through its
+shell gets.
 
+- **The list** (`mcp::worker_tools`): the session's own look-ups
+  (`session_tools::tools`: `session_brief`, `related_sessions`,
+  `session_summary`, `search_history`, `read_history`), then `mcp::tools()`
+  without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
+  `mark_reviewed`, `recall`, the form answers `confirm_setup` /
+  `confirm_new_session`, `propose_session` (its form's submit counts as
+  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  (overlord upkeep that fans out to every limited session), the import
+  flow, and the
+  overlord's own `search_history` / `read_history`). Descriptions in the
+  overlord's voice are replaced (`WORKER_WORDING`); every `session`
+  parameter offers `self`; `annotations.readOnlyHint` is true exactly for
+  `mcp::WORKER_PREAPPROVED` (the session's own tools, `READ_ONLY_TOOLS`
+  not hidden, plus `get_session_defaults` and `list_agents`, which run
+  agent CLIs but change nothing). A test places every tool in exactly one
+  of hidden, pre-approved or prompting; another caps the list's size (it
+  is loaded into every worker's context).
+- **Dispatch** (`session_tools::call`): the token's session is the caller;
+  the tool must be on the worker list; `self` in `session`, `sessions`,
+  `related`, `add_related` and `changes[].session` becomes the caller's id
+  (no id from the arguments ever says who calls). Then refusals in plain
+  code: `session_action` stop/archive/restart on itself and
+  `remote_control` on/off on itself (either restarts it, ending the turn
+  making the call), `send_to_session` to itself, and any tool, look-ups
+  included, naming an overlord or a session in an overlord's folder (as
+  a target or in `related` / `add_related`). Then
+  the
+  limits, then its own look-up (`run`) or `mcp::call_as(d,
+  &Caller::Session{..}, …)`. The overlord's `mcp::call` is `call_as(…,
+  &Caller::Overlord, …)`.
+- **Attribution.** A worker's action is that session's, never the
+  overlord's or the user's. A prompting tool that succeeds leaves a
+  `worker_tool` event (`tool`, `by`, `by_name`, `target`) on its target
+  (the new session for `create_session`; the parent and the fork for
+  `fork_session`), else on the caller. Sends carry
+  `from` (`session.send`): framed `[rlord] From session "<name>" (another
+  agent session, not the user):` with its context labelled as that
+  session's (`context::frame_message`; queued parts keep one header per
+  session id, `send::framed`), logged `from: "session", by: <id>` (over
+  every part a send carries: `mixed` and a list of ids when it varies). Launches
+  and forks take `launched_by` (stored in the launch spec, in the
+  `launched` / `forked` event, shown by `summarize` and on the row as
+  `launched_by`): the caller is linked, its note stored with source
+  `session` under its name (`From session "<name>": …`), the first prompt
+  prefixed `[rlord] Started by session "<name>" (an agent, not the
+  user):` (shortened to `From session "<name>": …` for the "first
+  prompt" excerpt, `first_prompt::task` and `launch_words`; a Codex
+  pointer and a background pointer say the message is that session's,
+  `first_prompt::place_by`, `context::launch_prompt_by`) and marked as rlord's own (`own::mark`, source
+  `launch`: it moves `last_rlord_msg_at`, not the user's), the note cap
+  holding with the name put first and the link within `LINKS_MAX`; and
+  the background opens with a header saying a
+  session, not the overlord, launched it, without the "you are the
+  session the user asked for" paragraph (kv `context_on` = `session`).
+  `update_session add_context` from a worker is stored the same way.
+  `move_session` passes `by: "session"`. A worker's
+  `update_session` / `organize` doesn't mark the session reviewed, so
+  `triage` still shows the change to the overlord.
 - **Token.** 32 random bytes (two v4 uuids), hex, made at a session's
   first start (`methods::start_args`, the one helper every start path
   uses: `session.new`, `session.restart`, `session.fork`, a fresh
   conversation) and kept across restarts: kv `session_token:<id>` and
   the 0600 file `<data>/sessions/<id>/token`. Removed on archive; a start
   after unarchiving makes a new one. Overlords get none and are refused.
-- **Visible set.** The session itself; sessions linked to it (its
-  background links either way, its fork parent and forks); sessions in
-  the same repo; sessions sharing a tag. Archived ones count; overlords,
-  and sessions that ran in an overlord's folder, never do. Search runs
-  only over that set (`search::search_in`), never outside rlord. A
-  session ref resolves only within it (id, exact name, unique name
-  prefix). `read_history` takes a hit's `transcript` (an older
-  conversation, before a `/clear`), and only one of that session's own.
-- **Wiring**, computed at every start, never stored: Claude
-  `--mcp-config=<data>/sessions/<id>/mcp.json` and
-  `--allowedTools=mcp__rlord_session` (`=` form: both take several
-  values and the first prompt may follow). Codex in the pane:
-  `-c mcp_servers.rlord_session.{command,args,default_tools_approval_mode}`
-  (`session_tools::CODEX_MCP`; any `-c` runs Codex embedded, which
-  `--no-daemon` already does). Daemon-mode Codex and OpenCode have only
-  the CLI, which isn't relied on inside Codex's sandbox. `get_session` and the launch
-  and fork answers say which (`lookup`: `mcp` only when the last start's
-  wiring produced flags, kv `session_lookup:<id>`; else `cli`, or `none`
-  without a token), so the
-  overlord copies the needed facts into `context` for the last two. A
+- **Visible set** (the session's own look-ups). The session itself;
+  sessions linked to it (its background links either way, its fork
+  parent and forks); sessions in the same repo; sessions sharing a tag.
+  Archived ones count; overlords, and sessions that ran in an overlord's
+  folder, never do. `related_sessions`, `session_summary` and
+  `search_history` (default `scope: related`) stay within it;
+  `search_history scope: all` searches every rlord session (never
+  conversations outside rlord). `read_history` reads any rlord session
+  but an overlord's; a hit's `transcript` (an older conversation, before
+  a `/clear`) only for a visible session, and only one of that session's
+  own. The overlord's tools reached through the worker list
+  (`list_sessions`, `get_session`, `read_screen`) see every session, as
+  any shell could.
+- **Wiring**, computed at every start, never stored; rlord writes only
+  the session's own `<data>/sessions/<id>/mcp.json` and launch flags,
+  never the user's agent config or a file in their repo:
+
+  | Agent | Tools reach it by | Pre-approved | Everything else |
+  |---|---|---|---|
+  | Claude | `--mcp-config=<data>/sessions/<id>/mcp.json` | `--allowedTools=mcp__rlord_session__<tool>,…`, one per `WORKER_PREAPPROVED` tool (`session_tools::claude_allowed`); never the bare `mcp__rlord_session` | Claude's prompt, under the session's permission mode |
+  | Codex in its pane | `-c mcp_servers.rlord_session.{command,args}` (`CODEX_MCP`) | `default_tools_approval_mode="prompt"`, then `tools.<tool>.approval_mode="approve"` for each pre-approved tool (the default asks for the rest) (`session_tools::codex_approvals`; `CODEX_PROMPT_DEFAULT` false switches to default `"approve"` plus `"prompt"` per prompting tool, the form checked on Codex 0.167.2) | Codex's MCP approval |
+  | Codex daemon mode, OpenCode | no MCP: per-session MCP would mean writing the user's config | nothing | `rlord context` through the shell, gated by its command permission |
+
+  (`=` form for Claude's flags: both take several values and the first
+  prompt may follow; any `-c` runs Codex embedded, which `--no-daemon`
+  already does.) `get_session` and the launch and fork answers say which
+  (`lookup`: `mcp` only when the last start's wiring produced flags, kv
+  `session_lookup:<id>`; else `cli`, or `none` without a token). A
   Claude or in-pane Codex pane's env gets `RLORD_SESSION_LOOKUP_FILE` (a
   path; no `TOKEN`, `KEY` or `SECRET` in its name, which Codex's default
-  env policy drops); OpenCode and Codex daemon-mode panes don't, since their shell
-  commands run in a shared server. The variable is scrubbed with
-  `RLORD_SESSION_ID` from everything shared between sessions
+  env policy drops); OpenCode and Codex daemon-mode panes don't, since
+  their shell commands run in a shared server. The variable is scrubbed
+  with `RLORD_SESSION_ID` from everything shared between sessions
   (`agents::PANE_ENV`: the daemon drops it from its own environment at
   start, every pane unsets what it isn't given, Codex's server, OpenCode's
-  shared server, commands rlord runs). The background ends
-  with a "Looking up more" section, once the token exists, naming the
-  tools and the CLI form with `--token-file` and `--socket` always
-  given, so it works from any shell.
-- **Bounds.** 30 calls a minute and 300 an hour per session (in memory,
-  per daemon; idle ids dropped),
-  answers at most 16,000 chars, no model, agent CLI or tmux.
-- Same trust model as the rest: a process running as the user can read
-  any token file. What the token gives is a read-only surface bound to
-  the worker that can't be steered into acting on other sessions.
+  shared server, commands rlord runs). The MCP `initialize` instructions
+  and the background's closing "rlord tools" section say the same: use
+  these tools for rlord sessions, not the CLI; look-ups run unasked,
+  actions ask; `self` is you; and the CLI form with `--token-file` and
+  `--socket` always given, for an agent without the server.
+- **Bounds** (`session_tools::Limiter`, in memory, per daemon; idle ids
+  dropped): 30 calls a minute and 300 an hour per session; launches
+  (`create_session`, `fork_session`) 10 an hour per session and 20 an
+  hour for all workers together (a launched session can launch);
+  sends (`send_to_session`) 30 an hour per session.
+  A refused call counts nowhere; a launch or send that fails is taken
+  back from its cap (`Limiter::refund`). They are the plain-code backstop for a
+  session in a no-prompt permission mode. Answers, forwarded ones too,
+  are at most 16,000 chars.
+- Same trust model as the rest: not a boundary against a process running
+  as the user, which can read any token file and call the socket. What
+  the token gives is attribution and the refusals above; what gates an
+  action is the agent's permission prompt. A user who wants an action to
+  run unasked allows it in their own agent settings.
 
 `create_session` and `propose_session` take the user's words (`prompt`)
 apart from the overlord's notes (`context`) and related sessions
 (`related`); `update_session` adds to them (`add_context`,
 `add_related`); `get_session` shows them as `background`. See "Session
 background". `fork_session` calls `session.fork` (see "Forking a
-session"); session rows carry `forked_from`.
+session"); session rows carry `forked_from`. `move_session` calls
+`session.move` (see "Sessions that change folder").
 
 #### The latest code (`repo_latest`)
 
@@ -1055,7 +1231,7 @@ A small skill/CLAUDE.md snippet documents the tools and conventions
 
 Thin UDS client, ~1 round-trip per command: `rlord ls` (rich table,
 `--sort last-agent-msg --status waiting --tag foo`), `new`, `fork`, `setup`, `attach`, `send`,
-`restart`, `archive`, `rename`, `tag`, `log <id>` (event history), `doctor`,
+`restart`, `archive`, `rename`, `move`, `tag`, `log <id>` (event history), `doctor`,
 `daemon`. Also the plumbing subcommands: `hook emit`, `mcp`,
 `claude install-hooks`, `codex install-notify`.
 
@@ -1758,15 +1934,43 @@ generated `<data>/tmux.conf`. That config turns the status bar off, sets no
 prefix, unbinds the prefix table, and turns mouse and extended keys on.
 `set-clipboard on` passes an agent's OSC 52 copy on to the screens
 showing it and `get-clipboard off` stops any pane reading the clipboard
-(the desktop page's rule is under "Web UI"). It
-sources `tmux.local.conf` if present. The only root-table bindings are
+(the desktop page's rule is under "Web UI"). On a tmux that reports the terminal's light or dark background (3.6+,
+gated by `%if` on the server's `#{version}`), it adds
+`client-light-theme[90]` / `client-dark-theme[90]` hooks that set the
+server-wide `@rlord-theme` (`dark` or `light`), which the agent session
+bar reads (index 90 leaves index 0 to an imported profile's hooks).
+Terminals don't always report at first, so on any tmux the config also
+picks it from the system appearance when it loads
+(`themes::appearance_shell_checks`; left unset when it can't tell, e.g.
+Linux without GNOME's `color-scheme`, and the bar is plain). The pick
+marks itself (`@rlord-bar-pick`); a reload picks again only over its own
+value, never over a terminal's report. Last, it sources `tmux.local.conf` if present, so the
+user's lines win. The overlord overlay popup uses the terminal's own
+colours (`tmux::plain_popup_style`), never a painted background: the
+agent inside picked its text colours for those. The only root-table bindings are
 rlord's navigation keys. Every tmux invocation goes through
 `core::tmux::tmux_cmd()`. It adds `-L rlord -f <conf>` and drops an enclosing
 `TMUX` that points at the user's own server (it keeps one pointing at ours,
 which tmux needs to resolve "current client"). `inside_rlord()` (the socket
 in `$TMUX`) decides between switch-client and exec'ing an attach. Started
 from inside the user's tmux, `rlord` nests a client. The overlord's session
-alone turns its status bar on (magenta, `◆ OVERLORD`).
+has its own bar (magenta, `◆ OVERLORD`).
+
+**The agent session bar** (`core::tmux_bar`; rlord's own, with no profile
+or `profile = "keys"`): the agent's marker, the session's display name in
+a chip and its status (the list's glyph, label and hue) on the left;
+rlord's keys as clickable chips on the right; on a band in one of three
+tints (`[tmux] bar_tint`; `mix` picks one per session from a hash of its
+id, so nothing is stored). Each session carries its rendering for dark,
+light and plain as session options (`@rlord-left-dark` and so on), set by
+`profile::sync`; `status-style`/`-left`/`-right` pick one with a `#{?…}`
+on `@rlord-theme`. The name and status change, so they live in
+`@rlord-name` and `@rlord-status`, which a daemon thread (`daemon::bar`)
+keeps current: woken by the daemon's change notifications (and a slow
+fallback), it reads the live sessions' shown status (the list's
+precedence: background work over your turn) and makes one tmux call per
+session whose text changed. Colours are lowercase hex: tmux reads `#D`
+and `#F` in a format as the pane id and window flags.
 
 ### The user's tmux profile, per session
 
@@ -1794,19 +1998,47 @@ The output files:
 - `tmux.user.conf` (keys and server options) is sourced by the server
   config. Its bindings are only reachable from sessions using `rlord-user`
   or a prefix.
+- `tmux.user.theme.conf` (the light/dark theme hooks and their startup
+  pick) is server-wide, so the server config sources it only with the
+  whole profile (`[tmux] profile = true`, or `RLORD_TMUX_PROFILE=imported`
+  in the `rlord` writing the config). On a running server the daemon
+  switches it (`tmux::set_profile_theme`, marked `@rlord_profile_theme`):
+  on while any live agent session gets the whole profile (the mode, or
+  one turned on by itself with `rlord tmux profile on`), re-applying
+  rlord's own hooks after it (`tmux.hooks.conf`: an older import sets its
+  hooks without an index, which would replace them; imports now write
+  index 0);
+  off unsets the hooks at index 0 and the pane colours they manage, then
+  re-reads `tmux.local.conf`.
 - `tmux.user.{session,window}.conf` are applied per session with
   `source-file -t`, plus a per-session `after-new-window` hook.
+- Keys only (`[tmux] profile = "keys"`) applies `.keys.conf` copies of
+  those two without the look options (`tmux_profile::is_look`: status bar,
+  styles, formats, colours, borders). They are derived when applied, so an
+  existing import needs no re-run.
 
 Per session, tmux options do the scoping:
 - `key-table` is a session option, so the list page keeps `root`.
 - A custom key table does not fall back to `root`, so rlord binds its keys
   in both tables.
-- Turning the profile off unsets every session- and window-local option
-  except rlord's own.
+- `@rlord_profile` marks a session's profile: `full` or `keys`.
+- Turning it on records the options its files set
+  (`@rlord_profile_set`, `@rlord_profile_wset`); turning it off unsets
+  exactly those (and the key table and hook), on the session and each
+  window. rlord's own options (its bar, the overlord's pinned
+  `window-size`) are never touched, and a re-import in between doesn't
+  change what is undone. A session an older rlord put on its profile has
+  no record: off then unsets every local option except rlord's own, as
+  before. Turning the whole profile on first unsets rlord's bar
+  (`tmux_bar::BAR_OPTIONS`), so none of it shows through the user's.
 
 The on/off choice:
 - A per-session choice is stored in `kv` (`tmux_profile:<id>`); otherwise the
-  `[tmux] profile` default applies. The overlord is always off.
+  `[tmux] profile` default applies. "On" means the whole profile, or keys
+  only when `[tmux] profile = "keys"`. The overlord gets its narrowest
+  part whenever agent sessions get any of the profile: the key table,
+  prefix and copy-mode keys (`tmux::set_overlord_keys`, tracked and undone
+  like the rest), never behaviour options or the new-window hook.
 - The daemon applies it on session new/restart, on startup, on reset, and
   after an import (`tmux.reload`).
 - The agent pane is pinned as `@rlord_pane`, because a user's
@@ -1847,8 +2079,9 @@ config and each agent's subagent files (`overlord::write_files`; every
 agent's are written, whichever runs it). These are project files, so each
 agent still loads the user's own global instructions too. Its adapter flags
 ride in `launch_spec.extra_args`, so resume reuses them; they are rewritten
-on every `ensure` and fresh restart, so a config change reaches it at its
-next start.
+on every `ensure`, fresh restart and plain restart (the list, the CLI, MCP,
+a Remote Control toggle: `overlord::refresh_if_overlord`, best effort), so a
+config change (effort included) reaches it at its next start.
 
 Any agent can run it (`write_files` matches on `Agent` with no wildcard
 arm, so a new agent doesn't build until it is wired). The surface is the same for
@@ -2108,7 +2341,45 @@ including when the active one hits a usage limit.
   there; not the client the overlord's overlay is open on, where the user
   is typing to the overlord). Any of these is "not now": a send queues
   (`when_idle`) or is refused, a delivery waits for a later tick and logs
-  `message_held` with the reason once per queued message.
+  `message_held` with the reason once per queued message (the latest
+  reason stays in the pending entry's `held`; the row's `mail`
+  annotation, `✉` / `✉ draft` in the list).
+- **Claude drafts: the prompt stash** (`daemon/src/stash.rs`). In a
+  Claude session a draft doesn't hold a message indefinitely; the rule
+  is never to lose a draft (a held message is fine). The input box is
+  read by one function, `claude::input_box` (core, shared with
+  `dialog_shown`). A draft is stashed (Ctrl+S) only when the box is
+  recognised, the screen is at its prompt, no "draft stashed" shows on
+  its status lines (below the bottom rule, or a line right above the top
+  rule that starts with the notice), no record of rlord's is live, the
+  whole box (hashed) has sat unchanged for `DRAFT_IDLE` (reset when the
+  box is seen empty, someone used a terminal on it, or the session left
+  "your turn"), rlord isn't backing off there, and Ctrl+S alone is
+  `chat:stash` with no chord starting with it (`keybindings.json` under
+  Claude's config dir, read only, read last). After the press the screen
+  is polled (`poll_stash`, `TYPING` held only around the key): a
+  recognised, empty box at the prompt is the stash; it is recorded (kv
+  `draft_stash`), then the message pasted. A dialog or unrecognised
+  screen: recorded (it may have happened), nothing typed. The text still
+  there: a 10-minute back-off (in memory). The stash is one slot
+  (stashing again loses the first: checked live). Claude Code restores
+  the draft by itself about 2s after the delivered turn (seen live,
+  2.1.331), so rlord never presses Ctrl+S to restore: a press after the
+  auto-restore would stash the draft again. While a record is live,
+  every message to the session holds (`Kind::Stash`), empty box or not,
+  so no paste races the restore. The record clears (`draft_restored`)
+  when the draft's first row shows back in the box (whitespace
+  normalised; or the box's text starts with it, rewrapped), when the
+  user sends a prompt of their own after rlord's message
+  (`last_user_msg_at` past the record's `sent_at`), or on
+  `rlord stash-dismiss` (RPC `session.stash_dismiss`). A minute after the
+  turn ended without any of those, the row shows `⎘` (`draft_stash:
+  "stale"`); nothing is pressed. A session stopped, errored, archived or
+  gone with a record logs `draft_lost_with_session` (with the first
+  line) and the record goes. A hold's kind (`Why::kind`: draft, stash)
+  is stored with its reason (`held_kind`); a hold lifts when the session
+  leaves "your turn", and `held_logged` keeps it logged once per
+  message.
 - **Per-session lock** (`daemon/src/locks.rs`): taken by sends,
   deliveries and asks around the final re-read and the paste, and by
   restart, stop, archive, fresh restarts and `overlord.continue` (and the
@@ -2147,7 +2418,9 @@ including when the active one hits a usage limit.
   session's lock. Stopped, starting, error, archived and the overlord
   itself are refused; pending messages are dropped when their session
   stops or goes. Logged as `message_sent` / `message_queued` /
-  `message_held` / `message_delivered` (with `via`) / `message_dropped`.
+  `message_held` / `message_delivered` (with `via`) / `message_dropped`;
+  `from` is `overlord`, or `session` with `by` (a worker's
+  `send_to_session`; a delivery of mixed parts says `mixed`).
   `overlord.new_session` formats the list's `n` form as a
   `[rlord new-session request]` message: `confirmed:`, the hints with
   whether each was picked or defaulted, then the description verbatim;
@@ -2156,6 +2429,19 @@ including when the active one hits a usage limit.
   `confirm_new_session` command) with corrected hints marked; sending it
   back says `confirmed: yes`. This describe → propose → confirm loop is the
   pattern for config-style input (CLAUDE.md). `rlord overlord ask` is the CLI.
+  Every TUI flow that hands the overlord the user's words (the `n` form
+  and its confirm round, the code-folder form's description, the import
+  offer's `y`) lands the user in the overlord: `App::land_in_overlord`
+  asks `ui.overlord` with `show: true` (reopened, never toggled shut) on
+  another thread (as `show_overlord` does for every other opening), so
+  the list never waits on the overlord starting. While the message is on
+  its way and for 10s after (`ask::deliver`), the overlay's top row says
+  after the switcher that the form only sent the overlord a message. It
+  isn't said in the message: the agents fold a multi-line paste into a
+  placeholder. An overlay opened this way (`rlord overlay --outbox`) asks
+  `overlord.outbox` on another thread, with a short timeout, until the
+  daemon says nothing is there. A failure stays 30s, and the form comes
+  back with it.
   The overlord launches with the description as `prompt` and its own
   findings as `context` and `related`, never inside the prompt ("Session
   background"); `overlord.md` says so, and a test checks it no longer
@@ -2215,6 +2501,34 @@ including when the active one hits a usage limit.
   transcript written in the last 10 minutes, is flagged "maybe open
   elsewhere". The overlord's `rlord-import` subagent (`daemon/src/import.md`)
   proposes what to import and imports what the user approves.
+- **Import from other session managers** (`core/src/import_sources.rs`):
+  a `Source` per manager the user may be moving from (Agent Deck so far).
+  Plain code hands the overlord raw facts; nothing from a manager is
+  applied to rlord's sessions by itself (the overlord plans the move with
+  the user: `import.md` "Migration workflow"). The scan runs the read-only
+  listing (`agent-deck list --json -all`; when it leaves the status out,
+  as v1.16.x does, each profile's `agent-deck -p <p> status --json
+  -verbose`, the profiles asked at once), 8s limit each; what they print
+  is reused for 20s so a batch import runs them once (a failure isn't
+  reused). Absent is quietly no source; installed but failing or
+  unreadable is `unreadable`, and an import then warns that the
+  conversation may run there. The
+  JSON is the first value that starts a line, so notices around it don't
+  hide it. Rows match a scanned conversation by the agent's id
+  (`claude_session_id`, `codex_session_id`, else the id in the
+  transcript's file name), else by transcript path (resolved only on a
+  miss). A match rides on the candidate as `source`: title, group path,
+  `tag_hint` (one tag per level, a hint only), archived, `running`
+  (true/false from a live status or an attached terminal; null when
+  nothing says, treated as maybe running) and the stop command. `setup`
+  summarises each manager (counts, group tree with depth, stale, ungrouped,
+  near-duplicate titles); live rows that match nothing come back as
+  `unmatched` with a reason, narrowed like the scan. Whether a row runs or
+  may (`stop_first`, the stop command with `-p <profile>`) is decided in
+  one place, `External::set_stop_first`. `session.import` takes only the
+  params given, and adds its warning to any it already has (open
+  elsewhere). `rlord import <prefix>` resolves ids with `sources: false`. rlord never runs anything in the
+  manager but those two read-only commands.
 - **MCP**: `rlord mcp` is a hand-rolled stdio JSON-RPC shim that speaks the
   protocol and forwards `tools/list` / `tools/call` to the daemon methods
   `mcp.tools` / `mcp.call`, one request at a time, in order (calls that
@@ -2302,7 +2616,63 @@ The bindings are installed by the daemon at startup and whenever it creates a
 tmux session (idempotent), and by the TUI at launch; `rlord tmux unbind`
 removes them. They live in the root table because tmux key tables are
 per-client, not per-session — the cost is that these keys are global on your
-tmux server, so each is configurable and can be set to `""` to disable.
+tmux server, so each is configurable and can be set to `""` to disable
+(except `back`, below).
+
+**The back key is guarded** (`core/src/nav_keys.rs`). It is the only way
+from an agent session to the list, so an unbound one strands the user.
+`nav_keys::bind_and_check` is the one check (the TUI's start, `rlord tmux
+bind`, the daemon): it binds the keys and classifies what stops `back`
+and `overlord` (`issues`): off (`""`), spelled the list's way (`alt-d`:
+tmux writes `M-d`), another rlord key on it (bound later, so it wins),
+what `tmux::bind_nav_keys` refused or tmux rejected (a root binding of
+the user's, the server's prefix, a key tmux doesn't know), or the
+imported profile's prefix (tmux reads a prefix before any key table, so
+it kills the binding in profile sessions). The suggested fix is never a
+key that is busy (rlord's other keys, prefixes, anything bound on the
+server); with none free it names none. A `back` issue blocks: `rlord`
+refuses to start, before exec'ing tmux for what the config alone shows,
+and inside rlord's tmux (a message, Enter, exit) once it has bound the
+keys. An `overlord` issue is a warning in the list's status line. While
+running, `Daemon::bind_nav_keys` re-checks on every bind (config reload,
+`tmux.reload` after an import, reset), logs a problem once while it stays
+the same, and sends a `notice` UI command to a list that is up when the
+set of problems changes (not parked: a list starting later checks for
+itself), clearing it once fixed. A `config.reload` or `tmux.reload` that
+leaves `back` blocked returns an error to its caller, and while no key
+for `home` gets bound `bind_nav_keys` keeps rlord's earlier `home`
+binding rather than unbinding it as stale. That doesn't cover every
+case (a later rlord key on the old key, or a new back key the profile's
+prefix swallows), so the error doesn't promise it; the next start
+refuses either way. The key screen can't turn `back` off
+(`keys::SLOTS`). Per-session profile overrides (`rlord tmux profile on`
+with the config off) aren't checked.
+
+**Option-character fallback (macOS).** Terminal.app and iTerm2 don't send
+Option as Meta by default: ⌥d types `∂`, and an `M-d` binding never
+fires. `tmux::bind_nav_keys` therefore binds, beside every `M-<letter>`
+key it binds, the character Option+letter types on the US layout
+(`keys::option_fallback`, one table in `keys.rs`; `e i n u` and the
+backtick are dead keys there and get none), in both the root and the
+profile table, running the same nav with `--option-char`. Never over a
+user's binding (root or their profile's table) or a key of rlord's
+(primary keys win); keys compare however spelled (`keys::same_key`:
+config.toml's `m-d` is tmux's `M-d`); a fallback tmux
+won't bind is logged and skipped; fallbacks still wanted stay bound
+across binds, and go with their key. `[tmux] option_chars = "auto"` (the
+default) turns it on only while the Mac's keyboard layout is U.S. or ABC
+(`keys::us_layout`: `defaults read com.apple.HIToolbox
+AppleEnabledInputSources`, once per process; unknown is off), since on
+other layouts those characters are letters people type (ø, ß); `true`
+and `false` force it. The overlay is a popup (tmux's tables don't reach
+it), so it maps the characters itself (`keys::from_option_char`), only
+when the fallback is on: the daemon works that out once and passes
+`--option-chars` to `rlord overlay`. The first fallback press shows, on that
+terminal's status line, how to set Option as Meta: `rlord nav` checks a
+server flag (`@rlord-option-notice`), then the daemon's record
+(`keys.option_char`, kv `option_char_notice`), and marks it only once
+shown. Every new `M-` key rlord binds must go through `bind_nav_keys` to
+get this.
 
 ## Configuration
 
@@ -2313,6 +2683,26 @@ never silently ignored. Sections: `layout` (`side` = list left / preview
 right, `stack`), `list_width_pct`, `preview_refresh_ms`, `usage` (what the
 Usage column shows), `[keys]` (every TUI action), `[tmux]` (the three
 navigation bindings).
+
+### The update check (`daemon/src/update_check.rs`)
+
+Plain code: a daemon thread wakes hourly and, when `[update] check` is on
+and the last check that worked (`update_check:last_at` in kv) is a day old
+or was on another channel (`update_check:channel`), asks GitHub for the
+releases (`rlord_core::releases::fetch`: `gh release list`, else on any gh
+error `curl` to the public API; each cut off after 10 s, no lock held).
+The newest published one (never a draft) on the channel goes in
+`update_check:latest`, or it is cleared when none is. Dev builds count only
+on `dev`, on an Apple Silicon Mac, for a copy get.sh or `rlord update` installed (Homebrew,
+cargo and the packages only get stable releases). A failure is logged at
+debug, keeps the last answer and isn't recorded as a check, so the next
+hourly wake tries again; after a success the next is a day later. A new
+answer pushes `{"notify":"update"}`. The TUI reads it through
+`update.status` (at its first refresh, right after that push, else at most
+every ten minutes) and shows `↑ X.Y.Z available · <command>` in the
+header's first row when it is newer than the TUI's own version (the daemon
+may be on another one), the command by how the TUI's binary was installed
+(`releases::Install`), muted, shortened or dropped when there's no room.
 
 ### Setup: the code folder
 
@@ -2577,6 +2967,11 @@ add`); reading and inserting under it, through `methods::start`, the tail
 | Resumed at a restart once | its transcript is on disk (from its first message) | it is bound and its rollout is on disk | at once |
 | New worktree | yes (`--resume` finds the parent from another worktree of the repo, and from a subfolder of it) | yes (`tui.resume_cwd`: below) | no: the server gives a fork its parent's folder |
 
+A fork runs from its parent's folder as rlord has it: a Claude parent that
+moved itself into another worktree is forked from where rlord followed it
+(see "Sessions that change folder"). A fork still to be made keeps its own
+folder; it is never looked up on disk.
+
 Until then a restart forks again (kv `fork_pending`, `fork::pending`,
 written with the row before the pane starts, as is `bind_fork`), logged
 as `reforked` with its new branch point, and sent the words it was
@@ -2757,6 +3152,10 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
 - **tmux server death**: same as reboot from the daemon's perspective.
 - **Wrong-conversation resume**: structurally prevented by the id trust rule;
   refusal starts a fresh conversation and logs an event explaining why.
+- **A session's folder gone or moved**: a restart never starts an agent in
+  a folder that is gone, and never opens an empty conversation while
+  Claude's transcript is on disk elsewhere: it repoints, or refuses with
+  what to do (see "Sessions that change folder").
 
 ## Phased plan
 

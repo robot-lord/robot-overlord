@@ -318,6 +318,21 @@ pub(crate) fn context_store(
     base: &std::path::Path,
     hooks: Option<bool>,
 ) -> Result<Value> {
+    context_store_by(db, s, note, links, base, hooks, None)
+}
+
+/// `context_store`; `by_session`: the name of the worker session adding
+/// it (`mcp::call_as`), else the overlord. A worker's note is stored with
+/// source `session`, its name put first by code.
+pub(crate) fn context_store_by(
+    db: &Db,
+    s: &Session,
+    note: Option<String>,
+    links: &[String],
+    base: &std::path::Path,
+    hooks: Option<bool>,
+    by_session: Option<&str>,
+) -> Result<Value> {
     let s = s.clone();
     refuse_overlord(&s, "given background")?;
     let now = now_ms();
@@ -325,7 +340,22 @@ pub(crate) fn context_store(
         let agent = Agent::named(&s.agent)?;
         context::record_mode(db, &s.id, context::delivery(agent, hooks.unwrap_or(false)))?;
     }
-    if context::store(db, &s.id, note.as_slice(), links, now)? {
+    let added = match by_session {
+        None => context::store(db, &s.id, note.as_slice(), links, now)?,
+        Some(name) => {
+            let notes: Vec<String> = note
+                .iter()
+                .map(|n| context::session_note(name, n))
+                .collect::<Result<_>>()?;
+            context::store_rows(
+                db,
+                &s.id,
+                &context::rows_from(&notes, links, context::SESSION_SOURCE),
+                now,
+            )?
+        }
+    };
+    if added {
         // (Stored either way; the file is best effort.)
         if let Err(e) = context::refresh_file(db, base, &s) {
             tracing::warn!(session = %s.id, error = %e, "rewriting the background file");
@@ -785,10 +815,16 @@ pub(crate) fn session_new_with(
     // The user's words; the overlord's notes and related sessions apart
     // from them (checked above).
     let prompt = p_opt("prompt");
-    let notes: Vec<String> = note.into_iter().collect();
+    // Launched by a worker session (`mcp::call_as`: its id, never from a
+    // tool's arguments): its notes are that session's, it is linked to
+    // it, and its first prompt says who wrote it.
+    let launcher = launcher_of(db, params)?;
+    let launch_rows = launcher_rows(launcher.as_ref(), note, links)?;
     // Launched by the overlord (`create_session`, or its proposal the user
-    // launched): its background says so even with no notes.
+    // launched), or by a session: its background says so even with no
+    // notes.
     let background = context::needs_background(params);
+    let header = launch_header(launcher.as_ref());
 
     // (Worked out before the DB lock, `repo_latest::set_launch_base`; a
     // direct call works it out here.)
@@ -838,7 +874,7 @@ pub(crate) fn session_new_with(
             source: "base",
         })
         .into_iter()
-        .chain(context::rows_from(&notes, &links, "overlord"))
+        .chain(launch_rows)
         .collect();
 
     // Remote Control from the start (the caller checked it's available).
@@ -847,6 +883,9 @@ pub(crate) fn session_new_with(
                           "extra_args": extra_args});
     if let Some(n) = &remote {
         spec["remote_control"] = json!(n);
+    }
+    if let Some(l) = &launcher {
+        spec["launched_by"] = json!(l.id);
     }
     // On Codex's shared background server (`[session] codex_daemon`): not
     // the overlord (its wiring is `-c` overrides, which Codex runs only in
@@ -868,7 +907,8 @@ pub(crate) fn session_new_with(
     // stored (the token first: its background names it).
     let mut args = start_args(db, &base, &id, agent, &spec, &role, &project_path, daemon);
     let file_ok = delivery.is_some() && {
-        let text = context::launch_file_text_rows(db, &base, &id, &name, &[], &rows, now_ms());
+        let text =
+            context::launch_file_text_rows(db, &base, &id, &name, &[], &rows, now_ms(), header);
         match context::write_file(&base, &id, &text) {
             Ok(_) => true,
             Err(e) => {
@@ -880,9 +920,13 @@ pub(crate) fn session_new_with(
     let carried = delivery.filter(|d| file_ok || *d == context::Delivery::Hook);
     args.extend(context::launch_args(carried, &bg_file));
     // With no words of the user's, the pointer line alone is the prompt.
-    let first = context::launch_prompt(prompt.as_deref(), carried, &bg_file);
+    // A session's words go in under a line saying whose they are.
+    let words = launch_words(launcher.as_ref(), prompt.as_deref());
+    let by = launcher.as_ref().map(|l| l.name.as_str());
+    let first = context::launch_prompt_by(words.as_deref(), carried, &bg_file, by);
     // The user's words leave the command line (`first_prompt`).
-    let placed = crate::first_prompt::place(&base, &id, agent, first.as_deref(), prompt.is_some());
+    let placed =
+        crate::first_prompt::place_by(&base, &id, agent, first.as_deref(), prompt.is_some(), by);
     let launch = agent.launch(
         &project_path,
         placed.argv.as_deref(),
@@ -894,6 +938,12 @@ pub(crate) fn session_new_with(
         None => tmux_name_for(db, &name, None),
     };
     let launch_spec = spec.to_string();
+    // (What the agent will report as its first prompt: argv's text, else
+    // the whole prompt from its stdin or server file.)
+    let own = own_first(
+        launcher.as_ref(),
+        placed.argv.as_deref().or(first.as_deref()),
+    );
     let started = start(
         db,
         Start {
@@ -912,16 +962,21 @@ pub(crate) fn session_new_with(
             tmux_name: &tmux_name,
             daemon,
             forked_from: None,
+            own_first: own,
             kv: Vec::new(),
             background: delivery.map(|mode| Background {
                 mode,
                 carried,
                 copy_from: None,
                 rows: rows.clone(),
+                header,
             }),
             event: (
                 "launched",
-                json!({"workspace": workspace_path, "branch": branch, "base": start_base}),
+                launched_event(
+                    json!({"workspace": workspace_path, "branch": branch, "base": start_base}),
+                    launcher.as_ref(),
+                ),
             ),
         },
     );
@@ -951,6 +1006,92 @@ pub(crate) struct Background<'a> {
     pub carried: Option<context::Delivery>,
     pub copy_from: Option<(&'a str, &'a [i64])>,
     pub rows: Vec<context::NewRow>,
+    /// Who launched it (the overlord, or another session).
+    pub header: context::Header,
+}
+
+/// A new session's background rows from its launcher: the overlord's
+/// note and links as they are; a worker session's note under its name
+/// (`context::from_session`, source `session`) and a link to it.
+/// (The note's cap holds with the name put first; the link to the
+/// launcher is added only within `LINKS_MAX`.)
+pub(crate) fn launcher_rows(
+    launcher: Option<&Session>,
+    note: Option<String>,
+    mut links: Vec<String>,
+) -> Result<Vec<context::NewRow>> {
+    Ok(match launcher {
+        None => context::rows_from(note.as_slice(), &links, "overlord"),
+        Some(l) => {
+            let notes: Vec<String> = note
+                .iter()
+                .map(|n| context::session_note(&l.name, n))
+                .collect::<Result<_>>()?;
+            if !links.contains(&l.id) && links.len() < context::LINKS_MAX {
+                links.push(l.id.clone());
+            }
+            context::rows_from(&notes, &links, context::SESSION_SOURCE)
+        }
+    })
+}
+
+// ---- launch attribution (a worker's create_session / fork_session) ----
+
+/// The worker session that launched a new session or fork
+/// (`launched_by`, set only by `mcp::call_as`), if one did.
+pub(crate) fn launcher_of(db: &Db, params: &Value) -> Result<Option<Session>> {
+    match params["launched_by"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(by) => Ok(Some(db.resolve_ref(by)?)),
+        None => Ok(None),
+    }
+}
+
+/// Its background's header: a session's, else the overlord's.
+pub(crate) fn launch_header(launcher: Option<&Session>) -> context::Header {
+    if launcher.is_some() {
+        context::Header::Session
+    } else {
+        context::Header::Worker
+    }
+}
+
+/// Its first prompt's words: a session's under a line saying whose they
+/// are (`context::started_by`), else as given.
+pub(crate) fn launch_words(launcher: Option<&Session>, prompt: Option<&str>) -> Option<String> {
+    match (launcher, prompt) {
+        (Some(l), Some(p)) => Some(context::started_by(&l.name, p)),
+        (_, p) => p.map(str::to_string),
+    }
+}
+
+/// The first prompt to mark as rlord's own (`own::mark`) when a session
+/// launched it: those are its words, not the user's. None for the
+/// overlord's and the user's launches (that prompt is the user's).
+pub(crate) fn own_first(launcher: Option<&Session>, first: Option<&str>) -> Option<String> {
+    launcher.and(first).map(str::to_string)
+}
+
+/// Mark a session-launched session's first prompt as rlord's own, so its
+/// report moves `last_rlord_msg_at`, not `last_user_msg_at`.
+pub(crate) fn mark_own_first(db: &Db, id: &str, text: Option<&str>, now: i64) -> Result<()> {
+    if let Some(t) = text {
+        crate::own::mark(db, id, t, crate::own::Source::Launch, now)?;
+    }
+    Ok(())
+}
+
+/// A launch or fork event's detail, with the session that launched it
+/// (`launched_by`, `launched_by_name`) when a worker did.
+pub(crate) fn launched_event(mut detail: Value, launcher: Option<&Session>) -> Value {
+    if let Some(l) = launcher {
+        detail["launched_by"] = json!(l.id);
+        detail["launched_by_name"] = json!(l.name);
+    }
+    detail
 }
 
 /// What a new session and a fork have decided before the pane starts.
@@ -978,6 +1119,9 @@ pub(crate) struct Start<'a> {
     pub daemon: bool,
     /// A fork's parent (its rlord id).
     pub forked_from: Option<&'a str>,
+    /// Its first prompt, when it is rlord's own and not the user's (a
+    /// session launched it: `own_first`).
+    pub own_first: Option<String>,
     /// kv keys written with its row, before its pane starts (a fork's
     /// `bind_fork`, `fork_pending`): a running session never lacks them.
     pub kv: Vec<(String, String)>,
@@ -1023,9 +1167,10 @@ pub(crate) fn start(db: &Db, s: Start) -> Result<()> {
     }
     hold_deferred(db, id, &launch)?;
     note_first_prompt(db, id, agent, s.first.argv.as_deref(), now)?;
+    mark_own_first(db, id, s.own_first.as_deref(), now)?;
     crate::first_prompt::hold(db, id, s.first.server.as_deref(), now)?;
     if let Some(bg) = &s.background {
-        context::turn_on(db, id)?;
+        context::turn_on_as(db, id, bg.header)?;
         if let Some((from, except)) = bg.copy_from {
             db.context_copy(from, id, except)?;
         }
@@ -1259,6 +1404,16 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
 }
 
 pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
+    session_restart_with(db, params, None)
+}
+
+/// `session_restart` with the look at its folder made before the DB lock
+/// (`Daemon::restart_look`; None: made here, under the lock).
+pub fn session_restart_with(
+    db: &Db,
+    params: &Value,
+    look: Option<&crate::moves::Prepared>,
+) -> Result<Value> {
     let s = db.resolve_ref(p_str(params, "ref")?)?;
     if s.archived_at.is_some() {
         bail!("{} is archived: unarchive it first", s.name);
@@ -1275,6 +1430,16 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
     // the database takes the note (and the fork's other changes) only
     // once the pane is up, so a restart that fails changes nothing.
     let refork = crate::fork::pending(db, &s)?;
+    // Its folder: where its conversation is filed (a Claude session that
+    // moved itself is repointed, in memory until its pane is up), and
+    // never one that is gone (tmux would start the pane somewhere else).
+    // Not an overlord's (rlord's own folder, rebuilt before this). Nothing
+    // is written before this.
+    let settled =
+        crate::moves::settle_restart(db, s, refork.is_some(), look, &claude::projects_dir())?;
+    let s = settled.s;
+    let no_conversation = settled.no_conversation;
+    let pending_move = settled.moved;
     let renewed_at = now_ms();
     let renewed = match &refork {
         Some(_) => crate::fork::renewed_note(db, &s, renewed_at)?,
@@ -1413,6 +1578,13 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
             None => crate::first_prompt::restamp(db, &s.id, now),
         },
     );
+    // Where it moved to (its pane runs there now).
+    if let Some((from, place)) = &pending_move {
+        logged(
+            "recording its new folder",
+            crate::moves::apply(db, &s.id, from, place, "restart"),
+        );
+    }
     if let Some(fallback) = fell_back {
         logged(
             "recording the mode",
@@ -1455,7 +1627,8 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
     }
     logged(
         "setting its status",
-        db.set_status(&s.id, Status::Starting, now).map(|_| ()),
+        db.set_status(&s.id, Status::Starting, now)
+            .and_then(|_| db.restamp_start(&s.id, now)),
     );
     // Listed in the gate again (no longer stopped). (A resumed Codex runs
     // no hook before its next prompt.)
@@ -1471,14 +1644,22 @@ pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {
                 (false, Some(_)) => "reforked",
                 (false, None) => "restarted",
             },
-            &match (resumed, agent.deferred(model.as_deref())) {
-                // (Resumed: whatever model the conversation has by now.)
-                (true, Some(d)) => json!({"argv": argv,
-                    "model": format!("the session keeps its own (launched with {})", d.model)}),
-                (_, _) if refork.is_some() => {
-                    json!({"argv": argv, "from": s.forked_from, "from_conversation": refork})
+            &{
+                let mut v = match (resumed, agent.deferred(model.as_deref())) {
+                    // (Resumed: whatever model the conversation has by now.)
+                    (true, Some(d)) => json!({"argv": argv,
+                        "model": format!("the session keeps its own (launched with {})", d.model)}),
+                    (_, _) if refork.is_some() => {
+                        json!({"argv": argv, "from": s.forked_from, "from_conversation": refork})
+                    }
+                    _ => json!({"argv": argv}),
+                };
+                // Its conversation wasn't on disk anywhere (never written,
+                // or Claude cleaned it up): a new one under the same id.
+                if no_conversation && !resumed {
+                    v["conversation"] = json!("none on disk: a new conversation under the same id");
                 }
-                _ => json!({"argv": argv}),
+                v
             }
             .to_string(),
         )
@@ -1689,14 +1870,28 @@ pub fn session_log(db: &Db, params: &Value) -> Result<Value> {
 
 /// Ingest one live agent hook event (from `rlord hook emit`).
 pub fn hook_emit(db: &Db, params: &Value) -> Result<Value> {
-    hook_emit_turn(db, params, None)
+    hook_emit_turn(db, params, None, None)
 }
 
 /// `hook_emit`, with whether the session's transcript shows a turn open
 /// since its last turn end (`turn_open_for`, read before the DB lock;
 /// None: not asked). Never taken from the request.
-pub(crate) fn hook_emit_turn(db: &Db, params: &Value, turn_open: Option<bool>) -> Result<Value> {
-    hook_emit_in(db, params, &|agent, id| agent.indexed(id), true, turn_open)
+/// `moved`: where a Claude session moved itself, as its hook shows
+/// (`moves::from_hook`, worked out before the DB lock; None: no move).
+pub(crate) fn hook_emit_turn(
+    db: &Db,
+    params: &Value,
+    turn_open: Option<bool>,
+    moved: Option<&crate::moves::HookMove>,
+) -> Result<Value> {
+    hook_emit_in(
+        db,
+        params,
+        &|agent, id| agent.indexed(id),
+        true,
+        turn_open,
+        moved,
+    )
 }
 
 /// `hook.ack`: the hook client printed the answer `ack` names.
@@ -1714,8 +1909,16 @@ pub fn hook_ack(db: &Db, params: &Value) -> Result<Value> {
 /// Ingest a hook event spooled while the daemon was down: as a live one,
 /// but its client is long gone, so it gets no answer (nothing is handed
 /// over, nothing marked).
+/// (Never repoints the session: a replayed hook is old news.)
 pub fn hook_replay(db: &Db, params: &Value) -> Result<Value> {
-    hook_emit_in(db, params, &|agent, id| agent.indexed(id), false, None)
+    hook_emit_in(
+        db,
+        params,
+        &|agent, id| agent.indexed(id),
+        false,
+        None,
+        None,
+    )
 }
 
 /// `hook_emit`, with how to ask an agent's own index whether a
@@ -1726,7 +1929,18 @@ pub(crate) fn hook_emit_with(
     params: &Value,
     indexed: &dyn Fn(Agent, &str) -> Indexed,
 ) -> Result<Value> {
-    hook_emit_in(db, params, indexed, true, None)
+    hook_emit_in(db, params, indexed, true, None, None)
+}
+
+/// `hook_emit_with`, with a move seen before the lock (tests).
+#[cfg(test)]
+pub(crate) fn hook_emit_moved(
+    db: &Db,
+    params: &Value,
+    indexed: &dyn Fn(Agent, &str) -> Indexed,
+    moved: &crate::moves::HookMove,
+) -> Result<Value> {
+    hook_emit_in(db, params, indexed, true, None, Some(moved))
 }
 
 /// `live`: its client waits for the answer (false: replayed).
@@ -1736,6 +1950,7 @@ fn hook_emit_in(
     indexed: &dyn Fn(Agent, &str) -> Indexed,
     live: bool,
     turn_open: Option<bool>,
+    moved: Option<&crate::moves::HookMove>,
 ) -> Result<Value> {
     // `instance`: the hook's RLORD_SESSION_ID. A hook Codex's background
     // server ran has none (`by: "thread"`): see `codex_daemon::route`.
@@ -1916,6 +2131,31 @@ fn hook_emit_in(
                 crate::fork::conversation_seen(db, &s.id, tp)?;
             }
         }
+        // Its agent moved it into another folder: the row follows (unless
+        // it changed since the move was worked out), last, once everything
+        // else of this hook went through; and the answer is a change.
+        let follow = moved.filter(|m| {
+            whose != Whose::Other
+                && m.from == s.project_path
+                && !crate::overlord::is_overlord_role(&s.role)
+        });
+        let follow_now = || -> Result<()> {
+            match follow {
+                Some(m) => crate::moves::apply(db, &s.id, &s.project_path, &m.to, "hook"),
+                None => Ok(()),
+            }
+        };
+        let said_moved = |v: Value| -> Value {
+            let Some(m) = follow else {
+                return v;
+            };
+            let mut v = v;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("unchanged");
+            }
+            v["moved"] = json!(m.to.project_path);
+            v
+        };
         // Who this event is about, when it blocks or unblocks: a sub-agent
         // (Claude names it; Codex's has its own thread), else the
         // session's own agent (""). Unknown when the payload was cut off.
@@ -1944,7 +2184,8 @@ fn hook_emit_in(
             if blocked != was {
                 db.kv_set(&needs_you_key(&s.id), &json!(blocked).to_string())?;
             }
-            return Ok(answer(json!({"ok": true, "unchanged": true})));
+            follow_now()?;
+            return Ok(said_moved(answer(json!({"ok": true, "unchanged": true}))));
         }
         // Kept only while the session needs someone.
         let waiting = status.unwrap_or(s.status) == Status::WaitingInput;
@@ -2031,6 +2272,7 @@ fn hook_emit_in(
             }
             db.insert_event(&s.id, now, kind, &detail.to_string())?;
         }
+        follow_now()?;
         // The session's own Stop while overlord messages wait for it: the
         // hook's answer carries them on (`send::stop_claim`). Last, after
         // every fallible step: an event that failed leaves no claim. The
@@ -2049,9 +2291,11 @@ fn hook_emit_in(
             }
         }
         if let Some(c) = claim {
-            return Ok(json!({"ok": true, "reply": c.output, "reply_ack": c.ack}));
+            return Ok(said_moved(
+                json!({"ok": true, "reply": c.output, "reply_ack": c.ack}),
+            ));
         }
-        return Ok(answer(json!({"ok": true})));
+        return Ok(said_moved(answer(json!({"ok": true}))));
     } else {
         db.insert_event(
             &s.id,
@@ -2508,6 +2752,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// A session-launched session's first prompt is rlord's own when its
+    /// agent reports it, never the user's; the overlord's launch's is the
+    /// user's.
+    #[test]
+    fn a_first_prompt_from_a_session_is_rlords_own() {
+        let db = Db::open_in_memory().unwrap();
+        for id in ["l1", "n1", "n2"] {
+            db.insert_session(&rlord_core::db::NewSession {
+                id,
+                name: id,
+                agent: "claude",
+                agent_session: None,
+                project_path: "/tmp",
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        }
+        let l = db.resolve_ref("l1").unwrap();
+        let first = launch_words(Some(&l), Some("fix the login")).unwrap();
+        let mark = rlord_core::types::PromptMark::of(&first);
+        mark_own_first(&db, "n1", own_first(Some(&l), Some(&first)).as_deref(), 100).unwrap();
+        let (kind, source) =
+            crate::own::prompt(&db, "n1", Some(&mark), 200, crate::own::Via::Hook).unwrap();
+        assert_eq!((kind, source.as_deref()), ("rlord_prompt", Some("launch")));
+        // The overlord's launch: nothing marked, the user's prompt.
+        let words = rlord_core::types::PromptMark::of("fix the login");
+        mark_own_first(
+            &db,
+            "n2",
+            own_first(None, Some("fix the login")).as_deref(),
+            100,
+        )
+        .unwrap();
+        let (kind, _) =
+            crate::own::prompt(&db, "n2", Some(&words), 200, crate::own::Via::Hook).unwrap();
+        assert_eq!(kind, "prompt_submitted");
+    }
 
     /// A prompt clears why a session waits only if it stops waiting.
     #[test]

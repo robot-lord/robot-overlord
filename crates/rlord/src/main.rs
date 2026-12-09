@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use rlord_core::agents::{transcript, Agent};
 use rlord_core::config::Config;
+use rlord_core::nav_keys::{self, Profile};
 use rlord_core::timefmt::{fmt_ts, rel_age};
 use rlord_core::{paths, tmux};
 use rlord_daemon::{autostart, client_call, methods, spool_hook_event, Daemon};
@@ -232,6 +233,13 @@ enum Command {
         r#ref: String,
         name: String,
     },
+    /// Point a Claude session at the folder its conversation lives in
+    /// (rlord's record only; no files move). Without a path, rlord finds
+    /// the conversation on disk and uses its folder
+    Move {
+        r#ref: String,
+        path: Option<std::path::PathBuf>,
+    },
     /// Add tags to a session
     Tag {
         r#ref: String,
@@ -354,8 +362,8 @@ enum Command {
     #[command(subcommand)]
     Tmux(TmuxCmd),
     /// Navigation target of the tmux bindings (invoked by tmux run-shell)
-    #[command(subcommand, hide = true)]
-    Nav(NavCmd),
+    #[command(hide = true)]
+    Nav(NavArgs),
     /// Plumbing invoked by agent hook systems (fast path; never fails loudly)
     #[command(subcommand, hide = true)]
     Hook(HookCmd),
@@ -387,6 +395,14 @@ enum Command {
         cancel: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// A Claude session's draft that rlord stashed and couldn't put back
+    /// (`⎘` on its row) is dealt with: forget it, so rlord may stash
+    /// drafts in that session again. (Seeing the draft back in its box
+    /// does the same.)
+    StashDismiss {
+        /// Session (id, prefix or name)
+        session: String,
     },
     /// Install the newest release from GitHub (no compiling), then reset a
     /// running rlord onto it. Same as scripts/update.sh.
@@ -426,9 +442,9 @@ enum Command {
         /// control). Only rlord's overlord config passes it.
         #[arg(long, conflicts_with = "session")]
         overlord: bool,
-        /// A session's own read-only look-ups (server `rlord_session`),
+        /// A worker session's rlord tools (server `rlord_session`),
         /// bound to the session whose token `--token-file` holds. rlord
-        /// wires it into the sessions it starts.
+        /// wires it into the sessions it starts, look-ups pre-approved.
         #[arg(long, requires = "token_file")]
         session: bool,
         /// The session's token file (with `--session`).
@@ -459,8 +475,9 @@ enum Command {
         #[command(subcommand)]
         cmd: ControlCmd,
     },
-    /// A session's own read-only look-ups, for its agent: `rlord context
-    /// help` lists them; `rlord context <tool> key=value…` calls one.
+    /// A worker session's rlord tools from its shell (agents without
+    /// rlord's MCP server): `rlord context help` lists them; `rlord
+    /// context <tool> key=value… [--json '{…}']` calls one.
     Context {
         /// The session's token file (default: $RLORD_SESSION_LOOKUP_FILE)
         #[arg(long)]
@@ -470,6 +487,10 @@ enum Command {
         socket: Option<std::path::PathBuf>,
         /// `help`, or a tool name
         tool: String,
+        /// The tool's arguments as a JSON object (for lists and
+        /// booleans); key=value pairs are added to it
+        #[arg(long)]
+        json: Option<String>,
         /// The tool's arguments, as key=value
         args: Vec<String>,
     },
@@ -478,6 +499,12 @@ enum Command {
     Overlay {
         #[arg(long)]
         token: Option<u64>,
+        /// A form's request is on its way: show it until delivered.
+        #[arg(long)]
+        outbox: bool,
+        /// The Option-character fallback is on (the daemon works it out)
+        #[arg(long)]
+        option_chars: bool,
     },
 }
 
@@ -573,6 +600,16 @@ enum TmuxCmd {
     },
 }
 
+#[derive(clap::Args)]
+struct NavArgs {
+    /// Pressed as the character Option types (`∂` for ⌥d): the terminal
+    /// doesn't send Option as Meta (`tmux::bind_nav_keys`)
+    #[arg(long, global = true, hide = true)]
+    option_char: bool,
+    #[command(subcommand)]
+    cmd: NavCmd,
+}
+
 #[derive(Subcommand)]
 enum NavCmd {
     /// Back to the rlord TUI, or detach when attached from outside tmux
@@ -644,9 +681,19 @@ fn main() -> Result<()> {
             // where this nests) open — or rejoin — its home session.
             if !tmux::inside_rlord() {
                 use std::os::unix::process::CommandExt;
+                // No way back from a session: refuse here, in the plain
+                // terminal, where the message stays readable (what tmux
+                // holds is checked inside, once it runs).
+                let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+                let checked = nav_keys::bind_and_check(&cfg, None, Profile::Read(env.as_deref()));
+                if let Some(why) = checked.blocked {
+                    anyhow::bail!(why);
+                }
                 ensure_daemon_current();
                 // This run's tmux setup: `RLORD_TMUX_PROFILE=default` shows
-                // rlord's own, as a new user gets it (unset: back to config).
+                // rlord's own, as a new user gets it; `keys` the user's keys
+                // on rlord's look; `imported` all of it (unset: back to
+                // config).
                 let env = std::env::var("RLORD_TMUX_PROFILE").ok();
                 if let Err(e) = call("tmux.profile_mode", json!({"set": true, "env": env})) {
                     eprintln!("rlord: {e:#}");
@@ -658,17 +705,17 @@ fn main() -> Result<()> {
                     .exec();
                 return Err(err).context("exec tmux failed");
             }
-            if let Ok(conflicts) =
-                tmux::bind_nav_keys(&methods::rlord_bin(), &cfg.tmux.bindings(), cfg.tmux.mouse)
-            {
-                for c in conflicts {
-                    eprintln!(
-                        "rlord: nav key {} skipped (already bound to: {})",
-                        c.key, c.bound_to
-                    );
-                }
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            if let Some(why) = checked.blocked {
+                // Before the list takes the screen: the user reads it here,
+                // in rlord's tmux, then this session ends.
+                eprintln!("rlord: {why}\n\nPress Enter to close rlord.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+                anyhow::bail!(why);
             }
-            rlord_tui::run(cfg)
+            rlord_tui::run(cfg, checked.warnings.into_iter().next())
         }
         Command::Config(ConfigCmd::Init) => {
             let path = paths::config_path();
@@ -701,19 +748,29 @@ fn main() -> Result<()> {
         }
         Command::Tmux(TmuxCmd::Bind) => {
             let cfg = Config::load()?;
-            let b = cfg.tmux.bindings();
-            let conflicts = tmux::bind_nav_keys(&methods::rlord_bin(), &b, cfg.tmux.mouse)?;
-            for (k, v) in &b {
-                match conflicts.iter().find(|c| c.key == *k) {
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            if checked.no_server {
+                anyhow::bail!(
+                    "rlord's tmux server isn't running: nothing to bind on (start rlord first)"
+                );
+            }
+            for (k, v) in cfg.tmux.bindings() {
+                match checked.conflicts.iter().find(|c| c.key == k) {
+                    Some(c) if c.rejected => {
+                        println!("{k:<6} REJECTED by tmux: {}", c.bound_to)
+                    }
                     Some(c) => println!("{k:<6} SKIPPED — already bound to: {}", c.bound_to),
                     None => println!("{k:<6} → rlord nav {v}"),
                 }
             }
-            if !conflicts.is_empty() {
-                println!(
-                    "edit [tmux] in {} to pick other keys",
-                    paths::config_path().display()
-                );
+            // (Including a back key that is off or held: say why.)
+            for m in checked.messages() {
+                println!("{m}");
+            }
+            if checked.blocked.is_some() {
+                std::process::exit(1);
             }
             Ok(())
         }
@@ -725,14 +782,24 @@ fn main() -> Result<()> {
             println!("navigation bindings removed");
             Ok(())
         }
-        Command::Nav(NavCmd::Home) => nav_home(),
-        Command::Nav(NavCmd::Next) => nav_step(1),
-        Command::Nav(NavCmd::Prev) => nav_step(-1),
-        Command::Nav(NavCmd::Overlord | NavCmd::Mastermind) => {
-            if let Err(e) = nav_overlord() {
-                let _ = tmux::display_message(&format!("rlord: {e:#}"));
+        Command::Nav(nav) => {
+            // The terminal the key was pressed on, before the nav moves it.
+            let client = nav.option_char.then(tmux::current_client).flatten();
+            let r = match nav.cmd {
+                NavCmd::Home => nav_home(),
+                NavCmd::Next => nav_step(1),
+                NavCmd::Prev => nav_step(-1),
+                NavCmd::Overlord | NavCmd::Mastermind => {
+                    if let Err(e) = nav_overlord() {
+                        let _ = tmux::display_message(&format!("rlord: {e:#}"));
+                    }
+                    Ok(())
+                }
+            };
+            if let Some(client) = client {
+                option_char_notice(&client);
             }
-            Ok(())
+            r
         }
         Command::Mcp {
             overlord,
@@ -751,15 +818,20 @@ fn main() -> Result<()> {
             token_file,
             socket,
             tool,
+            json,
             args,
-        } => context_cli(token_file, socket, &tool, &args),
+        } => context_cli(token_file, socket, &tool, json.as_deref(), &args),
         Command::Update {
             tag,
             force,
             channel,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
-        Command::Overlay { token } => rlord_tui::run_overlay(token),
+        Command::Overlay {
+            token,
+            outbox,
+            option_chars,
+        } => rlord_tui::run_overlay(token, outbox, option_chars),
         Command::Web { cmd } => web_cmd(cmd),
         Command::Relay { cmd } => relay_cmd::run(cmd, call),
         Command::Control {
@@ -888,6 +960,16 @@ fn main() -> Result<()> {
                         format!("the overlord is now on {agent} (its conversation as you left it)"),
                 }
             );
+            Ok(())
+        }
+        Command::StashDismiss { session } => {
+            let r = call("session.stash_dismiss", json!({"ref": session}))?;
+            let name = r["session"].as_str().unwrap_or("?");
+            if r["dismissed"] == true {
+                println!("{name}: stashed draft dismissed");
+            } else {
+                println!("{name}: no stashed draft of rlord's");
+            }
             Ok(())
         }
         Command::ResumeAfterLimit {
@@ -1223,6 +1305,31 @@ fn main() -> Result<()> {
                 r["renamed"].as_str().unwrap_or("?"),
                 name
             );
+            Ok(())
+        }
+        Command::Move { r#ref, path } => {
+            let path = path.map(std::path::absolute).transpose()?;
+            let r = call(
+                "session.move",
+                json!({"ref": r#ref, "path": path.map(|p| p.to_string_lossy().into_owned())}),
+            )?;
+            let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+            if r["already"] == true {
+                println!("{} is already at {}: nothing changed", g("name"), g("to"));
+                return Ok(());
+            }
+            println!(
+                "moved {}: {} → {} (branch {})",
+                g("name"),
+                g("from"),
+                g("to"),
+                g("branch")
+            );
+            if r["conversation"] == "none" {
+                println!("no conversation of it there yet: its next start begins a new one");
+            } else {
+                println!("its conversation is there: a restart resumes it");
+            }
             Ok(())
         }
         Command::Tag { r#ref, tags } => {
@@ -1564,7 +1671,18 @@ fn tmux_import(dry_run: bool, remove: bool) -> Result<()> {
     }
     // No autostart: a daemon that starts later applies the profile itself.
     match call_running("tmux.reload", json!({})) {
-        Ok(_) => println!("rlord's tmux reloaded; sessions updated"),
+        Ok(v) => {
+            println!("rlord's tmux reloaded; sessions updated");
+            // (Its prefix may now hold rlord's back key.)
+            for m in v["nav_problems"].as_array().into_iter().flatten() {
+                println!("{}", m.as_str().unwrap_or_default());
+            }
+        }
+        // The daemon answered: applied, but the back key no longer works
+        // (the profile's prefix took it).
+        Err(e) if format!("{e:#}").starts_with("daemon error:") => {
+            anyhow::bail!("rlord's tmux reloaded, but: {e:#}")
+        }
         Err(e) => println!("not applied yet ({e:#}): it applies when rlord's daemon starts"),
     }
     Ok(())
@@ -1582,7 +1700,10 @@ fn tmux_profile_cmd(state: Option<String>, r: Option<String>) -> Result<()> {
     let m = call("tmux.profile_mode", json!({}))?;
     println!(
         "tmux profile: {} ({})",
-        m["mode"].as_str().unwrap_or("?"),
+        match m["mode"].as_str().unwrap_or("?") {
+            "keys" => "keys (your keys, rlord's look)",
+            other => other,
+        },
         m["why"].as_str().unwrap_or("?")
     );
     if m["why"] == "RLORD_TMUX_PROFILE" {
@@ -1607,7 +1728,11 @@ fn tmux_profile_cmd(state: Option<String>, r: Option<String>) -> Result<()> {
     println!(
         "{}: your tmux profile {}{}",
         v["name"].as_str().unwrap_or("?"),
-        if on { "on" } else { "off" },
+        match (on, v["keys_only"] == true) {
+            (false, _) => "off",
+            (true, true) => "on (keys only)",
+            (true, false) => "on",
+        },
         if v["explicit"] == true {
             ""
         } else {
@@ -1699,11 +1824,40 @@ fn import_cmd(
                 flags,
                 transcript::clip(what, 100),
             );
+            if let Some(line) = source_line(&c["source"]) {
+                println!("    {line}");
+            }
+        }
+        let unmatched = r["unmatched"].as_array().cloned().unwrap_or_default();
+        if !unmatched.is_empty() {
+            println!("\nIn {}, not listed above:", source_labels(&r["setup"]));
+            for u in &unmatched {
+                let conv = u["conversation"]
+                    .as_str()
+                    .map(|c| format!(" {c}"))
+                    .unwrap_or_default();
+                println!(
+                    "  {} ({}{conv}): {}",
+                    u["title"].as_str().unwrap_or("?"),
+                    u["tool"].as_str().unwrap_or("?"),
+                    u["reason"].as_str().unwrap_or("")
+                );
+            }
+            if let Some(n) = r["unmatched_more"].as_u64() {
+                println!("  … and {n} more");
+            }
         }
         println!(
             "\n{} conversation(s). Import with `rlord import <id>...`, or ask the overlord to pick and organize them.",
             list.len()
         );
+        if r["setup"].as_array().is_some_and(|a| !a.is_empty()) {
+            println!(
+                "Names and groups from {} aren't applied by `rlord import <id>`: ask the \
+                 overlord to plan the move with you.",
+                source_labels(&r["setup"])
+            );
+        }
         return Ok(());
     }
     if name.is_some() && ids.len() > 1 {
@@ -1741,6 +1895,48 @@ fn import_cmd(
     Ok(())
 }
 
+/// The `rlord import` line for a conversation's session in another
+/// session manager: its title and group path there, archived, and the
+/// command that stops it there while it runs (or may). Shown only:
+/// `rlord import <id>` applies none of it.
+fn source_line(e: &Value) -> Option<String> {
+    let src = e["source"].as_str()?;
+    let label = rlord_core::import_sources::Source::from_key(src).map_or(src, |s| s.label());
+    let mut line = format!("in {label}:");
+    if let Some(t) = e["title"].as_str() {
+        line += &format!(" {t}");
+    }
+    if let Some(g) = e["source_group"].as_str() {
+        line += &format!("  group {g}");
+    }
+    if e["archived"] == true {
+        line += "  (archived there)";
+    }
+    if let Some(cmd) = e["stop_first"].as_str() {
+        if e["running"] == true {
+            line += &format!("  [running there: stop it first with `{cmd}`]");
+        } else {
+            line += &format!("  [if it's running there, stop it first with `{cmd}`]");
+        }
+    }
+    Some(line)
+}
+
+/// "Agent Deck" (or several, joined) from `session.import_scan`'s `setup`.
+fn source_labels(sources: &Value) -> String {
+    let names: Vec<&str> = sources
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["label"].as_str())
+        .collect();
+    if names.is_empty() {
+        "another session manager".into()
+    } else {
+        names.join(", ")
+    }
+}
+
 /// A full conversation id from an id or unique prefix.
 fn resolve_conversation(id: &str) -> Result<String> {
     if id.len() == 36 {
@@ -1748,7 +1944,11 @@ fn resolve_conversation(id: &str) -> Result<String> {
     }
     // Matched by prefix in the daemon, at any age: the listing's window and
     // limit shouldn't decide what a prefix finds.
-    let r = call("session.import_scan", json!({"ids": [id], "limit": 200}))?;
+    // Only the id matters here: no other session manager is read.
+    let r = call(
+        "session.import_scan",
+        json!({"ids": [id], "limit": 200, "sources": false}),
+    )?;
     let hits: Vec<String> = r["candidates"]
         .as_array()
         .into_iter()
@@ -1797,7 +1997,11 @@ fn update(tag: Option<String>, force: bool, channel: Option<String>) -> Result<(
     // copy that would leave two, the older one shadowing or shadowed.
     if std::env::var_os("RLORD_INSTALL_DIR").is_none() {
         let exe = std::env::current_exe().and_then(|e| e.canonicalize());
-        if let Some(how) = exe.as_deref().ok().and_then(installed_by) {
+        if let Some(how) = exe
+            .as_deref()
+            .ok()
+            .and_then(|e| rlord_core::releases::Install::of(e).how())
+        {
             anyhow::bail!(
                 "this rlord ({}) came from {how}; `rlord update` only updates the copy \
                  get.sh installs in ~/.local/bin",
@@ -2468,6 +2672,10 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::recheck::start(&daemon);
         // Who waits on the user: the queue, in shadow (attention.rs).
         rlord_daemon::attention::start(&daemon);
+        // Each agent session's bar: its name and status (bar.rs).
+        rlord_daemon::bar::start(&daemon);
+        // A new rlord release out? Asked of GitHub once a day.
+        rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.
         std::thread::spawn(rlord_core::agents::install::warm);
@@ -2636,6 +2844,34 @@ fn nav_home() -> Result<()> {
     }
 }
 
+/// A nav key arrived as its Option character (`∂`): the first time ever,
+/// say on the pressing terminal how to make Option send Meta. Cheap once
+/// said: a flag on rlord's tmux server, then the daemon's record (kv
+/// `option_char_notice`), marked only once the message was shown on
+/// `client` (taken before the nav moved it; none: nothing said or
+/// marked). No daemon: said next time.
+fn option_char_notice(client: &str) {
+    const SAID: &str = "@rlord-option-notice";
+    if tmux::server_flag(SAID) {
+        return;
+    }
+    let Ok(v) = call_running("keys.option_char", json!({})) else {
+        return;
+    };
+    if v["shown"] != true {
+        let fix = rlord_core::keys::option_as_meta_fix(&tmux::client_termtype_of(client));
+        let text = format!(
+            "rlord: your terminal sends ⌥ as characters. rlord's keys still work; \
+             for every ⌥ shortcut: {fix}"
+        );
+        if tmux::display_message_for(client, &text, 15_000).is_err() {
+            return;
+        }
+        let _ = call_running("keys.option_char", json!({"mark": true}));
+    }
+    let _ = tmux::set_server_flag(SAID);
+}
+
 /// `nav overlord` (Option-O): in the TUI, toggle the overlord overlay;
 /// anywhere else, bring the user to the TUI with it open.
 fn nav_overlord() -> Result<()> {
@@ -2708,9 +2944,11 @@ fn restart_daemon() -> Result<()> {
 
 /// `rlord mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
 /// line). Protocol handling lives here; tools live in the daemon
-/// (`mcp.tools` / `mcp.call`), so this stays a thin, stateless bridge.
-/// Without `overlord` it is read-only (the daemon serves and accepts only
-/// `mcp::READ_ONLY_TOOLS`) and never starts a daemon.
+/// (`mcp.tools` / `mcp.call`, or `sctx.tools` / `sctx.call` for a
+/// session), so this stays a thin, stateless bridge. Plain `rlord mcp` is
+/// read-only (the daemon serves and accepts only `mcp::READ_ONLY_TOOLS`);
+/// `--session` serves a worker its tools by its token
+/// (`mcp::worker_tools`). Neither starts a daemon.
 fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
     use std::io::{BufRead, Write};
     let overlord = matches!(mode, McpMode::Overlord);
@@ -2754,7 +2992,7 @@ fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
                 "serverInfo": {"name": if scoped { rlord_daemon::session_tools::SERVER } else { "rlord" },
                                "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if scoped {
-                    "This session's own rlord look-ups (read-only): its brief, related sessions, and their history."
+                    "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session."
                 } else if overlord {
                     "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, propose or create sessions)."
                 } else {
@@ -2812,16 +3050,18 @@ enum McpMode {
     Overlord,
     /// `mcp::READ_ONLY_TOOLS`.
     ReadOnly,
-    /// A session's own look-ups (`--session --token-file`).
+    /// A worker session's rlord tools, bound to it by its token
+    /// (`--session --token-file`).
     Session(std::path::PathBuf),
 }
 
-/// `rlord context`: a session's own look-ups from its shell. Never starts
-/// a daemon.
+/// `rlord context`: a worker session's rlord tools from its shell (the
+/// same `sctx.call` as its MCP server). Never starts a daemon.
 fn context_cli(
     token_file: Option<std::path::PathBuf>,
     socket: Option<std::path::PathBuf>,
     tool: &str,
+    json_args: Option<&str>,
     args: &[String],
 ) -> Result<()> {
     let file = token_file
@@ -2843,42 +3083,89 @@ fn context_cli(
         print!("{}", context_help(&tools));
         return Ok(());
     }
+    // The tool's schema types its key=value pairs (lists, booleans,
+    // numbers); a tool not listed is refused by the daemon anyway.
+    let tools = client_call(&socket, "sctx.tools", json!({"token": token}))?;
+    let props = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["name"] == tool)
+        .map(|t| t["inputSchema"]["properties"].clone());
     let r = client_call(
         &socket,
         "sctx.call",
-        json!({"token": token, "name": tool, "arguments": context_args(args)?}),
+        json!({"token": token, "name": tool,
+               "arguments": context_args(json_args, args, props.as_ref())?}),
     )?;
     println!("{}", serde_json::to_string_pretty(&r)?);
     Ok(())
 }
 
-/// `key=value` pairs as a tool's arguments. Only the count arguments
-/// (`line`, `before`, `after`, `limit`) are numbers; everything else (a
-/// session named `2024`, a query) stays a string.
-fn context_args(args: &[String]) -> Result<Value> {
-    let mut m = serde_json::Map::new();
+/// A tool's arguments: the `--json` object, if given, then `key=value`
+/// pairs on top, each typed by the tool's schema (`props`, its
+/// `inputSchema.properties`): `boolean` takes true/false, `integer` and
+/// `number` a number, `array` a comma list; a string stays a string (a
+/// session named `2024`). A key the schema doesn't name: true/false are
+/// booleans, the count arguments (`line`, `before`, `after`, `limit`,
+/// `lines`) numbers, anything else a string.
+fn context_args(json_args: Option<&str>, args: &[String], props: Option<&Value>) -> Result<Value> {
+    let mut m = match json_args {
+        None => serde_json::Map::new(),
+        Some(j) => match serde_json::from_str::<Value>(j).context("--json: not valid JSON")? {
+            Value::Object(m) => m,
+            _ => anyhow::bail!("--json: a JSON object, like '{{\"session\": \"self\"}}'"),
+        },
+    };
     for a in args {
         let (k, v) = a
             .split_once('=')
             .with_context(|| format!("'{a}': arguments are key=value"))?;
         let k = k.trim();
-        let v = if matches!(k, "line" | "before" | "after" | "limit") {
-            json!(v
-                .trim()
-                .parse::<u64>()
-                .with_context(|| format!("{k}: a whole number"))?)
-        } else {
-            json!(v)
-        };
-        m.insert(k.to_string(), v);
+        let kind = props
+            .and_then(|p| p[k]["type"].as_str())
+            .unwrap_or(match v.trim() {
+                "true" | "false" => "boolean",
+                _ if matches!(k, "line" | "before" | "after" | "limit" | "lines") => "integer",
+                _ => "string",
+            });
+        m.insert(k.to_string(), typed_arg(k, v, kind)?);
     }
     Ok(Value::Object(m))
+}
+
+/// One `key=value` value as the schema's `kind` says.
+fn typed_arg(k: &str, v: &str, kind: &str) -> Result<Value> {
+    Ok(match kind {
+        "boolean" => match v.trim() {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => anyhow::bail!("{k}: true or false"),
+        },
+        "integer" => json!(v
+            .trim()
+            .parse::<i64>()
+            .with_context(|| format!("{k}: a whole number"))?),
+        "number" => json!(v
+            .trim()
+            .parse::<f64>()
+            .with_context(|| format!("{k}: a number"))?),
+        "array" => json!(v
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()),
+        _ => json!(v),
+    })
 }
 
 /// The tool list as `rlord context help` prints it.
 fn context_help(tools: &Value) -> String {
     let mut out = String::from(
-        "rlord context <tool> [key=value ...]  (read-only look-ups for this session)\n\n",
+        "rlord context <tool> [key=value ...] [--json '{...}']  (rlord tools for this session; \
+         actions ask the user)\n\
+         It needs rlord's socket: in a sandbox, run it outside the sandbox (ask to escalate, \
+         or run it unsandboxed).\n\n",
     );
     for t in tools.as_array().into_iter().flatten() {
         out.push_str(&format!(
@@ -2906,11 +3193,64 @@ mod context_cli_tests {
 
     #[test]
     fn context_arguments_parse() {
-        let v =
-            context_args(&["session=2024".into(), "limit=3".into(), "query=42".into()]).unwrap();
+        let v = context_args(
+            None,
+            &["session=2024".into(), "limit=3".into(), "query=42".into()],
+            None,
+        )
+        .unwrap();
         assert_eq!(v, json!({"session": "2024", "limit": 3, "query": "42"}));
-        assert!(context_args(&["line=x".into()]).is_err());
-        assert!(context_args(&["oops".into()]).is_err());
+        assert!(context_args(None, &["line=x".into()], None).is_err());
+        assert!(context_args(None, &["oops".into()], None).is_err());
+    }
+
+    /// Pairs are typed by the tool's schema: booleans, numbers and comma
+    /// lists, never strings where the tool wants something else; a
+    /// string stays a string.
+    #[test]
+    fn context_pairs_follow_the_schema() {
+        let props = json!({
+            "session": {"type": "string"}, "pinned": {"type": "boolean"},
+            "add_tags": {"type": "array", "items": {"type": "string"}},
+            "lines": {"type": "integer"},
+        });
+        let v = context_args(
+            None,
+            &[
+                "session=2024".into(),
+                "pinned=true".into(),
+                "add_tags=web, api".into(),
+                "lines=40".into(),
+            ],
+            Some(&props),
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"session": "2024", "pinned": true, "add_tags": ["web", "api"], "lines": 40})
+        );
+        assert!(context_args(None, &["pinned=yes".into()], Some(&props)).is_err());
+        // A key the schema doesn't name: true/false are still booleans.
+        let v = context_args(None, &["cancel=false".into()], Some(&props)).unwrap();
+        assert_eq!(v, json!({"cancel": false}));
+    }
+
+    /// `--json` takes lists and booleans; pairs go on top; a bad object
+    /// is refused.
+    #[test]
+    fn context_args_take_json() {
+        let v = context_args(
+            Some(r#"{"add_tags": ["web", "api"], "pinned": true, "session": "x"}"#),
+            &["session=self".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"add_tags": ["web", "api"], "pinned": true, "session": "self"})
+        );
+        assert!(context_args(Some("[1, 2]"), &[], None).is_err());
+        assert!(context_args(Some("{oops"), &[], None).is_err());
     }
 
     #[test]
@@ -2918,6 +3258,11 @@ mod context_cli_tests {
         let t = json!([{"name": "read_history", "description": "Read it.",
                         "inputSchema": {"properties": {"session": {"description": "Which"}}}}]);
         let h = context_help(&t);
+        assert!(
+            h.lines().next().unwrap().contains("actions ask the user"),
+            "{h}"
+        );
+        assert!(h.contains("outside the sandbox"), "{h}");
         assert!(h.contains("read_history: Read it."), "{h}");
         assert!(h.contains("  session=...  Which"), "{h}");
     }
@@ -3166,25 +3511,6 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-/// How rlord was installed when it wasn't by get.sh or `rlord update`
-/// (which own ~/.local/bin), and how to update it that way. `exe` is the
-/// canonical path of the running binary.
-fn installed_by(exe: &std::path::Path) -> Option<&'static str> {
-    let p = exe.to_string_lossy();
-    if p.contains("/Cellar/") {
-        Some("Homebrew: update it with `brew upgrade rlord`")
-    } else if p.starts_with("/usr/bin/") {
-        Some(
-            "a .deb or .rpm package: install the newer release's package the same way \
-             (https://github.com/robot-lord/robot-overlord/releases)",
-        )
-    } else if p.contains("/.cargo/bin/") {
-        Some("cargo: update it with `cargo install robot-overlord`")
-    } else {
-        None
-    }
-}
-
 /// What `rlord fork` prints: the fork, then each warning on its own line
 /// (`rlord_core::forked`, as the TUI says it).
 fn fork_lines(r: &Value) -> String {
@@ -3221,6 +3547,34 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_lists_a_conversations_name_and_group_in_another_manager() {
+        use serde_json::json;
+        let e = json!({"source": "agent-deck", "title": "auth-fix", "source_group": "work/api",
+                       "running": true, "stop_first": "agent-deck session stop ad-1"});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "in Agent Deck: auth-fix  group work/api  \
+             [running there: stop it first with `agent-deck session stop ad-1`]"
+        );
+        let e = json!({"source": "agent-deck", "title": "x", "running": null,
+                       "stop_first": "agent-deck session stop ad-2"});
+        assert!(super::source_line(&e).unwrap().ends_with(
+            "[if it's running there, stop it first with `agent-deck session stop ad-2`]"
+        ));
+        let e = json!({"source": "agent-deck", "title": "old", "archived": true,
+                       "running": null, "stop_first": null});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "in Agent Deck: old  (archived there)"
+        );
+        assert!(super::source_line(&serde_json::Value::Null).is_none());
+        assert_eq!(
+            super::source_labels(&json!([{"label": "Agent Deck"}])),
+            "Agent Deck"
+        );
+    }
+
     #[test]
     fn attention_prints_one_line_an_entry() {
         use serde_json::json;
@@ -3340,22 +3694,5 @@ mod tests {
         assert_eq!(absolute_folder("/a/", Path::new("/c")).unwrap(), "/a");
         assert_eq!(absolute_folder("b", Path::new("/c")).unwrap(), "/c/b");
         assert!(absolute_folder("/", Path::new("/c")).is_err());
-    }
-
-    #[test]
-    fn knows_package_managed_installs() {
-        assert!(installed_by(Path::new("/usr/bin/rlord")).is_some_and(|h| h.contains(".deb")));
-        assert!(
-            installed_by(Path::new("/opt/homebrew/Cellar/rlord/1.0.0/bin/rlord"))
-                .is_some_and(|h| h.contains("brew upgrade"))
-        );
-        assert!(installed_by(Path::new("/home/me/.cargo/bin/rlord")).is_some());
-        assert_eq!(installed_by(Path::new("/home/me/.local/bin/rlord")), None);
-        assert_eq!(installed_by(Path::new("/usr/local/bin/rlord")), None);
-        // A dev symlink resolves into the checkout.
-        assert_eq!(
-            installed_by(Path::new("/src/rlord/target/release/rlord")),
-            None
-        );
     }
 }

@@ -115,7 +115,8 @@ describe("the manual form", () => {
       name: "n",
       prompt: "p",
       branch: "b",
-      proposal: "p1",
+      // (The daemon's id: `p<n>-<boot id>`.)
+      proposal: proposal.proposal,
       project: "/tmp",
     });
     expect(launch(setLocation(f, { kind: "auto" }))).toEqual({ error: "pick a repo" });

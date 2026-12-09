@@ -12,6 +12,23 @@
 use super::*;
 use ratatui::widgets::Clear;
 
+/// `ui.overlord`'s params from this terminal: `show` None toggles it,
+/// Some forces it.
+fn overlay_params(show: Option<bool>) -> Value {
+    // (Not asked in tests: that runs rlord's tmux.)
+    #[cfg(not(test))]
+    let mut p = json!({
+        "client": tmux::current_client(),
+        "from": tmux::current_session(),
+    });
+    #[cfg(test)]
+    let mut p = json!({});
+    if let Some(show) = show {
+        p["show"] = json!(show);
+    }
+    p
+}
+
 /// First-run setup: everything defaulted, Enter launches. One overlord:
 /// its agent, model, effort and Remote Control, each pickable.
 pub(crate) struct Setup {
@@ -480,8 +497,13 @@ impl App {
         }
         Config::set_overlord(agent, model, effort)?;
         self.config = Config::load()?;
-        // The daemon reads it too: the effort is a launch flag.
-        client_call(&paths::socket_path(), "config.reload", json!({}))?;
+        // The daemon reads it too: the effort is a launch flag. (A back-key
+        // problem is the daemon's to report, not a reason to stop here.)
+        client_call(
+            &paths::socket_path(),
+            "config.reload",
+            json!({"allow_blocked": true}),
+        )?;
         Ok(())
     }
 
@@ -651,9 +673,29 @@ impl App {
         })
     }
 
-    /// A command the overlord sent (via the daemon).
+    /// A command the overlord sent (via the daemon). One that replaces
+    /// the auto-resume question leaves it pending: it opens again after.
     pub(crate) fn handle_ui_cmd(&mut self, cmd: Value) {
+        let asking = matches!(self.mode, Mode::AutoResume(_));
+        self.ui_cmd(cmd);
+        if asking && !matches!(self.mode, Mode::AutoResume(_)) {
+            self.auto_resume_pending = true;
+        }
+    }
+
+    fn ui_cmd(&mut self, cmd: Value) {
         match cmd["cmd"].as_str() {
+            // Something the daemon has to tell the user (a key of rlord's
+            // stopped working, a terminal hint, the overlord showed
+            // something on another screen): the status line.
+            // (`clear`: a notice no longer true, cleared if still shown.)
+            Some("notice") => {
+                if let Some(t) = cmd["text"].as_str() {
+                    self.status_line = t.to_string();
+                } else if cmd["clear"].as_str() == Some(self.status_line.as_str()) {
+                    self.status_line.clear();
+                }
+            }
             Some("set_view") => {
                 self.mode = Mode::Normal;
                 self.apply_view(&cmd["view"]);
@@ -661,12 +703,6 @@ impl App {
                 self.status_line = "overlord set the view".into();
             }
             Some("overlord_setup") => self.check_overlord(),
-            // The overlord showed something on another screen (the web UI).
-            Some("notice") => {
-                if let Some(t) = cmd["text"].as_str() {
-                    self.status_line = t.to_string();
-                }
-            }
             // Never over something the user is typing into.
             Some("keys") if !matches!(self.mode, Mode::Normal | Mode::Help | Mode::Keys(_)) => {
                 self.status_line =
@@ -722,12 +758,42 @@ impl App {
     /// Open the overlord over this terminal (a tmux popup running
     /// `rlord overlay`); the daemon starts it if needed. No overlord yet →
     /// the setup dialog.
+    /// From another thread: the daemon starts a stopped overlord first,
+    /// and the list doesn't wait on that (`poll_landing` says an error).
     pub(crate) fn show_overlord(&mut self) {
-        let params = json!({
-            "client": tmux::current_client(),
-            "from": tmux::current_session(),
-        });
-        self.call("ui.overlord", params);
+        let rx = self.spawn_call("ui.overlord", overlay_params(None));
+        self.landing = Some(rx);
+    }
+
+    /// A form just sent the overlord a request: land the user in it, to
+    /// watch it arrive. Forced open (`show: true`: never the toggle,
+    /// which would close an overlay the daemon thinks is up), and like
+    /// `show_overlord` from another thread.
+    pub(crate) fn land_in_overlord(&mut self) {
+        let mut params = overlay_params(Some(true));
+        // (The overlay then shows the request on its way.)
+        params["landing"] = json!(true);
+        let rx = self.spawn_call("ui.overlord", params);
+        self.landing = Some(rx);
+    }
+
+    /// The overlay `land_in_overlord` asked for: said only if it
+    /// couldn't open. True when the screen changed.
+    pub(crate) fn poll_landing(&mut self) -> bool {
+        let Some(rx) = &self.landing else {
+            return false;
+        };
+        let Some(r) = try_reply(rx, "the request was lost") else {
+            return false;
+        };
+        self.landing = None;
+        match r {
+            Err(e) => {
+                self.status_line = format!("couldn't open the overlord: {e}");
+                true
+            }
+            Ok(_) => false,
+        }
     }
 
     pub(crate) fn draw_setup(&self, f: &mut Frame, s: &Setup) {
@@ -1160,6 +1226,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Option-O and the startup paths open the overlay off the UI thread
+    /// too (the daemon may start the overlord first), as a toggle.
+    #[test]
+    fn showing_the_overlord_never_waits() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.show_overlord();
+        assert_eq!(app.rpc.spawned_methods(), ["ui.overlord"]);
+        assert!(app.rpc.spawned[0].1.get("show").is_none(), "a toggle");
+        assert!(app.rpc.calls.is_empty(), "{:?}", app.rpc.calls);
+        app.rpc.spawned[0]
+            .2
+            .send(Err("no terminal".into()))
+            .unwrap();
+        assert!(app.poll_landing());
+        assert!(app.status_line.contains("no terminal"));
+    }
 
     /// The limit offer opens only when the daemon says to ask, and lists
     /// where to go.

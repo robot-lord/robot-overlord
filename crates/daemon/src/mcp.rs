@@ -67,6 +67,269 @@ pub fn tools_for(overlord: bool) -> Value {
     )
 }
 
+// ---- worker sessions (`session_tools`: `rlord mcp --session`) ----
+
+/// Tools a worker session never sees or calls, each with why. The
+/// overlord's versions of `search_history` and `read_history` are here
+/// because the session's own (`session_tools::tools`) replace them.
+pub const WORKER_HIDDEN: &[(&str, &str)] = &[
+    (
+        "triage",
+        "the overlord's review watermark: a worker moving it hides changes from the overlord",
+    ),
+    (
+        "mark_reviewed",
+        "the overlord's review watermark: a worker moving it hides changes from the overlord",
+    ),
+    ("recall", "searches the overlord's own transcripts"),
+    (
+        "confirm_setup",
+        "answers a form request addressed to the overlord",
+    ),
+    (
+        "confirm_new_session",
+        "answers a form request addressed to the overlord",
+    ),
+    (
+        "propose_session",
+        "its form's submit is taken as the overlord's proposal",
+    ),
+    (
+        "set_auto_resume",
+        "a user setting the overlord changes only on the user's explicit word",
+    ),
+    (
+        "resume_after_limit",
+        "overlord upkeep that fans out to every limited session",
+    ),
+    (
+        "scan_agent_sessions",
+        "the import flow, run by the overlord's import subagent",
+    ),
+    (
+        "import_sessions",
+        "the import flow, run by the overlord's import subagent",
+    ),
+    (
+        "search_history",
+        "the session's own search_history replaces the overlord's",
+    ),
+    (
+        "read_history",
+        "the session's own read_history replaces the overlord's",
+    ),
+];
+
+/// Worker tools that run without asking (rlord pre-approves them in the
+/// agent's flags, `session_tools::wiring_args`): the session's own
+/// look-ups, `READ_ONLY_TOOLS` that aren't hidden, and two look-ups that
+/// run agent CLIs to list models but change nothing the user sees. Every
+/// other worker tool goes through the agent's own permission prompt.
+pub const WORKER_PREAPPROVED: &[&str] = &[
+    "session_brief",
+    "related_sessions",
+    "session_summary",
+    "search_history",
+    "read_history",
+    "list_sessions",
+    "get_session",
+    "read_screen",
+    "get_ui_state",
+    "attention",
+    "list_groups",
+    "find_repos",
+    "keys_list",
+    "get_session_defaults",
+    "list_agents",
+];
+
+/// Descriptions in `tools()` written in the overlord's voice, replaced for
+/// workers: (tool, parameter or "" for the tool itself, text).
+const WORKER_WORDING: &[(&str, &str, &str)] = &[
+    (
+        "get_session",
+        "",
+        "Everything about one session: details, notes, background (notes for its agent and related sessions), recent events, sub-agents.",
+    ),
+    (
+        "get_ui_state",
+        "",
+        "What the user is looking at: which session their terminal shows, whether the overlord's overlay is open, the list's current and default view.",
+    ),
+    (
+        "goto_session",
+        "",
+        "Switch the user's terminal to a session. Stopped sessions are resumed first.",
+    ),
+    ("show_list", "", "Show the user the rlord session list."),
+    (
+        "open_keys",
+        "",
+        "Open the key screen on the user's list, optionally at one key. The user presses the new key there: rlord tests it reaches rlord, checks it, and saves it to config.toml when they confirm.",
+    ),
+    (
+        "create_session",
+        "",
+        "Create and launch a new agent session immediately. It is recorded as started by your session, and linked to it.",
+    ),
+    (
+        "create_session",
+        "prompt",
+        "What the new session should do, in your words. It is its first prompt, shown as coming from your session, not the user.",
+    ),
+    (
+        "create_session",
+        "context",
+        "Background from your session, kept apart from the prompt: facts and pointers the new session can't find itself. Shown labelled as your session's, not the user's. At most 8000 characters.",
+    ),
+    (
+        "fork_session",
+        "prompt",
+        "What the fork should do first, in your words, shown as coming from your session, not the user (optional: without it the fork opens idle at its input)",
+    ),
+    (
+        "fork_session",
+        "context",
+        "Notes from your session for the fork, as for create_session (optional). The fork already gets the original's background and a note saying what it was forked from.",
+    ),
+    (
+        "send_to_session",
+        "",
+        "Send a message to another session. rlord frames it as coming from your session, not the user (`context` labelled as your session's), and delivers it the agent's own way: typed in at its idle prompt, or with `when_idle` at the end of its current turn. Answers `sent` (with `via`) or `queued`. A working session, or one that needs the user, is refused unless `when_idle`; stopped, starting, archived and usage-limited ones are refused. rlord never types over a dialog or the user's unsent text: the message is then queued (with `when_idle`) or refused with the reason in `why`.",
+    ),
+    (
+        "send_to_session",
+        "text",
+        "Your message (no framing: rlord adds it)",
+    ),
+    (
+        "send_to_session",
+        "context",
+        "Optional: background the session needs to act on this message. Sent with it, labelled as your session's, not the user's",
+    ),
+    (
+        "update_session",
+        "add_context",
+        "Add a note to the session's background (for its agent, labelled as from your session, not the user's): a fact or pointer it needs. The answer's `background_delivery` says when the agent gets it: next_prompt, next_start, or file_only. At most 8000 characters.",
+    ),
+];
+
+/// The worker tool list's size cap, in characters of JSON
+/// (`the_worker_tool_list_stays_small`).
+#[cfg(test)]
+const WORKER_LIST_MAX: usize = 32_000;
+
+/// What a worker is told about `session` parameters.
+const SELF_NOTE: &str = "; `self` for your own session";
+
+/// Whether worker tool `name` runs without asking.
+pub fn worker_preapproved(name: &str) -> bool {
+    WORKER_PREAPPROVED.contains(&name)
+}
+
+fn hidden_from_workers(name: &str) -> bool {
+    WORKER_HIDDEN.iter().any(|(n, _)| *n == name)
+}
+
+/// The tools a worker session gets (`sctx.tools`): its own look-ups
+/// (`session_tools::tools`), then `tools()` without `WORKER_HIDDEN`, with
+/// `WORKER_WORDING` applied, `self` offered on every `session` parameter,
+/// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`.
+pub fn worker_tools() -> Value {
+    // (Built once: every worker's `tools/list` and `rlord context` asks.)
+    static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(build_worker_tools);
+    TOOLS.clone()
+}
+
+fn build_worker_tools() -> Value {
+    let mut out: Vec<Value> = crate::session_tools::tools()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    out.extend(
+        tools()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| !hidden_from_workers(t["name"].as_str().unwrap_or("")))
+            .cloned(),
+    );
+    for t in &mut out {
+        let name = t["name"].as_str().unwrap_or("").to_string();
+        for (_, param, text) in WORKER_WORDING.iter().filter(|w| w.0 == name) {
+            if param.is_empty() {
+                t["description"] = json!(text);
+            } else {
+                t["inputSchema"]["properties"][*param]["description"] = json!(text);
+            }
+        }
+        offer_self(&mut t["inputSchema"]["properties"]);
+        t["annotations"] = json!({"readOnlyHint": worker_preapproved(&name)});
+    }
+    Value::Array(out)
+}
+
+/// Append `SELF_NOTE` to every `session` string parameter in `props`
+/// (nested ones too: `organize`'s changes).
+fn offer_self(props: &mut Value) {
+    let Some(m) = props.as_object_mut() else {
+        return;
+    };
+    for (k, v) in m.iter_mut() {
+        if k == "session" && v["type"] == "string" {
+            let d = v["description"].as_str().unwrap_or("").to_string();
+            if !d.contains("`self`") {
+                v["description"] = json!(format!("{d}{SELF_NOTE}"));
+            }
+        }
+        if let Some(inner) = v.get_mut("items").and_then(|i| i.get_mut("properties")) {
+            offer_self(inner);
+        }
+    }
+}
+
+/// Names of the worker tools (worked out once: every worker call checks
+/// them).
+pub fn worker_names() -> &'static [String] {
+    static NAMES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        worker_tools()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    });
+    &NAMES
+}
+
+/// The worker tools that go through the agent's permission prompt.
+pub fn worker_prompting() -> Vec<String> {
+    worker_names()
+        .iter()
+        .filter(|n| !worker_preapproved(n))
+        .cloned()
+        .collect()
+}
+
+/// Who is calling a tool: the overlord (`rlord mcp --overlord`), or a
+/// worker session through its token (`session_tools::call`). A worker's
+/// actions are recorded as that session's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    Overlord,
+    Session { id: String, name: String },
+}
+
+impl Caller {
+    /// The session calling, if a worker.
+    pub fn session(&self) -> Option<(&str, &str)> {
+        match self {
+            Caller::Overlord => None,
+            Caller::Session { id, name } => Some((id, name)),
+        }
+    }
+}
+
 pub fn tools() -> Value {
     let sort = json!({"type": "string", "enum": ["updated", "user", "state", "created", "name", "usage"],
                       "description": "updated = last message (from the user, the agent, or one you sent it; a resume or status flip alone does not count); user = the user's own last prompt; state = last status change (started, stopped, finished, needs you); shown to the user as last message / last prompt / status change; usage = most used first, by the usage measure (see `usage`)"});
@@ -293,7 +556,7 @@ pub fn tools() -> Value {
                 "all": b("Mark every live session reviewed"),
             }), &[]),
         tool("scan_agent_sessions",
-            "Find agent conversations on this machine that rlord doesn't track yet (Claude Code's and Codex's, each with its agent; OpenCode's aren't importable; read from the agents' own transcript files; no AI), most recently active first, for importing existing work. Each has its folder (and whether it still exists or can be recreated), repo/branch, title, first/latest prompt, latest reply, PR link, when it started and was last active, and whether it may be open elsewhere right now.",
+            "Find agent conversations on this machine that rlord doesn't track yet (Claude Code's and Codex's, each with its agent; OpenCode's aren't importable; read from the agents' own transcript files; no AI), most recently active first, for importing existing work. Each has its folder (and whether it still exists or can be recreated), repo/branch, title, first/latest prompt, latest reply, PR link, when it started and was last active, and whether it may be open elsewhere right now. When another session manager is installed (Agent Deck so far; read-only, rlord never changes it): `from` gives the conversation's session there as raw facts (title, group_path, tag_hint: one tag per level, a hint only; archived; running true/false/unknown; last_active_there; stop_first: the command the user runs to stop it there before resuming it here); `setup` summarises each manager's whole setup (sessions, archived, running, stale, group tree with depth and counts, ungrouped, near-duplicate titles); `unmatched` lists its live sessions that match no conversation listed, with why (a tool rlord can't import, another machine, or outside the window: scan its `conversation` id). Nothing from it is applied: pass what the user approved to import_sessions.",
             json!({
                 "since_days": {"type": "integer", "description": "Only conversations with an exchange in the last N days (default 30)"},
                 "limit": {"type": "integer", "description": "Max conversations (default 30)"},
@@ -301,7 +564,7 @@ pub fn tools() -> Value {
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Only these conversation ids (any age)"},
             }), &[]),
         tool("import_sessions",
-            "Import conversations found by scan_agent_sessions as stopped rlord sessions that resume them, with name, description, notes and tags. Per-conversation results.",
+            "Import conversations found by scan_agent_sessions as stopped rlord sessions that resume them, with exactly the name, description, notes, tags and archive state given (nothing is taken from another session manager by itself). Per-conversation results; `stop_first` on one running, or maybe running, in another session manager: the user stops it there with that command before resuming it here (rlord never does).",
             json!({"sessions": {"type": "array", "items": {"type": "object", "properties": {
                 "id": s("Conversation id from scan_agent_sessions"),
                 "name": s("Short display name"),
@@ -312,7 +575,7 @@ pub fn tools() -> Value {
                 "recreate_worktree": b("Its folder is gone but recreatable: recreate the worktree there"),
             }, "required": ["id"]}}}), &["sessions"]),
         tool("send_to_session",
-            "Pass the user's message to an existing session. rlord frames it (a line saying the overlord passes it on for the user, the text, then `context` labelled as yours) and delivers it the agent's own way: Claude and Codex take it typed in at their idle prompt, or with `when_idle` mid-turn, at the end of the turn (Claude's Stop hook, and in-pane Codex's, carries it on in the same turn; Codex on its background server gets it at its next idle prompt); OpenCode's server queues it behind the current turn (mid-turn also only with `when_idle`). Answers `sent` (with `via`) or `queued`. A working session or one that needs the user is refused unless `when_idle`. Messages waiting for one session add up: a later one joins them (`with_pending` counts them), and a message sent directly takes them with it. Stopped, starting and archived sessions are refused; so is one stopped on a usage limit (with `when_idle`, held until the limit resets). Right before typing rlord also checks the session's screen: while a dialog is up there, its input holds the user's unsent text, it was typed into in the last few seconds, or the user is typing in it, it is not typed into (queued with `when_idle`, else refused with the reason).",
+            "Pass the user's message to an existing session. rlord frames it (a line saying the overlord passes it on for the user, the text, then `context` labelled as yours) and delivers it the agent's own way: Claude and Codex take it typed in at their idle prompt, or with `when_idle` mid-turn, at the end of the turn (Claude's Stop hook, and in-pane Codex's, carries it on in the same turn; Codex on its background server gets it at its next idle prompt); OpenCode's server queues it behind the current turn (mid-turn also only with `when_idle`). Answers `sent` (with `via`) or `queued`. A working session or one that needs the user is refused unless `when_idle`. Messages waiting for one session add up: a later one joins them (`with_pending` counts them), and a message sent directly takes them with it. Stopped, starting and archived sessions are refused; so is one stopped on a usage limit (with `when_idle`, held until the limit resets). Right before typing rlord also checks the session's screen: while a dialog is up there, its input holds the user's unsent text, it was typed into in the last few seconds, or the user is typing in it, it is not typed into (queued with `when_idle`, else refused with the reason in `why`). A Claude session's draft is set aside with Claude Code's prompt stash once it has sat unchanged ~30s, the message typed, and Claude Code restores the draft after the turn; later messages to that session wait until the draft is seen back. Codex and OpenCode drafts hold the message until the user sends or clears them.",
             json!({
                 "session": s(SESSION_REF),
                 "text": s("The user's words, verbatim (no framing: rlord adds it)"),
@@ -320,12 +583,17 @@ pub fn tools() -> Value {
                 "when_idle": b("Session mid-turn: deliver when its turn is over instead of refusing (default false)"),
             }), &["session", "text"]),
         tool("resume_after_limit",
-            "Pick sessions up when their usage limit resets. A session the agent stopped on a usage limit shows `status: limited` with `limited_until`. This schedules one resume per session: once its limit has reset (plus a minute) the session is sent the message, typed in as send_to_session types, unless it was used since the limit hit (the user typed, or it answered): then it is left alone. If the limit hits again the resume waits for the next reset. Scheduled resumes survive an rlord restart. Only when the user asks; nothing is resumed automatically. Without `sessions`: every session limited right now. With `cancel: true` it calls scheduled resumes off instead (without `sessions`: all of them); the limit stays shown.",
+            "Pick sessions up when their usage limit resets. A session the agent stopped on a usage limit shows `status: limited` with `limited_until`. This schedules one resume per session: once its limit has reset (plus a minute) the session is sent the message, typed in as send_to_session types, unless it was used since the limit hit (the user typed, or it answered): then it is left alone. If the limit hits again the resume waits for the next reset. Scheduled resumes survive an rlord restart. Only when the user asks, unless the user turned on `[limits] auto_resume`: then rlord schedules every limited session itself (`resume_scheduled` already set). Without `sessions`: every session limited right now. With `cancel: true` it calls scheduled resumes off instead (without `sessions`: all of them); the limit stays shown.",
             json!({
                 "sessions": {"type": "array", "items": {"type": "string"},
                              "description": "Sessions (id, id prefix or name). Omit for every limited session."},
                 "message": s("What to send (default: the user's configured resume message, \"continue\")"),
                 "cancel": b("Cancel the scheduled resume instead of scheduling one (default false)"),
+            }), &[]),
+        tool("set_auto_resume",
+            "Read or set the user's auto-resume setting (`[limits] auto_resume` in rlord's config): on, rlord schedules a resume (as resume_after_limit does) for every session that stops on a usage limit, by itself. Set it only when the user explicitly asks to turn it on or off. Turning it off drops the resumes it scheduled; ones the user asked for stay. Without `on`: says what is set (null: not chosen yet, rlord asks the user once).",
+            json!({
+                "on": b("true: turn it on; false: off. Omit to read the current setting"),
             }), &[]),
         tool("session_action",
             "Lifecycle: restart (resumes the conversation), stop (resumable), archive (stop + hide), unarchive.",
@@ -333,6 +601,12 @@ pub fn tools() -> Value {
                 "session": s(SESSION_REF),
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
+        tool("move_session",
+            "Repoint a session at the folder its conversation lives in. rlord follows a Claude session that changes worktree by itself; use this when a restart's refusal names `rlord move`, or the user says a session lives elsewhere. Without `path`, rlord finds the conversation on disk. Changes rlord's record only. Claude sessions only; a running session only to where its conversation already is. A conversation filed under a folder that is gone can't be moved: the folder has to be put back (the answer says how).",
+            json!({
+                "session": s(SESSION_REF),
+                "path": s("Absolute folder to point it at. Omit to use the folder its conversation is filed under"),
+            }), &["session"]),
     ])
 }
 
@@ -387,8 +661,21 @@ fn status_fields(s: &Value) -> Vec<(&'static str, Value)> {
         out.push(("limit_reset", s["limit"]["reset"].clone()));
         out.push(("resume_scheduled", s["limit"]["resume"].clone()));
     }
+    // A failed start: what its pane showed, its last lines clipped.
+    if let Some(e) = s["start_error"].as_object() {
+        let text = e.get("text").and_then(Value::as_str).unwrap_or("");
+        let n = text.chars().count();
+        let tail: String = text
+            .chars()
+            .skip(n.saturating_sub(START_ERROR_MAX))
+            .collect();
+        out.push(("start_error", json!(tail)));
+    }
     out
 }
+
+/// How much of a failed start's pane text the overlord gets.
+const START_ERROR_MAX: usize = 200;
 
 /// An annotated row as the overlord gets it (`get_session`, `triage`):
 /// the `status_fields` in place of the raw annotations.
@@ -401,6 +688,7 @@ pub(crate) fn overlord_status(s: &mut Value) {
             "async_work",
             "async_shells",
             "limit",
+            "start_error",
         ] {
             o.remove(k);
         }
@@ -455,6 +743,11 @@ fn summarize(s: &Value) -> Value {
     if let Some(from) = s["forked_from"].as_str() {
         row["forked_from"] = json!({"id": from, "name": s["forked_from_name"]});
     }
+    // Started by another session (a worker's create_session or
+    // fork_session): which.
+    if let Some(by) = s["launched_by"].as_str() {
+        row["launched_by"] = json!({"id": by, "name": s["launched_by_name"]});
+    }
     // How many live sessions were forked from it (the row's count;
     // get_session lists them all, archived ones too).
     let live_forks = s["live_fork_count"].as_u64().unwrap_or(0);
@@ -499,6 +792,25 @@ fn summarize_candidate(c: &Value) -> Value {
     }
     if c["maybe_held_by_codex_server"] == true {
         row["maybe_held_by_codex_app"] = json!(true);
+    }
+    // Its session in another session manager: raw facts for the overlord
+    // to judge with the user (nothing is applied from it by itself).
+    let e = &c["source"];
+    if e.is_object() {
+        let mut src = json!({"source": e["source"], "id": e["id"], "title": e["title"],
+                             "group_path": e["source_group"], "tag_hint": e["tag_hint"],
+                             "archived": e["archived"]});
+        match e["running"].as_bool() {
+            Some(r) => src["running"] = json!(r),
+            None => src["running"] = json!("unknown"),
+        }
+        if let Some(t) = e["last_activity_ms"].as_i64() {
+            src["last_active_there"] = json!(rel_age(Some(t)));
+        }
+        if e["stop_first"].is_string() {
+            src["stop_first"] = e["stop_first"].clone();
+        }
+        row["from"] = src;
     }
     row
 }
@@ -694,7 +1006,17 @@ fn lookup_of(d: &Daemon, id: &str) -> Value {
     }
 }
 
+/// Call tool `name` as the overlord.
 pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
+    call_as(d, &Caller::Overlord, name, args)
+}
+
+/// Call tool `name` for `by`. A worker's calls come through
+/// `session_tools::call`, which has already checked the tool is one of
+/// its own and resolved `self`; here only what it changes differs: who
+/// a launch, fork, send, note or move is recorded as, and an overlord
+/// edit alone marks a session reviewed.
+pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Value> {
     match name {
         "list_sessions" => {
             let mut q = rlord_core::db::SessionQuery::default();
@@ -808,8 +1130,12 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             // Remote Control from launch (the flag), when this machine can
             // have it; otherwise the session launches anyway, with a note.
             let mut params = new_session_params(args);
-            // Its background says the overlord launched it.
-            params["by_overlord"] = json!(true);
+            // Its background says who launched it: the overlord, or a
+            // session (`launched_by`, never taken from the arguments).
+            match by.session() {
+                None => params["by_overlord"] = json!(true),
+                Some((id, _)) => params["launched_by"] = json!(id),
+            }
             let mut remote_note = None;
             if args.get("remote_control").and_then(Value::as_bool) == Some(true) {
                 let a = d.rpc("remote.availability", json!({"force": true}))?;
@@ -861,6 +1187,9 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             if args.get("worktree").and_then(Value::as_bool) == Some(true) {
                 params["workspace"] = json!(true);
             }
+            if let Some((id, _)) = by.session() {
+                params["launched_by"] = json!(id);
+            }
             let s = d.rpc("session.fork", params)?;
             let mut out = summarize(&s);
             out["lookup"] = lookup_of(d, s["id"].as_str().unwrap_or(""));
@@ -893,6 +1222,11 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
                     &related,
                     Some(s.id.as_str()),
                 )?;
+                // A worker's note is stored with its name first: the cap
+                // holds for that, checked before any edit.
+                if let (Some((_, name)), Some(n)) = (by.session(), &note) {
+                    crate::context::session_note(name, n)?;
+                }
                 Some((note, links))
             } else {
                 None
@@ -913,13 +1247,14 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
                 let r = {
                     let db = d.db();
                     let s = db.resolve_ref(id.as_str().unwrap_or(""))?;
-                    crate::methods::context_store(
+                    crate::methods::context_store_by(
                         &db,
                         &s,
                         note,
                         &links,
                         &rlord_core::paths::data_dir(),
                         hooks,
+                        by.session().map(|(_, n)| n),
                     )?
                 };
                 d.changed();
@@ -939,8 +1274,11 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
                 d.rpc("session.pin", json!({"ref": id, "pinned": p}))?;
             }
             // An overlord edit is a review: triage stops listing it until it
-            // changes again.
-            d.rpc("overlord.mark_reviewed", json!({"sessions": [id]}))?;
+            // changes again. A worker's is not (the overlord still has to
+            // see the change).
+            if *by == Caller::Overlord {
+                d.rpc("overlord.mark_reviewed", json!({"sessions": [id]}))?;
+            }
             let mut out = summarize(&d.rpc("session.get", json!({"ref": id}))?);
             // When the background added reaches the agent.
             if let Some(v) = delivery {
@@ -977,7 +1315,7 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             let mut done = Vec::new();
             for c in changes {
                 // Each change is an update_session; report per session.
-                match call(d, "update_session", c) {
+                match call_as(d, by, "update_session", c) {
                     Ok(s) => done.push(json!({"session": s["name"], "tags": s["tags"]})),
                     Err(e) => {
                         done.push(json!({"session": c["session"], "error": format!("{e:#}")}))
@@ -1021,6 +1359,17 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             if r["rejected"].as_array().is_some_and(|a| !a.is_empty()) {
                 out["not_importable"] = r["rejected"].clone();
             }
+            for k in [
+                "setup",
+                "unmatched",
+                "unmatched_more",
+                "already_in_rlord",
+                "unreadable",
+            ] {
+                if !r[k].is_null() {
+                    out[k] = r[k].clone();
+                }
+            }
             Ok(out)
         }
         "import_sessions" => {
@@ -1055,6 +1404,9 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
                         if !s["warning"].is_null() {
                             row["warning"] = s["warning"].clone();
                         }
+                        if let Some(c) = s["running_in"]["stop_command"].as_str() {
+                            row["stop_first"] = json!(c);
+                        }
                         results.push(row);
                     }
                     Err(e) => results.push(json!({"id": id, "error": format!("{e:#}")})),
@@ -1062,13 +1414,17 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             }
             Ok(json!({"results": results}))
         }
-        "send_to_session" => d.rpc(
-            "session.send",
-            json!({"ref": session_ref(args)?,
+        "send_to_session" => {
+            let mut p = json!({"ref": session_ref(args)?,
                    "text": args.get("text").and_then(Value::as_str).context("missing 'text'")?,
                    "context": arg_str(args, "context"),
-                   "when_idle": args.get("when_idle").and_then(Value::as_bool).unwrap_or(false)}),
-        ),
+                   "when_idle": args.get("when_idle").and_then(Value::as_bool).unwrap_or(false)});
+            // A worker's message is framed and logged as its session's.
+            if let Some((id, name)) = by.session() {
+                p["from"] = json!({"session": id, "name": name});
+            }
+            d.rpc("session.send", p)
+        }
         "resume_after_limit" => {
             let mut p = Map::new();
             for k in ["sessions", "message", "cancel"] {
@@ -1077,6 +1433,14 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
                 }
             }
             d.rpc("limits.resume", Value::Object(p))
+        }
+        "set_auto_resume" => {
+            let on = match args.get("on") {
+                None | Some(Value::Null) => Value::Null,
+                Some(Value::Bool(on)) => json!(on),
+                Some(other) => bail!("on: true or false, not {other}"),
+            };
+            d.rpc("limits.auto_resume", json!({"on": on}))
         }
         "session_action" => {
             let r = session_ref(args)?;
@@ -1095,6 +1459,14 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
             }
             d.rpc(method, json!({"ref": s["id"]}))
         }
+        "move_session" => {
+            let r = session_ref(args)?;
+            d.rpc(
+                "session.move",
+                json!({"ref": r, "path": arg_str(args, "path"),
+                       "by": if by.session().is_some() { "session" } else { "overlord" }}),
+            )
+        }
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -1102,6 +1474,40 @@ pub fn call(d: &Daemon, name: &str, args: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scanned conversation with a session in another manager hands the
+    /// subagent its raw facts there, and the command to stop it there
+    /// while it runs or may.
+    #[test]
+    fn a_candidate_carries_its_session_in_another_manager() {
+        let c = json!({"agent_session": "a1", "agent": "claude", "cwd": "/w",
+                       "dir_exists": true, "last_active_at": 1,
+                       "source": {"source": "agent-deck", "id": "ad-1", "title": "auth-fix",
+                                  "tag_hint": ["work", "api"], "source_group": "work/api",
+                                  "archived": false, "running": true,
+                                  "stop_command": "agent-deck session stop ad-1",
+                                  "stop_first": "agent-deck session stop ad-1"}});
+        let row = summarize_candidate(&c);
+        let f = &row["from"];
+        assert_eq!(f["source"], "agent-deck");
+        assert_eq!(f["title"], "auth-fix");
+        assert_eq!(f["tag_hint"], json!(["work", "api"]));
+        assert_eq!(f["group_path"], "work/api");
+        assert_eq!(f["running"], true);
+        assert_eq!(f["stop_first"], "agent-deck session stop ad-1");
+        // Not known whether it runs: it may, so stop_first still.
+        let mut c = c;
+        c["source"]["running"] = Value::Null;
+        let f = summarize_candidate(&c)["from"].clone();
+        assert_eq!(f["running"], "unknown");
+        assert_eq!(f["stop_first"], "agent-deck session stop ad-1");
+        // No stop_first from the scan (stopped there): none here.
+        c["source"]["running"] = json!(false);
+        c["source"]["stop_first"] = Value::Null;
+        assert!(summarize_candidate(&c)["from"]["stop_first"].is_null());
+        c["source"] = Value::Null;
+        assert!(summarize_candidate(&c)["from"].is_null());
+    }
 
     /// A list row says what it was forked from and how many live forks it
     /// has; `get_session` has the whole list.
@@ -1119,6 +1525,22 @@ mod tests {
                 .get("live_forks")
                 .is_none()
         );
+    }
+
+    /// A failed start reaches the overlord as `error` with what its pane
+    /// showed, clipped.
+    #[test]
+    fn a_failed_start_says_why_to_the_overlord() {
+        let long = format!("{}boom", "x".repeat(500));
+        let row = json!({"id": "s", "status": "stopped", "shown_status": "error",
+                         "start_error": {"at": 1, "exit": 1, "text": long}});
+        let f: std::collections::HashMap<_, _> = status_fields(&row).into_iter().collect();
+        assert_eq!(f["status"], "error");
+        let e = f["start_error"].as_str().unwrap();
+        assert!(e.ends_with("boom") && e.chars().count() == START_ERROR_MAX);
+        let mut got = row.clone();
+        overlord_status(&mut got);
+        assert!(got["start_error"].is_string());
     }
 
     /// Every tool, classified. A new tool must be placed here: read-only
@@ -1147,10 +1569,265 @@ mod tests {
         "import_sessions",
         "send_to_session",
         "resume_after_limit",
+        "set_auto_resume",
         "session_action",
+        "move_session",
         // (Fetches, and moves rlord's tree in the repo.)
         "repo_latest",
     ];
+
+    fn names_of(v: &Value) -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Every tool is placed for workers: hidden, pre-approved, or (the
+    /// rest) asking. A new tool in `tools()` lands among those that ask
+    /// unless it is put elsewhere here.
+    #[test]
+    fn every_tool_is_classified_for_workers() {
+        let all = names_of(&tools());
+        let own = crate::session_tools::names();
+        let prompting = worker_prompting();
+        for name in &all {
+            let hidden = hidden_from_workers(name);
+            let pre = worker_preapproved(name);
+            let asks = prompting.contains(name);
+            // (search_history / read_history: the overlord's are hidden,
+            // the session's own are pre-approved.)
+            let n = [hidden, pre && !own.contains(name), asks]
+                .iter()
+                .filter(|b| **b)
+                .count();
+            assert_eq!(
+                n, 1,
+                "{name}: hidden {hidden}, pre-approved {pre}, asks {asks}"
+            );
+        }
+        for (name, why) in WORKER_HIDDEN {
+            assert!(all.contains(&name.to_string()), "{name} is no tool");
+            assert!(!why.trim().is_empty(), "{name}: say why it is hidden");
+        }
+        for name in WORKER_PREAPPROVED {
+            assert!(
+                all.contains(&name.to_string()) || own.contains(&name.to_string()),
+                "{name} is no tool"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_preapproved_is_read_only() {
+        let own = crate::session_tools::names();
+        for name in WORKER_PREAPPROVED {
+            assert!(
+                own.contains(&name.to_string())
+                    || READ_ONLY_TOOLS.contains(name)
+                    || ["get_session_defaults", "list_agents"].contains(name),
+                "{name} changes something: it can't run unasked"
+            );
+            assert!(!rlord_core::agents::SEND_TOOLS.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn worker_tools_hide_overlord_only_tools() {
+        let w = worker_tools();
+        let names = names_of(&w);
+        for (h, _) in WORKER_HIDDEN {
+            if *h == "search_history" || *h == "read_history" {
+                continue;
+            }
+            assert!(!names.contains(&h.to_string()), "{h}");
+        }
+        for one in ["search_history", "read_history"] {
+            assert_eq!(names.iter().filter(|n| *n == one).count(), 1, "{one}");
+        }
+        let search = w
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "search_history")
+            .unwrap();
+        assert_eq!(
+            search["inputSchema"]["properties"]["scope"]["enum"],
+            json!(["related", "all"])
+        );
+        for t in [
+            "create_session",
+            "fork_session",
+            "send_to_session",
+            "session_action",
+        ] {
+            assert!(names.contains(&t.to_string()), "{t}");
+        }
+    }
+
+    #[test]
+    fn worker_wording_names_real_tools_and_parameters() {
+        let w = worker_tools();
+        let by_name = |n: &str| {
+            w.as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == n)
+                .cloned()
+        };
+        for (tool, param, text) in WORKER_WORDING {
+            let t = by_name(tool).unwrap_or_else(|| panic!("{tool} is no worker tool"));
+            if param.is_empty() {
+                assert_eq!(t["description"], *text, "{tool}");
+            } else {
+                assert!(
+                    tools()
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|o| o["name"] == *tool
+                            && o["inputSchema"]["properties"].get(*param).is_some()),
+                    "{tool}.{param} is no parameter"
+                );
+                assert_eq!(t["inputSchema"]["properties"][*param]["description"], *text);
+            }
+        }
+        let text = w.to_string();
+        for overlord_voice in [
+            "your overlay",
+            "Passed on by the overlord",
+            "The user's words",
+        ] {
+            assert!(!text.contains(overlord_voice), "{overlord_voice}");
+        }
+        // Every session parameter offers `self`.
+        let send = by_name("send_to_session").unwrap();
+        assert!(send["inputSchema"]["properties"]["session"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("`self`"));
+        let organize = by_name("organize").unwrap();
+        assert!(
+            organize["inputSchema"]["properties"]["changes"]["items"]["properties"]["session"]
+                ["description"]
+                .as_str()
+                .unwrap()
+                .contains("`self`")
+        );
+        // The overlord's list is untouched.
+        assert!(!tools().to_string().contains("`self`"));
+    }
+
+    #[test]
+    fn worker_tools_carry_read_only_hints() {
+        for t in worker_tools().as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert_eq!(
+                t["annotations"]["readOnlyHint"],
+                json!(worker_preapproved(name)),
+                "{name}"
+            );
+        }
+    }
+
+    /// The worker list costs every worker session context: it can't grow
+    /// unnoticed. (Measured at 27,319 characters; raise the cap only on
+    /// purpose.)
+    #[test]
+    fn the_worker_tool_list_stays_small() {
+        let n = worker_tools().to_string().chars().count();
+        assert!(
+            n < WORKER_LIST_MAX,
+            "the worker tool list is {n} characters"
+        );
+    }
+
+    /// An overlord edit marks the session reviewed (triage stops listing
+    /// it); a worker's doesn't (the overlord still has to see it).
+    #[test]
+    fn a_worker_edit_does_not_mark_reviewed() {
+        use rlord_core::config::Config;
+        use rlord_core::db::{Db, NewSession};
+        let db = Db::open_in_memory().unwrap();
+        for id in ["01T", "01W"] {
+            db.insert_session(&NewSession {
+                id,
+                name: id,
+                agent: "claude",
+                agent_session: None,
+                project_path: &format!("/tmp/rlord-mcp-test/{id}"),
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        }
+        let d = crate::Daemon::new(db, Config::default());
+        let listed = |d: &crate::Daemon| -> Vec<String> {
+            let t = d.rpc("overlord.triage", json!({})).unwrap();
+            t["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(listed(&d).contains(&"01T".to_string()));
+        let worker = Caller::Session {
+            id: "01W".into(),
+            name: "w".into(),
+        };
+        let edit = json!({"session": "01T", "description": "the login fix"});
+        call_as(&d, &worker, "update_session", &edit).unwrap();
+        assert!(listed(&d).contains(&"01T".to_string()));
+        call_as(&d, &Caller::Overlord, "update_session", &edit).unwrap();
+        assert!(!listed(&d).contains(&"01T".to_string()));
+    }
+
+    /// A worker's note over the cap once its name is put first is refused
+    /// before any edit: the session is left as it was.
+    #[test]
+    fn a_refused_worker_note_leaves_the_session_unchanged() {
+        use rlord_core::config::Config;
+        use rlord_core::db::{Db, NewSession};
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&NewSession {
+            id: "01T",
+            name: "01T",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/tmp/rlord-mcp-test/01T",
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        let d = crate::Daemon::new(db, Config::default());
+        let worker = Caller::Session {
+            id: "01W".into(),
+            name: "w".into(),
+        };
+        let note = "x".repeat(crate::context::NOTE_MAX);
+        let e = call_as(
+            &d,
+            &worker,
+            "update_session",
+            &json!({"session": "01T", "name": "renamed", "description": "d", "add_context": note}),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("at most"), "{e}");
+        let s = d.db().resolve_ref("01T").unwrap();
+        assert_eq!((s.name.as_str(), s.description.as_str()), ("01T", ""));
+    }
 
     #[test]
     fn repo_latest_is_shaped_for_the_overlord() {

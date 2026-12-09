@@ -47,7 +47,7 @@
       "prefer": "local",
       "project": "/tmp",
       "prompt": "p",
-      "proposal": "p1",
+      "proposal": "p1-326d8c900dff",
       "related": [
         "alpha"
       ],
@@ -88,6 +88,7 @@
       ]
     },
     "status": {
+      "auto_resume": null,
       "code_dir": "/scratch/home/code",
       "done": true,
       "needed": false,

@@ -202,6 +202,25 @@ export interface SessionBase {
   shown_status: Status | "limited" | "background";
   /** Which screen holds its pane: null when none does. */
   control: Control | null;
+  /** The overlord's messages waiting for it, else null. */
+  mail: Mail | null;
+  /** A draft rlord set aside in Claude Code's prompt stash: "pending"
+   * (messages hold), "stale" (it may still be stashed), else null. */
+  draft_stash: "pending" | "stale" | null;
+  /** A failed start (stored stopped, shown as error): what its pane
+   * showed when it died. Only on such rows. */
+  start_error?: { at: number; exit: number | null; text: string };
+}
+
+/** Messages from the overlord waiting for a session (`send::annotate`). */
+export interface Mail {
+  /** Why they're held, else null (they wait for its turn to end). */
+  held: string | null;
+  kind: string | null;
+  /** Its first prompt waits to go in. */
+  first: boolean;
+  /** A draft in its input holds them. */
+  draft: boolean;
 }
 
 /** The screen that holds a pane (decision 3 of slice 5): only its keys reach it. */
@@ -446,6 +465,8 @@ export interface SetupStatus {
   repo_roots: string[];
   roots_default: string;
   skipped: boolean;
+  /** `[limits] auto_resume`; null: not chosen yet (the form asks). */
+  auto_resume: boolean | null;
 }
 
 export type UiCmd =

@@ -22,25 +22,6 @@ impl Rgb {
     }
 }
 
-impl Palette {
-    /// The overlord overlay's background: a faint wash of the overlord's
-    /// colour over the theme's background, so the overlay reads as its own
-    /// place without a heavy block of grey.
-    pub fn overlay_bg(&self) -> Rgb {
-        let base = match self.bg {
-            Some(Rgb::Hex(r, g, b)) => (r, g, b),
-            _ if self.dark => (20, 18, 26),
-            _ => (250, 249, 252),
-        };
-        let Rgb::Hex(r, g, b) = self.overlord else {
-            return if self.dark { h(0x1d1828) } else { h(0xf4effb) };
-        };
-        // About a tenth of the overlord colour.
-        let mix = |a: u8, o: u8| ((a as u16 * 9 + o as u16) / 10) as u8;
-        Rgb::Hex(mix(base.0, r), mix(base.1, g), mix(base.2, b))
-    }
-}
-
 impl Rgb {
     /// `#rrggbb`: a hex colour as is; an index as xterm's 256-colour
     /// palette draws it (its 16 base colours as xterm's defaults).
@@ -597,18 +578,68 @@ pub fn system_is_dark() -> bool {
     }
 }
 
+/// A small hash that is the same in every build and on every machine
+/// (djb2, xor): for colours picked per name or id (the list's tag
+/// colours, the agent bar's tint), so they never change between runs.
+pub fn stable_hash(s: &str) -> u32 {
+    s.bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
+}
+
+/// macOS: succeeds in dark mode.
+const MACOS_DARK: &str = "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark";
+/// GNOME's `color-scheme`, piped on to a `grep`.
+const GNOME_SCHEME: &str = "gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null";
+
 /// A shell command that succeeds when the system is in dark mode, for
 /// tmux's `if-shell` (the same checks as [`system_is_dark`]).
-pub fn dark_shell_check() -> &'static str {
+pub fn dark_shell_check() -> String {
     if cfg!(target_os = "macos") {
-        "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark"
+        MACOS_DARK.to_string()
     } else {
-        "! gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q prefer-light"
+        format!("! {GNOME_SCHEME} | grep -q prefer-light")
+    }
+}
+
+/// Shell commands for tmux's `if-shell` that succeed only when the system
+/// is surely dark / surely light: (dark, light). When neither can tell
+/// (Linux without GNOME's `color-scheme`, or set to `default`), both fail.
+/// `RLORD_APPEARANCE=light|dark` (as [`system_is_dark`]) fixes the pick.
+pub fn appearance_shell_checks() -> (String, String) {
+    let fixed = |dark: bool| {
+        let (yes, no) = ("true".to_string(), "false".to_string());
+        if dark {
+            (yes, no)
+        } else {
+            (no, yes)
+        }
+    };
+    match std::env::var("RLORD_APPEARANCE").ok().as_deref() {
+        Some("dark") => return fixed(true),
+        Some("light") => return fixed(false),
+        _ => {}
+    }
+    if cfg!(target_os = "macos") {
+        (MACOS_DARK.to_string(), format!("! {MACOS_DARK}"))
+    } else {
+        (
+            format!("{GNOME_SCHEME} | grep -q prefer-dark"),
+            format!("{GNOME_SCHEME} | grep -q prefer-light"),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    use super::*;
+
+    /// Pinned: a change would recolour every tag and agent bar.
+    #[test]
+    fn the_stable_hash_is_pinned() {
+        assert_eq!(stable_hash("api"), 193_410_269);
+        assert_eq!(stable_hash(""), 5381);
+    }
 
     #[test]
     fn terminal_colours() {
@@ -690,23 +721,6 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn overlay_background_is_a_faint_overlord_wash() {
-        for name in ["rlord", "rlord-light"] {
-            for dark in [true, false] {
-                let p = resolve(name, dark);
-                let Rgb::Hex(r, g, b) = p.overlay_bg() else {
-                    panic!("hex expected");
-                };
-                // Near the background, not a loud colour.
-                let lum = (r as u32 + g as u32 + b as u32) / 3;
-                assert!(if p.dark { lum < 70 } else { lum > 190 }, "{name}: {lum}");
-            }
-        }
-    }
-
-    use super::*;
 
     /// Approximate RGB of a colour (xterm's 256-colour palette for an
     /// index; the 16 base colours vary by terminal and aren't used here).

@@ -127,23 +127,151 @@ pub struct TmuxKeys {
     /// that session, and in the overlay. Bound only while another screen
     /// holds it (tmux's `rlord-held` table). Empty = off.
     pub take: String,
-    /// Agent sessions use your imported tmux profile (`rlord tmux import`):
-    /// your prefix, bindings and status bar, in that session only. Turn it
-    /// on/off per session with `rlord tmux profile` or `T` in the list.
-    pub profile: bool,
+    /// Agent sessions use your imported tmux profile (`rlord tmux import`),
+    /// in that session only: `true` all of it (your prefix, bindings and
+    /// status bar), `"keys"` only your keys and behaviour options with
+    /// rlord's look, `false` none. Turn it on/off per session with
+    /// `rlord tmux profile`.
+    pub profile: ProfileMode,
     /// Mouse support in rlord's tmux server: clicks and the wheel reach
     /// the list, the overlay and agent panes (the wheel scrolls a pane's
     /// scrollback). With it on, selecting text by dragging needs Shift
     /// (Option in some macOS terminals). An imported profile's own `mouse`
     /// setting wins in agent sessions.
     pub mouse: bool,
-    /// `RLORD_TMUX_PROFILE` (`default` or `imported`) as the `rlord` that
+    /// The colour of agent sessions' bar (rlord's own bar: no profile, or
+    /// `profile = "keys"`): `"mix"` gives each session one of the tints,
+    /// the same one every time; or one tint for all.
+    pub bar_tint: BarTint,
+    /// macOS: each `M-<letter>` key above is also bound to the character
+    /// Option+letter types when the terminal doesn't send Option as Meta
+    /// (`∂` for `M-d`, US layout; `keys::option_fallback`). `"auto"`: only
+    /// while the Mac's keyboard layout is U.S. or ABC (elsewhere those are
+    /// letters people type: ø, ß); `true`/`false` force it.
+    pub option_chars: OptionChars,
+    /// `RLORD_TMUX_PROFILE` (`default`, `keys` or `imported`) as the `rlord` that
     /// opened the list had it: a testing override that wins over the
     /// config and each session's own choice. Never read from or written
     /// to config.toml; the daemon sets it (`tmux.profile_mode`) and keeps
     /// it across reloads.
     #[serde(skip)]
     pub profile_env: Option<String>,
+}
+
+/// `[tmux] option_chars`: `"auto"`, `true` or `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionChars {
+    /// On while the Mac's keyboard layout is U.S. or ABC
+    /// (`keys::us_layout`); off when it can't tell.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Serialize for OptionChars {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            OptionChars::Auto => s.serialize_str("auto"),
+            OptionChars::On => s.serialize_bool(true),
+            OptionChars::Off => s.serialize_bool(false),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OptionChars {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = OptionChars;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("\"auto\", true or false")
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if v { OptionChars::On } else { OptionChars::Off })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                match v {
+                    "auto" => Ok(OptionChars::Auto),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// The tint of rlord's agent session bar (`[tmux] bar_tint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BarTint {
+    /// Each session its own, picked from its id (stable, nothing stored).
+    #[default]
+    Mix,
+    Iris,
+    Teal,
+    Slate,
+}
+
+/// How much of the user's imported tmux profile an agent session gets
+/// (`[tmux] profile`: `true`, `"keys"` or `false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileMode {
+    /// None: rlord's own tmux.
+    Off,
+    /// The user's keys and behaviour options; rlord's look.
+    Keys,
+    /// All of it: keys, status bar, styles, light/dark theme hooks.
+    #[default]
+    Full,
+}
+
+impl Serialize for ProfileMode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            ProfileMode::Off => s.serialize_bool(false),
+            ProfileMode::Keys => s.serialize_str("keys"),
+            ProfileMode::Full => s.serialize_bool(true),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ProfileMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false or \"keys\"")
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if v {
+                    ProfileMode::Full
+                } else {
+                    ProfileMode::Off
+                })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                match v {
+                    "keys" => Ok(ProfileMode::Keys),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 impl Default for TmuxKeys {
@@ -155,8 +283,10 @@ impl Default for TmuxKeys {
             overlord: "M-o".into(),
             overlord_switch: "M-s".into(),
             take: "M-t".into(),
-            profile: true,
+            profile: ProfileMode::Full,
             mouse: true,
+            bar_tint: BarTint::Mix,
+            option_chars: OptionChars::Auto,
             profile_env: None,
         }
     }
@@ -200,6 +330,18 @@ impl TmuxKeys {
         } else {
             &self.overlord_switch
         }
+    }
+
+    /// Whether rlord's `M-` keys also answer to their Option characters
+    /// (`option_chars`, macOS only; `"auto"` asks the keyboard layout,
+    /// once per process).
+    pub fn option_chars_on(&self) -> bool {
+        cfg!(target_os = "macos")
+            && match self.option_chars {
+                OptionChars::On => true,
+                OptionChars::Off => false,
+                OptionChars::Auto => crate::keys::us_layout(),
+            }
     }
 }
 
@@ -786,29 +928,54 @@ pub struct LimitsConfig {
     /// What a session is sent when it is resumed after its limit resets
     /// (`resume_after_limit`, only when asked for).
     pub resume_message: String,
+    /// Resume every session stopped on a usage limit by itself, as if
+    /// `resume_after_limit` had been asked for it. None: not chosen yet
+    /// (off; rlord asks the user once, at the first limit or in setup).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_resume: Option<bool>,
+}
+
+impl LimitsConfig {
+    /// Whether rlord resumes limited sessions by itself: only when the
+    /// user said so.
+    pub fn auto_resume_on(&self) -> bool {
+        self.auto_resume == Some(true)
+    }
+
+    /// What a resume sends: `resume_message`, "continue" when blank.
+    pub fn message(&self) -> String {
+        let m = self.resume_message.trim();
+        if m.is_empty() { "continue" } else { m }.to_string()
+    }
 }
 
 impl Default for LimitsConfig {
     fn default() -> Self {
         LimitsConfig {
             resume_message: "continue".into(),
+            auto_resume: None,
         }
     }
 }
 
-/// `rlord update`: which releases it installs.
+/// `rlord update`: which releases it installs; the daily check for a new
+/// one (the list's "available" notice).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
     /// `stable` (X.Y.Z, every platform) or `dev`: the newest release of
     /// either kind, development builds (X.Y.Z-dev.N, macOS only) included.
     pub channel: String,
+    /// Look for a new release on GitHub once a day (the daemon). False:
+    /// never, no notice.
+    pub check: bool,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
         UpdateConfig {
             channel: "stable".into(),
+            check: true,
         }
     }
 }
@@ -908,7 +1075,7 @@ impl Config {
         };
         write_config(
             &path,
-            &set_value_of(&text, section, field, toml_edit::Value::from(value))?,
+            &set_item_in(&text, section, field, toml_edit::Value::from(value))?,
         )
     }
 
@@ -940,19 +1107,57 @@ impl Config {
         code_dir: &str,
         roots: RootsEdit,
     ) -> Result<std::path::PathBuf> {
+        Self::set_setup_at(path, code_dir, roots, None)
+    }
+
+    /// `set_code_dir_at`, and `[limits] auto_resume` when given (the setup
+    /// form's answer), in one edit and one write.
+    pub fn set_setup_at(
+        path: &std::path::Path,
+        code_dir: &str,
+        roots: RootsEdit,
+        auto_resume: Option<bool>,
+    ) -> Result<std::path::PathBuf> {
         let text = match std::fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        write_config(path, &set_code_dir_in(&text, code_dir, &roots)?)?;
+        let mut out = set_code_dir_in(&text, code_dir, &roots)?;
+        if let Some(on) = auto_resume {
+            out = auto_resume_in(&out, on)?;
+        }
+        write_config(path, &out)?;
         Ok(path.to_path_buf())
+    }
+
+    /// Save `[limits] auto_resume` (the user's answer to rlord's one-time
+    /// question) in the config file at `path`, keeping the rest of it as
+    /// written. The result must load with exactly that, or nothing is
+    /// written.
+    pub fn set_auto_resume_at(path: &std::path::Path, on: bool) -> Result<()> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        write_config(path, &auto_resume_in(&text, on)?)
     }
 
     /// Commented template written by `rlord config init`; equals the defaults.
     pub fn default_toml() -> String {
         DEFAULT_TOML.to_string()
     }
+}
+
+/// `text` with `[limits] auto_resume = on`, checked to load with it.
+fn auto_resume_in(text: &str, on: bool) -> Result<String> {
+    let out = set_item_in(text, "limits", "auto_resume", toml_edit::Value::from(on))?;
+    let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
+    if c.limits.auto_resume != Some(on) {
+        anyhow::bail!("auto_resume didn't take in config.toml");
+    }
+    Ok(out)
 }
 
 /// Write the config file's new text (already checked to load).
@@ -1035,11 +1240,11 @@ fn set_code_dir_in(text: &str, code_dir: &str, roots: &RootsEdit) -> Result<Stri
 
 /// `text` with `[section] field = value` set (see `Config::set_value`).
 fn set_in(text: &str, section: &str, field: &str, value: &str) -> Result<String> {
-    set_value_of(text, section, field, toml_edit::Value::from(value))
+    set_item_in(text, section, field, toml_edit::Value::from(value))
 }
 
-/// `text` with `[section] field` set to a TOML value.
-fn set_value_of(text: &str, section: &str, field: &str, value: toml_edit::Value) -> Result<String> {
+/// `text` with `[section] field = value` set, any TOML value.
+fn set_item_in(text: &str, section: &str, field: &str, value: toml_edit::Value) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("parsing {}", paths::config_path().display()))?;
@@ -1183,7 +1388,8 @@ command = ":"           # command launcher (keys, sort, log, archived, …)
 # Keys bound in rlord's own tmux server (tmux key syntax), so they work from
 # inside any agent pane. rlord runs a private tmux (`tmux -L rlord`, no status
 # bar, no prefix): these are the only keys it binds, and your own tmux is
-# never touched. Set a key to "" to disable it.
+# never touched. Set a key to "" to disable it, except `back`: rlord won't
+# start without a way back to the list.
 # (On macOS make Option send Alt — kitty: `macos_option_as_alt both`.)
 [tmux]
 back = "M-d"    # back to the rlord TUI (or detach if you attached from outside tmux)
@@ -1193,11 +1399,17 @@ overlord = "M-o" # from any pane: the overlord over it
 overlord_switch = "M-s" # in the overlay: the next agent's overlord
                         # (not the same key as back/next/prev/overlord)
 take = "M-t"     # take over a session a browser or phone controls
-profile = true   # agent sessions use your tmux (after `rlord tmux import`)
+profile = true   # agent sessions use your tmux (after `rlord tmux import`);
+                 # "keys": only your keys, with rlord's look
 mouse = true     # click and scroll in the list, the overlay and agent panes
                  # (drag-select then needs Shift; Option in some macOS
                  # terminals). An imported profile's own setting wins in
                  # agent sessions.
+bar_tint = "mix" # agent sessions' bar: "iris", "teal", "slate", or "mix"
+                 # (each session one of them, the same one every time)
+option_chars = "auto" # macOS: an Alt key (M-d) also works as the character
+                      # Option types without Option as Meta (∂). "auto": only
+                      # on a U.S. or ABC keyboard layout; true/false force it.
 
 # Archiving a session writes a short summary of what it did (once, in the
 # background, on a cheap model), shown and searched with archived sessions.
@@ -1211,15 +1423,21 @@ opencode_summary_model = ""     # for OpenCode sessions too big to summarize
 summary_max_tokens = 150000   # bigger conversations: summarized from excerpts
 
 # `rlord update`: "stable" releases, or "dev" for the newest of any kind
-# (development builds, macOS only, included).
+# (development builds, macOS only, included). Once a day the daemon asks
+# GitHub for the newest release on that channel and the list's header
+# says when one is out; check = false turns that off.
 [update]
 channel = "stable"
+check = true
 
 # A session stopped by a usage limit shows "limited until <time>". Ask the
 # overlord (or `rlord resume-after-limit`) to pick it up when the limit
 # resets: it is sent this message then, if nobody touched it meanwhile.
+# auto_resume = true picks up every limited session that way by itself;
+# false never does. Unset, rlord asks you once (at the first limit).
 [limits]
 resume_message = "continue"
+# auto_resume = false
 
 # The web UI: an opt-in plugin (`rlord web install`), on 127.0.0.1 only.
 # `rlord web` starts it for the daemon's run; enabled = true starts it with
@@ -1256,11 +1474,56 @@ mod tests {
     #[test]
     fn a_bool_is_written_as_one() {
         let t = "[web]\nenabled = true   # mine\nport = 47900\n";
-        let out = set_value_of(t, "web", "enabled", toml_edit::Value::from(false)).unwrap();
+        let out = set_item_in(t, "web", "enabled", toml_edit::Value::from(false)).unwrap();
         assert_eq!(out, "[web]\nenabled = false   # mine\nport = 47900\n");
         let c: Config = toml::from_str(&out).unwrap();
         assert!(!c.web.enabled);
         assert_eq!(c.web.port, 47900);
+    }
+
+    #[test]
+    fn auto_resume_is_unset_true_or_false() {
+        let load = |t: &str| toml::from_str::<Config>(t).unwrap().limits;
+        let unset = load("[limits]\nresume_message = \"go\"\n");
+        assert_eq!(unset.auto_resume, None);
+        assert!(!unset.auto_resume_on());
+        assert_eq!(load("").auto_resume, None);
+        let on = load("[limits]\nauto_resume = true\n");
+        assert_eq!(on.auto_resume, Some(true));
+        assert!(on.auto_resume_on());
+        let off = load("[limits]\nauto_resume = false\n");
+        assert_eq!(off.auto_resume, Some(false));
+        assert!(!off.auto_resume_on());
+        assert!(toml::from_str::<Config>("[limits]\nauto_resume = \"yes\"\n").is_err());
+    }
+
+    #[test]
+    fn auto_resume_is_saved_keeping_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# mine\n[limits]\nresume_message = \"go on\"  # here\n",
+        )
+        .unwrap();
+        Config::set_auto_resume_at(&path, true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine") && text.contains("# here"), "{text}");
+        let c = Config::load_at(&path).unwrap();
+        assert_eq!(c.limits.auto_resume, Some(true));
+        assert_eq!(c.limits.resume_message, "go on");
+        Config::set_auto_resume_at(&path, false).unwrap();
+        assert_eq!(
+            Config::load_at(&path).unwrap().limits.auto_resume,
+            Some(false)
+        );
+        // No file yet: one with only that.
+        let fresh = dir.path().join("new.toml");
+        Config::set_auto_resume_at(&fresh, true).unwrap();
+        assert_eq!(
+            Config::load_at(&fresh).unwrap().limits.auto_resume,
+            Some(true)
+        );
     }
 
     #[test]
@@ -1407,6 +1670,31 @@ mod tests {
         // (`~` itself expands to $HOME, which is absolute when set.)
         if std::env::var_os("HOME").is_some_and(|h| h.to_string_lossy().starts_with('/')) {
             assert!(absolute_dir("~/x").unwrap().ends_with("/x"));
+        }
+    }
+
+    /// `[tmux] profile`: the old bools still read, plus `"keys"`; and each
+    /// writes back as it reads.
+    #[test]
+    fn tmux_profile_reads_bool_or_keys() {
+        let read = |v: &str| toml::from_str::<Config>(&format!("[tmux]\nprofile = {v}\n"));
+        assert_eq!(read("true").unwrap().tmux.profile, ProfileMode::Full);
+        assert_eq!(read("false").unwrap().tmux.profile, ProfileMode::Off);
+        assert_eq!(read("\"keys\"").unwrap().tmux.profile, ProfileMode::Keys);
+        let e = read("\"look\"").unwrap_err().to_string();
+        assert!(e.contains("\"keys\""), "{e}");
+        assert!(read("3").is_err());
+        assert_eq!(Config::default().tmux.profile, ProfileMode::Full);
+        for (m, toml) in [
+            (ProfileMode::Off, "false"),
+            (ProfileMode::Keys, "\"keys\""),
+            (ProfileMode::Full, "true"),
+        ] {
+            assert_eq!(read(toml).unwrap().tmux.profile, m);
+            let mut c = Config::default();
+            c.tmux.profile = m;
+            let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.tmux.profile, m);
         }
     }
 

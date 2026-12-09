@@ -99,8 +99,10 @@ without checking, so create it yourself; your home folder itself is
 taken only after a second `enter`, since the finder then scans all of
 it; a system folder or a repo is refused). `enter` saves
 it. With an overlord, an optional box lets you describe it in your own
-words instead ("work in ~/ko, personal in ~/proj"): the overlord reopens
-the form with its reading of that, and saving saves what it shows. `esc`
+words instead ("work in ~/ko, personal in ~/proj"): saving then sends
+it to the overlord as a message and opens its overlay, and the overlord
+reopens the form with its reading of that. Saving that saves what it
+shows. `esc`
 puts it off until the next start; `ctrl-d` there stops asking (with no code
 folder, the finder then lists only repos you've used, unless `repo_roots`
 is set). `:setup` opens it any time, `rlord setup [PATH]` does the same
@@ -152,8 +154,29 @@ runs a command.
   10s of the last thing typed into it, or while you are typing in a
   terminal showing that session (used in the last 5s; typing to the
   overlord in its overlay doesn't count). A waiting message that is held
-  back says why once in the session's log. A restart, stop or archive
+  back says why once in the session's log, and its row shows `✉`
+  (`✉ draft` when unsent text holds it, `✉ stash` while waiting for
+  Claude to restore a stashed draft; hover for why). A restart, stop or archive
   of the session waits for a paste in progress, and the other way round.
+- In a **Claude** session, a draft doesn't hold a message for long. Once
+  your unsent text has sat unchanged for 30s, rlord sets it aside with
+  Claude Code's own prompt stash (Ctrl+S; "draft stashed" shows under
+  the box) and sends the message. Claude Code puts your draft back by
+  itself once that turn is over; rlord never presses Ctrl+S to restore
+  it. Until rlord sees the draft back in the box, or you send a prompt
+  of your own, further messages to that session wait (`✉ stash`). Claude Code's
+  stash holds one draft, so rlord never stashes while one is already
+  stashed, and stops trying in a session for 10 minutes when Ctrl+S
+  didn't take the draft. If the message couldn't go in after the stash,
+  or a minute after the turn your draft still isn't seen back, the row
+  shows `⎘` ("draft may still be stashed"): with the box empty, press
+  Ctrl+S to restore (Ctrl+S with text in the box overwrites the stash),
+  or run `rlord stash-dismiss <session>` to tell rlord it's dealt with.
+  A restart of the session loses the stash with the process (logged). If `~/.claude/keybindings.json` (rlord
+  only reads it) binds Ctrl+S, or a chord starting with it, to anything
+  else, or binds `chat:stash` to any other key, rlord leaves the stash
+  alone and a draft holds messages as before. Codex and OpenCode have no
+  stash: a draft holds.
 - `rlord overlord ask` (and the list's `n` form) won't type into the
   overlord while it waits on you, or while its screen shows a dialog: its
   Enter would answer it. Answer it first.
@@ -320,8 +343,12 @@ want, as long as you like, and adjust the defaults (repo, or "let the
 overlord pick"; model; worktree; tags, prefilled with the group you're
 viewing). `Enter` adds a new line in the
 request; `shift-enter` (or `ctrl-s`) sends it. The overlord names the session and launches it.
-It may ask a quick question or do a little groundwork first (its overlay
-opens so you see it); say "launch as is" in the request to skip that. The
+Sending it takes you straight to the overlord's overlay: the form only
+sends it a message, and you can type the same request there yourself.
+The overlay's top row says so while the request is on its way (the
+overlord may still be starting) and for a moment after; if it can't be
+sent, the form comes back with why. It may ask a quick question or do a little
+groundwork first; say "launch as is" in the request to skip that. The
 session's first prompt is your request word for word. What the overlord
 found (file paths, your answers to its questions, related sessions) goes
 to the session separately, as **background**: labelled as the overlord's
@@ -404,6 +431,22 @@ B]] [-a]`.
 
 A fork shows `⑂` before its name; its details say what it was forked
 from, and the original's say its forks (`rlord show` too).
+
+### Sessions that change folder
+
+A Claude Code session can move itself into another worktree (its
+`EnterWorktree`) and keep its conversation there. rlord follows it: the
+list's folder, worktree and branch change with it, and a restart resumes
+it in the new place. If the folder its conversation is filed under is
+gone, the restart is refused and says how to bring it back (`git
+worktree add <folder> <branch>`); rlord never starts a session in a
+folder that is gone.
+
+To point a session somewhere by hand: `rlord move <session> [path]`, or
+ask the overlord. Without a path rlord finds the conversation on disk and
+uses its folder. It changes rlord's record only, never any files, and
+works for Claude Code sessions (Codex and OpenCode sessions don't change
+folder; a restart of one whose folder is gone is refused).
 
 ## Codex sessions
 
@@ -537,7 +580,23 @@ message (`[limits] resume_message`, "continue" by default;
 `send_to_session` types. A session you used in the meantime is left
 alone. If the limit hits again, it waits for the next reset. A scheduled
 resume shows as `↻` next to the time and survives restarting rlord.
-Nothing is resumed unless you ask.
+Nothing is resumed unless you ask, or turn on auto-resume (below).
+
+Or have rlord do this for every limited session by itself:
+`[limits] auto_resume = true` in `config.toml`. Each session stopped on a
+limit then gets a scheduled resume as above, except the overlords (switch
+agents instead); cancel one and it stays cancelled for that limit.
+`false` never resumes on its own. Until you choose, it is off. The first-run
+setup form offers it as an optional row ("ask me later" by default), and
+the first time a session hits a limit a dialog asks (`y` on, `n` off, Esc
+asks again next start). You can also ask the overlord to turn it on or
+off. The answer goes in your `config.toml`. Edited there by hand, it takes effect
+on `rlord reset` or the next start. Turning it off drops the resumes it
+scheduled; ones you asked for stay. None of the
+agents picks itself up when a limit resets (Claude Code's
+"auto-continue" is in its Desktop app only), so rlord does it. An
+OpenCode session is never resumed while OpenCode is counting down its
+own retry ("retrying in …").
 
 To call a scheduled resume off: right-click the session, "Cancel
 scheduled resume" (or `:cancel resume`), `rlord resume-after-limit
@@ -602,8 +661,8 @@ and thread index), so it doesn't matter what started them.
 
 - **Offered on first run**: while rlord has no sessions besides the
   overlord and Claude Code or Codex conversations exist, it offers this
-  once the code-folder form closes. `y` opens the
-  overlord and asks it to import your sessions, `d` stops asking, Esc asks
+  once the code-folder form closes. `y` sends the overlord a message
+  asking it to import your sessions and opens it, `d` stops asking, Esc asks
   again next start.
 - **Ask the overlord**: "import my sessions from the last month". It proposes
   which to import, archive or skip, with names and groups. Nothing is
@@ -623,6 +682,34 @@ and thread index), so it doesn't matter what started them.
 Claude Code and Codex conversations can be imported; OpenCode's can't yet.
 Headless runs (`claude -p`, `codex exec`) and Codex sub-agent threads
 aren't listed.
+
+### Coming from Agent Deck
+
+Moving over from Agent Deck (or another session manager) is a plan you
+make with the overlord, not a copy of your old setup. Tell it "I'm moving
+over from Agent Deck"; the first-run offer says so too when `agent-deck`
+is installed.
+
+- rlord reads Agent Deck (`agent-deck list --json -all`, and each
+  profile's `agent-deck status --json` when the listing leaves the status
+  out) and matches its sessions to the conversations it found. It never
+  stops or changes anything there.
+- The overlord summarises your setup there (sessions, groups and how deep
+  they nest, stale ones, near-duplicates, what still runs) and proposes a
+  layout for rlord with reasons: fewer, flatter groups, clearer names,
+  stale work archived or skipped. Change it as much as you like, or keep
+  your old layout. Nothing is imported until you approve.
+- `rlord import` shows each conversation's Agent Deck title and group, and
+  lists the Agent Deck sessions it couldn't match, with why (Gemini or
+  shell sessions, another machine, or older than `--since`).
+  `rlord import <id>` applies none of it: the name is what `--name` gives
+  (else the folder's), with no group.
+- A conversation still running in Agent Deck (or one whose state Agent
+  Deck didn't report) is imported stopped, like any other. Stop it there
+  first (`agent-deck session stop <id>`; the listing and the import give
+  the exact command), then open it in rlord. Running it in both forks the
+  conversation.
+- Only Claude Code and Codex sessions can come over from Agent Deck.
 
 ## Archived sessions and past work
 
@@ -676,9 +763,46 @@ its tools return an error. Add it like any other stdio server:
     opencode mcp add rlord -- rlord mcp     # OpenCode (add --global for every project)
 
 Tools that change things (sending to a session, stopping, archiving,
-renaming, tagging, moving the user's view, creating sessions) are only
-served to the overlord, which rlord starts with `rlord mcp --overlord`.
-A call to one of them on the read-only server is refused.
+renaming, tagging, moving the user's view, creating sessions) aren't on
+this read-only server: a call to one is refused. rlord serves them to
+the overlord (`rlord mcp --overlord`) and, with a permission prompt, to
+the sessions it starts (below).
+
+## rlord's tools in your sessions
+
+Every session rlord starts gets rlord's tools as its own MCP server,
+`rlord_session`, bound to that session. With them it can look up its
+own brief, related sessions and any session's history, and also start,
+fork, message, stop, tag or describe sessions, on its own or when you
+ask it to ("start a session for the API half", "tell the docs session
+the schema changed").
+
+- **Look-ups run unasked. Anything that changes a session or your
+  screen asks you first**, through the agent's own permission prompt,
+  the same as a shell command would. To let one run unasked, allow it
+  in your own agent settings (in Claude Code, "always allow" on the
+  prompt, or an allow rule for `mcp__rlord_session__<tool>`).
+- What a session does is recorded as that session's: a message it sends
+  says it is from that session, not from you or the overlord; a session
+  it starts says who started it in its log, its background and its
+  first prompt, and is linked to it.
+- A session can't stop, restart or message itself (Remote Control on
+  or off restarts it too), or touch or read the overlord. rlord caps how many sessions sessions start (10 an hour
+  from one, 20 from all of them) and how many messages one sends (30
+  an hour), as a backstop for a session running without prompts.
+- The overlord's own upkeep tools (`triage`, `recall`, the forms, the
+  import flow, resuming sessions after a usage limit and the
+  auto-resume setting) aren't served to sessions.
+- Look-ups can read any other session's screen and history unasked:
+  text from one session can reach another's context.
+- Codex on its background server and OpenCode get no MCP server (it
+  would mean writing your agent config). They call the same tools
+  through their shell, `rlord context <tool>` (`rlord context help`
+  lists them; `key=value` pairs take `true`/`false`, numbers and comma
+  lists where the tool wants them, or pass `--json '{…}'`), and every call
+  goes through their shell's permission prompt, look-ups included. It
+  needs rlord's socket, so a sandboxed agent (Codex) is told to run it
+  outside its sandbox.
 
 ## Remote Control (from your phone)
 
@@ -1003,8 +1127,18 @@ team, and a build from a free Apple ID stops opening after 7 days.
 
 rlord runs its own private tmux server (`tmux -L rlord`) with a generated
 config: no prefix key, mouse on. The only keys it binds are Option-D (to
-the list) and Option-O (the overlord). Agent sessions get a slim status bar:
-the session's name on the left, `⌥d list · ⌥o overlord` on the right. Click
+the list) and Option-O (the overlord), and on macOS the characters Option
+types for them (see "Option keys on macOS" below). Agent sessions get a slim status bar:
+the agent's marker, the session's name and its status (`○ your turn`, as in
+the list) on the left, `⌥d list` and `⌥o overlord` on the right. It sits on
+a band that matches your system's light or dark appearance when rlord's
+tmux starts, then follows your terminal's background when it reports one
+(tmux 3.6 and later; with two terminals attached, the last to report sets
+it for both). On Linux without a GNOME light/dark setting, the bar stays
+plain until the terminal reports. The band comes in three tints, iris, teal
+and slate: by default each session gets one of them, always the same one
+(`[tmux] bar_tint = "mix"`); set `bar_tint` to one of them to use it
+everywhere. Click
 a hint to do what its key does (with `[tmux] mouse` on; a click elsewhere
 on the bar is tmux's own). Your personal tmux is never
 touched. Starting `rlord` from inside your own tmux nests cleanly. Put your
@@ -1024,20 +1158,29 @@ and one session's profile never affects another.
 - `--dry-run` shows the report and writes nothing. `--remove` deletes the
   profile. Re-run the import after you change your config.
 - The profile is on for agent sessions by default (`[tmux] profile`).
-- The overlord keeps its own bar but gets your keys (prefix, root bindings,
-  copy mode) when a profile is imported.
+- **Your keys, rlord's look:** `[tmux] profile = "keys"`. Sessions get your
+  prefix, key bindings, copy-mode keys and behaviour options (mouse,
+  history, window numbering and the like), but keep rlord's status bar and
+  colours. Your light/dark theme hooks are left out too.
+- The overlord keeps its own bar but gets your key bindings, prefix and
+  copy-mode keys whenever agent sessions get your profile.
 - Agent sessions show rlord's keys on their status bar (`⌥d list · ⌥o
-  overlord`): in front of your status-right with the profile on, or on a
-  slim bar of their own without it. The hints are clickable either way.
+  overlord`): in front of your status-right with the whole profile on, or
+  on rlord's own bar (above) without it or with `"keys"`. The hints are
+  clickable either way.
 - Per session: `rlord tmux profile on|off|toggle|default [REF]`.
 - **To see the setup a new user gets** without removing your profile, open
   the list with `RLORD_TMUX_PROFILE=default rlord`. That run puts every
   agent session on rlord's own tmux; the next plain `rlord` puts your
-  profile back (`RLORD_TMUX_PROFILE=imported` forces it on). Running
-  sessions switch at once. To make it stick, set `[tmux] profile = false`
-  (takes effect on `rlord reset` or the next start).
+  profile back (`RLORD_TMUX_PROFILE=imported` forces it on, `keys` your
+  keys only). Running sessions switch at once. To make it stick, set
+  `[tmux] profile` (takes effect on `rlord reset` or the next start).
+  Switching away from the whole profile takes your theme hooks and the
+  pane colours they set off the server; anything else they set stays
+  until `rlord reset --hard`.
 - `rlord tmux profile` (outside a session) prints which setup is active
-  and why: `RLORD_TMUX_PROFILE`, `[tmux] profile`, or no profile imported.
+  (`imported`, `keys` or `default`) and why: `RLORD_TMUX_PROFILE`,
+  `[tmux] profile`, or no profile imported.
 - rlord tracks the agent's pane, so splits never confuse the preview or
   status.
 
@@ -1136,8 +1279,11 @@ mid-turn on a permission prompt or a question, until you answer); **your
 turn** (it finished; the next prompt is yours); **◔ bg N** (Claude Code
 only: its turn is over but N subagents it started in the background
 still run, so you are waiting on it; background shell commands such as a
-dev server don't count, the details list them); **stopped**.
-Filter with `status:needs`, `status:turn`, `status:bg`, `status:working`. (A session stopped on a
+dev server don't count, the details list them); **stopped**; **✕ error**
+(its last start failed: its pane died before the agent came up; the
+details and `rlord show` say what the pane showed, and `enter` starts it
+again).
+Filter with `status:needs`, `status:turn`, `status:bg`, `status:working`, `status:error`. (A session stopped on a
 usage limit shows that instead, and `status:limited` lists those: see
 "Usage limits".) Run `rlord install-hooks`
 again after updating rlord: "needs you" clearing when the agent moves on
@@ -1157,9 +1303,30 @@ digits `1`–`9` attach to the Nth listed session. The search box and
 `rlord ls <query>` share one syntax — free words match name/project/tag,
 and `status:needs` `tag:wip` `proj:wait2` `agent:claude`
 `sort:user` set typed filters. `o` cycles sorts, `O` reverses, `U` cycles
-what the Usage column shows. (macOS: make
-Option send Alt, e.g. kitty `macos_option_as_alt both`.) Option-D and
+what the Usage column shows. Option-D and
 Option-O are bindings in rlord's own tmux server (`rlord tmux bind|unbind`).
+
+**The back key always works, or rlord doesn't start.** Without it nothing
+brings you back from an agent session, so rlord refuses to start when
+`[tmux] back` is `""`, when tmux can't read it (write `M-d`, not `alt-d`),
+when your tmux holds it (a binding in `tmux.local.conf`, your prefix, or
+the prefix of your imported profile), or when another rlord key shares
+it. The message names the key, what holds it, and a free key to put in
+`config.toml`. If that happens while rlord runs (a config edit, a
+re-import), the list says so in its status line, and clears it once
+fixed. The overlord key gets only a warning: the list opens the overlord
+too.
+
+**Option keys on macOS.** Terminal.app and iTerm2 type `∂` for Option-D
+unless Option is set to send Meta (Terminal: Settings → Profiles →
+Keyboard → "Use Option as Meta key"; iTerm2: Profiles → Keys → Left Option
+key: Esc+; kitty: `macos_option_as_alt both`). With a U.S. or ABC keyboard
+layout, rlord's Option keys work either way: each is also bound to the
+character Option types for it (`∂` for Option-D, `ø` for Option-O), and
+the first time one arrives that way your terminal's status line says how
+to set it, so every other Option shortcut works too. On other layouts
+those characters are letters you type (ø, ß), so rlord leaves them alone
+(`[tmux] option_chars = "auto"`); `true` or `false` forces it on or off.
 
 The footer shows only the everyday keys. `?` opens a cheat sheet of every
 key; `:` opens a command launcher for the rest (`:keys`, `:setup`, `:sort created`,
@@ -1185,7 +1352,7 @@ Everything is configurable in `~/.config/robot-overlord/config.toml`
 (`rlord config init` writes a commented template; `rlord config show` prints
 the effective values): the layout (`side` — list left, live preview right — or
 `stack`), the preview refresh rate, every TUI key under `[keys]`, and the tmux
-bindings under `[tmux]` (set one to `""` to disable it).
+bindings under `[tmux]` (set one to `""` to disable it; `back` can't be).
 
 Sessions survive reboots: each session's agent conversation id lives in
 SQLite, so `rlord restart` brings the conversation back through the agent's
@@ -1208,6 +1375,28 @@ sometimes come out between stable releases; to get them, set in `~/.config/robot
 ```toml
 [update]
 channel = "dev"
+```
+
+Once a day (and when the daemon starts, if the last look is older than
+that) the daemon asks GitHub for the newest release on your channel: `gh
+release list` when the GitHub CLI works, else GitHub's public
+releases API (`api.github.com`) through `curl`. Nothing else is sent and
+nothing is installed. When that release is newer than the `rlord` you are
+running, the list's header says so in its top-right corner, with the
+command that updates your copy (by how you installed it):
+
+```
+↑ 1.21.0 available · brew upgrade rlord
+```
+
+On the `dev` channel the notice includes development builds only for a
+copy installed by `get.sh` or `rlord update`. A failed look stays quiet
+and is tried again an hour later. To turn the
+check off (no network call, no notice):
+
+```toml
+[update]
+check = false
 ```
 
 ## The daemon

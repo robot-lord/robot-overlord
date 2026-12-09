@@ -59,6 +59,10 @@ pub(crate) struct Want {
     /// The overlord's note and related sessions (checked).
     pub note: Option<String>,
     pub related: Vec<String>,
+    /// The worker session that asked for it (`launched_by`, set only by
+    /// `mcp::call_as`): its note is that session's, it is linked, and the
+    /// first prompt says who wrote it.
+    pub launcher: Option<Session>,
     /// A new worktree was asked for (`workspace`), with this branch (else
     /// one from the name).
     pub wants_worktree: bool,
@@ -449,6 +453,11 @@ pub(crate) fn want_in(db: &Db, params: &Value, git: Option<&GitNames>) -> Result
         .filter(|r| db.resolve_ref(r).map_or(true, |s| s.id != parent.id))
         .collect();
     let (note, related) = context::check(db, p_opt("context").as_deref(), &refs, None)?;
+    let launcher = methods::launcher_of(db, params)?;
+    // (The cap holds with its name put first.)
+    if let (Some(l), Some(n)) = (&launcher, &note) {
+        context::session_note(&l.name, n)?;
+    }
     let wants_worktree = params["workspace"] == true;
     // (As `rlord fork --branch` needs `--worktree`.)
     if p_opt("branch").is_some() && !wants_worktree {
@@ -484,6 +493,7 @@ pub(crate) fn want_in(db: &Db, params: &Value, git: Option<&GitNames>) -> Result
         model: p_opt("model"),
         note,
         related,
+        launcher,
         wants_worktree,
         branch: p_opt("branch"),
         worktree: None,
@@ -558,11 +568,26 @@ pub(crate) fn rows(
             source: "fork",
         },
     ];
-    add.extend(context::rows_from(
-        want.note.as_slice(),
-        &want.related,
-        "overlord",
-    ));
+    match &want.launcher {
+        None => add.extend(context::rows_from(
+            want.note.as_slice(),
+            &want.related,
+            "overlord",
+        )),
+        // A worker's fork: its note under its name, and a link to it.
+        Some(l) => {
+            let notes: Vec<String> = want
+                .note
+                .iter()
+                .map(|n| context::from_session(&l.name, n))
+                .collect();
+            let mut links = want.related.clone();
+            if l.id != p.id && !links.contains(&l.id) && links.len() < context::LINKS_MAX {
+                links.push(l.id.clone());
+            }
+            add.extend(context::rows_from(&notes, &links, context::SESSION_SOURCE));
+        }
+    }
     // Only what will be stored, once, here (`context::kept_rows`): a link
     // already copied, or a note the same as a copied one or an earlier
     // new one, isn't added again; so the file written before the rows are
@@ -585,7 +610,9 @@ pub(crate) fn rows(
             copied_links
                 .iter()
                 .copied()
+                // (Never the launcher's link: it may be the copied one.)
                 .filter(|r| !want.related.contains(&r.body))
+                .filter(|r| want.launcher.as_ref().is_none_or(|l| l.id != r.body))
                 .take(over),
         )
         .map(|r| r.id)
@@ -611,9 +638,17 @@ fn spec_of(want: &Want) -> Value {
         spec["remote_control_off"] = json!(true);
     }
     if let Some(o) = spec.as_object_mut() {
-        for k in ["remote_control", "remote_control_at", "codex_host"] {
+        for k in [
+            "remote_control",
+            "remote_control_at",
+            "codex_host",
+            "launched_by",
+        ] {
             o.remove(k);
         }
+    }
+    if let Some(l) = &want.launcher {
+        spec["launched_by"] = json!(l.id);
     }
     spec["agent"] = json!(want.agent.name());
     spec["prompt"] = json!(want.prompt);
@@ -717,7 +752,8 @@ pub(crate) fn finish(
     // Its flags and look-ups (the token first: its background names it).
     let spec = spec_of(want);
     let mut args = methods::start_args(db, base, id, agent, &spec, "", &project, false);
-    let text = context::launch_file_text_rows(db, base, id, &name, &copied, &add, now);
+    let header = methods::launch_header(want.launcher.as_ref());
+    let text = context::launch_file_text_rows(db, base, id, &name, &copied, &add, now, header);
     let carried = match context::write_file(base, id, &text) {
         Ok(_) => Some(mode),
         Err(e) => {
@@ -726,13 +762,21 @@ pub(crate) fn finish(
         }
     };
     args.extend(context::launch_args(carried, &bg_file));
-    let first = context::launch_prompt(want.prompt.as_deref(), carried, &bg_file);
+    // A session's words go in under a line saying whose they are.
+    let words = methods::launch_words(want.launcher.as_ref(), want.prompt.as_deref());
+    let by = want.launcher.as_ref().map(|l| l.name.as_str());
+    let first = context::launch_prompt_by(words.as_deref(), carried, &bg_file, by);
     // The user's words leave the command line (`first_prompt`).
     let placed =
-        crate::first_prompt::place(base, id, agent, first.as_deref(), want.prompt.is_some());
+        crate::first_prompt::place_by(base, id, agent, first.as_deref(), want.prompt.is_some(), by);
     let launch = launch(want, made, &project, placed.argv.as_deref(), &args)?;
     let tmux_name = methods::tmux_name_for(db, &name, None);
     let launch_spec = spec.to_string();
+    // (What the agent will report as its first prompt.)
+    let own = methods::own_first(
+        want.launcher.as_ref(),
+        placed.argv.as_deref().or(first.as_deref()),
+    );
     methods::start(
         db,
         Start {
@@ -751,17 +795,22 @@ pub(crate) fn finish(
             tmux_name: &tmux_name,
             daemon: false,
             forked_from: Some(&parent.id),
+            own_first: own,
             kv: fork_keys(want, id),
             background: Some(Background {
                 mode,
                 carried,
                 copy_from: Some((&parent.id, &except)),
                 rows: add,
+                header,
             }),
             event: (
                 "forked",
-                json!({"from": parent.id, "from_conversation": want.conversation,
-                       "workspace": workspace, "branch": branch}),
+                methods::launched_event(
+                    json!({"from": parent.id, "from_conversation": want.conversation,
+                           "workspace": workspace, "branch": branch}),
+                    want.launcher.as_ref(),
+                ),
             ),
         },
     )?;
@@ -1398,6 +1447,7 @@ mod tests {
             &copied,
             &add,
             50,
+            context::Header::Worker,
         );
         assert!(!text.contains("\"g\""), "{text}");
         assert!(text.contains("Forked from session"), "{text}");
@@ -1480,6 +1530,7 @@ mod tests {
             &copied,
             &add,
             50,
+            context::Header::Worker,
         );
         assert_eq!(text.matches("use the staging DB").count(), 1, "{text}");
     }

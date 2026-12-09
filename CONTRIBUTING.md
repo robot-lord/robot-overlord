@@ -40,7 +40,8 @@ rlord search <words> / rlord history <ref>        # past work
 Checking what a new user's tmux looks like while you have your own profile
 imported: `RLORD_TMUX_PROFILE=default rlord` (agent sessions switch to
 rlord's own bar and clickable hints for that run; a plain `rlord` switches
-back). `rlord tmux profile` says which setup is active and why.
+back; `RLORD_TMUX_PROFILE=keys rlord` shows your keys on rlord's look).
+`rlord tmux profile` says which setup is active and why.
 
 ### The web UI
 
@@ -58,8 +59,8 @@ cargo build -p robot-overlord-web && rlord web   # a checkout's rlord runs the r
 ```
 
 `scripts/demo/demo.sh --web DIR` sets up the demo with the plugin
-(`RLORD_DEMO_SOCKET` and `[web] port` in its config run a second demo
-beside another). `cargo xtask check-deps` keeps network crates out of
+(each demo has its own tmux server; another `[web] port` in its config
+runs a second one beside it, and `RLORD_DEMO_SOCKET` names its server). `cargo xtask check-deps` keeps network crates out of
 `rlord`; see "Web UI" in docs/architecture.md.
 
 ### The phone app
@@ -132,7 +133,10 @@ alone and never shows "needs you". Give the demo a short DIR: the daemon's
 unix socket lives under it.) It sets `RLORD_NO_LOGIN_SHELL=1` (rlord then
 never asks your login shell where an agent is, so only the stand-ins on the
 demo's PATH exist) and a stand-in `SHELL`: set both in any scratch rlord you
-build yourself, so it can never launch a real agent. `scripts/demo/screenshots.sh DIR` retakes the
+build yourself, so it can never launch a real agent. Each demo runs its
+own tmux server (`rlord-demo-<hash of DIR's path>`, in its `env.sh`), so a
+demo left running never mixes with a new one. Setting up a demo again in
+the same DIR stops the old one and wipes its files first. `scripts/demo/screenshots.sh DIR` retakes the
 README's images in `docs/images` with [vhs](https://github.com/charmbracelet/vhs).
 
 `scripts/demo/demo.sh --real-claude [--web] DIR` runs the real Claude Code
@@ -179,6 +183,13 @@ relay) and `tail -f DIR/fake-model.log` to watch the requests.
 interrupt an answer). `cargo xtask app test-term` starts such a demo by
 itself (its own tmux socket and web port, under `/tmp/rlord-term-<pid>`),
 with the relay and the engine, and fails on a `BLOCKED` line.
+
+To review a UI change, `cargo xtask ui-shots [--out DIR] [--keep]` builds
+this checkout into a fresh demo and has vhs shoot the list, an attached
+agent session and the overlord's overlay, in a dark and a light terminal.
+It writes the PNGs and one page to compare them (`target/ui-shots/index.html`),
+then stops the demo (`--keep` leaves it running). Needs `vhs`, `tmux`,
+`sqlite3` and `python3`.
 
 The website's phone screenshots (`public/img/phone-*.webp` in
 robot-lord/website) come from the same demo:

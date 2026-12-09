@@ -21,3 +21,5 @@ wasm-bindgen-cli-support = "=0.2.130"
 # same version as `uniffi` in crates/e2e-ffi, so no tool is downloaded.
 uniffi_bindgen = "=0.32.2"
 camino = "1"
+# The review page's inline images (ui_shots).
+base64 = "0.22"

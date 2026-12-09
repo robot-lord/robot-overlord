@@ -553,12 +553,35 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         hide_overlord(d);
         return Ok(json!({"overlord": "hidden"}));
     }
+    // Forced open (a form just sent the overlord a request): opened again
+    // on this terminal, never toggled shut. A record of one open here may
+    // be stale (a terminal closed with the overlay up leaves it behind),
+    // and tmux opens no second popup over one still up: this terminal's
+    // is closed first (others' are left alone).
+    if show == Some(true) {
+        let _ = tmux::close_popup(&client);
+    }
     let token = d
         .overlay_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // `landing`: a form just sent the overlord a request; the overlay
+    // shows it on its way (`overlord.outbox`).
+    // `--option-chars`: the overlay honours the Option-character fallback
+    // as the tmux bindings do (worked out here, once per daemon, so the
+    // overlay never asks the keyboard layout itself).
     let cmd = format!(
-        "exec {} overlay --token {token}",
+        "exec {} overlay --token {token}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if params["landing"] == true {
+            " --outbox"
+        } else {
+            ""
+        },
+        if !cfg!(test) && d.config().tmux.option_chars_on() {
+            " --option-chars"
+        } else {
+            ""
+        },
     );
     // When this conversation started and how many came before: the
     // overlord restarts on a fresh one after sitting idle. (With several
@@ -588,7 +611,10 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         &d.config().overlord.height,
         &title,
         &format!("fg={}", crate::overlord::color(&d.config())),
-        &crate::overlord::overlay_style(&d.config()),
+        // The terminal's own colours: the agent inside picked its text
+        // colours for those (a painted background clashed with them). The
+        // overlord's colour is on the border and title.
+        tmux::plain_popup_style(),
         &cmd,
     )?;
     *d.overlay.lock().expect("ui mutex") = Some((client, token));
@@ -723,6 +749,10 @@ pub fn ensure_running(d: &Daemon, r: &str) -> Result<rlord_core::types::Session>
     let hooks = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
         .then(|| d.restart_hooks(&id))
         .flatten();
+    // (Where its conversation is: looked at before the locks too.)
+    let look = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
+        .then(|| d.restart_look(&id))
+        .flatten();
     let s = {
         // (Its lock before the DB: a start or restart may follow.)
         let _session = d.sessions.lock(&id);
@@ -731,7 +761,11 @@ pub fn ensure_running(d: &Daemon, r: &str) -> Result<rlord_core::types::Session>
         if overlord::is_overlord_role(&s.role) {
             overlord::ensure(&db, &d.config(), &json!({}))?;
         } else if needs_start(&s) {
-            methods::session_restart(&db, &json!({"ref": s.id, "hooks_work": hooks}))?;
+            methods::session_restart_with(
+                &db,
+                &json!({"ref": s.id, "hooks_work": hooks}),
+                look.as_ref(),
+            )?;
         }
         db.resolve_ref(&s.id)?
     };
