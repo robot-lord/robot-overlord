@@ -114,3 +114,12 @@ branch also redesigns rlord's agent session bar.
   rename shows on the bar.
 - Gated tmux test (`RLORD_TMUX_TESTS=1`) needs a controlling tty: under an
   agent without one, run it via `script -q /dev/null cargo test …`.
+
+From review round 4 (not blocking, merged as is):
+
+- `sync_theme` also doesn't run when a session set to the whole profile starts through `sync_ref` (config `profile = false`), and `any_full` counts only running sessions, not stopped ones whose tmux session is still up.
+- The bar thread runs `tmux list-sessions` on most passes (stopped sessions keep `tmux_session`); filter on panes rlord tracks, or look again only when the session list changes.
+- `any_full` recomputes `mode(cfg)` and `exists()` per session; use `wanted_in` as `bar::pass` does.
+- `tmux_profile::derived(…, not_look)` duplicates `keys_only` (tests cover only `keys_only`).
+- `PROFILE_ENV` mirrors `cfg.tmux.profile_env` by hand at two call sites; pass the env into `write_conf`/`source_conf` instead. The "keys" case in `profile_off`'s older-session branch is dead.
+- `cargo xtask ui-shots` on tmux older than 3.6: `set-hook -R` does nothing, so both themes get the band of the host's appearance.
