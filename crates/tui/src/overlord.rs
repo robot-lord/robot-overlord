@@ -497,8 +497,13 @@ impl App {
         }
         Config::set_overlord(agent, model, effort)?;
         self.config = Config::load()?;
-        // The daemon reads it too: the effort is a launch flag.
-        client_call(&paths::socket_path(), "config.reload", json!({}))?;
+        // The daemon reads it too: the effort is a launch flag. (A back-key
+        // problem is the daemon's to report, not a reason to stop here.)
+        client_call(
+            &paths::socket_path(),
+            "config.reload",
+            json!({"allow_blocked": true}),
+        )?;
         Ok(())
     }
 
@@ -680,6 +685,16 @@ impl App {
 
     fn ui_cmd(&mut self, cmd: Value) {
         match cmd["cmd"].as_str() {
+            // Something the daemon has to tell the user (a key of rlord's
+            // stopped working, a terminal hint): the status line.
+            // (`clear`: a notice no longer true, cleared if still shown.)
+            Some("notice") => {
+                if let Some(t) = cmd["text"].as_str() {
+                    self.status_line = t.to_string();
+                } else if cmd["clear"].as_str() == Some(self.status_line.as_str()) {
+                    self.status_line.clear();
+                }
+            }
             Some("set_view") => {
                 self.mode = Mode::Normal;
                 self.apply_view(&cmd["view"]);

@@ -51,8 +51,16 @@ use tokio::net::{UnixListener, UnixStream};
 
 use rlord_core::config::Config;
 use rlord_core::db::Db;
-use rlord_core::{paths, tmux};
+use rlord_core::{nav_keys, paths, tmux};
 use rpc::{Request, Response};
+
+/// `Daemon::nav_problems`' memory.
+#[derive(Default)]
+struct NavState {
+    logged: Vec<String>,
+    /// Delivered to a list (not parked).
+    said: Vec<String>,
+}
 
 pub struct Daemon {
     db: Mutex<Db>,
@@ -78,6 +86,9 @@ pub struct Daemon {
     /// Last UI command sent while no TUI was subscribed, replayed to the
     /// next TUI that starts (if fresh).
     pending_ui: Mutex<Option<(std::time::Instant, Value)>>,
+    /// What `nav_problems` last logged and said in the list about
+    /// rlord's keys: each again only when it changes.
+    nav_state: Mutex<NavState>,
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -130,6 +141,7 @@ impl Daemon {
             notify,
             ui_view: Mutex::new(Value::Null),
             pending_ui: Mutex::new(None),
+            nav_state: Mutex::new(NavState::default()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -228,10 +240,14 @@ impl Daemon {
             cfg.tmux.profile_env = c.tmux.profile_env.take();
             *c = cfg;
         });
-        self.bind_nav_keys();
+        let report = self.bind_nav_keys();
         profile::sync_all(self, false);
         overlord::style(&self.db(), &self.config());
-        Ok(json!({"reloaded": true}))
+        Ok(json!({
+            "reloaded": true,
+            "nav_problems": report.messages(),
+            "back_blocked": report.blocked,
+        }))
     }
 
     /// Push a UI command to TUIs; park it for the next TUI if none is up.
@@ -277,13 +293,8 @@ impl Daemon {
     /// Install the navigation bindings on the tmux server. Best-effort: no
     /// server yet (nothing running) is normal at daemon start; we retry on
     /// every session launch.
-    pub fn bind_nav_keys(&self) {
+    pub fn bind_nav_keys(&self) -> nav_keys::Report {
         let cfg = self.config();
-        let bindings = cfg.tmux.bindings();
-        if let Some(verb) = cfg.tmux.switch_overlap() {
-            tracing::warn!(key = %cfg.tmux.overlord_switch, bound_to = verb,
-                "[tmux] overlord_switch is also another rlord key, so the overlay's switch key is off: change one in config.toml");
-        }
         // Terminals moving or changing focus tell the attention queue.
         // (Never from tests: they must not touch rlord's own server.)
         let hooks = if cfg!(test) {
@@ -294,15 +305,71 @@ impl Daemon {
         if let Err(e) = hooks {
             tracing::debug!(error = %e, "presence hooks not set (no tmux server yet?)");
         }
-        match tmux::bind_nav_keys(&methods::rlord_bin(), &bindings, cfg.tmux.mouse) {
-            Ok(conflicts) => {
-                for c in conflicts {
-                    tracing::warn!(key = %c.key, bound_to = %c.bound_to,
-                        "nav key skipped: already taken — change [tmux] in config.toml");
-                }
-            }
-            Err(e) => tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)"),
+        // (Never from tests either, nor the user's imported profile.)
+        let bin = (!cfg!(test)).then(methods::rlord_bin);
+        let profile = if cfg!(test) {
+            nav_keys::Profile::Skip
+        } else {
+            nav_keys::Profile::Read(cfg.tmux.profile_env.as_deref())
+        };
+        let report = nav_keys::bind_and_check(&cfg, bin.as_deref(), profile);
+        let mut other = report.skipped.clone();
+        if let Some(verb) = cfg.tmux.switch_overlap() {
+            other.push(format!(
+                "[tmux] overlord_switch ({}) is also the {verb} key, so the overlay's \
+                 switch key is off: change one in config.toml",
+                cfg.tmux.overlord_switch
+            ));
         }
+        self.nav_problems(&report, other);
+        report
+    }
+
+    /// What stops rlord's back and overlord keys (`nav_keys::Report`):
+    /// logged once while it stays the same, and said in the list when it
+    /// changes. rlord refuses to start on a back key that doesn't work;
+    /// this covers what changes while it runs (config.toml edited and
+    /// reloaded, a profile re-imported with that key as its prefix). Once
+    /// fixed, the list's stale notice is cleared.
+    fn nav_problems(&self, report: &nav_keys::Report, other: Vec<String>) {
+        let msgs = report.messages();
+        let mut st = self.nav_state.lock().expect("nav mutex");
+        let logged: Vec<String> = msgs.iter().chain(&other).cloned().collect();
+        if st.logged != logged {
+            if let Some(m) = &report.blocked {
+                tracing::error!("{m}");
+            }
+            for m in report.warnings.iter().chain(&other) {
+                tracing::warn!("{m}");
+            }
+            st.logged = logged;
+        }
+        // Said only to a list that is up (never parked: a list starting
+        // later checks for itself), and marked said only then.
+        if st.said != msgs && self.tui_count() > 0 {
+            let cmd = match msgs.first() {
+                Some(first) => json!({"cmd": "notice", "text": first}),
+                None => json!({"cmd": "notice", "clear": st.said.first()}),
+            };
+            let _ = self
+                .notify
+                .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+            st.said.clone_from(&msgs);
+        }
+    }
+
+    /// `keys.option_char`: whether the one-time Option-as-Meta notice was
+    /// shown (kv `option_char_notice`); `mark: true` records that it now
+    /// was. The `rlord nav` that saw the character shows it on its
+    /// terminal and marks it only once shown.
+    fn option_char_seen(&self, params: &Value) -> Result<Value> {
+        const SHOWN: &str = "option_char_notice";
+        let db = self.db();
+        if params["mark"] == true {
+            db.kv_set(SHOWN, &rlord_core::types::now_ms().to_string())?;
+            return Ok(json!({"shown": true}));
+        }
+        Ok(json!({"shown": db.kv_get(SHOWN)?.is_some()}))
     }
 
     /// Startup housekeeping: drain spooled hook events, then reconcile
@@ -1068,7 +1135,7 @@ impl Daemon {
             "admin.reset" => ui::reset(self, params),
             "tmux.profile" => profile::profile(self, params),
             "tmux.profile_mode" => profile::profile_mode(self, params),
-            "tmux.reload" => profile::reload(self),
+            "tmux.reload" => profile::reload(self).and_then(refuse_blocked),
             "ui.overlay.close_on" => ui::close_overlay_on(self, params),
             "ui.overlay.report" => {
                 // The overlay closed itself (Option-O inside it, or exit).
@@ -1094,7 +1161,12 @@ impl Daemon {
             // a `ui.` call wakes the attention watcher.)
             "overlord.outbox" => Ok(self.outbox.view()),
             "keys.list" => ui::keys_list(self),
-            "config.reload" => self.reload_config(),
+            "keys.option_char" => self.option_char_seen(params),
+            // `allow_blocked`: a caller reloading for something else (the
+            // overlord setup dialog) gets the back-key problem reported
+            // in `back_blocked`, not as an error.
+            "config.reload" if params["allow_blocked"] == true => self.reload_config(),
+            "config.reload" => self.reload_config().and_then(refuse_blocked),
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
@@ -1646,6 +1718,20 @@ fn take_status_filter(params: &mut Value) -> Option<(Vec<Overlay>, Vec<String>)>
         params["status"] = json!([]);
     }
     Some((taken, others))
+}
+
+/// A reload (`config.reload`, `tmux.reload`) after which the back key
+/// doesn't work (`back_blocked`): an error for the caller, saying why.
+/// The rest of it applied. rlord's earlier back key usually stays bound
+/// (`tmux::bind_nav_keys`), but not in every case, so the message doesn't
+/// promise it.
+fn refuse_blocked(v: Value) -> Result<Value> {
+    match v["back_blocked"].as_str() {
+        Some(why) => {
+            anyhow::bail!("{why}. Fix it before opening an agent session: there may be no key back to the list until then")
+        }
+        None => Ok(v),
+    }
 }
 
 #[cfg(test)]
@@ -3318,5 +3404,19 @@ mod tests {
         let s = get();
         assert_eq!(s.agent_session.as_deref(), Some("thread-3"));
         assert_eq!(s.status, rlord_core::types::Status::Idle);
+    }
+
+    /// A reload leaving the back key blocked is an error for the caller,
+    /// saying why; otherwise its result passes through.
+    #[test]
+    fn a_reload_that_blocks_the_back_key_is_refused() {
+        let ok = json!({"reloaded": true, "back_blocked": null});
+        assert_eq!(super::refuse_blocked(ok.clone()).unwrap(), ok);
+        let e = super::refuse_blocked(json!({"back_blocked": "back is off"})).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.starts_with("back is off.") && e.contains("no key back to the list"),
+            "{e}"
+        );
     }
 }

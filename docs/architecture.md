@@ -1925,7 +1925,63 @@ The bindings are installed by the daemon at startup and whenever it creates a
 tmux session (idempotent), and by the TUI at launch; `rlord tmux unbind`
 removes them. They live in the root table because tmux key tables are
 per-client, not per-session — the cost is that these keys are global on your
-tmux server, so each is configurable and can be set to `""` to disable.
+tmux server, so each is configurable and can be set to `""` to disable
+(except `back`, below).
+
+**The back key is guarded** (`core/src/nav_keys.rs`). It is the only way
+from an agent session to the list, so an unbound one strands the user.
+`nav_keys::bind_and_check` is the one check (the TUI's start, `rlord tmux
+bind`, the daemon): it binds the keys and classifies what stops `back`
+and `overlord` (`issues`): off (`""`), spelled the list's way (`alt-d`:
+tmux writes `M-d`), another rlord key on it (bound later, so it wins),
+what `tmux::bind_nav_keys` refused or tmux rejected (a root binding of
+the user's, the server's prefix, a key tmux doesn't know), or the
+imported profile's prefix (tmux reads a prefix before any key table, so
+it kills the binding in profile sessions). The suggested fix is never a
+key that is busy (rlord's other keys, prefixes, anything bound on the
+server); with none free it names none. A `back` issue blocks: `rlord`
+refuses to start, before exec'ing tmux for what the config alone shows,
+and inside rlord's tmux (a message, Enter, exit) once it has bound the
+keys. An `overlord` issue is a warning in the list's status line. While
+running, `Daemon::bind_nav_keys` re-checks on every bind (config reload,
+`tmux.reload` after an import, reset), logs a problem once while it stays
+the same, and sends a `notice` UI command to a list that is up when the
+set of problems changes (not parked: a list starting later checks for
+itself), clearing it once fixed. A `config.reload` or `tmux.reload` that
+leaves `back` blocked returns an error to its caller, and while no key
+for `home` gets bound `bind_nav_keys` keeps rlord's earlier `home`
+binding rather than unbinding it as stale. That doesn't cover every
+case (a later rlord key on the old key, or a new back key the profile's
+prefix swallows), so the error doesn't promise it; the next start
+refuses either way. The key screen can't turn `back` off
+(`keys::SLOTS`). Per-session profile overrides (`rlord tmux profile on`
+with the config off) aren't checked.
+
+**Option-character fallback (macOS).** Terminal.app and iTerm2 don't send
+Option as Meta by default: ⌥d types `∂`, and an `M-d` binding never
+fires. `tmux::bind_nav_keys` therefore binds, beside every `M-<letter>`
+key it binds, the character Option+letter types on the US layout
+(`keys::option_fallback`, one table in `keys.rs`; `e i n u` and the
+backtick are dead keys there and get none), in both the root and the
+profile table, running the same nav with `--option-char`. Never over a
+user's binding (root or their profile's table) or a key of rlord's
+(primary keys win); keys compare however spelled (`keys::same_key`:
+config.toml's `m-d` is tmux's `M-d`); a fallback tmux
+won't bind is logged and skipped; fallbacks still wanted stay bound
+across binds, and go with their key. `[tmux] option_chars = "auto"` (the
+default) turns it on only while the Mac's keyboard layout is U.S. or ABC
+(`keys::us_layout`: `defaults read com.apple.HIToolbox
+AppleEnabledInputSources`, once per process; unknown is off), since on
+other layouts those characters are letters people type (ø, ß); `true`
+and `false` force it. The overlay is a popup (tmux's tables don't reach
+it), so it maps the characters itself (`keys::from_option_char`), only
+when the fallback is on: the daemon works that out once and passes
+`--option-chars` to `rlord overlay`. The first fallback press shows, on that
+terminal's status line, how to set Option as Meta: `rlord nav` checks a
+server flag (`@rlord-option-notice`), then the daemon's record
+(`keys.option_char`, kv `option_char_notice`), and marks it only once
+shown. Every new `M-` key rlord binds must go through `bind_nav_keys` to
+get this.
 
 ## Configuration
 

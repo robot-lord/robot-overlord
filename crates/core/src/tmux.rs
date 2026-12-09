@@ -232,7 +232,7 @@ pub fn cleanup_default_server() -> Vec<String> {
         .unwrap_or_default()
         .lines()
     {
-        if line.contains("rlord nav ") {
+        if is_rlord_nav(line) {
             if let Some(key) = line.split_whitespace().nth(3) {
                 tmux(&["unbind-key", "-n", key]);
             }
@@ -1220,14 +1220,11 @@ pub struct AgentBar<'a> {
 /// own bar.
 pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool> {
     let t = format!("{}:", exact(name));
-    if bar.hints.is_empty() {
-        // No rlord keys bound: nothing to show (and no bar of our own).
+    // No rlord keys bound (rlord doesn't start without its back key, so
+    // only for a moment, e.g. a config changed while running): the
+    // user's bar gets none, rlord's own keeps its left side.
+    if bar.hints.is_empty() && profile_on {
         run(&["set-option", "-t", &t, HINTS_OPT, ""])?;
-        if !profile_on {
-            for opt in crate::tmux_bar::BAR_OPTIONS {
-                let _ = run(&["set-option", "-u", "-t", &t, opt]);
-            }
-        }
         return Ok(false);
     }
     if profile_on {
@@ -1400,11 +1397,26 @@ pub fn plain_popup_style() -> &'static str {
 const HINTS_OPT: &str = "@rlord-hints";
 const HINTS_REF: &str = "#{E:@rlord-hints}";
 
+/// Whether a tmux binding's command is rlord's own nav (`rlord nav …`),
+/// however the binary's path is quoted (`'/a b/rlord' nav home`).
+pub fn is_rlord_nav(cmd: &str) -> bool {
+    // The binary's name right before ` nav `, bare or closing a quote: not
+    // any command that happens to say "rlord" and "nav".
+    [
+        "rlord nav ",
+        "rlord' nav ",
+        "rlord\" nav ",
+        "rlord\\\" nav ",
+    ]
+    .iter()
+    .any(|p| cmd.contains(p))
+}
+
 /// Whether `key` in the root table runs rlord's nav (it's skipped when the
 /// user's own binding already holds it).
 pub fn nav_key_bound(key: &str) -> bool {
     run(&["list-keys", "-T", "root", key])
-        .map(|o| o.contains("rlord") && o.contains(" nav "))
+        .map(|o| is_rlord_nav(&o))
         .unwrap_or(false)
 }
 
@@ -1628,11 +1640,37 @@ pub fn profile_state(name: &str) -> ProfileMode {
 
 const HOME_OPTION: &str = "@rlord_home";
 
-/// A requested navigation key that rlord refused to take over.
+/// What an Option-character fallback adds to its nav command
+/// (`bind_nav_keys`): `rlord nav home --option-char`.
+pub const OPTION_CHAR_FLAG: &str = "--option-char";
+
+/// One nav binding, in the root table and the profile's: sessions with
+/// the user's profile use their own key table (it does not fall back to
+/// root), so rlord's keys must be there too.
+fn bind_nav(key: &str, cmd: &str) -> Result<()> {
+    run(&["bind-key", "-n", key, "run-shell", "-b", cmd])?;
+    run(&["bind-key", "-T", PROFILE_TABLE, key, "run-shell", "-b", cmd])?;
+    Ok(())
+}
+
+/// A requested navigation key that rlord refused to take over, or that
+/// tmux refused to bind (`rejected`: not a key tmux knows; `bound_to`
+/// then says what tmux said).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyConflict {
     pub key: String,
     pub bound_to: String,
+    pub rejected: bool,
+}
+
+/// What `bind_nav_keys` did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NavBind {
+    /// The keys it didn't bind, and why.
+    pub conflicts: Vec<KeyConflict>,
+    /// Every key in the root table before it bound, except rlord's own
+    /// nav bindings (for suggesting a free one: `nav_keys`).
+    pub root: Vec<String>,
 }
 
 /// Install `key → run-shell "<bin> nav <verb>"` in the root key table for each
@@ -1641,52 +1679,121 @@ pub struct KeyConflict {
 /// user's prefix or already bound to something that isn't ours is **skipped**
 /// and reported, never overridden. Idempotent. `mouse`: `[tmux] mouse`
 /// (passed in, so callers and tests decide, not the user's config file).
+/// Keys compare however spelled (`keys::same_key`: config.toml's `m-d` is
+/// tmux's `M-d`).
+///
+/// `option_chars` (`TmuxKeys::option_chars_on`: macOS): each `M-<letter>`
+/// key bound is also bound to the character Option+letter types when the
+/// terminal doesn't send Option as Meta (`keys::option_fallback`: `∂` for
+/// `M-d`), running the same nav with `--option-char` (the first press
+/// says how to fix the terminal). Every `M-` key rlord binds must go
+/// through here to get it. Same rule as the key itself: never over a
+/// binding of the user's (root or their profile's table), and never over
+/// one of rlord's own keys (a primary key always wins); then skipped
+/// quietly, as is a fallback tmux won't bind: the key itself works.
+///
+/// A key tmux won't bind (`alt-d`: tmux spells it `M-d`) is reported
+/// (`rejected`), not an error. No key bound for `home` (back): rlord's
+/// earlier `home` binding is kept, never left without a way back.
+/// Err: no tmux server (nothing to bind on).
 pub fn bind_nav_keys(
     bin: &str,
     bindings: &[(&str, &str)],
     mouse: bool,
-) -> Result<Vec<KeyConflict>> {
-    for key in installed_nav_keys()? {
-        if !bindings.iter().any(|(k, _)| *k == key) {
-            let _ = run(&["unbind-key", "-n", &key]);
-            let _ = run(&["unbind-key", "-T", PROFILE_TABLE, &key]);
-        }
-    }
+    option_chars: bool,
+) -> Result<NavBind> {
+    use crate::keys::same_key;
+    // (Fails without a server: then nothing is bound or unbound.)
+    let root = parse_bindings(&run(&["list-keys", "-T", "root"])?);
     let prefix = run(&["show-options", "-gv", "prefix"]).unwrap_or_default();
-    let root = root_bindings()?;
+    // The table of sessions on the user's profile: theirs, plus rlord's keys.
+    let profile = table_bindings(PROFILE_TABLE).unwrap_or_default();
+    // The user's binding on `k` in `table`, not rlord's.
+    let theirs = |table: &std::collections::HashMap<String, String>, k: &str| {
+        table
+            .iter()
+            .find(|(t, c)| same_key(t, k) && !is_rlord_nav(c))
+            .map(|(_, c)| c.clone())
+    };
     let mut conflicts = Vec::new();
+    // (key, command), as bound.
+    let mut bound: Vec<(String, String)> = Vec::new();
     let mut clickable = Vec::new();
     for (key, verb) in bindings {
-        if *key == prefix {
+        if same_key(key, &prefix) {
             conflicts.push(KeyConflict {
                 key: key.to_string(),
                 bound_to: "your tmux prefix".into(),
+                rejected: false,
             });
             continue;
         }
-        if let Some(cmd) = root.get(*key).filter(|c| !c.contains("rlord nav ")) {
+        if let Some(cmd) = theirs(&root, key) {
             conflicts.push(KeyConflict {
                 key: key.to_string(),
-                bound_to: cmd.clone(),
+                bound_to: cmd,
+                rejected: false,
             });
             continue;
         }
         let cmd = format!("{} nav {verb}", shell_quote(bin));
+        // (Rebinding a key that is already rlord's is in place: no gap.)
+        if let Err(e) = bind_nav(key, &cmd) {
+            conflicts.push(KeyConflict {
+                key: key.to_string(),
+                bound_to: format!("{e:#}"),
+                rejected: true,
+            });
+            continue;
+        }
         if let Some(range) = hint_range(verb) {
             clickable.push((range, cmd.clone()));
         }
-        run(&["bind-key", "-n", key, "run-shell", "-b", &cmd])?;
-        // Sessions with the user's profile use their own key table (it does
-        // not fall back to root): rlord's keys must be there too.
-        run(&[
-            "bind-key",
-            "-T",
-            PROFILE_TABLE,
-            key,
-            "run-shell",
-            "-b",
-            &cmd,
-        ])?;
+        bound.push((key.to_string(), cmd));
+    }
+    // Each bound key's fallback, unless a key of rlord's (any primary, or
+    // an earlier fallback) or of the user's is on that character.
+    let mut fallbacks: Vec<String> = Vec::new();
+    if option_chars {
+        for (key, cmd) in &bound {
+            let Some(c) = crate::keys::option_fallback(key).map(String::from) else {
+                continue;
+            };
+            let rlords = bindings.iter().any(|(k, _)| same_key(k, &c))
+                || fallbacks.iter().any(|f| same_key(f, &c));
+            if rlords {
+                tracing::debug!(key = %c, "Option-character fallback skipped: one of rlord's keys");
+            } else if let Some(t) = theirs(&root, &c).or_else(|| theirs(&profile, &c)) {
+                tracing::debug!(key = %c, bound_to = %t,
+                    "Option-character fallback skipped: your tmux binds it");
+            } else {
+                match bind_nav(&c, &format!("{cmd} {OPTION_CHAR_FLAG}")) {
+                    Ok(()) => fallbacks.push(c),
+                    Err(e) => tracing::warn!(key = %c, error = %format!("{e:#}"),
+                        "Option-character fallback not bound"),
+                }
+            }
+        }
+    }
+    // rlord bindings left over from a previous config: a key or fallback
+    // no longer wanted. Kept while no key for `home` is bound: an earlier
+    // way back beats none (`nav_keys` reports why).
+    // (A home key is bound only if no later rlord key took the same key:
+    // tmux keeps the last binding.)
+    let home_bound = bound.iter().enumerate().any(|(i, (k, c))| {
+        c.ends_with(" nav home") && !bound[i + 1..].iter().any(|(l, _)| same_key(l, k))
+    });
+    for key in installed_keys(&root) {
+        let wanted = bound.iter().any(|(k, _)| same_key(k, &key))
+            || fallbacks.iter().any(|f| same_key(f, &key));
+        let home = root.get(&key).is_some_and(|c| c.contains(" nav home"));
+        if !wanted && (home_bound || !home) {
+            let _ = run(&["unbind-key", "-n", &key]);
+            // (Only rlord's: the user's own binding there stays.)
+            if profile.get(&key).is_some_and(|c| is_rlord_nav(c)) {
+                let _ = run(&["unbind-key", "-T", PROFILE_TABLE, &key]);
+            }
+        }
     }
     // A click on a hint (`hint_range`) does what its key does. Only with
     // `[tmux] mouse` on; otherwise the click rlord bound before (mouse on
@@ -1712,7 +1819,15 @@ pub fn bind_nav_keys(
     } else {
         reset_status_click();
     }
-    Ok(conflicts)
+    Ok(NavBind {
+        conflicts,
+        // (Not rlord's own: those are free for rlord's keys.)
+        root: root
+            .into_iter()
+            .filter(|(_, c)| !is_rlord_nav(c))
+            .map(|(k, _)| k)
+            .collect(),
+    })
 }
 
 /// Said once per daemon: a user's own status click keeps rlord's off.
@@ -1848,14 +1963,7 @@ pub fn key_env() -> (Bindings, Bindings, Vec<String>) {
         }
     }
     let session = std::fs::read_to_string(crate::tmux_profile::session_path()).unwrap_or_default();
-    for line in session.lines() {
-        if let Some(rest) = line.strip_prefix("set-option ") {
-            let (opt, val) = rest.split_once(' ').unwrap_or((rest, ""));
-            if matches!(opt, "prefix" | "prefix2") {
-                prefixes.push(val.trim().trim_matches('"').to_string());
-            }
-        }
-    }
+    prefixes.extend(crate::tmux_profile::prefixes(&session));
     prefixes.retain(|p| !p.is_empty() && p != "None");
     prefixes.dedup();
     (table("root"), table(PROFILE_TABLE), prefixes)
@@ -1878,19 +1986,39 @@ pub fn client_termtype() -> String {
     run(&["display-message", "-p", "#{client_termtype}"]).unwrap_or_default()
 }
 
-/// `key → command` for every root-table binding on the server.
-fn root_bindings() -> Result<std::collections::HashMap<String, String>> {
-    table_bindings("root")
+/// A server-wide flag (`@` option) rlord set: whether it is.
+pub fn server_flag(name: &str) -> bool {
+    run(&["show-options", "-gqv", name]).is_ok_and(|v| !v.trim().is_empty())
+}
+
+/// Set a server-wide flag (`server_flag`).
+pub fn set_server_flag(name: &str) -> Result<()> {
+    run(&["set-option", "-g", name, "1"])?;
+    Ok(())
+}
+
+/// A message on `client`'s status line, held `ms` milliseconds.
+pub fn display_message_for(client: &str, msg: &str, ms: u32) -> Result<()> {
+    run(&["display-message", "-c", client, "-d", &ms.to_string(), msg])?;
+    Ok(())
+}
+
+/// `client`'s terminal (`client_termtype`; may be empty).
+pub fn client_termtype_of(client: &str) -> String {
+    run(&["display-message", "-p", "-c", client, "#{client_termtype}"]).unwrap_or_default()
 }
 
 /// `key → command` for every binding in one key table.
 fn table_bindings(table: &str) -> Result<std::collections::HashMap<String, String>> {
-    let out = match run(&["list-keys", "-T", table]) {
-        Ok(o) => o,
-        Err(_) => return Ok(Default::default()), // no server
-    };
-    Ok(out
-        .lines()
+    match run(&["list-keys", "-T", table]) {
+        Ok(o) => Ok(parse_bindings(&o)),
+        Err(_) => Ok(Default::default()), // no server
+    }
+}
+
+/// `list-keys` output as `key → command`.
+fn parse_bindings(out: &str) -> std::collections::HashMap<String, String> {
+    out.lines()
         .filter_map(|l| {
             // bind-key [-r] -T root <key> <command...>
             let mut parts = l
@@ -1902,7 +2030,18 @@ fn table_bindings(table: &str) -> Result<std::collections::HashMap<String, Strin
             };
             Some((key.to_string(), parts.collect::<Vec<_>>().join(" ")))
         })
-        .collect())
+        .collect()
+}
+
+/// The keys in a table (`parse_bindings`) bound to `rlord nav ...`.
+fn installed_keys(table: &std::collections::HashMap<String, String>) -> Vec<String> {
+    table
+        .iter()
+        .filter(|(_, cmd)| is_rlord_nav(cmd))
+        .map(|(k, _)| k.clone())
+        // (rlord's status click runs `nav` too: not a nav key.)
+        .filter(|k| k != STATUS_CLICK)
+        .collect()
 }
 
 /// Remove every rlord navigation binding, whatever key it is on.
@@ -1920,17 +2059,7 @@ pub fn unbind_nav_keys(bindings: &[(&str, &str)]) -> Result<()> {
 
 /// Root-table keys currently bound to `rlord nav ...` on this server.
 fn installed_nav_keys() -> Result<Vec<String>> {
-    let out = match run(&["list-keys", "-T", "root"]) {
-        Ok(o) => o,
-        Err(_) => return Ok(vec![]), // no server: nothing installed
-    };
-    Ok(out
-        .lines()
-        .filter(|l| l.contains("rlord nav "))
-        .filter_map(|l| l.split_whitespace().nth(3).map(str::to_string))
-        // (rlord's status click runs `nav` too: not a nav key.)
-        .filter(|k| k != STATUS_CLICK)
-        .collect())
+    Ok(installed_keys(&table_bindings("root")?))
 }
 
 /// Record where the TUI lives so `nav home` can find it. Empty = "no home;
@@ -1987,6 +2116,18 @@ pub fn detach_client() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rlord_nav_seen_through_quoted_paths() {
+        assert!(super::is_rlord_nav("run-shell -b \"rlord nav home\""));
+        assert!(super::is_rlord_nav(
+            "run-shell -b \"'/Users/A B/bin/rlord' nav home\""
+        ));
+        assert!(!super::is_rlord_nav("run-shell -b \"my-script home\""));
+        assert!(!super::is_rlord_nav(
+            "run-shell \"~/rlord-scripts/x nav up\""
+        ));
+    }
 
     #[test]
     fn selection_maps_history_lines_to_the_screen() {
@@ -2323,7 +2464,13 @@ mod tests {
         // Clickable hints: ranges count no width, and a status click on a
         // range runs that key's command (tmux's own click otherwise).
         assert_eq!(visible_len("#[range=user|rlord-list]⌥d list#[norange]"), 7);
-        bind_nav_keys("/bin/rl'x", &[("M-d", "home"), ("M-o", "overlord")], true).unwrap();
+        bind_nav_keys(
+            "/bin/rl'x",
+            &[("M-d", "home"), ("M-o", "overlord")],
+            true,
+            false,
+        )
+        .unwrap();
         for table in ["root", PROFILE_TABLE] {
             let k = run(&["list-keys", "-T", table, STATUS_CLICK]).unwrap();
             assert!(k.contains("mouse_status_range"), "{k}");
@@ -2346,14 +2493,16 @@ mod tests {
                 assert!(k.contains("switch-client -t ="), "{k}");
             }
         };
-        bind_nav_keys("/bin/rl'x", &[("M-d", "home")], false).unwrap();
+        bind_nav_keys("/bin/rl'x", &[("M-d", "home")], false, false).unwrap();
         restored();
         unbind_nav_keys(&[("M-d", "home"), ("M-o", "overlord")]).unwrap();
         // An unquoted path (as installed), bound twice: the click is still
         // rlord's (never taken for a nav key and unbound), the keys too.
         let bin = "/usr/local/bin/rlord";
         for _ in 0..2 {
-            let c = bind_nav_keys(bin, &[("M-d", "home")], true).unwrap();
+            let c = bind_nav_keys(bin, &[("M-d", "home")], true, false)
+                .unwrap()
+                .conflicts;
             assert!(c.is_empty(), "{c:?}");
         }
         for table in ["root", PROFILE_TABLE] {
@@ -2379,8 +2528,8 @@ mod tests {
             ])
             .unwrap();
         }
-        bind_nav_keys(bin, &[("M-d", "home")], true).unwrap();
-        bind_nav_keys(bin, &[("M-d", "home")], false).unwrap();
+        bind_nav_keys(bin, &[("M-d", "home")], true, false).unwrap();
+        bind_nav_keys(bin, &[("M-d", "home")], false, false).unwrap();
         unbind_nav_keys(&[("M-d", "home")]).unwrap();
         for table in ["root", PROFILE_TABLE] {
             let k = run(&["list-keys", "-T", table, STATUS_CLICK]).unwrap();
@@ -2389,6 +2538,95 @@ mod tests {
                 "{k}"
             );
         }
+
+        // Option-character fallbacks: tmux takes the UTF-8 key names, in
+        // both tables, beside the `M-` key; never over a user's binding;
+        // gone with the key (rebound without it, or unbound).
+        let fallback = |table: &str, c: &str| {
+            run(&["list-keys", "-T", table, c])
+                .unwrap_or_default()
+                .contains(&format!("nav home {OPTION_CHAR_FLAG}"))
+        };
+        run(&["bind-key", "-n", "ø", "display-message", "mine"]).unwrap();
+        let c = bind_nav_keys(bin, &[("M-d", "home"), ("M-o", "overlord")], false, true)
+            .unwrap()
+            .conflicts;
+        assert!(c.is_empty(), "{c:?}");
+        for table in ["root", PROFILE_TABLE] {
+            assert!(fallback(table, "∂"), "{table}");
+        }
+        assert!(run(&["list-keys", "-T", "root", "ø"])
+            .unwrap()
+            .contains("display-message mine"));
+        assert!(installed_nav_keys().unwrap().contains(&"∂".to_string()));
+        bind_nav_keys(bin, &[("M-d", "home")], false, false).unwrap();
+        assert!(!fallback("root", "∂") && !fallback(PROFILE_TABLE, "∂"));
+        bind_nav_keys(bin, &[("M-d", "home")], false, true).unwrap();
+        bind_nav_keys(bin, &[("M-d", "home")], false, true).unwrap();
+        assert!(fallback("root", "∂"));
+        // A primary key on a fallback's character wins, whatever the order.
+        let both = [("M-d", "home"), ("∂", "next")];
+        let c = bind_nav_keys(bin, &both, false, true).unwrap().conflicts;
+        assert!(c.is_empty(), "{c:?}");
+        for table in ["root", PROFILE_TABLE] {
+            let k = run(&["list-keys", "-T", table, "∂"]).unwrap();
+            assert!(
+                k.contains("nav next") && !k.contains(OPTION_CHAR_FLAG),
+                "{k}"
+            );
+        }
+        // A key tmux won't take is reported, and the rest still bound.
+        let c = bind_nav_keys(bin, &[("alt-d", "home"), ("M-o", "overlord")], false, true)
+            .unwrap()
+            .conflicts;
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!(c[0].rejected && c[0].key == "alt-d", "{c:?}");
+        assert!(nav_key_bound("M-o"));
+        assert!(!fallback("root", "∂"));
+        // ...and with no key for home bound, the earlier one stays.
+        assert!(nav_key_bound("M-d"));
+        // So too when a later rlord key takes the home key (back =
+        // overlord = M-o, as a reload may bring): M-d stays home.
+        let c = bind_nav_keys(bin, &[("M-o", "home"), ("M-o", "overlord")], false, true)
+            .unwrap()
+            .conflicts;
+        assert!(c.is_empty(), "{c:?}");
+        let home = run(&["list-keys", "-T", "root", "M-d"]).unwrap();
+        assert!(home.contains("nav home"), "{home}");
+        assert!(run(&["list-keys", "-T", "root", "M-o"])
+            .unwrap()
+            .contains("nav overlord"));
+        unbind_nav_keys(&[("M-d", "home"), ("M-o", "overlord"), ("∂", "next")]).unwrap();
+        assert!(!fallback("root", "∂") && !fallback(PROFILE_TABLE, "∂"));
+        run(&["unbind-key", "-n", "ø"]).unwrap();
+        // Spelled config.toml's way (`m-d`, `f12`): tmux lists `M-d`,
+        // `F12`; still rlord's after a second bind, never unbound as stale.
+        for _ in 0..2 {
+            let c = bind_nav_keys(bin, &[("m-d", "home"), ("f12", "overlord")], false, true)
+                .unwrap()
+                .conflicts;
+            assert!(c.is_empty(), "{c:?}");
+        }
+        assert!(nav_key_bound("M-d") && nav_key_bound("F12") && fallback("root", "∂"));
+        unbind_nav_keys(&[("M-d", "home"), ("F12", "overlord")]).unwrap();
+        // The user's binding of a fallback character in their profile's
+        // table: no fallback over it, and theirs stays.
+        run(&[
+            "bind-key",
+            "-T",
+            PROFILE_TABLE,
+            "∂",
+            "display-message",
+            "mine",
+        ])
+        .unwrap();
+        bind_nav_keys(bin, &[("M-d", "home")], false, true).unwrap();
+        assert!(!fallback("root", "∂") && !fallback(PROFILE_TABLE, "∂"));
+        assert!(run(&["list-keys", "-T", PROFILE_TABLE, "∂"])
+            .unwrap()
+            .contains("display-message mine"));
+        unbind_nav_keys(&[("M-d", "home")]).unwrap();
+        run(&["unbind-key", "-T", PROFILE_TABLE, "∂"]).unwrap();
 
         kill_session(name).unwrap();
         assert!(!has_session(name));

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use rlord_core::agents::{transcript, Agent};
 use rlord_core::config::Config;
+use rlord_core::nav_keys::{self, Profile};
 use rlord_core::timefmt::{fmt_ts, rel_age};
 use rlord_core::{paths, tmux};
 use rlord_daemon::{autostart, client_call, methods, spool_hook_event, Daemon};
@@ -358,8 +359,8 @@ enum Command {
     #[command(subcommand)]
     Tmux(TmuxCmd),
     /// Navigation target of the tmux bindings (invoked by tmux run-shell)
-    #[command(subcommand, hide = true)]
-    Nav(NavCmd),
+    #[command(hide = true)]
+    Nav(NavArgs),
     /// Plumbing invoked by agent hook systems (fast path; never fails loudly)
     #[command(subcommand, hide = true)]
     Hook(HookCmd),
@@ -480,6 +481,9 @@ enum Command {
         /// A form's request is on its way: show it until delivered.
         #[arg(long)]
         outbox: bool,
+        /// The Option-character fallback is on (the daemon works it out)
+        #[arg(long)]
+        option_chars: bool,
     },
 }
 
@@ -539,6 +543,16 @@ enum TmuxCmd {
         #[arg(name = "REF")]
         r#ref: Option<String>,
     },
+}
+
+#[derive(clap::Args)]
+struct NavArgs {
+    /// Pressed as the character Option types (`∂` for ⌥d): the terminal
+    /// doesn't send Option as Meta (`tmux::bind_nav_keys`)
+    #[arg(long, global = true, hide = true)]
+    option_char: bool,
+    #[command(subcommand)]
+    cmd: NavCmd,
 }
 
 #[derive(Subcommand)]
@@ -601,6 +615,14 @@ fn main() -> Result<()> {
             // where this nests) open — or rejoin — its home session.
             if !tmux::inside_rlord() {
                 use std::os::unix::process::CommandExt;
+                // No way back from a session: refuse here, in the plain
+                // terminal, where the message stays readable (what tmux
+                // holds is checked inside, once it runs).
+                let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+                let checked = nav_keys::bind_and_check(&cfg, None, Profile::Read(env.as_deref()));
+                if let Some(why) = checked.blocked {
+                    anyhow::bail!(why);
+                }
                 ensure_daemon_current();
                 // This run's tmux setup: `RLORD_TMUX_PROFILE=default` shows
                 // rlord's own, as a new user gets it; `keys` the user's keys
@@ -617,17 +639,17 @@ fn main() -> Result<()> {
                     .exec();
                 return Err(err).context("exec tmux failed");
             }
-            if let Ok(conflicts) =
-                tmux::bind_nav_keys(&methods::rlord_bin(), &cfg.tmux.bindings(), cfg.tmux.mouse)
-            {
-                for c in conflicts {
-                    eprintln!(
-                        "rlord: nav key {} skipped (already bound to: {})",
-                        c.key, c.bound_to
-                    );
-                }
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            if let Some(why) = checked.blocked {
+                // Before the list takes the screen: the user reads it here,
+                // in rlord's tmux, then this session ends.
+                eprintln!("rlord: {why}\n\nPress Enter to close rlord.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+                anyhow::bail!(why);
             }
-            rlord_tui::run(cfg)
+            rlord_tui::run(cfg, checked.warnings.into_iter().next())
         }
         Command::Config(ConfigCmd::Init) => {
             let path = paths::config_path();
@@ -660,19 +682,29 @@ fn main() -> Result<()> {
         }
         Command::Tmux(TmuxCmd::Bind) => {
             let cfg = Config::load()?;
-            let b = cfg.tmux.bindings();
-            let conflicts = tmux::bind_nav_keys(&methods::rlord_bin(), &b, cfg.tmux.mouse)?;
-            for (k, v) in &b {
-                match conflicts.iter().find(|c| c.key == *k) {
+            let env = std::env::var("RLORD_TMUX_PROFILE").ok();
+            let bin = methods::rlord_bin();
+            let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
+            if checked.no_server {
+                anyhow::bail!(
+                    "rlord's tmux server isn't running: nothing to bind on (start rlord first)"
+                );
+            }
+            for (k, v) in cfg.tmux.bindings() {
+                match checked.conflicts.iter().find(|c| c.key == k) {
+                    Some(c) if c.rejected => {
+                        println!("{k:<6} REJECTED by tmux: {}", c.bound_to)
+                    }
                     Some(c) => println!("{k:<6} SKIPPED — already bound to: {}", c.bound_to),
                     None => println!("{k:<6} → rlord nav {v}"),
                 }
             }
-            if !conflicts.is_empty() {
-                println!(
-                    "edit [tmux] in {} to pick other keys",
-                    paths::config_path().display()
-                );
+            // (Including a back key that is off or held: say why.)
+            for m in checked.messages() {
+                println!("{m}");
+            }
+            if checked.blocked.is_some() {
+                std::process::exit(1);
             }
             Ok(())
         }
@@ -684,14 +716,24 @@ fn main() -> Result<()> {
             println!("navigation bindings removed");
             Ok(())
         }
-        Command::Nav(NavCmd::Home) => nav_home(),
-        Command::Nav(NavCmd::Next) => nav_step(1),
-        Command::Nav(NavCmd::Prev) => nav_step(-1),
-        Command::Nav(NavCmd::Overlord | NavCmd::Mastermind) => {
-            if let Err(e) = nav_overlord() {
-                let _ = tmux::display_message(&format!("rlord: {e:#}"));
+        Command::Nav(nav) => {
+            // The terminal the key was pressed on, before the nav moves it.
+            let client = nav.option_char.then(tmux::current_client).flatten();
+            let r = match nav.cmd {
+                NavCmd::Home => nav_home(),
+                NavCmd::Next => nav_step(1),
+                NavCmd::Prev => nav_step(-1),
+                NavCmd::Overlord | NavCmd::Mastermind => {
+                    if let Err(e) = nav_overlord() {
+                        let _ = tmux::display_message(&format!("rlord: {e:#}"));
+                    }
+                    Ok(())
+                }
+            };
+            if let Some(client) = client {
+                option_char_notice(&client);
             }
-            Ok(())
+            r
         }
         Command::Mcp {
             overlord,
@@ -719,7 +761,11 @@ fn main() -> Result<()> {
             channel,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
-        Command::Overlay { token, outbox } => rlord_tui::run_overlay(token, outbox),
+        Command::Overlay {
+            token,
+            outbox,
+            option_chars,
+        } => rlord_tui::run_overlay(token, outbox, option_chars),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()
@@ -1541,7 +1587,18 @@ fn tmux_import(dry_run: bool, remove: bool) -> Result<()> {
     }
     // No autostart: a daemon that starts later applies the profile itself.
     match call_running("tmux.reload", json!({})) {
-        Ok(_) => println!("rlord's tmux reloaded; sessions updated"),
+        Ok(v) => {
+            println!("rlord's tmux reloaded; sessions updated");
+            // (Its prefix may now hold rlord's back key.)
+            for m in v["nav_problems"].as_array().into_iter().flatten() {
+                println!("{}", m.as_str().unwrap_or_default());
+            }
+        }
+        // The daemon answered: applied, but the back key no longer works
+        // (the profile's prefix took it).
+        Err(e) if format!("{e:#}").starts_with("daemon error:") => {
+            anyhow::bail!("rlord's tmux reloaded, but: {e:#}")
+        }
         Err(e) => println!("not applied yet ({e:#}): it applies when rlord's daemon starts"),
     }
     Ok(())
@@ -2583,6 +2640,34 @@ fn nav_home() -> Result<()> {
         Some(h) if tmux::has_session(&h) => tmux::switch_client(&h),
         _ => tmux::detach_client(),
     }
+}
+
+/// A nav key arrived as its Option character (`∂`): the first time ever,
+/// say on the pressing terminal how to make Option send Meta. Cheap once
+/// said: a flag on rlord's tmux server, then the daemon's record (kv
+/// `option_char_notice`), marked only once the message was shown on
+/// `client` (taken before the nav moved it; none: nothing said or
+/// marked). No daemon: said next time.
+fn option_char_notice(client: &str) {
+    const SAID: &str = "@rlord-option-notice";
+    if tmux::server_flag(SAID) {
+        return;
+    }
+    let Ok(v) = call_running("keys.option_char", json!({})) else {
+        return;
+    };
+    if v["shown"] != true {
+        let fix = rlord_core::keys::option_as_meta_fix(&tmux::client_termtype_of(client));
+        let text = format!(
+            "rlord: your terminal sends ⌥ as characters. rlord's keys still work; \
+             for every ⌥ shortcut: {fix}"
+        );
+        if tmux::display_message_for(client, &text, 15_000).is_err() {
+            return;
+        }
+        let _ = call_running("keys.option_char", json!({"mark": true}));
+    }
+    let _ = tmux::set_server_flag(SAID);
 }
 
 /// `nav overlord` (Option-O): in the TUI, toggle the overlord overlay;

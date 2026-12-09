@@ -287,3 +287,9 @@ get handled without the user looking. For each one:
 
 - Don't touch the user's default tmux server in tests or scripts. rlord runs
   on its own socket (`tmux -L rlord`); tests use scratch sockets.
+- rlord's tmux keys: every Alt/Meta (`M-`) key rlord binds goes through
+  `tmux::bind_nav_keys`, which adds its macOS Option-character fallback
+  (`keys::option_fallback`); never `bind-key` one directly. The back key
+  must stay guarded: rlord refuses to start without it
+  (`core/src/nav_keys.rs`). "Navigation between rlord and agent panes" in
+  `docs/architecture.md` has both.

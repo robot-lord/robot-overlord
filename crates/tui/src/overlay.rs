@@ -42,8 +42,10 @@ const FRAME_MS: u64 = 40;
 
 /// `token` identifies this overlay to the daemon (it was minted when the
 /// daemon opened the popup). `outbox`: a form just sent the overlord a
-/// request; its top row says so until it is delivered.
-pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
+/// request; its top row says so until it is delivered. `option_chars`:
+/// the Option-character fallback is on (the daemon worked it out once,
+/// `TmuxKeys::option_chars_on`).
+pub fn run(token: Option<u64>, outbox: bool, option_chars: bool) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
@@ -56,7 +58,7 @@ pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
     let _ =
         ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let cfg = rlord_core::config::Config::load().unwrap_or_default();
-    let keys = OverlayKeys::from_config(&cfg);
+    let keys = OverlayKeys::from_config(&cfg, option_chars);
     // The overlay draws in the user's theme: the copy bar wears the
     // overlord's colour.
     crate::theme::set(rlord_core::themes::resolve(
@@ -1240,6 +1242,9 @@ struct OverlayKeys {
     close: Option<rlord_core::keys::Key>,
     /// The next agent's overlord (`[tmux] overlord_switch`; empty: off).
     switch: Option<rlord_core::keys::Key>,
+    /// An Option character (`∂`) counts as its Alt key (`⌥d`), as tmux's
+    /// fallback bindings do outside the popup (`[tmux] option_chars`).
+    option_chars: bool,
 }
 
 /// Whether a key event is the tmux key `spec` (`M-a`, `a`, `[`, `C-Space`,
@@ -1302,7 +1307,8 @@ fn parse_key(spec: &str) -> Option<(bool, bool, char)> {
 }
 
 impl OverlayKeys {
-    fn from_config(cfg: &rlord_core::config::Config) -> Self {
+    /// `option_chars`: the Option-character fallback is on (`run`).
+    fn from_config(cfg: &rlord_core::config::Config, option_chars: bool) -> Self {
         // An empty or unreadable key falls back to the default.
         // The same notation the key screen saves (F-keys and named keys too).
         use rlord_core::keys::Key;
@@ -1311,20 +1317,33 @@ impl OverlayKeys {
             // Off is off (the overlord's key still closes it).
             close: Key::parse(&cfg.tmux.back),
             switch: Key::parse(cfg.tmux.switch_key()),
+            option_chars,
         }
+    }
+
+    /// The key pressed, and the Alt key an Option character stands for.
+    fn got(&self, k: &KeyEvent) -> [Option<rlord_core::keys::Key>; 2] {
+        let got = crate::keyscreen::key_of(k);
+        let alt = got
+            .as_ref()
+            .filter(|_| self.option_chars)
+            .and_then(rlord_core::keys::from_option_char);
+        [got, alt]
     }
 
     /// Whether this key switches to the next agent's overlord. (Never a
     /// key that closes the overlay: that wins.)
     fn switches(&self, k: &KeyEvent) -> bool {
-        let got = crate::keyscreen::key_of(k);
-        got.is_some() && self.switch == got
+        self.got(k)
+            .into_iter()
+            .any(|g| g.is_some() && self.switch == g)
     }
 
     /// Whether this key closes the overlay.
     fn closes(&self, k: &KeyEvent) -> bool {
-        let got = crate::keyscreen::key_of(k);
-        got.is_some() && (self.overlord == got || self.close == got)
+        self.got(k)
+            .into_iter()
+            .any(|g| g.is_some() && (self.overlord == g || self.close == g))
     }
 }
 
@@ -1644,8 +1663,14 @@ mod tests {
 
     #[test]
     fn option_keys_close_the_overlay() {
-        let keys = OverlayKeys::from_config(&rlord_core::config::Config::default());
+        let cfg = rlord_core::config::Config::default();
+        let keys = OverlayKeys::from_config(&cfg, false);
         let k = |c, m| keys.closes(&ev(KeyCode::Char(c), m));
+        // The fallback characters only when it's on.
+        assert!(!k('∂', KeyModifiers::NONE));
+        let on = OverlayKeys::from_config(&cfg, true);
+        assert!(on.closes(&ev(KeyCode::Char('∂'), KeyModifiers::NONE)));
+        assert!(!on.closes(&ev(KeyCode::Char('d'), KeyModifiers::NONE)));
         assert!(k('o', KeyModifiers::ALT));
         assert!(k('d', KeyModifiers::ALT));
         // (Once the overlord's other session's key: now the overlord's own.)

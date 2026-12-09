@@ -11,6 +11,7 @@ pub mod keys;
 pub mod latest;
 pub mod models;
 pub mod names;
+pub mod nav_keys;
 pub mod paths;
 pub mod privacy;
 pub mod private;

@@ -45,14 +45,20 @@ use rlord_core::tmux;
 use rlord_core::usage::{Usage, UsageMetric};
 use rlord_daemon::client_call;
 
-pub fn run(config: Config) -> Result<()> {
+/// `notice`: said in the status line at the start (a warning from the
+/// start-up checks, e.g. the overlord key is taken).
+pub fn run(config: Config, notice: Option<String>) -> Result<()> {
     // Start (or upgrade) the daemon, failing with a readable error before
     // touching the terminal.
     rlord_daemon::autostart::ensure_daemon(&paths::socket_path())?;
     let keys = KeyMap::from_config(&config.keys)?;
     let rx = spawn_subscriber();
     let mut terminal = init_terminal();
-    let result = App::new(rx, config, keys).run(&mut terminal);
+    let mut app = App::new(rx, config, keys);
+    if let Some(n) = notice {
+        app.status_line = n;
+    }
+    let result = app.run(&mut terminal);
     restore_terminal();
     result
 }

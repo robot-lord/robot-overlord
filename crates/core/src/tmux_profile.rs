@@ -154,6 +154,27 @@ fn effective_with(
     }
 }
 
+/// The prefixes (`prefix`, `prefix2`) a profile's session file sets:
+/// sessions on the profile read keys through them first, before any
+/// binding (`None` and empty left out).
+pub fn prefixes(session_file: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in session_file.lines() {
+        if let Some(rest) = line.strip_prefix("set-option ") {
+            let (opt, val) = rest.split_once(' ').unwrap_or((rest, ""));
+            let val = val.trim().trim_matches('"');
+            if matches!(opt, "prefix" | "prefix2")
+                && !val.is_empty()
+                && val != "None"
+                && !out.iter().any(|p| p == val)
+            {
+                out.push(val.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// The values `RLORD_TMUX_PROFILE` takes.
 pub const ENV_VALUES: [&str; 3] = ["default", "keys", "imported"];
 
@@ -715,7 +736,7 @@ fn classify(user: &Dump, base: &Dump, reserved: &[&str]) -> Profile {
             Some("rlord's key")
         } else if b.command.contains("kill-server") {
             Some("would stop every rlord session")
-        } else if b.command.contains("rlord nav ") {
+        } else if crate::tmux::is_rlord_nav(b.command) {
             Some("old rlord binding")
         } else if DENIED_PLUGINS.iter().any(|p| b.command.contains(p)) {
             Some("session-restore plugin")
@@ -1003,6 +1024,16 @@ mod tests {
         assert_eq!(e(Keys, Some("yes"), true).0, Keys);
         assert_eq!(env_value(Some(" Keys ")).as_deref(), Some("keys"));
         assert_eq!(env_value(Some("")), None);
+    }
+
+    /// The prefixes a session file sets, quoted or not; `None` is none.
+    #[test]
+    fn prefixes_of_a_session_file() {
+        let f = "set-option prefix M-d\nset-option prefix2 None\nset-option status on\n\
+                 set-option prefix \"M-d\"\n";
+        assert_eq!(prefixes(f), vec!["M-d".to_string()]);
+        assert_eq!(prefixes("set-option prefix2 \"C-a\"\n"), vec!["C-a"]);
+        assert!(prefixes("").is_empty());
     }
 
     #[test]

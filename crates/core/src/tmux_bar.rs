@@ -274,8 +274,7 @@ fn right_plain(hints: &[Hint]) -> String {
 }
 
 /// The tmux options rlord's bar sets on a session (besides its own `@`
-/// ones): unset when the bar goes (no keys bound) or the user's whole
-/// profile brings theirs.
+/// ones): unset when the user's whole profile brings theirs.
 pub const BAR_OPTIONS: [&str; 8] = [
     "status",
     "status-style",

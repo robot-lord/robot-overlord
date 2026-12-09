@@ -240,11 +240,19 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // `landing`: a form just sent the overlord a request; the overlay
     // shows it on its way (`overlord.outbox`).
+    // `--option-chars`: the overlay honours the Option-character fallback
+    // as the tmux bindings do (worked out here, once per daemon, so the
+    // overlay never asks the keyboard layout itself).
     let cmd = format!(
-        "exec {} overlay --token {token}{}",
+        "exec {} overlay --token {token}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
         if params["landing"] == true {
             " --outbox"
+        } else {
+            ""
+        },
+        if !cfg!(test) && d.config().tmux.option_chars_on() {
+            " --option-chars"
         } else {
             ""
         },

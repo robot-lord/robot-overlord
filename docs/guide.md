@@ -836,7 +836,8 @@ Anthropic's servers.
 
 rlord runs its own private tmux server (`tmux -L rlord`) with a generated
 config: no prefix key, mouse on. The only keys it binds are Option-D (to
-the list) and Option-O (the overlord). Agent sessions get a slim status bar:
+the list) and Option-O (the overlord), and on macOS the characters Option
+types for them (see "Option keys on macOS" below). Agent sessions get a slim status bar:
 the agent's marker, the session's name and its status (`○ your turn`, as in
 the list) on the left, `⌥d list` and `⌥o overlord` on the right. It sits on
 a band that matches your system's light or dark appearance when rlord's
@@ -1011,9 +1012,30 @@ digits `1`–`9` attach to the Nth listed session. The search box and
 `rlord ls <query>` share one syntax — free words match name/project/tag,
 and `status:needs` `tag:wip` `proj:wait2` `agent:claude`
 `sort:user` set typed filters. `o` cycles sorts, `O` reverses, `U` cycles
-what the Usage column shows. (macOS: make
-Option send Alt, e.g. kitty `macos_option_as_alt both`.) Option-D and
+what the Usage column shows. Option-D and
 Option-O are bindings in rlord's own tmux server (`rlord tmux bind|unbind`).
+
+**The back key always works, or rlord doesn't start.** Without it nothing
+brings you back from an agent session, so rlord refuses to start when
+`[tmux] back` is `""`, when tmux can't read it (write `M-d`, not `alt-d`),
+when your tmux holds it (a binding in `tmux.local.conf`, your prefix, or
+the prefix of your imported profile), or when another rlord key shares
+it. The message names the key, what holds it, and a free key to put in
+`config.toml`. If that happens while rlord runs (a config edit, a
+re-import), the list says so in its status line, and clears it once
+fixed. The overlord key gets only a warning: the list opens the overlord
+too.
+
+**Option keys on macOS.** Terminal.app and iTerm2 type `∂` for Option-D
+unless Option is set to send Meta (Terminal: Settings → Profiles →
+Keyboard → "Use Option as Meta key"; iTerm2: Profiles → Keys → Left Option
+key: Esc+; kitty: `macos_option_as_alt both`). With a U.S. or ABC keyboard
+layout, rlord's Option keys work either way: each is also bound to the
+character Option types for it (`∂` for Option-D, `ø` for Option-O), and
+the first time one arrives that way your terminal's status line says how
+to set it, so every other Option shortcut works too. On other layouts
+those characters are letters you type (ø, ß), so rlord leaves them alone
+(`[tmux] option_chars = "auto"`); `true` or `false` forces it on or off.
 
 The footer shows only the everyday keys. `?` opens a cheat sheet of every
 key; `:` opens a command launcher for the rest (`:keys`, `:setup`, `:sort created`,
@@ -1039,7 +1061,7 @@ Everything is configurable in `~/.config/robot-overlord/config.toml`
 (`rlord config init` writes a commented template; `rlord config show` prints
 the effective values): the layout (`side` — list left, live preview right — or
 `stack`), the preview refresh rate, every TUI key under `[keys]`, and the tmux
-bindings under `[tmux]` (set one to `""` to disable it).
+bindings under `[tmux]` (set one to `""` to disable it; `back` can't be).
 
 Sessions survive reboots: each session's agent conversation id lives in
 SQLite, so `rlord restart` brings the conversation back through the agent's
