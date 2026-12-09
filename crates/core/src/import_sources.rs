@@ -92,6 +92,9 @@ pub struct External {
     /// Resuming it in rlord at the same time would fork the conversation.
     pub running: bool,
     pub status: Option<String>,
+    /// The machine it runs on, when not this one (Agent Deck's `ssh_host`):
+    /// its conversation isn't on this machine to import.
+    pub host: Option<String>,
     /// The command that stops it there (for the user to run; rlord never
     /// runs it).
     pub stop_command: String,
@@ -150,6 +153,7 @@ pub fn parse_agent_deck(out: &str) -> Option<Vec<External>> {
                     archived: r["archived"].as_bool().unwrap_or(false),
                     running,
                     status,
+                    host: text(r, "ssh_host"),
                     stop_command,
                     id,
                 })
@@ -331,6 +335,9 @@ pub fn match_rows(
 }
 
 fn unmatched_reason(s: Source, row: &External) -> String {
+    if let Some(h) = &row.host {
+        return format!("runs on {h}; only this machine's conversations can be imported");
+    }
     match Agent::parse(&row.tool) {
         Some(a) if !a.importable() => {
             format!(
@@ -408,6 +415,8 @@ mod tests {
        "viewers": [{"name": "/dev/ttys001", "tty": "/dev/ttys001"}]},
       {"id": "ad-5", "title": "fresh", "path": "/work/z", "tool": "claude",
        "status": "stopped", "profile": "default", "archived": false},
+      {"id": "ad-6", "title": "far", "path": "/srv/q", "tool": "claude", "status": "stopped",
+       "ssh_host": "devbox", "claude_session_id": "55555555-5555-4555-8555-555555555555"},
       {"title": "no id"}
     ]"#;
 
@@ -446,7 +455,7 @@ mod tests {
     fn parses_agent_deck_rows() {
         let rows = parse_agent_deck(FIXTURE).unwrap();
         // The row without an id is dropped.
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         let r = &rows[0];
         assert_eq!(r.source, "agent-deck");
         assert_eq!(r.title.as_deref(), Some("auth-fix"));
@@ -465,7 +474,7 @@ mod tests {
             parse_agent_deck(&format!("update available\n{FIXTURE}"))
                 .unwrap()
                 .len(),
-            5
+            6
         );
         assert!(parse_agent_deck("not json").is_none());
         assert!(parse_agent_deck("[{").is_none());
@@ -527,6 +536,28 @@ mod tests {
     }
 
     #[test]
+    fn matches_a_transcript_path_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let file = real.join(format!("{B}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // The scan saw it through the link; the manager names the real path.
+        let c = cand(B, &link.join(format!("{B}.jsonl")).to_string_lossy());
+        let l = vec![Listing {
+            source: Source::AgentDeck,
+            rows: parse_agent_deck(&format!(
+                r#"[{{"id": "ad-9", "tool": "claude", "transcript_path": "{}"}}]"#,
+                file.display()
+            ))
+            .unwrap(),
+        }];
+        assert_eq!(find(&l, &c).unwrap().id, "ad-9");
+    }
+
+    #[test]
     fn a_live_session_wins_over_an_archived_one_on_the_same_conversation() {
         let json = format!(
             r#"[{{"id": "old", "tool": "claude", "archived": true, "claude_session_id": "{A}"}},
@@ -552,7 +583,7 @@ mod tests {
             .map(|u| (u.id.as_str(), u.reason.as_str()))
             .collect();
         assert_eq!(m.already_in_rlord, 1);
-        assert_eq!(why.len(), 3, "{why:?}");
+        assert_eq!(why.len(), 4, "{why:?}");
         assert_eq!(why[0].0, "ad-1");
         assert!(why[0].1.contains("scan its conversation id"), "{why:?}");
         assert_eq!(why[1].0, "ad-3");
@@ -562,6 +593,8 @@ mod tests {
             why[2].1.contains("doesn't know its conversation id"),
             "{why:?}"
         );
+        assert_eq!(why[3].0, "ad-6");
+        assert!(why[3].1.contains("runs on devbox"), "{why:?}");
         assert_eq!(m.unmatched[0].conversation.as_deref(), Some(A));
         assert!(m.unmatched[1].running);
     }
@@ -571,6 +604,7 @@ mod tests {
         assert!(list(&|_| None).is_empty());
         assert!(list(&|_| Some("agent-deck: command failed".into())).is_empty());
         assert!(list(&|_| Some(String::new())).is_empty());
+        assert!(list(&|_| Some("[{\"id\": \"x\"".into())).is_empty());
         let m = match_rows(&[cand(A, "/a.jsonl")], &list(&|_| None), &|_| false);
         assert_eq!(m.by_candidate, vec![None]);
         assert!(m.unmatched.is_empty());
