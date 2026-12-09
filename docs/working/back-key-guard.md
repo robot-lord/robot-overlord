@@ -111,3 +111,13 @@ Branch `back-key-guard`, PR #106 (1.26.0).
 - main.rs:1596: tmux_import tells refusals apart by the "daemon error:" prefix. It should read `back_blocked` instead.
 - tmux.rs:1756: per-launch tmux spawns for fallbacks. Batch the bind-key calls with `;`.
 - nav_keys.rs:333: `clip` duplicates `agents::transcript::clip`.
+
+## Final review (after round 4)
+Fixed before merge: rlord's own bindings recognised whatever the binary path's quoting (`tmux::is_rlord_nav`); "auto" reads `AppleEnabledInputSources` (every layout turned on), not only the active one.
+Owed:
+- daemon lib.rs:1169: check the new config with `nav_keys::issues` before swapping it in on reload, and refuse a blocked one. That removes the kept-home heuristic and its holes.
+- tmux.rs:1693: `prefix2` isn't checked against the back key (key_env does check it).
+- nav_keys.rs:280: every bind_nav_keys error is read as "no server". A late error (the status-click bind) drops the conflicts.
+- main.rs:652: skipped next/prev keys are no longer printed at start.
+- `client_termtype_of` / `display_message_for` duplicate the existing helpers.
+- The layout is read once per process; the TUI and daemon may read it at different times.

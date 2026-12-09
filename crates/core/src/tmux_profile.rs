@@ -736,7 +736,7 @@ fn classify(user: &Dump, base: &Dump, reserved: &[&str]) -> Profile {
             Some("rlord's key")
         } else if b.command.contains("kill-server") {
             Some("would stop every rlord session")
-        } else if b.command.contains("rlord nav ") {
+        } else if crate::tmux::is_rlord_nav(b.command) {
             Some("old rlord binding")
         } else if DENIED_PLUGINS.iter().any(|p| b.command.contains(p)) {
             Some("session-restore plugin")

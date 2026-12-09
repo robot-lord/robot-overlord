@@ -232,7 +232,7 @@ pub fn cleanup_default_server() -> Vec<String> {
         .unwrap_or_default()
         .lines()
     {
-        if line.contains("rlord nav ") {
+        if is_rlord_nav(line) {
             if let Some(key) = line.split_whitespace().nth(3) {
                 tmux(&["unbind-key", "-n", key]);
             }
@@ -1397,11 +1397,17 @@ pub fn plain_popup_style() -> &'static str {
 const HINTS_OPT: &str = "@rlord-hints";
 const HINTS_REF: &str = "#{E:@rlord-hints}";
 
+/// Whether a tmux binding's command is rlord's own nav (`rlord nav …`),
+/// however the binary's path is quoted (`'/a b/rlord' nav home`).
+pub fn is_rlord_nav(cmd: &str) -> bool {
+    cmd.contains("rlord") && cmd.contains(" nav ")
+}
+
 /// Whether `key` in the root table runs rlord's nav (it's skipped when the
 /// user's own binding already holds it).
 pub fn nav_key_bound(key: &str) -> bool {
     run(&["list-keys", "-T", "root", key])
-        .map(|o| o.contains("rlord") && o.contains(" nav "))
+        .map(|o| is_rlord_nav(&o))
         .unwrap_or(false)
 }
 
@@ -1697,7 +1703,7 @@ pub fn bind_nav_keys(
     let theirs = |table: &std::collections::HashMap<String, String>, k: &str| {
         table
             .iter()
-            .find(|(t, c)| same_key(t, k) && !c.contains("rlord nav "))
+            .find(|(t, c)| same_key(t, k) && !is_rlord_nav(c))
             .map(|(_, c)| c.clone())
     };
     let mut conflicts = Vec::new();
@@ -1775,7 +1781,7 @@ pub fn bind_nav_keys(
         if !wanted && (home_bound || !home) {
             let _ = run(&["unbind-key", "-n", &key]);
             // (Only rlord's: the user's own binding there stays.)
-            if profile.get(&key).is_some_and(|c| c.contains("rlord nav ")) {
+            if profile.get(&key).is_some_and(|c| is_rlord_nav(c)) {
                 let _ = run(&["unbind-key", "-T", PROFILE_TABLE, &key]);
             }
         }
@@ -1809,7 +1815,7 @@ pub fn bind_nav_keys(
         // (Not rlord's own: those are free for rlord's keys.)
         root: root
             .into_iter()
-            .filter(|(_, c)| !c.contains("rlord nav "))
+            .filter(|(_, c)| !is_rlord_nav(c))
             .map(|(k, _)| k)
             .collect(),
     })
@@ -2022,7 +2028,7 @@ fn parse_bindings(out: &str) -> std::collections::HashMap<String, String> {
 fn installed_keys(table: &std::collections::HashMap<String, String>) -> Vec<String> {
     table
         .iter()
-        .filter(|(_, cmd)| cmd.contains("rlord nav "))
+        .filter(|(_, cmd)| is_rlord_nav(cmd))
         .map(|(k, _)| k.clone())
         // (rlord's status click runs `nav` too: not a nav key.)
         .filter(|k| k != STATUS_CLICK)
@@ -2101,6 +2107,15 @@ pub fn detach_client() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rlord_nav_seen_through_quoted_paths() {
+        assert!(super::is_rlord_nav("run-shell -b \"rlord nav home\""));
+        assert!(super::is_rlord_nav(
+            "run-shell -b \"'/Users/A B/bin/rlord' nav home\""
+        ));
+        assert!(!super::is_rlord_nav("run-shell -b \"my-script home\""));
+    }
 
     #[test]
     fn selection_maps_history_lines_to_the_screen() {

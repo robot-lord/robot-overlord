@@ -749,7 +749,8 @@ pub fn from_option_char(k: &Key) -> Option<Key> {
     option_char(c).map(|l| Key::char(l, false, true))
 }
 
-/// Whether the Mac's selected keyboard layout is U.S. or ABC, the layouts
+/// Whether every keyboard layout the Mac has turned on is U.S. or ABC
+/// (`AppleEnabledInputSources`, not just the one active now), the layouts
 /// `OPTION_CHARS` is right for (`[tmux] option_chars = "auto"`). Asked
 /// once per process (`defaults read`, read-only); anything it can't tell
 /// is false. Never asked from tests.
@@ -760,7 +761,7 @@ pub fn us_layout() -> bool {
             return false;
         }
         std::process::Command::new("defaults")
-            .args(["read", "com.apple.HIToolbox", "AppleSelectedInputSources"])
+            .args(["read", "com.apple.HIToolbox", "AppleEnabledInputSources"])
             .stderr(std::process::Stdio::null())
             .output()
             .ok()
@@ -770,7 +771,7 @@ pub fn us_layout() -> bool {
 }
 
 /// `layout_is_us` on `defaults read com.apple.HIToolbox
-/// AppleSelectedInputSources`' output: every keyboard layout selected
+/// AppleEnabledInputSources`' output: every keyboard layout turned on
 /// (`"KeyboardLayout Name" = …;`) is U.S. or ABC, and there is one.
 /// Input methods beside it (the emoji palette) don't count.
 pub fn layout_is_us(defaults: &str) -> bool {

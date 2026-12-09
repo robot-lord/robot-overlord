@@ -1971,7 +1971,7 @@ won't bind is logged and skipped; fallbacks still wanted stay bound
 across binds, and go with their key. `[tmux] option_chars = "auto"` (the
 default) turns it on only while the Mac's keyboard layout is U.S. or ABC
 (`keys::us_layout`: `defaults read com.apple.HIToolbox
-AppleSelectedInputSources`, once per process; unknown is off), since on
+AppleEnabledInputSources`, once per process; unknown is off), since on
 other layouts those characters are letters people type (ø, ß); `true`
 and `false` force it. The overlay is a popup (tmux's tables don't reach
 it), so it maps the characters itself (`keys::from_option_char`), only
