@@ -183,6 +183,7 @@ impl Daemon {
 
     pub(crate) fn changed(&self) {
         let _ = self.notify.send(r#"{"notify":"changed"}"#.to_string());
+        bar::wake();
     }
 
     /// The update check found another newest release: a TUI asks for it
@@ -1530,10 +1531,17 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     if remote {
         remote::annotate(d, rows);
     }
-    background::annotate(d, rows);
-    limits::annotate(d, rows);
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    annotate_shown(d, rows);
+}
+
+/// Only what `shown_status` reads (background work, a usage limit, a
+/// failed start), then `shown_status` itself: for the agent bars
+/// (`bar.rs`), which need nothing else.
+pub(crate) fn annotate_shown(d: &Daemon, rows: &mut [Value]) {
+    background::annotate(d, rows);
+    limits::annotate(d, rows);
     annotate_start_errors(d, rows);
     set_shown_status(rows);
 }

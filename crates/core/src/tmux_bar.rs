@@ -19,6 +19,8 @@
 //! Colours are lowercase hex: tmux reads `#D` and `#F` in a format as the
 //! pane id and window flags.
 
+use std::sync::LazyLock;
+
 use crate::config::BarTint;
 use crate::types::Status;
 
@@ -129,10 +131,28 @@ fn by_theme(dark: &str, light: &str, plain: &str) -> String {
 }
 
 /// The bar's own options' formats: each reads the session's rendering for
-/// the theme in force.
-pub const STATUS_STYLE: &str = "#{?#{==:#{@rlord-theme},dark},#{@rlord-band-dark},#{?#{==:#{@rlord-theme},light},#{@rlord-band-light},bg=default#,fg=colour245}}";
-pub const STATUS_LEFT: &str = "#{?#{==:#{@rlord-theme},dark},#{E:@rlord-left-dark},#{?#{==:#{@rlord-theme},light},#{E:@rlord-left-light},#{E:@rlord-left-plain}}}";
-pub const STATUS_RIGHT: &str = "#{?#{==:#{@rlord-theme},dark},#{E:@rlord-right-dark},#{?#{==:#{@rlord-theme},light},#{E:@rlord-right-light},#{E:@rlord-right-plain}}}";
+/// the theme in force (plain: no band, `colour245` text).
+pub static STATUS_STYLE: LazyLock<String> = LazyLock::new(|| {
+    by_theme(
+        "#{@rlord-band-dark}",
+        "#{@rlord-band-light}",
+        "bg=default#,fg=colour245",
+    )
+});
+pub static STATUS_LEFT: LazyLock<String> = LazyLock::new(|| {
+    by_theme(
+        "#{E:@rlord-left-dark}",
+        "#{E:@rlord-left-light}",
+        "#{E:@rlord-left-plain}",
+    )
+});
+pub static STATUS_RIGHT: LazyLock<String> = LazyLock::new(|| {
+    by_theme(
+        "#{E:@rlord-right-dark}",
+        "#{E:@rlord-right-light}",
+        "#{E:@rlord-right-plain}",
+    )
+});
 
 /// The session's display name (`@rlord-name`), clipped.
 const NAME: &str = "#{=/32/…:@rlord-name}";
@@ -274,10 +294,10 @@ pub fn session_options(agent: &str, tint: &Tint, hints: &[Hint]) -> Vec<(&'stati
         ("@rlord-right-light", right(hints, &tint.light)),
         ("@rlord-right-plain", right_plain(hints)),
         ("status", "on".into()),
-        ("status-style", STATUS_STYLE.into()),
-        ("status-left", STATUS_LEFT.into()),
+        ("status-style", STATUS_STYLE.clone()),
+        ("status-left", STATUS_LEFT.clone()),
         ("status-left-length", "90".into()),
-        ("status-right", STATUS_RIGHT.into()),
+        ("status-right", STATUS_RIGHT.clone()),
         ("status-right-length", "60".into()),
         ("window-status-format", String::new()),
         ("window-status-current-format", String::new()),
@@ -393,31 +413,12 @@ mod tests {
             get("@rlord-right-plain"),
             "#[range=user|home]#[bold]⌥d#[nobold] list#[norange]   #[bold]⌥o#[nobold] overlord "
         );
-        assert_eq!(get("status-left"), STATUS_LEFT);
-        // The three formats pick by `@rlord-theme`, plain when unset.
+        assert_eq!(get("status-left"), *STATUS_LEFT);
+        // The formats pick by `@rlord-theme`, plain when unset.
         assert_eq!(
-            STATUS_STYLE,
-            by_theme(
-                "#{@rlord-band-dark}",
-                "#{@rlord-band-light}",
-                "bg=default#,fg=colour245"
-            )
-        );
-        assert_eq!(
-            STATUS_LEFT,
-            by_theme(
-                "#{E:@rlord-left-dark}",
-                "#{E:@rlord-left-light}",
-                "#{E:@rlord-left-plain}"
-            )
-        );
-        assert_eq!(
-            STATUS_RIGHT,
-            by_theme(
-                "#{E:@rlord-right-dark}",
-                "#{E:@rlord-right-light}",
-                "#{E:@rlord-right-plain}"
-            )
+            *STATUS_STYLE,
+            "#{?#{==:#{@rlord-theme},dark},#{@rlord-band-dark},\
+             #{?#{==:#{@rlord-theme},light},#{@rlord-band-light},bg=default#,fg=colour245}}"
         );
         // Codex's `_` is in the strong text colour; an unknown agent has no
         // marker.

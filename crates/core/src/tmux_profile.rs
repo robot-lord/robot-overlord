@@ -120,7 +120,8 @@ pub fn exists() -> bool {
 }
 
 /// Which profile agent sessions get, and why, from `[tmux] profile` and
-/// `RLORD_TMUX_PROFILE` (`env`: `default`, `keys` or `imported`; it wins).
+/// `RLORD_TMUX_PROFILE` (`env`: `default`, `keys` or `imported`; it wins;
+/// any other value counts as unset, as the daemon refuses it).
 /// Without an imported profile: off. Per-session choices sit on top
 /// (the daemon's `profile::wanted`).
 pub fn effective(setting: ProfileMode, env: Option<&str>) -> (ProfileMode, &'static str) {
@@ -132,6 +133,7 @@ fn effective_with(
     env: Option<&str>,
     imported: bool,
 ) -> (ProfileMode, &'static str) {
+    let env = env.filter(|v| ENV_VALUES.contains(v));
     match env {
         Some("default") => (ProfileMode::Off, "RLORD_TMUX_PROFILE"),
         Some(_) if !imported => (ProfileMode::Off, "no profile imported"),
@@ -145,6 +147,9 @@ fn effective_with(
         },
     }
 }
+
+/// The values `RLORD_TMUX_PROFILE` takes.
+pub const ENV_VALUES: [&str; 3] = ["default", "keys", "imported"];
 
 /// `RLORD_TMUX_PROFILE` as typed: trimmed, lowercased, empty = unset.
 pub fn env_value(v: Option<&str>) -> Option<String> {
@@ -181,17 +186,33 @@ pub fn is_look(name: &str) -> bool {
 pub fn keys_only(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
-        let name = line
-            .strip_prefix("set-option ")
-            .map(|r| r.strip_prefix("-w ").unwrap_or(r))
-            .and_then(|r| r.split(' ').next());
-        if name.is_some_and(is_look) {
+        if line_option(line).is_some_and(is_look) {
             continue;
         }
         out.push_str(line);
         out.push('\n');
     }
     out
+}
+
+/// The option a `set-option [-w] name value` line sets.
+fn line_option(line: &str) -> Option<&str> {
+    line.strip_prefix("set-option ")
+        .map(|r| r.strip_prefix("-w ").unwrap_or(r))
+        .and_then(|r| r.split(' ').next())
+        .filter(|n| !n.is_empty())
+}
+
+/// Every option a session or window file sets, once each: what turning
+/// the profile off unsets (`tmux::set_profile`), and nothing else.
+pub fn option_names(text: &str) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for n in text.lines().filter_map(line_option) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    names
 }
 
 /// The session and window files without their look (`keys_only`), for
@@ -931,8 +952,19 @@ mod tests {
         assert_eq!(e(Off, Some("imported"), true), (Full, "RLORD_TMUX_PROFILE"));
         assert_eq!(e(Keys, Some("default"), true), (Off, "RLORD_TMUX_PROFILE"));
         assert_eq!(e(Full, Some("keys"), false).0, Off);
+        // Anything else: as if unset (the daemon refuses it too).
+        assert_eq!(e(Off, Some("mine"), true), (Off, "[tmux] profile = false"));
+        assert_eq!(e(Keys, Some("yes"), true).0, Keys);
         assert_eq!(env_value(Some(" Keys ")).as_deref(), Some("keys"));
         assert_eq!(env_value(Some("")), None);
+    }
+
+    #[test]
+    fn option_names_of_a_file() {
+        let text = "set-option prefix C-a\nset-option -w mode-keys vi\n\
+                    set-option prefix C-b\n# a comment\nset-option @mine 1\n";
+        assert_eq!(option_names(text), ["prefix", "mode-keys", "@mine"]);
+        assert!(option_names("").is_empty());
     }
 
     #[test]

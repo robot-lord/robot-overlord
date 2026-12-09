@@ -1100,9 +1100,10 @@ use crate::tmux_profile::TABLE as PROFILE_TABLE;
 /// `1`, the full profile).
 const PROFILE_ON: &str = "@rlord_profile";
 
-/// Session options rlord itself sets on agent sessions (kept when the
-/// profile is turned off).
-const RLORD_SESSION_OPTS: &[&str] = &[AGENT_PANE, PROFILE_ON];
+/// The session and window options the profile set on a session (space
+/// separated), for turning it off.
+const PROFILE_SET: &str = "@rlord_profile_set";
+const PROFILE_WSET: &str = "@rlord_profile_wset";
 
 /// Server option marking the user's theme hooks as loaded
 /// (`tmux.user.theme.conf`).
@@ -1212,8 +1213,14 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<()> 
         crate::tmux_bar::NAME_OPT,
         crate::tmux_bar::name_value(bar.name),
     ));
-    opts.push((crate::tmux_bar::STATUS_OPT, bar.status.to_string()));
-    set_session_options(name, &opts)
+    // The status only where it has none yet (a new tmux session): the
+    // daemon keeps the one the list shows (`daemon::bar`), and this one
+    // may be older.
+    set_session_options(
+        name,
+        &opts,
+        &[(crate::tmux_bar::STATUS_OPT, bar.status.to_string())],
+    )
 }
 
 /// Keep rlord's bar on an agent session current: its display name and
@@ -1228,14 +1235,24 @@ pub fn set_bar_state(name: &str, label: &str, status: &str) -> Result<()> {
             ),
             (crate::tmux_bar::STATUS_OPT, status.to_string()),
         ],
+        &[],
     )
 }
 
-/// Set session options on `name`, in one tmux call.
-fn set_session_options(name: &str, opts: &[(&str, String)]) -> Result<()> {
+/// Set session options on `name`, and `if_unset` where the session has
+/// none of its own yet, in one tmux call.
+fn set_session_options(
+    name: &str,
+    opts: &[(&str, String)],
+    if_unset: &[(&str, String)],
+) -> Result<()> {
     let t = format!("{}:", exact(name));
     let mut args: Vec<String> = Vec::new();
-    for (opt, val) in opts {
+    let all = opts
+        .iter()
+        .map(|o| ("-t", o))
+        .chain(if_unset.iter().map(|o| ("-oqt", o)));
+    for (flags, (opt, val)) in all {
         if !args.is_empty() {
             args.push(";".into());
         }
@@ -1246,7 +1263,7 @@ fn set_session_options(name: &str, opts: &[(&str, String)]) -> Result<()> {
         };
         args.extend([
             "set-option".into(),
-            "-t".into(),
+            flags.into(),
             t.clone(),
             (*opt).into(),
             val,
@@ -1385,6 +1402,15 @@ pub fn set_profile(name: &str, mode: ProfileMode) -> Result<()> {
         if run(&["show-options", "-qv", "-t", &t, AGENT_PANE])?.is_empty() {
             pin_agent_pane(name)?;
         }
+        // What it sets, kept so off unsets exactly that (a re-import may
+        // change the files meanwhile; rlord's own options, such as the
+        // overlord's `window-size`, are never touched).
+        let names = |p: &std::path::Path| -> Result<String> {
+            Ok(crate::tmux_profile::option_names(&std::fs::read_to_string(p)?).join(" "))
+        };
+        let (snames, wnames) = (names(&session)?, names(&window)?);
+        run(&["set-option", "-t", &t, PROFILE_SET, &snames])?;
+        run(&["set-option", "-t", &t, PROFILE_WSET, &wnames])?;
         let session = session.to_string_lossy();
         let window = window.to_string_lossy();
         run(&["source-file", "-t", &t, &session])?;
@@ -1406,50 +1432,43 @@ pub fn set_profile(name: &str, mode: ProfileMode) -> Result<()> {
     if was == ProfileMode::Off {
         return Ok(()); // never on: nothing of ours to undo
     }
-    // Unset every session-local option except rlord's own, then every
-    // window-local one except remain-on-exit (rlord's dead-pane handling).
-    // Keys only never set a look or `@` option: those are rlord's (its
-    // bar, the overlord's), and stay.
-    let rlord_owned = |n: &str| {
-        was == ProfileMode::Keys && (n.starts_with('@') || crate::tmux_profile::is_look(n))
+    // Unset what it set (`PROFILE_SET`, `PROFILE_WSET`: the options its
+    // files named when it was turned on), on the session and each window,
+    // and nothing else: rlord's own options stay.
+    let listed = |opt: &str| -> Result<Vec<String>> {
+        Ok(run(&["show-options", "-qv", "-t", &t, opt])?
+            .split_whitespace()
+            .map(str::to_string)
+            .collect())
     };
+    let (snames, wnames) = (listed(PROFILE_SET)?, listed(PROFILE_WSET)?);
     let mut args: Vec<String> = Vec::new();
-    let mut unset = |target: &str, window: bool, listing: String, keep: &[&str]| {
-        let mut names: Vec<&str> = listing
-            .lines()
-            .filter_map(|l| l.split([' ', '[']).next())
-            .filter(|n| !n.is_empty() && !keep.contains(n) && !rlord_owned(n))
-            .collect();
-        names.dedup();
-        for n in names {
-            if !args.is_empty() {
-                args.push(";".into());
-            }
-            args.extend([
-                "set-option".into(),
-                if window { "-wu" } else { "-u" }.into(),
-                "-t".into(),
-                target.into(),
-                n.into(),
-            ]);
+    let mut unset = |target: &str, window: bool, n: &str| {
+        if !args.is_empty() {
+            args.push(";".into());
         }
+        args.extend([
+            "set-option".into(),
+            if window { "-qwu" } else { "-qu" }.into(),
+            "-t".into(),
+            target.into(),
+            n.into(),
+        ]);
     };
-    unset(
-        &t,
-        false,
-        run(&["show-options", "-t", &t])?,
-        RLORD_SESSION_OPTS,
-    );
+    for n in snames.iter().map(String::as_str).chain(["key-table"]) {
+        unset(&t, false, n);
+    }
     for w in windows()? {
-        let listing = run(&["show-options", "-w", "-t", &w])?;
-        unset(&w, true, listing, &["remain-on-exit"]);
+        for n in &wnames {
+            unset(&w, true, n);
+        }
     }
-    if !args.is_empty() {
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        run(&refs)?;
-    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs)?;
     run(&["set-hook", "-u", "-t", &t, "after-new-window"])?;
-    run(&["set-option", "-u", "-t", &t, PROFILE_ON])?;
+    for o in [PROFILE_SET, PROFILE_WSET, PROFILE_ON] {
+        run(&["set-option", "-u", "-t", &t, o])?;
+    }
     Ok(())
 }
 
@@ -2035,9 +2054,9 @@ mod tests {
         };
         set_hint_bar(name, &bar, false).unwrap();
         assert_eq!(opt("status").trim(), "on");
-        assert_eq!(opt("status-style").trim(), crate::tmux_bar::STATUS_STYLE);
-        assert_eq!(opt("status-left").trim(), crate::tmux_bar::STATUS_LEFT);
-        assert_eq!(opt("status-right").trim(), crate::tmux_bar::STATUS_RIGHT);
+        assert_eq!(opt("status-style").trim(), *crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(opt("status-left").trim(), *crate::tmux_bar::STATUS_LEFT);
+        assert_eq!(opt("status-right").trim(), *crate::tmux_bar::STATUS_RIGHT);
         assert_eq!(opt("@rlord-name"), "fix ##2; the bar");
         // The overlay's style is one this tmux accepts (and it isn't the
         // default grey popup block).
@@ -2053,9 +2072,9 @@ mod tests {
         let theme = crate::tmux_bar::THEME_OPT;
         run(&["set-option", "-gu", theme]).unwrap();
         run(&["set-option", "-gu", BAR_PICK]).unwrap();
-        let style = || shown(crate::tmux_bar::STATUS_STYLE).trim().to_string();
-        let left = || shown(crate::tmux_bar::STATUS_LEFT).trim().to_string();
-        let right = || shown(crate::tmux_bar::STATUS_RIGHT).trim().to_string();
+        let style = || shown(&crate::tmux_bar::STATUS_STYLE).trim().to_string();
+        let left = || shown(&crate::tmux_bar::STATUS_LEFT).trim().to_string();
+        let right = || shown(&crate::tmux_bar::STATUS_RIGHT).trim().to_string();
         assert_eq!(style(), "bg=default,fg=colour245");
         assert!(
             left().contains("#[bold]fix ##2; the bar#[nobold]  #[fg=colour37]○ your turn"),
@@ -2089,6 +2108,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(opt("@rlord-name"), "renamed;");
+        assert!(left().ends_with("#[fg=#2b7a30]● working"), "{}", left());
+        // Set up again: the name, but not the older status over the
+        // daemon's.
+        set_hint_bar(name, &bar, false).unwrap();
+        assert_eq!(opt("@rlord-name"), "fix ##2; the bar");
         assert!(left().ends_with("#[fg=#2b7a30]● working"), "{}", left());
         run(&["set-option", "-gu", theme]).unwrap();
         // The generated lines load: the hooks (on this tmux, if it has
@@ -2282,18 +2306,23 @@ mod tests {
         assert_eq!(local("prefix"), "C-a");
         assert_eq!(local("mouse"), "off");
         assert_eq!(local("key-table"), PROFILE_TABLE);
-        assert_eq!(local("status-style"), crate::tmux_bar::STATUS_STYLE);
-        assert_eq!(local("status-right"), crate::tmux_bar::STATUS_RIGHT);
+        assert_eq!(local("status-style"), *crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(local("status-right"), *crate::tmux_bar::STATUS_RIGHT);
         assert_eq!(local("@rlord-name"), "prof");
         assert_eq!(wlocal("mode-keys"), "vi");
         assert_eq!(wlocal("pane-border-style"), "");
-        // Off: what keys set goes; rlord's bar stays.
+        // Off: what keys set goes; rlord's bar stays, and so do rlord's
+        // own options (the overlord's pinned size).
+        resize_window(name, 90, 20).unwrap();
+        assert_eq!(wlocal("window-size"), "manual");
         set_profile(name, ProfileMode::Off).unwrap();
+        assert_eq!(wlocal("window-size"), "manual");
+        assert_eq!(local("@rlord_profile_set"), "");
         assert_eq!(profile_state(name), ProfileMode::Off);
         assert_eq!(local("prefix"), "");
         assert_eq!(local("key-table"), "");
         assert_eq!(wlocal("mode-keys"), "");
-        assert_eq!(local("status-style"), crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(local("status-style"), *crate::tmux_bar::STATUS_STYLE);
         assert_eq!(local("@rlord-status"), "● working");
         assert!(!local(AGENT_PANE).is_empty());
         // The whole profile: its look too; off clears it.

@@ -89,9 +89,24 @@ their imported tmux keys but rlord's default look.
 - ui-shots: three session shots per theme (Claude/iris, Codex/teal,
   OpenCode/slate), each tint set through the config + `rlord reset`.
 
+- Review round 1 (PR #105): the theme hooks load while any live agent
+  session gets the whole profile (mode, or a session's own "on");
+  unknown `RLORD_TMUX_PROFILE` values count as unset everywhere
+  (`tmux_profile::ENV_VALUES`); turning a profile off unsets only the
+  options its files named when it went on (`@rlord_profile_set` /
+  `@rlord_profile_wset`), never rlord's own (the overlord's
+  `window-size`); the bar thread sleeps on a condvar woken by
+  `Daemon::changed` (100 ms coalesce, 10 s fallback), computes only
+  `annotate_shown`, and guards pushes with a per-session epoch so a
+  `forget` can't be undone; `set_hint_bar` writes the stored status only
+  where the session has none (`set-option -o`).
+
 ## Owed
 
 - `ui-shots` on Linux is untested (vhs, fonts).
+- Sessions put on a profile by a build before review round 1 carry no
+  `@rlord_profile_set`: turning them off unsets only the key table and
+  hook until their tmux session restarts. No migration (project rule).
 - With no rlord keys bound (`back` and `overlord` both ""), agent sessions
   still get no bar at all, as before; now that the bar carries the name and
   status, the user may want it shown anyway. Needs their call.

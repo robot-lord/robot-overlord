@@ -1312,6 +1312,8 @@ The output files:
   whole profile (`[tmux] profile = true`, or `RLORD_TMUX_PROFILE=imported`
   in the `rlord` writing the config). On a running server the daemon
   switches it (`tmux::set_profile_theme`, marked `@rlord_profile_theme`):
+  on while any live agent session gets the whole profile (the mode, or
+  one turned on by itself with `rlord tmux profile on`);
   off unsets the hooks at index 0 and the pane colours they manage, then
   re-reads `tmux.local.conf`.
 - `tmux.user.{session,window}.conf` are applied per session with
@@ -1326,10 +1328,12 @@ Per session, tmux options do the scoping:
 - A custom key table does not fall back to `root`, so rlord binds its keys
   in both tables.
 - `@rlord_profile` marks a session's profile: `full` or `keys`.
-- Turning the whole profile off unsets every session- and window-local
-  option except rlord's own. Turning keys only off unsets the same minus
-  look and `@` options, which keys only never sets: rlord's bar (and the
-  overlord's) stays.
+- Turning it on records the options its files set
+  (`@rlord_profile_set`, `@rlord_profile_wset`); turning it off unsets
+  exactly those (and the key table and hook), on the session and each
+  window. rlord's own options (its bar, the overlord's pinned
+  `window-size`) are never touched, and a re-import in between doesn't
+  change what is undone.
 
 The on/off choice:
 - A per-session choice is stored in `kv` (`tmux_profile:<id>`); otherwise the

@@ -3,14 +3,15 @@
 //! set when the session is set up (`profile::sync`); this only pushes the
 //! two values that change.
 //!
-//! Off every hot path: a thread of its own, woken by the daemon's change
-//! notifications (and a slow fallback), reads the live sessions, and makes
-//! one tmux call per session whose bar text differs from what it last
-//! pushed. A tmux error is logged and not retried until the value changes
-//! again or the session is set up again (`forget`).
+//! Off every hot path: a thread of its own sleeps until the daemon says
+//! something changed (`wake`, from `Daemon::changed`; a burst is one
+//! pass) or a slow fallback, reads the live sessions' shown status, and
+//! makes one tmux call per session whose bar text differs from what it
+//! last pushed. A tmux error is logged and not retried until the value
+//! changes again or the session is set up again (`forget`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -21,47 +22,100 @@ use rlord_core::{tmux, tmux_bar};
 
 use crate::{overlord, Daemon};
 
-const TICK: Duration = Duration::from_millis(500);
-/// With no change notified, a pass every this many ticks.
-const IDLE_TICKS: u32 = 20;
+/// With no change, a pass this often.
+const IDLE: Duration = Duration::from_secs(10);
+/// After a wake, wait this long so a burst of changes is one pass.
+const COALESCE: Duration = Duration::from_millis(100);
 
-/// What was last pushed to each tmux session: (name, status).
-static PUSHED: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
+/// A session's bar text: (name, status).
+type Text = (String, String);
 
-/// The session's bar was set up again (its options reset): push its
-/// name and status on the next pass even if they look unchanged.
-pub fn forget(tmux_session: &str) {
-    if let Some(m) = PUSHED.lock().expect("bar mutex").as_mut() {
-        m.remove(tmux_session);
+/// What was pushed to each tmux session, and how many times each was
+/// forgotten (a push that started before a `forget` must not count as
+/// done after it).
+#[derive(Default)]
+struct State {
+    pushed: HashMap<String, Text>,
+    epoch: HashMap<String, u64>,
+}
+
+/// A push to make: its session, its text, and the session's epoch when
+/// it was planned.
+type Job = (String, Text, u64);
+
+impl State {
+    /// What differs from what was pushed (dropping sessions gone).
+    fn due(&mut self, want: &HashMap<String, Text>) -> Vec<Job> {
+        self.pushed.retain(|t, _| want.contains_key(t));
+        self.epoch.retain(|t, _| want.contains_key(t));
+        want.iter()
+            .filter(|(t, v)| self.pushed.get(*t) != Some(v))
+            .map(|(t, v)| (t.clone(), v.clone(), self.epoch_of(t)))
+            .collect()
     }
+
+    /// A push was made: recorded, unless the session was set up again
+    /// meanwhile.
+    fn done(&mut self, (t, v, epoch): Job) {
+        if self.epoch_of(&t) == epoch {
+            self.pushed.insert(t, v);
+        }
+    }
+
+    fn forget(&mut self, t: &str) {
+        self.pushed.remove(t);
+        *self.epoch.entry(t.to_string()).or_default() += 1;
+    }
+
+    fn epoch_of(&self, t: &str) -> u64 {
+        self.epoch.get(t).copied().unwrap_or(0)
+    }
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static WOKEN: Mutex<bool> = Mutex::new(false);
+static WAKER: Condvar = Condvar::new();
+
+fn state<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(State::default))
+}
+
+/// Something changed: a pass soon. Cheap; harmless without the thread.
+pub fn wake() {
+    *WOKEN.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    WAKER.notify_one();
+}
+
+/// The session's bar was set up again (`profile::sync`): push its name
+/// and status now, even if they look unchanged.
+pub fn forget(tmux_session: &str) {
+    state(|s| s.forget(tmux_session));
+    wake();
 }
 
 /// Start the thread.
 pub fn start(d: &Arc<Daemon>) {
     let d = Arc::clone(d);
     std::thread::spawn(move || {
-        let mut changes = d.notify.subscribe();
-        let mut quiet = IDLE_TICKS;
+        // (A first pass at once: bars set up before the thread.)
+        wake();
         loop {
-            let mut changed = false;
-            loop {
-                use tokio::sync::broadcast::error::TryRecvError;
-                match changes.try_recv() {
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => changed = true,
-                    Err(TryRecvError::Empty) | Err(TryRecvError::Closed) => break,
-                }
+            {
+                let g = WOKEN.lock().unwrap_or_else(|e| e.into_inner());
+                let (mut g, _) = WAKER
+                    .wait_timeout_while(g, IDLE, |woken| !*woken)
+                    .unwrap_or_else(|e| e.into_inner());
+                *g = false;
             }
-            quiet += 1;
-            if changed || quiet >= IDLE_TICKS {
-                quiet = 0;
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&d)));
-                match r {
-                    Ok(Err(e)) => tracing::debug!(error = %e, "updating agent bars"),
-                    Err(_) => tracing::warn!("updating agent bars panicked"),
-                    Ok(Ok(())) => {}
-                }
+            std::thread::sleep(COALESCE);
+            *WOKEN.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&d)));
+            match r {
+                Ok(Err(e)) => tracing::debug!(error = %e, "updating agent bars"),
+                Err(_) => tracing::warn!("updating agent bars panicked"),
+                Ok(Ok(())) => {}
             }
-            std::thread::sleep(TICK);
         }
     });
 }
@@ -72,21 +126,14 @@ fn pass(d: &Daemon) -> Result<()> {
         .iter()
         .map(|s| json!({"id": s.id, "status": s.status.as_str()}))
         .collect();
-    crate::annotate_status(d, &mut rows, false);
+    crate::annotate_shown(d, &mut rows);
     let want = wanted(&sessions, &rows);
-    let todo = {
-        let mut guard = PUSHED.lock().expect("bar mutex");
-        let pushed = guard.get_or_insert_with(HashMap::new);
-        pushed.retain(|t, _| want.contains_key(t));
-        due(pushed, &want)
-    };
-    for (t, (name, status)) in todo {
-        if let Err(e) = tmux::set_bar_state(&t, &name, &status) {
+    for job in state(|s| s.due(&want)) {
+        let (t, (name, status), _) = &job;
+        if let Err(e) = tmux::set_bar_state(t, name, status) {
             tracing::debug!(session = %t, error = %e, "updating an agent bar");
         }
-        if let Some(m) = PUSHED.lock().expect("bar mutex").as_mut() {
-            m.insert(t, (name, status));
-        }
+        state(|s| s.done(job));
     }
     Ok(())
 }
@@ -94,7 +141,7 @@ fn pass(d: &Daemon) -> Result<()> {
 /// Each live agent session's bar text, by tmux session: (name, status).
 /// Not the overlord's (it has its own bar). `rows`: the list's rows for
 /// `sessions` (`shown_status`, `async_tasks`).
-fn wanted(sessions: &[Session], rows: &[Value]) -> HashMap<String, (String, String)> {
+fn wanted(sessions: &[Session], rows: &[Value]) -> HashMap<String, Text> {
     sessions
         .iter()
         .filter(|s| !overlord::is_overlord_role(&s.role))
@@ -107,17 +154,6 @@ fn wanted(sessions: &[Session], rows: &[Value]) -> HashMap<String, (String, Stri
             let bg = row.and_then(|r| r["async_tasks"].as_u64()).unwrap_or(0);
             Some((t, (s.name.clone(), tmux_bar::status_value(shown, bg))))
         })
-        .collect()
-}
-
-/// What differs from what was last pushed.
-fn due(
-    pushed: &HashMap<String, (String, String)>,
-    want: &HashMap<String, (String, String)>,
-) -> Vec<(String, (String, String))> {
-    want.iter()
-        .filter(|(t, v)| pushed.get(*t) != Some(v))
-        .map(|(t, v)| (t.clone(), v.clone()))
         .collect()
 }
 
@@ -163,13 +199,24 @@ mod tests {
             status.ends_with("waiting on 2 background tasks"),
             "{status}"
         );
-        let mut pushed = HashMap::new();
-        assert_eq!(due(&pushed, &want).len(), 1);
-        pushed.extend(want.clone());
-        assert!(due(&pushed, &want).is_empty());
+        let mut st = State::default();
+        let jobs = st.due(&want);
+        assert_eq!(jobs.len(), 1);
+        for j in jobs {
+            st.done(j);
+        }
+        assert!(st.due(&want).is_empty());
         // Back to your turn: pushed again.
         let want = wanted(&sessions, &[json!({"id": "a", "shown_status": "idle"})]);
-        assert_eq!(due(&pushed, &want).len(), 1);
         assert!(want["rlord-a"].1.ends_with("○ your turn"));
+        let jobs = st.due(&want);
+        assert_eq!(jobs.len(), 1);
+        // Set up again while that push ran: not recorded as done, so the
+        // next pass pushes it again.
+        st.forget("rlord-a");
+        for j in jobs {
+            st.done(j);
+        }
+        assert_eq!(st.due(&want).len(), 1);
     }
 }

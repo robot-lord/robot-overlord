@@ -173,17 +173,6 @@ pub enum ProfileMode {
     Full,
 }
 
-impl ProfileMode {
-    /// How it reads in config.toml.
-    pub fn as_toml(self) -> &'static str {
-        match self {
-            ProfileMode::Off => "false",
-            ProfileMode::Keys => "\"keys\"",
-            ProfileMode::Full => "true",
-        }
-    }
-}
-
 impl Serialize for ProfileMode {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match self {
@@ -1452,8 +1441,12 @@ mod tests {
         assert!(e.contains("\"keys\""), "{e}");
         assert!(read("3").is_err());
         assert_eq!(Config::default().tmux.profile, ProfileMode::Full);
-        for m in [ProfileMode::Off, ProfileMode::Keys, ProfileMode::Full] {
-            assert_eq!(read(m.as_toml()).unwrap().tmux.profile, m);
+        for (m, toml) in [
+            (ProfileMode::Off, "false"),
+            (ProfileMode::Keys, "\"keys\""),
+            (ProfileMode::Full, "true"),
+        ] {
+            assert_eq!(read(toml).unwrap().tmux.profile, m);
             let mut c = Config::default();
             c.tmux.profile = m;
             let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();

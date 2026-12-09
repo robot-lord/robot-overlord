@@ -20,6 +20,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use base64::Engine as _;
 
 use crate::cmd;
 use crate::screenshots::Demo;
@@ -257,7 +258,7 @@ fn index_html(out: &Path) -> Result<String> {
                 "<figure><img alt=\"{heading}, {name} terminal\" src=\"data:image/png;base64,{data}\">\
                  <figcaption>{name} terminal</figcaption></figure>\n",
                 name = t.name,
-                data = base64(&png),
+                data = base64::engine::general_purpose::STANDARD.encode(&png),
             ));
         }
         sections.push_str(&format!(
@@ -297,38 +298,9 @@ figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
 <p class="sub">The demo fleet in a dark and a light terminal, taken by <code>cargo xtask ui-shots</code>.</p>
 "#;
 
-/// Standard base64 (with padding).
-fn base64(data: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (u32::from(c[0]) << 16)
-            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= c.len() {
-                s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_the_standard() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
-    }
 
     #[test]
     fn tapes_shoot_each_view_per_theme() {

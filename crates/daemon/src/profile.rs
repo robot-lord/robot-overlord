@@ -79,7 +79,7 @@ pub fn profile_mode(d: &Daemon, params: &Value) -> Result<Value> {
     if params.get("set") == Some(&Value::Bool(true)) {
         let env = tmux_profile::env_value(params["env"].as_str());
         if let Some(v) = &env {
-            if !matches!(v.as_str(), "default" | "keys" | "imported") {
+            if !tmux_profile::ENV_VALUES.contains(&v.as_str()) {
                 anyhow::bail!("RLORD_TMUX_PROFILE={v}: use default, keys or imported");
             }
         }
@@ -119,8 +119,9 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     }
     // The session's bar (after the profile: turning it on or off resets
     // the bar): rlord's own (`tmux_bar`), or with the whole profile
-    // rlord's keys in the user's bar. Its name and status as they are
-    // now; the daemon keeps them current (`bar.rs`).
+    // rlord's keys in the user's bar. Its name, and its stored status
+    // only on a bar that has none yet; `bar::forget` has the daemon's
+    // thread push the status the list shows at once (`bar.rs`).
     let hints = hints(cfg);
     let status = tmux_bar::status_value(s.status.as_str(), 0);
     let bar = tmux::AgentBar {
@@ -166,8 +167,8 @@ pub fn sync_ref(d: &Daemon, r: &str) {
 }
 
 pub fn sync_all(d: &Daemon, refresh: bool) {
-    sync_theme(&d.config(), refresh);
     let db = d.db();
+    sync_theme(&db, &d.config(), refresh);
     let all = db
         .sessions(&SessionQuery {
             include_overlord: true,
@@ -181,17 +182,30 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
     }
 }
 
-/// The user's light/dark theme hooks, server-wide: loaded only while agent
-/// sessions get the whole profile (`tmux::set_profile_theme`). Never from
-/// tests: they must not touch rlord's own server.
-fn sync_theme(cfg: &Config, refresh: bool) {
+/// The user's light/dark theme hooks, server-wide: loaded only while
+/// some agent session gets the whole profile (`tmux::set_profile_theme`):
+/// by the config or `RLORD_TMUX_PROFILE`, or a live session turned on by
+/// itself (`rlord tmux profile on` with the config off). Never from tests:
+/// they must not touch rlord's own server.
+fn sync_theme(db: &Db, cfg: &Config, refresh: bool) {
     if cfg!(test) {
         return;
     }
-    let full = mode(cfg).0 == ProfileMode::Full;
-    if let Err(e) = tmux::set_profile_theme(full, refresh) {
+    if let Err(e) = tmux::set_profile_theme(any_full(db, cfg), refresh) {
         tracing::debug!(error = %e, "switching the tmux profile's theme hooks");
     }
+}
+
+/// Whether any agent session gets the whole profile: the mode, or a live
+/// session's own choice.
+fn any_full(db: &Db, cfg: &Config) -> bool {
+    if mode(cfg).0 == ProfileMode::Full {
+        return true;
+    }
+    db.running_sessions().unwrap_or_default().iter().any(|s| {
+        !overlord::is_overlord_role(&s.role)
+            && wanted(db, cfg, s).is_ok_and(|m| m == ProfileMode::Full)
+    })
 }
 
 /// `tmux.profile {ref, set?: on|off|default|toggle}` → the session's state.
@@ -220,6 +234,8 @@ pub fn profile(d: &Daemon, params: &Value) -> Result<Value> {
         };
         db.kv_set(&kv_key(&s.id), v)?;
         sync(&db, &d.config(), &s, false)?;
+        // (It may be the one session on the whole profile, or the last.)
+        sync_theme(&db, &d.config(), false);
     }
     let want = wanted(&db, &d.config(), &s)?;
     Ok(json!({
