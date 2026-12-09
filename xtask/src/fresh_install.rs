@@ -109,7 +109,7 @@ impl Way {
                 "agents-none",
                 "overlord-status-none",
                 "new-none",
-                "setup",
+                "setup-none",
                 "setup-config",
                 "standins",
                 "agents-standins-json",
@@ -250,13 +250,13 @@ fn judge(step: &Step, way: Way, ver: &Version) -> Option<String> {
             has("Where do you keep your code") && has("rlord found no projects yet"),
             "after the overlord dialog, the code-folder form should open, with no projects seen",
         ),
-        "setup" => need(
-            ok && has("code folder: ~/proj"),
-            "`rlord setup <path>` should save the code folder",
+        "setup-none" => need(
+            !ok && has("no overlord yet"),
+            "`rlord setup <path>` with no overlord should refuse: it goes through the overlord",
         ),
         "setup-config" => need(
-            ok && has("code_dir = \"~/proj\""),
-            "the config should hold the code folder after `rlord setup`",
+            ok && has("code_dir = \"\""),
+            "`rlord setup` saves nothing itself: the config should have no code folder",
         ),
         "agents-none-json" => agents_check(&step.out, |a| {
             (a["installed"] == false && a["install"]["command"].as_str().is_some())
@@ -725,16 +725,26 @@ mod tests {
         assert_eq!(
             judge(
                 &step(
-                    "setup",
-                    0,
-                    "code folder: ~/proj · the repo finder scans ~/proj"
+                    "setup-none",
+                    1,
+                    "Error: no overlord yet: run `rlord` to set one up"
                 ),
                 Way::Deb,
                 &v
             ),
             None
         );
-        assert!(judge(&step("setup-config", 0, "code_dir = \"\""), Way::Deb, &v).is_some());
+        assert!(judge(&step("setup-none", 0, "sent to the overlord"), Way::Deb, &v).is_some());
+        assert_eq!(
+            judge(&step("setup-config", 0, "code_dir = \"\""), Way::Deb, &v),
+            None
+        );
+        assert!(judge(
+            &step("setup-config", 0, "code_dir = \"~/proj\""),
+            Way::Deb,
+            &v
+        )
+        .is_some());
         // Unlisted steps just need to succeed.
         assert_eq!(judge(&step("stop-codex", 0, ""), Way::Deb, &v), None);
         assert!(judge(&step("reset", 1, "old daemon did not exit"), Way::Deb, &v).is_some());

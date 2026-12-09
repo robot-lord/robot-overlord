@@ -949,8 +949,10 @@ impl App {
                     .call("overlord.status", Value::Null)
                     .is_some_and(|st| st["exists"] == true);
                 if !exists {
-                    f.error =
-                        Some("no overlord yet: clear the description to save as shown".into());
+                    f.error = Some(
+                        "no overlord yet: set one up first (rlord asks on start), then send this"
+                            .into(),
+                    );
                     self.mode = Mode::Setup(f);
                     return;
                 }

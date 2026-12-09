@@ -105,8 +105,11 @@ finder then scans all of it; a system folder or a repo is refused).
 Nothing is saved from the form without the overlord. `esc`
 puts it off until the next start; `ctrl-d` there stops asking (with no code
 folder, the finder then lists only repos you've used, unless `repo_roots`
-is set). `:setup` opens it any time, `rlord setup [PATH]` does the same
-from a terminal, and you can just tell the overlord "my code is in ~/ko".
+is set). `:setup` opens it any time, and you can just tell the overlord
+"my code is in ~/ko". From a terminal, `rlord setup [PATH] [-d TEXT]`
+sends the overlord the same request (the folder, what the finder scans
+now, your words) and you carry on with it (`rlord`, then Option-O, or
+the web UI); it saves nothing itself.
 
 ### Which agent runs the overlord
 
@@ -390,8 +393,8 @@ shows, as a repo you've used. `Tab`/`↑↓` move between fields (name, model,
 workspace toggle, branch — auto-derived from the name until you edit it —
 first prompt). From the CLI: `rlord new [--repo R | --project DIR]
 [--no-workspace] [--branch B] [--model M] [--name N] [prompt…]`;
-`rlord repos` lists known repos; `rlord setup [PATH] [--keep-roots] [--allow-home]` sets
-the code folder (without PATH it shows rlord's suggestion and asks).
+`rlord repos` lists known repos; `rlord setup [PATH] [-d TEXT]` asks the
+overlord to set the code folder.
 
 A new repo goes in the code folder: ask the overlord for work that needs
 one and it launches the session there, telling it where to create it.

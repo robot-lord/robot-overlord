@@ -128,7 +128,8 @@ rlord                        # open the list
 ```
 
 On first start rlord asks where you keep your code, with a folder it
-suggests from the projects it has seen; `rlord setup` changes it later.
+suggests from the projects it has seen; ask the overlord (or run
+`rlord setup PATH`, which sends it the request) to change it later.
 
 Then:
 

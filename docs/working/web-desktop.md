@@ -480,11 +480,50 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
    that). With no overlord the form says so and saves nothing. The
    request now says, by plain code, whether the folder exists (or that
    macOS guards it), and `overlord.md` tells the overlord to check that
-   before proposing. One muted line under the title, **placeholder copy
-   for the user to approve**: "Sends this to the overlord, which checks
-   the folder and updates your settings." Devices stays user-only; Keys
-   stays read-only. Not changed, flagged: `rlord setup PATH` (the CLI)
-   still saves directly.
+   before proposing. One muted line under the title: "Sends this to the
+   overlord, which checks the folder and updates your settings."
+   (approved as final, decision 5). Devices stays user-only; Keys stays
+   read-only. `rlord setup PATH` (the CLI): decision 6.
+
+### Decisions (the user, 2026-12-09, later)
+
+5. **The code-folder form's line is final.** "Sends this to the
+   overlord, which checks the folder and updates your settings." The
+   placeholder flags are gone (this doc; the review page's captions are
+   rewritten when it is next regenerated).
+6. **`rlord setup` goes through the overlord too.** It saved the code
+   folder straight to the config (`setup.apply`, with its own prompts:
+   the suggestion, `repo_roots`, create, `$HOME`). Now `rlord setup
+   [PATH] [-d TEXT]` only delivers an `overlord.setup_request` (the same
+   `ask::deliver` path as the forms' send, which starts a stopped
+   overlord): PATH as the user's pick (else the current folder, if
+   set), the configured `repo_roots` as they are, the description. Then
+   it tells the user to carry on with the overlord (`rlord`, then
+   Option-O, or the web UI); inside rlord's tmux it lands them in the
+   overlay, as the forms do. No overlord yet: it says to run `rlord`
+   first and sends nothing (setting one up is the first run's dialog,
+   which the CLI can't do). Dropped: `--keep-roots`, `--allow-home`,
+   `--json` and the interactive prompts (the overlord settles all of
+   it). The CLI adds no reliance on `confirm_setup` reopening the form:
+   what the overlord does with the request is the redesign's (decision
+   7).
+   - *Found, not the user CLI:* the fresh-install test
+     (`xtask/src/fresh_install.sh`) ran `rlord setup ~/proj` to save a
+     folder; nothing after it needs one, so it now checks that
+     `rlord setup` with no overlord refuses and the config keeps
+     `code_dir = ""`. The demo (`xtask/src/demo.rs`,
+     `scripts/demo/demo.sh`) writes `code_dir` into its scratch config
+     directly, and `web_api.rs` calls `setup.apply`: fixtures, left.
+     Installers and the first start don't call it (first start opens
+     the form).
+7. **Describe, then confirm is being redesigned.** The overlord will
+   no longer reopen forms for the user to edit (`confirm_new_session`,
+   `confirm_setup`); a form goes to the overlord with light guidance and
+   the overlord does the edit itself (the code folder through a tool),
+   going back and forth with the user in its own conversation if
+   needed. A separate planning pass designs it; until then
+   `confirm_setup` and `setup.apply`-on-confirm stay as they are. The
+   review page (`ui-shots`) is regenerated after it.
 
 ## Open questions (as asked; decided above)
 
@@ -934,14 +973,12 @@ Everything still owed by this effort, in one place (earlier rounds'
 items kept below by round for their detail).
 
 **The user's calls**
-- The code-folder form's line under its title is placeholder copy
-  ("Sends this to the overlord, which checks the folder and updates your
-  settings."): the user's wording wanted (decision 4 of 2026-12-09).
+- The describe-then-confirm redesign (decision 7): its plan, then the
+  forms, `overlord.md`, CLAUDE.md's "Input: describe, then confirm" and
+  the review page regenerated.
 - Keep `propose_session` (the overlord's filled-in proposal form, the
   last form shaped like the old manual one) or drop it for
   `confirm_new_session` alone (decision 3 of 2026-12-09).
-- `rlord setup PATH` (the CLI) still saves the code folder without the
-  overlord: keep it as the terminal's way, or route it too.
 - Look at the review page (`cargo xtask ui-shots --web --base
   origin/feature/web`: rounds 0 to 5 before and after, dark and light,
   with clips), to confirm or correct the gap

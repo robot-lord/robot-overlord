@@ -2767,20 +2767,23 @@ it. The overlord only proposes (`confirm_setup` reopens the form); it
 isn't called again. First run opens the form after the overlord
 dialog (or the model-upgrade or Remote Control dialog), only during that
 startup sequence, never when a dialog closes mid-session; `:setup`,
-`rlord setup` and the overlord open it later. The form
+and the overlord open it later. `rlord setup [PATH] [-d TEXT]` (the CLI)
+saves nothing: it sends the same `overlord.setup_request` (PATH as the
+user's pick, the configured `repo_roots`) and tells the user to carry on
+with the overlord (inside rlord's tmux it lands them in its overlay); with
+no overlord yet it says to run `rlord` first. The form
 opens at once with the configured roots (`setup.status`, cheap) and fills
 in the suggestion from another thread; it asks before creating a folder
 that doesn't exist. A folder macOS guards is saved unchecked
 (`checked: false`): checking or creating it would raise the prompt.
 `setup.apply` refuses what the suggestion never offers (a system or
 mount parent, a git repo where it can check), and takes `$HOME` itself
-only with `allow_home` (the form and the CLI warn and ask twice;
-`rlord setup --allow-home` without a terminal or with `--json`). The
+only with `allow_home` (the form warns and asks twice). The
 form looks at the disk from the UI thread only under `$HOME`; anything
 else is "not checked here" and left to `setup.apply`.
 What saving rlord's own suggestion does with `repo_roots` is the
 daemon's call (`setup::default_roots`, returned as `roots_default` and
-used as given by the TUI and the CLI): an old `["~"]` is dropped only
+used as given by the TUI): an old `["~"]` is dropped only
 until a folder has been saved once. An overlord proposal without
 `repo_roots` always leaves them. `confirm_setup` never reads the agents'
 files; the form loads the suggestion itself.

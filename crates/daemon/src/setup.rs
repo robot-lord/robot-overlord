@@ -5,7 +5,7 @@
 //! can already read without walking the user's disk: Claude Code's
 //! transcripts, Codex's thread index, OpenCode's sessions, rlord's own
 //! sessions and repos, and the folder the user launched from. The user
-//! confirms it on a form (TUI, `rlord setup`); rlord saves it
+//! confirms it on a form (TUI, web page); rlord saves it
 //! (`setup.apply`). The overlord only proposes (`confirm_setup`).
 
 use std::path::{Path, PathBuf};

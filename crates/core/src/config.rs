@@ -573,7 +573,7 @@ pub struct SessionDefaults {
     /// Repo preselected in the new-session form. Empty = the current directory.
     pub default_repo: String,
     /// Where the user's repos live and new ones are created. Empty = not
-    /// set (`rlord setup` sets it).
+    /// set (the code-folder form, through the overlord, sets it).
     pub code_dir: String,
     /// More folders for the repo finder to scan (to `repo_scan_depth`),
     /// besides the code folder, which it always scans (`scan_roots`).
@@ -1311,7 +1311,7 @@ base = "latest"                 # a new branch starts at the default branch's
                                 # checkout's HEAD, no fetch
 default_repo = ""               # e.g. "~/src/myrepo"; "" = current directory
 code_dir = ""                   # where your repos live and new ones go, e.g.
-                                # "~/code" (`rlord setup` suggests one)
+                                # "~/code" (rlord suggests one on first run)
 # repo_roots = ["~/work"]       # more folders the repo finder looks in (it
                                 # always looks in code_dir)
 repo_scan_depth = 3             # ...and how deep (hidden and heavy dirs skipped;
