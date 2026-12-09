@@ -113,6 +113,12 @@ fn session_keys_path() -> PathBuf {
 fn window_keys_path() -> PathBuf {
     paths::data_dir().join("tmux.user.window.keys.conf")
 }
+fn session_overlord_path() -> PathBuf {
+    paths::data_dir().join("tmux.user.session.overlord.conf")
+}
+fn window_overlord_path() -> PathBuf {
+    paths::data_dir().join("tmux.user.window.overlord.conf")
+}
 
 /// Whether a profile has been imported.
 pub fn exists() -> bool {
@@ -161,6 +167,19 @@ pub fn env_value(v: Option<&str>) -> Option<String> {
 /// bar, styles, formats, colours, borders. `[tmux] profile = "keys"`
 /// leaves these out (rlord's look stays); everything else (prefix,
 /// `mode-keys`, `mouse`, `history-limit`, `base-index`, …) comes along.
+/// Options the look patterns of `is_look` would catch that are behaviour
+/// (checked against tmux 3.8's option table): keys, window naming, the
+/// cursor's shape, how many messages are kept.
+const BEHAVIOUR: &[&str] = &[
+    "status-keys",
+    "automatic-rename-format",
+    "extended-keys-format",
+    "cursor-style",
+    "prompt-cursor-style",
+    "prompt-command-cursor-style",
+    "message-limit",
+];
+
 pub fn is_look(name: &str) -> bool {
     let n = base_name(name);
     const PREFIXES: &[&str] = &[
@@ -175,7 +194,7 @@ pub fn is_look(name: &str) -> bool {
     ];
     const SUFFIXES: &[&str] = &["-style", "-format", "-colour", "-colours"];
     const EXACT: &[&str] = &["fill-character"];
-    n != "status-keys"
+    !BEHAVIOUR.contains(&n)
         && (PREFIXES.iter().any(|p| n.starts_with(p))
             || SUFFIXES.iter().any(|x| n.ends_with(x))
             || EXACT.contains(&n))
@@ -224,13 +243,9 @@ pub fn keys_paths() -> Result<(PathBuf, PathBuf)> {
 /// The session and window files with only what the overlord gets: the
 /// prefix keys and the copy-mode keys (`tmux::set_overlord_keys`).
 pub fn overlord_paths() -> Result<(PathBuf, PathBuf)> {
-    derived(
-        (
-            paths::data_dir().join("tmux.user.session.overlord.conf"),
-            paths::data_dir().join("tmux.user.window.overlord.conf"),
-        ),
-        |l| line_option(l).is_some_and(|n| OVERLORD_OPTIONS.contains(&n)),
-    )
+    derived((session_overlord_path(), window_overlord_path()), |l| {
+        line_option(l).is_some_and(|n| OVERLORD_OPTIONS.contains(&n))
+    })
 }
 
 /// The options the overlord takes from the profile.
@@ -261,8 +276,8 @@ pub fn remove() -> Result<()> {
         window_path(),
         session_keys_path(),
         window_keys_path(),
-        paths::data_dir().join("tmux.user.session.overlord.conf"),
-        paths::data_dir().join("tmux.user.window.overlord.conf"),
+        session_overlord_path(),
+        window_overlord_path(),
         report_path(),
     ] {
         if p.exists() {
@@ -938,6 +953,12 @@ mod tests {
             "prefix2",
             "mode-keys",
             "status-keys",
+            "automatic-rename-format",
+            "extended-keys-format",
+            "cursor-style",
+            "prompt-cursor-style",
+            "prompt-command-cursor-style",
+            "message-limit",
             "mouse",
             "history-limit",
             "base-index",

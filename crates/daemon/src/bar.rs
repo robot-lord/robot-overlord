@@ -5,8 +5,9 @@
 //!
 //! Off every hot path: a thread of its own sleeps until the daemon says
 //! something changed (`wake`, from `Daemon::changed`; a burst is one
-//! pass) or a slow fallback, reads the shown status of the live sessions
-//! on rlord's bar (not those on the user's whole profile), and
+//! pass) or a slow fallback, reads the shown status of the sessions on
+//! rlord's bar whose tmux session is up (not those on the user's whole
+//! profile; stopped ones too: an exited agent's pane stays), and
 //! makes one tmux call per session whose bar text differs from what it
 //! last pushed. A tmux error is logged and not retried until the value
 //! changes again or the session is set up again (`forget`).
@@ -19,8 +20,8 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use rlord_core::config::ProfileMode;
-use rlord_core::types::Session;
-use rlord_core::{tmux, tmux_bar};
+use rlord_core::types::{Session, Status};
+use rlord_core::{tmux, tmux_bar, tmux_profile};
 
 use crate::{overlord, Daemon};
 
@@ -123,14 +124,33 @@ pub fn start(d: &Arc<Daemon>) {
 }
 
 fn pass(d: &Daemon) -> Result<()> {
+    let cfg = d.config();
+    // (Looked up once, before the DB lock.)
+    let (mode, imported) = (crate::profile::mode(&cfg).0, tmux_profile::exists());
     // Not those on the user's whole profile: their bar is theirs.
     let sessions: Vec<Session> = {
         let db = d.db();
-        let cfg = d.config();
-        db.running_sessions()?
+        db.sessions_with_tmux()?
             .into_iter()
-            .filter(|s| crate::profile::wanted(&db, &cfg, s).is_ok_and(|m| m != ProfileMode::Full))
+            .filter(|s| {
+                crate::profile::wanted_in(&db, &cfg, s, mode, imported)
+                    .is_ok_and(|m| m != ProfileMode::Full)
+            })
             .collect()
+    };
+    // Stopped ones only while their tmux session is still up (an agent
+    // that exited, its pane kept): one tmux call, only when there are any.
+    let sessions = if sessions.iter().any(|s| s.status == Status::Stopped) {
+        let up = tmux::session_names();
+        sessions
+            .into_iter()
+            .filter(|s| {
+                s.status != Status::Stopped
+                    || s.tmux_session.as_ref().is_some_and(|t| up.contains(t))
+            })
+            .collect()
+    } else {
+        sessions
     };
     let mut rows: Vec<Value> = sessions
         .iter()
@@ -152,12 +172,16 @@ fn pass(d: &Daemon) -> Result<()> {
 /// Not the overlord's (it has its own bar). `rows`: the list's rows for
 /// `sessions` (`shown_status`, `async_tasks`).
 fn wanted(sessions: &[Session], rows: &[Value]) -> HashMap<String, Text> {
+    let rows: HashMap<&str, &Value> = rows
+        .iter()
+        .filter_map(|r| Some((r["id"].as_str()?, r)))
+        .collect();
     sessions
         .iter()
         .filter(|s| !overlord::is_overlord_role(&s.role))
         .filter_map(|s| {
             let t = s.tmux_session.clone()?;
-            let row = rows.iter().find(|r| r["id"] == s.id.as_str());
+            let row = rows.get(s.id.as_str());
             let shown = row
                 .and_then(|r| r["shown_status"].as_str())
                 .unwrap_or(s.status.as_str());
@@ -228,5 +252,24 @@ mod tests {
             st.done(j);
         }
         assert_eq!(st.due(&want).len(), 1);
+        for j in st.due(&want) {
+            st.done(j);
+        }
+        // Its agent exited (the tmux session may stay): still read, and
+        // the bar says stopped. Renamed: pushed again.
+        db.set_status("a", Status::Stopped, 3).unwrap();
+        let sessions = db.sessions_with_tmux().unwrap();
+        assert_eq!(sessions.len(), 2);
+        let want = wanted(&sessions, &[]);
+        assert!(want["rlord-a"].1.ends_with("■ stopped"), "{want:?}");
+        assert_eq!(st.due(&want).len(), 1);
+        for j in st.due(&want) {
+            st.done(j);
+        }
+        let mut renamed = sessions.clone();
+        for s in renamed.iter_mut().filter(|s| s.id == "a") {
+            s.name = "new name".into();
+        }
+        assert_eq!(st.due(&wanted(&renamed, &[])).len(), 1);
     }
 }

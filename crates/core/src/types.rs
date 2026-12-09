@@ -67,10 +67,9 @@ impl Status {
 
     /// The label for a stored status value (unknown ones as they are).
     pub fn label_of(stored: &str) -> &str {
-        match stored {
-            "waiting_input" => Status::WaitingInput.label(),
-            "idle" => Status::Idle.label(),
-            other => other,
+        match Status::of(stored) {
+            Some(s) => s.label(),
+            None => stored,
         }
     }
 }

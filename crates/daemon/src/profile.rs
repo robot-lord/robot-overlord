@@ -52,8 +52,19 @@ fn mode_name(m: ProfileMode) -> &'static str {
 /// sessions get any of the profile. An agent session that is on: the
 /// whole profile, or its keys with `[tmux] profile = "keys"` (an explicit
 /// "on" in a config of `false` is the whole profile).
-pub(crate) fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> {
-    let (m, _) = mode(cfg);
+fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> {
+    wanted_in(db, cfg, s, mode(cfg).0, tmux_profile::exists())
+}
+
+/// `wanted`, given `mode(cfg).0` and `tmux_profile::exists()` (looked up
+/// once for many sessions, and not under the DB lock).
+pub(crate) fn wanted_in(
+    db: &Db,
+    cfg: &Config,
+    s: &Session,
+    m: ProfileMode,
+    imported: bool,
+) -> Result<ProfileMode> {
     if overlord::is_overlord_role(&s.role) {
         return Ok(if m == ProfileMode::Off {
             ProfileMode::Off
@@ -61,7 +72,7 @@ pub(crate) fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> 
             ProfileMode::Keys
         });
     }
-    if !tmux_profile::exists() || cfg.tmux.profile_env.is_some() {
+    if !imported || cfg.tmux.profile_env.is_some() {
         return Ok(m);
     }
     let on = choice(db, s)?.unwrap_or(cfg.tmux.profile != ProfileMode::Off);

@@ -320,6 +320,14 @@ pub fn rename_session(old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// The names of every session on rlord's server (one tmux call; none
+/// without a server).
+pub fn session_names() -> std::collections::HashSet<String> {
+    run(&["list-sessions", "-F", "#{session_name}"])
+        .map(|o| o.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 pub fn has_session(name: &str) -> bool {
     tmux_cmd()
         .args(["has-session", "-t", &exact(name)])
@@ -1495,6 +1503,14 @@ fn apply_profile(
         PROFILE_WSET,
         &names(&window)?.join(" "),
     ])?;
+    // Marked before anything is applied: if sourcing fails halfway, off
+    // still undoes what got set.
+    let mark = if mode == ProfileMode::Keys {
+        "keys"
+    } else {
+        "full"
+    };
+    run(&["set-option", "-t", &t, PROFILE_ON, mark])?;
     let session = session.to_string_lossy();
     let window = window.to_string_lossy();
     run(&["source-file", "-t", &t, &session])?;
@@ -1506,12 +1522,6 @@ fn apply_profile(
         run(&["set-hook", "-t", &t, "after-new-window", &hook])?;
     }
     run(&["set-option", "-t", &t, "key-table", PROFILE_TABLE])?;
-    let mark = if mode == ProfileMode::Keys {
-        "keys"
-    } else {
-        "full"
-    };
-    run(&["set-option", "-t", &t, PROFILE_ON, mark])?;
     Ok(())
 }
 
