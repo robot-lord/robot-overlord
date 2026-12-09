@@ -880,9 +880,9 @@ fn fresh_one_if_idle(d: &crate::Daemon, s: Session, active: bool, mins: u64) -> 
     if !ended {
         return Ok(());
     }
-    // ...and that reply didn't ask the user something (a question, or a form
-    // to confirm): then it's waiting on them, whatever the status says.
-    if waiting_on_user(d, &s, active)? {
+    // ...and that reply didn't ask the user something: then it's waiting
+    // on them, whatever the status says.
+    if waiting_on_user(d, &s)? {
         return Ok(());
     }
     // Someone is looking at it: its overlay is open (the active one's), or
@@ -922,22 +922,8 @@ fn fresh_one_if_idle(d: &crate::Daemon, s: Session, active: bool, mins: u64) -> 
 }
 
 /// Whether the overlord's last turn waits on the user: its reply ends in a
-/// question, or a new-session form it reopened is still out for confirming.
-fn waiting_on_user(
-    d: &crate::Daemon,
-    s: &rlord_core::types::Session,
-    active: bool,
-) -> Result<bool> {
-    // A reopened form counts for an hour (it may have been dismissed). It
-    // was the active overlord that reopened it.
-    let pending: i64 = d
-        .db()
-        .kv_get("confirm_pending")?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if active && rlord_core::types::now_ms() - pending < 60 * 60_000 {
-        return Ok(true);
-    }
+/// question (a form request it asks about included).
+fn waiting_on_user(d: &crate::Daemon, s: &rlord_core::types::Session) -> Result<bool> {
     let Some(src) = d.db().transcript_source(&s.id)? else {
         return Ok(false);
     };
@@ -1362,6 +1348,23 @@ mod tests {
         }
     }
 
+    /// Both form requests' headers are explained, with the rule their
+    /// hints line points at: ask before overriding a picked hint.
+    #[test]
+    fn form_requests_are_explained() {
+        let section = INSTRUCTIONS
+            .split("## Requests from a form")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("a section for form requests");
+        for header in ["[rlord new-session request]", "[rlord setup request]"] {
+            assert!(section.contains(header), "{header}");
+        }
+        assert!(section.contains("Never silently override what the user picked"));
+        assert!(crate::ask::HINTS_LINE.contains("ask before overriding one the user picked"));
+        assert!(INSTRUCTIONS.contains("`create` or `allow_home` only after their yes"));
+    }
+
     /// The instructions name no tool that doesn't exist (a removed tool
     /// left behind makes the overlord call it), and nothing of the old
     /// two-session overlord.
@@ -1382,6 +1385,11 @@ mod tests {
             // Claude's peer tools: `send_to_session` on every agent instead.
             "ListAgents",
             "SendMessage",
+            // Forms hand off to the overlord; none is reopened.
+            "confirm_setup",
+            "confirm_new_session",
+            "propose_session",
+            "confirmed: yes",
         ] {
             assert!(
                 !INSTRUCTIONS.contains(gone),

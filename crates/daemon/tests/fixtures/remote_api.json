@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "ops": [
     "device.leave",
     "form.defaults",
@@ -16,7 +16,6 @@
     "session.fork",
     "session.get",
     "session.messages",
-    "session.new",
     "session.notes",
     "session.pin",
     "session.rename",

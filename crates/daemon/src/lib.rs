@@ -148,9 +148,6 @@ pub struct Daemon {
     changes: std::sync::atomic::AtomicU64,
     /// The web plugin, when it runs (web.rs).
     web: Arc<web::Web>,
-    /// `propose_session`'s proposals: id and the overlord's background
-    /// (ui.rs `keep_proposal`).
-    pub(crate) proposals: Mutex<std::collections::VecDeque<(String, Value)>>,
     /// The open web pages and what each shows (web.rs `WebUi`).
     web_ui: Mutex<web::WebUi>,
     /// Which screen holds each pane (control.rs).
@@ -197,7 +194,6 @@ impl Daemon {
             web: Default::default(),
             web_ui: Default::default(),
             control: Default::default(),
-            proposals: Default::default(),
             attention: Default::default(),
             opencode_blind: Default::default(),
         })
@@ -1434,7 +1430,6 @@ impl Daemon {
             }
             "ui.state" => ui::state(self),
             "ui.goto" => ui::goto(self, params),
-            "ui.confirm_new_session" => ui::confirm_new_session(self, params),
             "ui.overlord" => ui::overlord(self, params),
             "admin.reset" => ui::reset(self, params),
             "tmux.profile" => profile::profile(self, params),
@@ -1459,9 +1454,9 @@ impl Daemon {
             "setup.status" => setup::status(self),
             "setup.suggest" => setup::suggest(self, params),
             "setup.apply" => setup::apply(self, params),
+            "setup.set_code_folder" => setup::set_code_folder(self, params),
             "setup.import_offer" => import_offer::offer(self),
             "setup.import_answer" => import_offer::answer(self, params),
-            "ui.confirm_setup" => setup::confirm(self, params),
             "overlord.setup_request" => ask::setup_request(self, params),
             // (Cheap, and not `ui.`: the overlay asks twice a second, and
             // a `ui.` call wakes the attention watcher.)
@@ -1498,7 +1493,6 @@ impl Daemon {
                         .unwrap_or(Value::Null),
                 )
             }
-            "ui.propose_session" => ui::propose_session(self, params),
             // A worker session's rlord tools (`rlord mcp --session`,
             // `rlord context`): by token only, a dispatch of their own
             // (`session_tools::call`: the worker list, `self`, refusals,

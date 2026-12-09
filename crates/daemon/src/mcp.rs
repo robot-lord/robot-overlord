@@ -83,16 +83,8 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
     ),
     ("recall", "searches the overlord's own transcripts"),
     (
-        "confirm_setup",
-        "answers a form request addressed to the overlord",
-    ),
-    (
-        "confirm_new_session",
-        "answers a form request addressed to the overlord",
-    ),
-    (
-        "propose_session",
-        "its form's submit is taken as the overlord's proposal",
+        "set_code_folder",
+        "a user setting the overlord changes only on the user's word",
     ),
     (
         "set_auto_resume",
@@ -335,7 +327,7 @@ pub fn tools() -> Value {
                       "description": "updated = last message (from the user, the agent, or one you sent it; a resume or status flip alone does not count); user = the user's own last prompt; state = last status change (started, stopped, finished, needs you); shown to the user as last message / last prompt / status change; usage = most used first, by the usage measure (see `usage`)"});
     let usage = json!({"type": "string", "enum": ["turns", "tokens", "context"],
                        "description": "The usage measure: turns (prompts the user typed), tokens (taken in new or written), context (% of the context window in use). Default: the user's configured one."});
-    let mut new_session_props = json!({
+    let mut create_props = json!({
         "repo": s("Git repo path to work in (see find_repos). Omit to use the configured default repo."),
         "project": s("Plain folder instead of a repo (no worktree)"),
         "name": s("Short display name; also derives the branch"),
@@ -348,10 +340,9 @@ pub fn tools() -> Value {
         "related": {"type": "array", "items": {"type": "string"},
                     "description": "Sessions this work builds on (id, id prefix or name; at most 8, and 16 per session in all): listed in its background with their folder, status and description. Not the overlord."},
     });
-    new_session_props["prefer"] = json!({"type": "string", "enum": ["local", "remote"],
+    create_props["prefer"] = json!({"type": "string", "enum": ["local", "remote"],
         "description": "Only with `base`, after a launch refused because that branch's local and remote sides have diverged: the side the user chose"});
-    new_session_props["base"] = s("Where a new branch starts. Omit: the user's configured default ([session] base: the latest default branch, or \"head\"). \"latest\": the latest default branch, fetched, whatever the config says. A branch name, or <remote>/<branch> for the remote's: its newest commit, to build on it (refused if the local and remote branch have diverged: ask the user, then pass `prefer`). \"head\": whatever the repo's main checkout has now. Ignored when `branch` already exists or there is no worktree. The answer's `base` says which commit was used.");
-    let mut create_props = new_session_props.clone();
+    create_props["base"] = s("Where a new branch starts. Omit: the user's configured default ([session] base: the latest default branch, or \"head\"). \"latest\": the latest default branch, fetched, whatever the config says. A branch name, or <remote>/<branch> for the remote's: its newest commit, to build on it (refused if the local and remote branch have diverged: ask the user, then pass `prefer`). \"head\": whatever the repo's main checkout has now. Ignored when `branch` already exists or there is no worktree. The answer's `base` says which commit was used.");
     create_props["go"] = b("Show the new session on the user's screen (their terminal, the web UI or their phone: the one they used last; default false)");
     create_props["remote_control"] = b("Turn on Remote Control (continue it from the Claude app) once launched; only when the user asks. Claude Code sessions only.");
     json!([
@@ -436,7 +427,7 @@ pub fn tools() -> Value {
                            "description": "Only after a `diverged` answer: the side the user chose"},
             }), &["repo"]),
         tool("get_session_defaults",
-            "The defaults new sessions get (agent, model, model choices, workspace, default repo), `code_dir` (the folder the user keeps repos in and where new ones go; \"\" = not set yet, see confirm_setup), `repo_roots` as the user configured them, `scan_roots` (what the repo finder scans right now: a readout, never pass it to confirm_setup as repo_roots), and under `agents` each agent rlord can run: whether it's installed, its default model and its model choices.",
+            "The defaults new sessions get (agent, model, model choices, workspace, default repo), `code_dir` (the folder the user keeps repos in and where new ones go; \"\" = not set yet, see set_code_folder), `repo_roots` as the user configured them, `scan_roots` (what the repo finder scans right now: a readout, never pass it to set_code_folder as repo_roots), and under `agents` each agent rlord can run: whether it's installed, its default model and its model choices.",
             json!({}), &[]),
         tool("list_agents",
             "The coding agents rlord knows (Claude Code, Codex, OpenCode): whether each is installed (and its version), whether rlord can run sessions on it (`too_old`: installed, but a version rlord can't run), whether rlord's hooks are installed (and, for Codex, trusted; null for OpenCode, which needs none), what's left to do, and for one that's missing the install command to suggest for this machine. Plain look-ups, no AI. rlord never installs an agent: the user runs the command.",
@@ -448,38 +439,15 @@ pub fn tools() -> Value {
                 "conversation": s("A conversation id from a recall search: digest that one instead of the previous"),
                 "limit": {"type": "integer", "description": "Conversations to return for a query (default 6)"},
             }), &[]),
-        tool("confirm_setup",
-            "Open the code-folder form on the user's screen (their terminal or the web UI, the one they used last; never their phone; in a terminal, hides your overlay) for them to confirm: the folder they keep repos in (`code_dir`: the repo finder scans it and new repos go there). Pass what you would save; with nothing passed the form shows rlord's own suggestion, worked out from the projects it has seen. Nothing is saved until they confirm there, and rlord saves it then: you don't act again.",
+        tool("set_code_folder",
+            "Save the user's code folder (`code_dir`: where they keep repos; the repo finder scans it and new repos go there), with rlord's own checks, and show them a one-line notice of it. Without `code_dir` nothing is saved: it answers with what is set now and rlord's suggestion (`suggestion`, `alternatives`: worked out from the projects it has seen) for you to offer. Refuses, saying why, a folder that doesn't exist (unless `create`), the user's whole home folder (unless `allow_home`), a git repo (its parent is meant), a system or mount folder: pass a refusal on and ask. A folder macOS guards is saved without being looked at (`checked: false`): say so. Answers with `code_dir`, `repo_roots` (what the finder scans now), `was`, `changed`, `created`.",
             json!({
-                "code_dir": s("The folder as you would save it; answering a setup request, the one the description names (it wins over the hints). Omit: rlord's suggestion"),
+                "code_dir": s("The folder to save, a full path (or ~/…). Omit to save nothing and get rlord's suggestion"),
                 "repo_roots": {"type": "array", "items": {"type": "string"},
                                "description": "More folders for the repo finder to scan besides code_dir, which it always scans. Omit to leave the user's configured ones as they are; [] to scan only code_dir. Answering a setup request: pass the roots choice exactly as the request's roots line says, unless the description asks for something else. Never pass get_session_defaults' scan_roots here"},
-                "description": s("The user's description, verbatim, when answering a setup request"),
-                "changed": {"type": "array", "items": {"type": "string", "enum": ["code_dir", "repo_roots"]},
-                            "description": "Hints you changed from what the user sent"},
-                "note": s("One line for the top of the form, e.g. \"Scanning both ~/ko and ~/proj, new repos in ~/ko\""),
+                "create": b("Create the folder if it doesn't exist. Only after the user said to create it"),
+                "allow_home": b("Accept the user's whole home folder. Only after the user agreed the repo finder will scan all of it"),
             }), &[]),
-        tool("propose_session",
-            "Open the new-session form pre-filled on the user's screen (their terminal, the web UI or their phone: the one they used last) for them to review and launch. Prefer this over create_session unless told to just do it.",
-            new_session_props, &[]),
-        tool("confirm_new_session",
-            "Reopen the user's new-session form on their screen (their terminal, the web UI or their phone: the one they used last) with your corrections when their description contradicts the hints they sent (or left as defaults): their description verbatim, the hints as you would launch them, which ones you changed and why. Nothing launches until they send it back; that message says `confirmed: yes`.",
-            json!({
-                "description": s("The user's description, verbatim"),
-                "request_id": s("The `request_id:` of the new-session request you're answering (omit if none)"),
-                "repo": s("Repo as you would launch it (omit: you choose at launch)"),
-                "project": s("Plain folder instead of a repo"),
-                "agent": s("Coding agent as you would launch it: claude, codex or opencode (omit: the one the user sent)"),
-                "model": s("Model as you would launch it (\"\" for the agent default)"),
-                "workspace": b("Own git worktree"),
-                "tags": {"type": "array", "items": {"type": "string"}},
-                "prefer": {"type": "string", "enum": ["local", "remote"],
-                           "description": "With `base`, when that branch's local and remote sides have diverged: the side the user chose"},
-                "base": s("Where its new branch would start, as you would launch it: \"latest\" (the latest default branch), a branch or <remote>/<branch> to build on, or \"head\" (omit: what the user sent, kept; \"\": the configured default)"),
-                "changed": {"type": "array", "items": {"type": "string", "enum": ["repo", "agent", "model", "worktree", "base", "tags"]},
-                            "description": "Hints you changed from what the user sent"},
-                "note": s("One line for the top of the form, e.g. \"Updated to match your description: repo is myapp\""),
-            }), &["description", "changed", "note"]),
         tool("create_session",
             "Create and launch a new agent session immediately.",
             create_props, &[]),
@@ -856,7 +824,7 @@ fn shape_find_repos(r: &Value, query: &str) -> Value {
     }
     if r["roots"].as_array().is_some_and(|a| a.is_empty()) {
         out["note"] = json!(
-            "no code folder set: only repos already used are listed (confirm_setup sets one)"
+            "no code folder set: only repos already used are listed (set_code_folder sets one)"
         );
     }
     out
@@ -927,39 +895,6 @@ fn shape_base(b: &Value) -> Value {
     ages_and_commits(&mut v);
     prune_empty(&mut v);
     v
-}
-
-/// What `confirm_new_session` passes on: the description, the hints as
-/// the overlord would launch them (`base` and its `prefer` included),
-/// which it changed, and its note.
-fn confirm_params(args: &Value) -> Value {
-    let mut p = Map::new();
-    for k in [
-        "description",
-        "request_id",
-        "repo",
-        "project",
-        "agent",
-        "model",
-        "workspace",
-        "base",
-        "prefer",
-        "tags",
-        "changed",
-        "note",
-    ] {
-        if let Some(v) = args.get(k) {
-            p.insert(k.into(), v.clone());
-        }
-    }
-    // (A side only with the base it is for.)
-    if p.get("base")
-        .and_then(Value::as_str)
-        .is_none_or(|b| b.trim().is_empty())
-    {
-        p.remove("prefer");
-    }
-    Value::Object(p)
 }
 
 fn params_wants_remote(args: &Value) -> bool {
@@ -1115,17 +1050,15 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                    "limit": args.get("limit")}),
         ),
         "list_agents" => d.rpc("agents.list", json!({})),
-        "propose_session" => d.rpc("ui.propose_session", new_session_params(args)),
-        "confirm_setup" => {
+        "set_code_folder" => {
             let mut p = Map::new();
-            for k in ["code_dir", "repo_roots", "description", "changed", "note"] {
-                if let Some(v) = args.get(k) {
+            for k in ["code_dir", "repo_roots", "create", "allow_home"] {
+                if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                     p.insert(k.into(), v.clone());
                 }
             }
-            d.rpc("ui.confirm_setup", Value::Object(p))
+            d.rpc("setup.set_code_folder", Value::Object(p))
         }
-        "confirm_new_session" => d.rpc("ui.confirm_new_session", confirm_params(args)),
         "create_session" => {
             // Remote Control from launch (the flag), when this machine can
             // have it; otherwise the session launches anyway, with a note.
@@ -1553,9 +1486,7 @@ mod tests {
         "set_list_view",
         "get_session_defaults",
         "list_agents",
-        "propose_session",
-        "confirm_new_session",
-        "confirm_setup",
+        "set_code_folder",
         "create_session",
         "fork_session",
         "update_session",
@@ -1883,33 +1814,13 @@ mod tests {
         assert!(out.get("skipped").is_none());
     }
 
-    /// `prefer` without a `base` goes nowhere (create, propose, confirm).
+    /// `prefer` without a `base` goes nowhere.
     #[test]
     fn prefer_goes_only_with_a_base() {
         let a = json!({"prompt": "x", "prefer": "local"});
         assert!(new_session_params(&a).get("prefer").is_none());
-        assert!(
-            confirm_params(&json!({"description": "d", "prefer": "local"}))
-                .get("prefer")
-                .is_none()
-        );
         let b = json!({"prompt": "x", "base": "feat", "prefer": "local"});
         assert_eq!(new_session_params(&b)["prefer"], "local");
-    }
-
-    /// `confirm_new_session` passes `base` and `prefer` on to the form,
-    /// and nothing it doesn't know.
-    #[test]
-    fn confirm_new_session_forwards_base_and_prefer() {
-        let p = confirm_params(&json!({
-            "description": "d", "base": "feat", "prefer": "local",
-            "changed": ["base"], "note": "n", "extra_args": ["x"],
-        }));
-        assert_eq!(
-            p,
-            json!({"description": "d", "base": "feat", "prefer": "local",
-                   "changed": ["base"], "note": "n"})
-        );
     }
 
     #[test]

@@ -87,7 +87,7 @@ pub fn session_defaults(cfg: &Config, setup_needed: bool) -> Result<Value> {
         .collect::<Vec<_>>());
     if cfg.session.scan_roots().is_empty() && setup_needed {
         v["scan_note"] =
-            json!("no code folder yet: the finder scans ~ until setup is done (confirm_setup)");
+            json!("no code folder yet: the finder scans ~ until setup is done (set_code_folder)");
     }
     v["setup_needed"] = json!(setup_needed);
     v["agents"] = install::status(false)
@@ -820,9 +820,8 @@ pub(crate) fn session_new_with(
     // it, and its first prompt says who wrote it.
     let launcher = launcher_of(db, params)?;
     let launch_rows = launcher_rows(launcher.as_ref(), note, links)?;
-    // Launched by the overlord (`create_session`, or its proposal the user
-    // launched), or by a session: its background says so even with no
-    // notes.
+    // Launched by the overlord (`create_session`) or by a session: its
+    // background says so even with no notes.
     let background = context::needs_background(params);
     let header = launch_header(launcher.as_ref());
 

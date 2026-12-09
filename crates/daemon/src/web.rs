@@ -113,8 +113,11 @@ impl std::error::Error for BadRequest {}
 /// takes it from `web.hello`'s answer); the phone app supports a range
 /// and asks for an update outside it. Within a level, changes are
 /// additive only: `tests/web_api.rs` pins the remote ops and the remote
-/// snapshot's keys against `tests/fixtures/remote_api.json`.
-pub const API: u32 = 2;
+/// snapshot's keys against `tests/fixtures/remote_api.json`. Level 3
+/// dropped `session.new`, `overlord.new_session`'s `resolved` and
+/// `confirmed`, and the `new_session` and `confirm_new_session` commands
+/// (forms hand off to the overlord; none is reopened).
+pub const API: u32 = 3;
 
 /// One browser op: the daemon method it calls ("" when it is answered
 /// here), the only arguments passed on (any others are dropped, so a
@@ -231,13 +234,6 @@ pub const OPS: &[Op] = &[
     op("form.defaults", "session.defaults", &[]).idempotent(),
     op("form.repos", "repo.find", &[]).idempotent(),
     local("form.setup", "", &[]).idempotent(),
-    // The code-folder form's save: the overlord's proposal (`confirm_setup`),
-    // as the user confirmed it. A fresh form goes to the overlord instead.
-    local(
-        "form.setup_save",
-        "",
-        &["code_dir", "roots", "create", "allow_home"],
-    ),
     // The describe-a-session form: a request to the overlord.
     op(
         "overlord.new_session",
@@ -253,11 +249,10 @@ pub const OPS: &[Op] = &[
             "prefer",
             "tags",
             "chosen",
-            "resolved",
-            "confirmed",
         ],
     ),
-    // The code-folder form with a description: a request to the overlord.
+    // The code-folder form: a request to the overlord, which saves with
+    // `set_code_folder` (no op saves the folder from a page).
     local(
         "overlord.setup_request",
         "overlord.setup_request",
@@ -267,25 +262,6 @@ pub const OPS: &[Op] = &[
             "code_dir_source",
             "roots",
             "roots_source",
-        ],
-    ),
-    // The launch of the overlord's proposal (`propose_session`'s form). Its background for a session it
-    // proposed comes from the daemon (`proposal`), never from the page.
-    op(
-        "session.new",
-        "",
-        &[
-            "repo",
-            "project",
-            "name",
-            "branch",
-            "agent",
-            "model",
-            "workspace",
-            "prompt",
-            "base",
-            "prefer",
-            "proposal",
         ],
     ),
     op(
@@ -499,9 +475,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
             "status": crate::setup::status(d)?,
             "suggest": crate::setup::suggest(d, &json!({}))?,
         })),
-        "form.setup_save" => crate::setup::apply(d, &args),
         "overlord.new_session" => d.rpc(found.method, folder_request(args)),
-        "session.new" => launch(d, args),
         // A session the list doesn't show: labelled as rows are.
         "session.get" => d.rpc(found.method, args).map(|mut s| {
             label(&mut s);
@@ -584,30 +558,6 @@ fn folder_request(mut args: Value) -> Value {
         args["workspace"] = json!(false);
     }
     args
-}
-
-/// Op `session.new`: the launch of the overlord's proposal form. With `proposal` (a session
-/// the overlord proposed), the overlord's background and related sessions
-/// come from the daemon's copy, and the session is told the overlord
-/// launched it.
-fn launch(d: &Daemon, args: Value) -> Result<Value> {
-    d.rpc("session.new", launch_params(d, args)?)
-}
-
-/// `launch`'s parameters for `session.new`.
-fn launch_params(d: &Daemon, mut args: Value) -> Result<Value> {
-    let id = args
-        .as_object_mut()
-        .and_then(|o| o.remove("proposal"))
-        .and_then(|p| p.as_str().map(str::to_string))
-        .filter(|p| !p.is_empty());
-    if let Some(id) = id {
-        let kept = crate::ui::proposal(d, &id)?;
-        args["context"] = kept["context"].clone();
-        args["related"] = kept["related"].clone();
-        args["by_overlord"] = json!(true);
-    }
-    Ok(args)
 }
 
 /// Op `snapshot {view, rev}`: everything the list draws, in one answer.
@@ -1759,7 +1709,6 @@ mod tests {
         for o in [
             "overlord.ask",
             "overlord.new_session",
-            "session.new",
             "session.stop",
             "page.pending",
             "device.leave",
@@ -1788,50 +1737,26 @@ mod tests {
         );
     }
 
-    /// A browser can't set what only trusted callers set: the overlord's
-    /// background, its role, extra agent arguments; those come from the
-    /// daemon's copy of the proposal.
+    /// A browser can't set what only trusted callers set: a fork's
+    /// background, or a form request's old reopened-form fields.
     #[test]
-    fn a_launch_takes_only_the_forms_fields() {
-        let d = Daemon::new(
-            rlord_core::db::Db::open_in_memory().unwrap(),
-            Default::default(),
-        );
-        let got = filtered(
-            op_named("session.new"),
-            &json!({"repo": "/r", "name": "n", "extra_args": ["--danger"], "role": "overlord",
-                    "by_overlord": true, "context": "mine", "related": ["x"],
-                    "tmux_name": "t", "hooks_work": true, "remote_control": true}),
-        );
-        assert_eq!(got, json!({"repo": "/r", "name": "n"}));
-        assert_eq!(launch_params(&d, got.clone()).unwrap(), got);
-        // A proposal's background is the daemon's.
-        d.proposals.lock().unwrap().push_back((
-            "p1".into(),
-            json!({"context": "the overlord's", "related": ["a1"]}),
-        ));
-        let p = launch_params(&d, json!({"repo": "/r", "proposal": "p1"})).unwrap();
-        assert_eq!(
-            p,
-            json!({"repo": "/r", "context": "the overlord's", "related": ["a1"], "by_overlord": true})
-        );
-        assert!(launch_params(&d, json!({"proposal": "p9"})).is_err());
+    fn ops_take_only_the_forms_fields() {
         let f = filtered(
             op_named("session.fork"),
             &json!({"ref": "a", "prompt": "p", "context": "c", "related": ["b"], "model": "m",
                     "branch": "b", "description": "d", "workspace": true}),
         );
         assert_eq!(f, json!({"ref": "a", "prompt": "p", "workspace": true}));
-        let s = filtered(
-            op_named("form.setup_save"),
-            &json!({"code_dir": "/c", "skip": true, "roots": "follow"}),
-        );
-        assert_eq!(s, json!({"code_dir": "/c", "roots": "follow"}));
         let r = filtered(
             op_named("overlord.new_session"),
-            &json!({"description": "d", "request_id": "r1"}),
+            &json!({"description": "d", "request_id": "r1", "resolved": ["repo"],
+                    "confirmed": true}),
         );
         assert_eq!(r, json!({"description": "d"}));
+        // No op saves the code folder or launches a session from a page.
+        for gone in ["form.setup_save", "session.new"] {
+            assert!(OPS.iter().all(|o| o.op != gone), "{gone}");
+        }
     }
 
     /// A plain folder goes to the overlord as the TUI's form sends one.

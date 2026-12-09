@@ -5,8 +5,10 @@
 //! can already read without walking the user's disk: Claude Code's
 //! transcripts, Codex's thread index, OpenCode's sessions, rlord's own
 //! sessions and repos, and the folder the user launched from. The user
-//! confirms it on a form (TUI, web page); rlord saves it
-//! (`setup.apply`). The overlord only proposes (`confirm_setup`).
+//! asks the overlord (the code-folder form, `rlord setup`, or in words);
+//! the overlord saves it with `set_code_folder` (`set_code_folder`
+//! here), whose checks are `apply`'s. The first run's "don't ask again"
+//! is the only save the forms make themselves (`setup.apply {skip}`).
 
 use std::path::{Path, PathBuf};
 
@@ -81,8 +83,9 @@ pub(crate) fn status(d: &Daemon) -> Result<Value> {
 
 /// What saving rlord's own suggestion does with `repo_roots`: the old
 /// template's `["~"]` is dropped ("follow": only the code folder), but only
-/// until a folder was saved once (`done`); anything else is left. An
-/// overlord proposal that names no roots always leaves them.
+/// until a folder was saved once (`done`); anything else is left. The
+/// forms send it as the request's roots line; `set_code_folder` without
+/// `repo_roots` always leaves them.
 pub(crate) fn default_roots(cfg: &Config, done: bool) -> &'static str {
     let roots: Vec<&str> = cfg
         .session
@@ -294,60 +297,97 @@ fn suggestion_value_with(s: &Suggestion, cfg: &Config, needed: bool, look: &Look
     })
 }
 
-/// `ui.confirm_setup` (the overlord's `confirm_setup`): open the
-/// code-folder form on the user's screen with what the overlord would
-/// save. The user's confirm there saves it (`setup.apply`). Cheap: the
-/// form loads rlord's own suggestion (for ←/→) in the background. It
-/// needs this computer's screen (it names folders here): never a phone.
-pub(crate) fn confirm(d: &Daemon, params: &Value) -> Result<Value> {
-    let to = crate::ui::target_local(d);
-    if to == crate::ui::Target::None {
-        return Err(crate::ui::no_local_screen("the code-folder form"));
+/// `setup.set_code_folder` (the overlord's `set_code_folder`). Without
+/// `code_dir` nothing is saved: it answers with what is set now and
+/// rlord's own suggestion (`suggest`), for the overlord to offer. With
+/// one it saves through `apply` (every check of it stays: a git repo, a
+/// system folder, a missing folder without `create`, `$HOME` without
+/// `allow_home`), says what changed, and puts a one-line notice on the
+/// user's screen. `repo_roots` omitted leaves the configured ones; `[]`
+/// scans only the code folder. It never skips setup nor sets auto-resume.
+pub(crate) fn set_code_folder(d: &Daemon, params: &Value) -> Result<Value> {
+    if !has_code_dir(params) {
+        let mut v = suggest(d, &json!({}))?;
+        v["saved"] = json!(false);
+        v["note"] = json!(
+            "nothing saved: offer the suggestion (or the user's own folder) and call again with code_dir on their yes"
+        );
+        return Ok(v);
     }
-    let st = status(d)?;
-    let r = queue_confirm(d, params, st, &to)?;
-    crate::ui::show_form(d, &to, "the code-folder form")?;
+    let path = rlord_core::paths::config_path();
+    let r = set_code_folder_with(
+        d,
+        params,
+        &path,
+        &Guard::new(),
+        &rlord_core::privacy::home_paths(),
+    )?;
+    d.reload_config()?;
+    d.changed();
+    // (Plain code tells the user, whatever the overlord says.)
+    let text = format!(
+        "code folder: {} · the repo finder scans it",
+        contract_tilde(r["code_dir"].as_str().unwrap_or_default())
+    );
+    d.ui_cmd_to(
+        &crate::ui::target(d),
+        json!({"cmd": "notice", "text": text}),
+    );
     Ok(r)
 }
 
-/// `confirm` up to showing the list: check the proposal and push the
-/// form's UI command to `to`, with `status` (`setup.status`) for what is
-/// configured now.
-fn queue_confirm(
+fn has_code_dir(params: &Value) -> bool {
+    params["code_dir"]
+        .as_str()
+        .is_some_and(|c| !c.trim().is_empty())
+}
+
+/// `set_code_folder` writing the config at `path` with a given guard and
+/// homes (tests); the caller reloads. Adds `saved`, `was` and `changed`
+/// to `apply`'s answer.
+fn set_code_folder_with(
     d: &Daemon,
     params: &Value,
-    status: Value,
-    to: &crate::ui::Target,
+    path: &Path,
+    guard: &Guard,
+    homes: &[PathBuf],
 ) -> Result<Value> {
-    let mut prefill = serde_json::Map::new();
-    if let Some(c) = params["code_dir"].as_str().filter(|c| !c.trim().is_empty()) {
-        prefill.insert("code_dir".into(), json!(absolute_dir(c)?));
-    }
-    // Omitted: leave the configured roots. `[]`: only the code folder.
-    if let Some(a) = params["repo_roots"].as_array() {
-        let roots = a
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|r| !r.trim().is_empty())
-            .map(absolute_dir)
-            .collect::<Result<Vec<_>>>()?;
-        prefill.insert("repo_roots".into(), json!(roots));
-    }
-    for k in ["description", "note"] {
-        if let Some(v) = params[k].as_str().map(str::trim).filter(|v| !v.is_empty()) {
-            prefill.insert(k.into(), json!(v));
+    let before = Config::load_at(path)?;
+    let was_dir = before.session.code_dir_path().unwrap_or_default();
+    let was_roots = before.session.repo_roots.clone();
+    // Only what the tool may set: no `skip`, no `auto_resume`.
+    let mut p = json!({"code_dir": params["code_dir"]});
+    p["roots"] = match &params["repo_roots"] {
+        Value::Null => json!("leave"),
+        Value::Array(a) => json!(a),
+        other => bail!("repo_roots: a list of folders, not {other}"),
+    };
+    for k in ["create", "allow_home"] {
+        if params[k] == true {
+            p[k] = json!(true);
         }
     }
-    if let Some(c) = params["changed"].as_array() {
-        prefill.insert("changed".into(), json!(c));
+    let mut r = apply_with(d, &p, path, guard, homes)?;
+    let after = Config::load_at(path)?;
+    let mut changed = Vec::new();
+    if r["code_dir"].as_str() != Some(was_dir.as_str()) {
+        changed.push("code_dir");
     }
-    let prefill = Value::Object(prefill);
-    d.ui_cmd_to(
-        to,
-        json!({"cmd": "setup", "prefill": prefill, "status": status}),
-    );
-    Ok(json!({"shown": prefill, "on": to.name(),
-              "note": "the form is open on the user's screen; rlord saves it when they confirm"}))
+    if after.session.repo_roots != was_roots {
+        changed.push("repo_roots");
+    }
+    r["saved"] = json!(true);
+    r["was"] = json!({"code_dir": was_dir, "repo_roots": was_roots});
+    r["changed"] = json!(changed);
+    if r["checked"] == false {
+        r["note"] = json!(
+            "macOS guards this folder, so rlord saved it without looking: tell the user it wasn't checked"
+        );
+    }
+    if let Some(m) = r.as_object_mut() {
+        m.remove("auto_resume");
+    }
+    Ok(r)
 }
 
 /// `setup.apply`: save the confirmed code folder, or `{"skip": true}`.
@@ -716,55 +756,6 @@ mod tests {
         assert_eq!(v["suggestion"]["prompts"], true);
     }
 
-    #[test]
-    fn confirm_queues_the_form_with_the_proposal() {
-        let d = daemon();
-        let term = crate::ui::Target::Terminal(rlord_core::tmux::Client {
-            name: "/dev/ttys001".into(),
-            session: "rlord".into(),
-            activity: 0,
-            focused: true,
-        });
-        let sugg = json!({"suggestion": null, "roots": {"configured": []}});
-        let r = queue_confirm(
-            &d,
-            &json!({"code_dir": "/h/ko", "repo_roots": ["/h/ko", "/h/proj"],
-                    "description": "both", "changed": ["repo_roots"], "note": "Both",
-                    "bogus": 1}),
-            sugg.clone(),
-            &term,
-        )
-        .unwrap();
-        assert_eq!(r["shown"]["repo_roots"], json!(["/h/ko", "/h/proj"]));
-        assert!(r["shown"].get("bogus").is_none());
-        // No TUI up: parked for the next one.
-        let (_, cmd) = d.pending_ui.lock().unwrap().clone().unwrap();
-        assert_eq!(cmd["cmd"], "setup");
-        assert_eq!(cmd["prefill"]["code_dir"], "/h/ko");
-        assert_eq!(cmd["status"], sugg);
-        assert!(
-            cmd.get("suggest").is_none(),
-            "no suggestion in the MCP call"
-        );
-        // Relative paths and `/` are refused, saying what to pass.
-        let e = queue_confirm(&d, &json!({"code_dir": "ko"}), sugg.clone(), &term).unwrap_err();
-        assert!(e.to_string().contains("full path"), "{e}");
-        assert!(queue_confirm(&d, &json!({"code_dir": "/"}), sugg.clone(), &term).is_err());
-        assert!(queue_confirm(&d, &json!({"repo_roots": ["x"]}), sugg.clone(), &term).is_err());
-        // `[]` is passed on (only the code folder); omitted stays omitted.
-        let r = queue_confirm(
-            &d,
-            &json!({"code_dir": "/h/ko", "repo_roots": []}),
-            sugg.clone(),
-            &term,
-        )
-        .unwrap();
-        assert_eq!(r["shown"]["repo_roots"], json!([]));
-        let r = queue_confirm(&d, &json!({"code_dir": "/h/ko/"}), sugg, &term).unwrap();
-        assert!(r["shown"].get("repo_roots").is_none());
-        assert_eq!(r["shown"]["code_dir"], "/h/ko");
-    }
-
     /// The old `["~"]` is dropped by default only before setup was done;
     /// status says so for every front end.
     #[test]
@@ -885,5 +876,60 @@ mod tests {
         assert!(apply_at(&d, &json!({"code_dir": "/"}), &cfg).is_err());
         assert!(apply_at(&d, &json!({"code_dir": "code"}), &cfg).is_err());
         assert!(apply_at(&d, &json!({}), &cfg).is_err());
+    }
+
+    /// `set_code_folder`: only what the tool may set reaches `apply`, its
+    /// refusals stand, and the answer says what it was and what changed.
+    #[test]
+    fn set_code_folder_saves_and_says_what_changed() {
+        let d = daemon();
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let cfg = root.join("config.toml");
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("app/.git")).unwrap();
+        let homes = [home.clone()];
+        let g = Guard::with(None, false);
+        let set = |p: Value| set_code_folder_with(&d, &p, &cfg, &g, &homes);
+        let code = home.join("ko");
+        let code_s = code.to_string_lossy().into_owned();
+        // Missing without create; `$HOME` without allow_home; a repo; a
+        // system folder: refused, nothing written.
+        let e = set(json!({"code_dir": code_s})).unwrap_err();
+        assert!(e.to_string().contains("doesn't exist"), "{e}");
+        let e = set(json!({"code_dir": home.to_string_lossy()})).unwrap_err();
+        assert!(e.to_string().contains("whole home folder"), "{e}");
+        let e = set(json!({"code_dir": home.join("app").to_string_lossy()})).unwrap_err();
+        assert!(e.to_string().contains("git repo"), "{e}");
+        let e = set(json!({"code_dir": "/Volumes"})).unwrap_err();
+        assert!(e.to_string().contains("system or mount"), "{e}");
+        assert!(!cfg.exists(), "nothing written");
+        // `skip` and `auto_resume` aren't the tool's.
+        let r = set(json!({"code_dir": code_s, "create": true, "repo_roots": [],
+                           "skip": true, "auto_resume": true}))
+        .unwrap();
+        assert_eq!(r["saved"], true);
+        assert_eq!(r["created"], true);
+        assert_eq!(r["was"], json!({"code_dir": "", "repo_roots": []}));
+        assert_eq!(r["changed"], json!(["code_dir"]));
+        assert!(r.get("auto_resume").is_none());
+        let saved = Config::load_at(&cfg).unwrap();
+        assert_eq!(saved.limits.auto_resume, None);
+        assert!(d.db().kv_get(KV).unwrap().unwrap().starts_with("done:"));
+        // Again with roots: only those changed; omitted roots are left.
+        let r = set(json!({"code_dir": code_s, "repo_roots": ["/a"]})).unwrap();
+        assert_eq!(r["changed"], json!(["repo_roots"]));
+        let r = set(json!({"code_dir": code_s})).unwrap();
+        assert_eq!(r["changed"], json!([]));
+        assert_eq!(r["was"]["repo_roots"], json!(["/a"]));
+        assert!(set(json!({"code_dir": code_s, "repo_roots": "x"})).is_err());
+    }
+
+    /// Without `code_dir` it only suggests (the call itself: `web_api.rs`).
+    #[test]
+    fn set_code_folder_needs_a_folder_to_save() {
+        assert!(!has_code_dir(&json!({})));
+        assert!(!has_code_dir(&json!({"code_dir": "  ", "create": true})));
+        assert!(has_code_dir(&json!({"code_dir": "/h/ko"})));
     }
 }
