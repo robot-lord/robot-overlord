@@ -3,6 +3,7 @@ pub mod attention;
 pub mod attention_report;
 pub mod autostart;
 pub mod background;
+pub mod bar;
 pub mod codex_daemon;
 pub mod context;
 pub mod discover;
@@ -182,6 +183,7 @@ impl Daemon {
 
     pub(crate) fn changed(&self) {
         let _ = self.notify.send(r#"{"notify":"changed"}"#.to_string());
+        bar::wake();
     }
 
     /// The update check found another newest release: a TUI asks for it
@@ -307,6 +309,9 @@ impl Daemon {
     /// DB state against the live tmux server.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
+        // The server config follows the `RLORD_TMUX_PROFILE` the list
+        // reports (`tmux.profile_mode`), never this process's own.
+        rlord_core::tmux::use_profile_env(self.config().tmux.profile_env.as_deref());
         // (Said once, here.)
         if let Some(why) = self.config().session.base_problem() {
             tracing::warn!("{why}: change it in config.toml");
@@ -1529,10 +1534,17 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     if remote {
         remote::annotate(d, rows);
     }
-    background::annotate(d, rows);
-    limits::annotate(d, rows);
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    annotate_shown(d, rows);
+}
+
+/// Only what `shown_status` reads (background work, a usage limit, a
+/// failed start), then `shown_status` itself: for the agent bars
+/// (`bar.rs`), which need nothing else.
+pub(crate) fn annotate_shown(d: &Daemon, rows: &mut [Value]) {
+    background::annotate(d, rows);
+    limits::annotate(d, rows);
     annotate_start_errors(d, rows);
     set_shown_status(rows);
 }

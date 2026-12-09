@@ -425,13 +425,54 @@ pub fn system_is_dark() -> bool {
     }
 }
 
+/// A small hash that is the same in every build and on every machine
+/// (djb2, xor): for colours picked per name or id (the list's tag
+/// colours, the agent bar's tint), so they never change between runs.
+pub fn stable_hash(s: &str) -> u32 {
+    s.bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
+}
+
+/// macOS: succeeds in dark mode.
+const MACOS_DARK: &str = "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark";
+/// GNOME's `color-scheme`, piped on to a `grep`.
+const GNOME_SCHEME: &str = "gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null";
+
 /// A shell command that succeeds when the system is in dark mode, for
 /// tmux's `if-shell` (the same checks as [`system_is_dark`]).
-pub fn dark_shell_check() -> &'static str {
+pub fn dark_shell_check() -> String {
     if cfg!(target_os = "macos") {
-        "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark"
+        MACOS_DARK.to_string()
     } else {
-        "! gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q prefer-light"
+        format!("! {GNOME_SCHEME} | grep -q prefer-light")
+    }
+}
+
+/// Shell commands for tmux's `if-shell` that succeed only when the system
+/// is surely dark / surely light: (dark, light). When neither can tell
+/// (Linux without GNOME's `color-scheme`, or set to `default`), both fail.
+/// `RLORD_APPEARANCE=light|dark` (as [`system_is_dark`]) fixes the pick.
+pub fn appearance_shell_checks() -> (String, String) {
+    let fixed = |dark: bool| {
+        let (yes, no) = ("true".to_string(), "false".to_string());
+        if dark {
+            (yes, no)
+        } else {
+            (no, yes)
+        }
+    };
+    match std::env::var("RLORD_APPEARANCE").ok().as_deref() {
+        Some("dark") => return fixed(true),
+        Some("light") => return fixed(false),
+        _ => {}
+    }
+    if cfg!(target_os = "macos") {
+        (MACOS_DARK.to_string(), format!("! {MACOS_DARK}"))
+    } else {
+        (
+            format!("{GNOME_SCHEME} | grep -q prefer-dark"),
+            format!("{GNOME_SCHEME} | grep -q prefer-light"),
+        )
     }
 }
 
@@ -439,6 +480,13 @@ pub fn dark_shell_check() -> &'static str {
 mod tests {
 
     use super::*;
+
+    /// Pinned: a change would recolour every tag and agent bar.
+    #[test]
+    fn the_stable_hash_is_pinned() {
+        assert_eq!(stable_hash("api"), 193_410_269);
+        assert_eq!(stable_hash(""), 5381);
+    }
 
     /// Approximate RGB of a colour (xterm's 256-colour palette for an
     /// index; the 16 base colours vary by terminal and aren't used here).

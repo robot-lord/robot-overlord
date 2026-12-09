@@ -1246,9 +1246,14 @@ generated `<data>/tmux.conf`. That config turns the status bar off, sets no
 prefix, unbinds the prefix table, and turns mouse and extended keys on. On a tmux that reports the terminal's light or dark background (3.6+,
 gated by `%if` on the server's `#{version}`), it adds
 `client-light-theme[90]` / `client-dark-theme[90]` hooks that set the
-server-wide `@rlord-bar-style`, which the agent session bar reads (plain
-until a terminal reports; index 90 leaves index 0 to an imported
-profile's hooks). Last, it sources `tmux.local.conf` if present, so the
+server-wide `@rlord-theme` (`dark` or `light`), which the agent session
+bar reads (index 90 leaves index 0 to an imported profile's hooks).
+Terminals don't always report at first, so on any tmux the config also
+picks it from the system appearance when it loads
+(`themes::appearance_shell_checks`; left unset when it can't tell, e.g.
+Linux without GNOME's `color-scheme`, and the bar is plain). The pick
+marks itself (`@rlord-bar-pick`); a reload picks again only over its own
+value, never over a terminal's report. Last, it sources `tmux.local.conf` if present, so the
 user's lines win. The overlord overlay popup uses the terminal's own
 colours (`tmux::plain_popup_style`), never a painted background: the
 agent inside picked its text colours for those. The only root-table bindings are
@@ -1258,7 +1263,23 @@ rlord's navigation keys. Every tmux invocation goes through
 which tmux needs to resolve "current client"). `inside_rlord()` (the socket
 in `$TMUX`) decides between switch-client and exec'ing an attach. Started
 from inside the user's tmux, `rlord` nests a client. The overlord's session
-alone turns its status bar on (magenta, `◆ OVERLORD`).
+has its own bar (magenta, `◆ OVERLORD`).
+
+**The agent session bar** (`core::tmux_bar`; rlord's own, with no profile
+or `profile = "keys"`): the agent's marker, the session's display name in
+a chip and its status (the list's glyph, label and hue) on the left;
+rlord's keys as clickable chips on the right; on a band in one of three
+tints (`[tmux] bar_tint`; `mix` picks one per session from a hash of its
+id, so nothing is stored). Each session carries its rendering for dark,
+light and plain as session options (`@rlord-left-dark` and so on), set by
+`profile::sync`; `status-style`/`-left`/`-right` pick one with a `#{?…}`
+on `@rlord-theme`. The name and status change, so they live in
+`@rlord-name` and `@rlord-status`, which a daemon thread (`daemon::bar`)
+keeps current: woken by the daemon's change notifications (and a slow
+fallback), it reads the live sessions' shown status (the list's
+precedence: background work over your turn) and makes one tmux call per
+session whose text changed. Colours are lowercase hex: tmux reads `#D`
+and `#F` in a format as the pane id and window flags.
 
 ### The user's tmux profile, per session
 
@@ -1286,19 +1307,47 @@ The output files:
 - `tmux.user.conf` (keys and server options) is sourced by the server
   config. Its bindings are only reachable from sessions using `rlord-user`
   or a prefix.
+- `tmux.user.theme.conf` (the light/dark theme hooks and their startup
+  pick) is server-wide, so the server config sources it only with the
+  whole profile (`[tmux] profile = true`, or `RLORD_TMUX_PROFILE=imported`
+  in the `rlord` writing the config). On a running server the daemon
+  switches it (`tmux::set_profile_theme`, marked `@rlord_profile_theme`):
+  on while any live agent session gets the whole profile (the mode, or
+  one turned on by itself with `rlord tmux profile on`), re-applying
+  rlord's own hooks after it (`tmux.hooks.conf`: an older import sets its
+  hooks without an index, which would replace them; imports now write
+  index 0);
+  off unsets the hooks at index 0 and the pane colours they manage, then
+  re-reads `tmux.local.conf`.
 - `tmux.user.{session,window}.conf` are applied per session with
   `source-file -t`, plus a per-session `after-new-window` hook.
+- Keys only (`[tmux] profile = "keys"`) applies `.keys.conf` copies of
+  those two without the look options (`tmux_profile::is_look`: status bar,
+  styles, formats, colours, borders). They are derived when applied, so an
+  existing import needs no re-run.
 
 Per session, tmux options do the scoping:
 - `key-table` is a session option, so the list page keeps `root`.
 - A custom key table does not fall back to `root`, so rlord binds its keys
   in both tables.
-- Turning the profile off unsets every session- and window-local option
-  except rlord's own.
+- `@rlord_profile` marks a session's profile: `full` or `keys`.
+- Turning it on records the options its files set
+  (`@rlord_profile_set`, `@rlord_profile_wset`); turning it off unsets
+  exactly those (and the key table and hook), on the session and each
+  window. rlord's own options (its bar, the overlord's pinned
+  `window-size`) are never touched, and a re-import in between doesn't
+  change what is undone. A session an older rlord put on its profile has
+  no record: off then unsets every local option except rlord's own, as
+  before. Turning the whole profile on first unsets rlord's bar
+  (`tmux_bar::BAR_OPTIONS`), so none of it shows through the user's.
 
 The on/off choice:
 - A per-session choice is stored in `kv` (`tmux_profile:<id>`); otherwise the
-  `[tmux] profile` default applies. The overlord is always off.
+  `[tmux] profile` default applies. "On" means the whole profile, or keys
+  only when `[tmux] profile = "keys"`. The overlord gets its narrowest
+  part whenever agent sessions get any of the profile: the key table,
+  prefix and copy-mode keys (`tmux::set_overlord_keys`, tracked and undone
+  like the rest), never behaviour options or the new-window hook.
 - The daemon applies it on session new/restart, on startup, on reset, and
   after an import (`tmux.reload`).
 - The agent pane is pinned as `@rlord_pane`, because a user's

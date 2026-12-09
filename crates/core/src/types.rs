@@ -38,12 +38,38 @@ impl Status {
         }
     }
 
+    /// Its glyph, shown before the label (`○ your turn`): the list's and
+    /// the agent session bar's.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Status::Starting => "◌",
+            Status::Working => "●",
+            Status::WaitingInput => "◐",
+            Status::Idle => "○",
+            Status::Stopped => "■",
+            Status::Error => "✕",
+        }
+    }
+
+    /// A stored status value (`as_str`), if it is one.
+    pub fn of(stored: &str) -> Option<Status> {
+        [
+            Status::Starting,
+            Status::Working,
+            Status::WaitingInput,
+            Status::Idle,
+            Status::Stopped,
+            Status::Error,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == stored)
+    }
+
     /// The label for a stored status value (unknown ones as they are).
     pub fn label_of(stored: &str) -> &str {
-        match stored {
-            "waiting_input" => Status::WaitingInput.label(),
-            "idle" => Status::Idle.label(),
-            other => other,
+        match Status::of(stored) {
+            Some(s) => s.label(),
+            None => stored,
         }
     }
 }

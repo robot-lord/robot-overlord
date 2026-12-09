@@ -123,23 +123,96 @@ pub struct TmuxKeys {
     /// In the overlord's overlay: switch to the next agent's overlord (the
     /// overlay reads it; tmux doesn't bind it). Empty = off.
     pub overlord_switch: String,
-    /// Agent sessions use your imported tmux profile (`rlord tmux import`):
-    /// your prefix, bindings and status bar, in that session only. Turn it
-    /// on/off per session with `rlord tmux profile` or `T` in the list.
-    pub profile: bool,
+    /// Agent sessions use your imported tmux profile (`rlord tmux import`),
+    /// in that session only: `true` all of it (your prefix, bindings and
+    /// status bar), `"keys"` only your keys and behaviour options with
+    /// rlord's look, `false` none. Turn it on/off per session with
+    /// `rlord tmux profile`.
+    pub profile: ProfileMode,
     /// Mouse support in rlord's tmux server: clicks and the wheel reach
     /// the list, the overlay and agent panes (the wheel scrolls a pane's
     /// scrollback). With it on, selecting text by dragging needs Shift
     /// (Option in some macOS terminals). An imported profile's own `mouse`
     /// setting wins in agent sessions.
     pub mouse: bool,
-    /// `RLORD_TMUX_PROFILE` (`default` or `imported`) as the `rlord` that
+    /// The colour of agent sessions' bar (rlord's own bar: no profile, or
+    /// `profile = "keys"`): `"mix"` gives each session one of the tints,
+    /// the same one every time; or one tint for all.
+    pub bar_tint: BarTint,
+    /// `RLORD_TMUX_PROFILE` (`default`, `keys` or `imported`) as the `rlord` that
     /// opened the list had it: a testing override that wins over the
     /// config and each session's own choice. Never read from or written
     /// to config.toml; the daemon sets it (`tmux.profile_mode`) and keeps
     /// it across reloads.
     #[serde(skip)]
     pub profile_env: Option<String>,
+}
+
+/// The tint of rlord's agent session bar (`[tmux] bar_tint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BarTint {
+    /// Each session its own, picked from its id (stable, nothing stored).
+    #[default]
+    Mix,
+    Iris,
+    Teal,
+    Slate,
+}
+
+/// How much of the user's imported tmux profile an agent session gets
+/// (`[tmux] profile`: `true`, `"keys"` or `false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileMode {
+    /// None: rlord's own tmux.
+    Off,
+    /// The user's keys and behaviour options; rlord's look.
+    Keys,
+    /// All of it: keys, status bar, styles, light/dark theme hooks.
+    #[default]
+    Full,
+}
+
+impl Serialize for ProfileMode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            ProfileMode::Off => s.serialize_bool(false),
+            ProfileMode::Keys => s.serialize_str("keys"),
+            ProfileMode::Full => s.serialize_bool(true),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ProfileMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("true, false or \"keys\"")
+            }
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(if v {
+                    ProfileMode::Full
+                } else {
+                    ProfileMode::Off
+                })
+            }
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                match v {
+                    "keys" => Ok(ProfileMode::Keys),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 impl Default for TmuxKeys {
@@ -150,8 +223,9 @@ impl Default for TmuxKeys {
             prev: String::new(),
             overlord: "M-o".into(),
             overlord_switch: "M-s".into(),
-            profile: true,
+            profile: ProfileMode::Full,
             mouse: true,
+            bar_tint: BarTint::Mix,
             profile_env: None,
         }
     }
@@ -1139,11 +1213,14 @@ prev = ""       # e.g. "M-p"
 overlord = "M-o" # from any pane: the overlord over it
 overlord_switch = "M-s" # in the overlay: the next agent's overlord
                         # (not the same key as back/next/prev/overlord)
-profile = true   # agent sessions use your tmux (after `rlord tmux import`)
+profile = true   # agent sessions use your tmux (after `rlord tmux import`);
+                 # "keys": only your keys, with rlord's look
 mouse = true     # click and scroll in the list, the overlay and agent panes
                  # (drag-select then needs Shift; Option in some macOS
                  # terminals). An imported profile's own setting wins in
                  # agent sessions.
+bar_tint = "mix" # agent sessions' bar: "iris", "teal", "slate", or "mix"
+                 # (each session one of them, the same one every time)
 
 # Archiving a session writes a short summary of what it did (once, in the
 # background, on a cheap model), shown and searched with archived sessions.
@@ -1349,6 +1426,31 @@ mod tests {
         // (`~` itself expands to $HOME, which is absolute when set.)
         if std::env::var_os("HOME").is_some_and(|h| h.to_string_lossy().starts_with('/')) {
             assert!(absolute_dir("~/x").unwrap().ends_with("/x"));
+        }
+    }
+
+    /// `[tmux] profile`: the old bools still read, plus `"keys"`; and each
+    /// writes back as it reads.
+    #[test]
+    fn tmux_profile_reads_bool_or_keys() {
+        let read = |v: &str| toml::from_str::<Config>(&format!("[tmux]\nprofile = {v}\n"));
+        assert_eq!(read("true").unwrap().tmux.profile, ProfileMode::Full);
+        assert_eq!(read("false").unwrap().tmux.profile, ProfileMode::Off);
+        assert_eq!(read("\"keys\"").unwrap().tmux.profile, ProfileMode::Keys);
+        let e = read("\"look\"").unwrap_err().to_string();
+        assert!(e.contains("\"keys\""), "{e}");
+        assert!(read("3").is_err());
+        assert_eq!(Config::default().tmux.profile, ProfileMode::Full);
+        for (m, toml) in [
+            (ProfileMode::Off, "false"),
+            (ProfileMode::Keys, "\"keys\""),
+            (ProfileMode::Full, "true"),
+        ] {
+            assert_eq!(read(toml).unwrap().tmux.profile, m);
+            let mut c = Config::default();
+            c.tmux.profile = m;
+            let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.tmux.profile, m);
         }
     }
 

@@ -1432,6 +1432,19 @@ impl Db {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Non-archived sessions with a tmux session recorded, stopped ones
+    /// included (an exited agent's tmux session may still be up): the
+    /// agent bars' (`daemon::bar`).
+    pub fn sessions_with_tmux(&self) -> Result<Vec<Session>> {
+        let sql = format!(
+            "SELECT {SESSION_COLS} FROM sessions WHERE archived_at IS NULL \
+             AND tmux_session IS NOT NULL"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_session)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     // ---- repos ----
 
     pub fn touch_repo(&self, path: &str, ts: i64) -> Result<()> {

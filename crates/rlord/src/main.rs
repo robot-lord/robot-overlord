@@ -603,7 +603,9 @@ fn main() -> Result<()> {
                 use std::os::unix::process::CommandExt;
                 ensure_daemon_current();
                 // This run's tmux setup: `RLORD_TMUX_PROFILE=default` shows
-                // rlord's own, as a new user gets it (unset: back to config).
+                // rlord's own, as a new user gets it; `keys` the user's keys
+                // on rlord's look; `imported` all of it (unset: back to
+                // config).
                 let env = std::env::var("RLORD_TMUX_PROFILE").ok();
                 if let Err(e) = call("tmux.profile_mode", json!({"set": true, "env": env})) {
                     eprintln!("rlord: {e:#}");
@@ -1557,7 +1559,10 @@ fn tmux_profile_cmd(state: Option<String>, r: Option<String>) -> Result<()> {
     let m = call("tmux.profile_mode", json!({}))?;
     println!(
         "tmux profile: {} ({})",
-        m["mode"].as_str().unwrap_or("?"),
+        match m["mode"].as_str().unwrap_or("?") {
+            "keys" => "keys (your keys, rlord's look)",
+            other => other,
+        },
         m["why"].as_str().unwrap_or("?")
     );
     if m["why"] == "RLORD_TMUX_PROFILE" {
@@ -1582,7 +1587,11 @@ fn tmux_profile_cmd(state: Option<String>, r: Option<String>) -> Result<()> {
     println!(
         "{}: your tmux profile {}{}",
         v["name"].as_str().unwrap_or("?"),
-        if on { "on" } else { "off" },
+        match (on, v["keys_only"] == true) {
+            (false, _) => "off",
+            (true, true) => "on (keys only)",
+            (true, false) => "on",
+        },
         if v["explicit"] == true {
             ""
         } else {
@@ -2409,6 +2418,8 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::recheck::start(&daemon);
         // Who waits on the user: the queue, in shadow (attention.rs).
         rlord_daemon::attention::start(&daemon);
+        // Each agent session's bar: its name and status (bar.rs).
+        rlord_daemon::bar::start(&daemon);
         // A new rlord release out? Asked of GitHub once a day.
         rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known

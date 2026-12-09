@@ -23,10 +23,9 @@ use crate::cmd;
 pub const COLS: u16 = 48;
 pub const ROWS: u16 = 46;
 /// The scratch tmux server the list runs in (never the user's default
-/// server, never rlord's own `rlord`). The demo's sessions run on
-/// `rlord-demo` (demo.sh).
+/// server, never rlord's own `rlord`). The demo's sessions run on its own
+/// (`Demo::socket`).
 const SHOTS_SOCKET: &str = "rlord-shots";
-const DEMO_SOCKET: &str = "rlord-demo";
 /// The phone Playwright emulates (viewport and pixel ratio).
 const DEVICE: &str = "iPhone 15";
 
@@ -60,7 +59,13 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let out = std::fs::canonicalize(&out)?;
 
-    let demo = Demo::start()?;
+    let demo = Demo::start("rls", Some(COLS - 2))?;
+    // The phone layout: the list on top, the live pane and a short
+    // details pane (its name, state, description and groups) below.
+    std::fs::write(
+        demo.dir.join("config/robot-overlord/config.toml"),
+        "layout = \"stack\"\ndetails_height = 7\n\n[overlord]\nmodel = \"opus\"\neffort = \"medium\"\n",
+    )?;
     let captures = demo.capture()?;
     drop(demo);
 
@@ -98,37 +103,56 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The running demo, stopped (and its folder removed) when dropped.
-struct Demo {
-    dir: PathBuf,
+/// The running demo (`scripts/demo/demo.sh`), stopped (and its folder
+/// removed) when dropped, unless kept.
+pub(crate) struct Demo {
+    pub dir: PathBuf,
+    /// Leave it running when dropped (`ui-shots --keep`).
+    pub keep: bool,
 }
 
 impl Demo {
-    fn start() -> Result<Self> {
+    /// Set up a demo in `<temp>/<prefix><pid>`. `cols`: how wide the
+    /// stand-in agents draw (default: demo.sh's).
+    pub fn start(prefix: &str, cols: Option<u16>) -> Result<Self> {
         // A short path: the daemon's socket lives under it, and a unix
         // socket's path is limited to about 100 bytes.
-        let dir = std::env::temp_dir().join(format!("rls{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("{prefix}{}", std::process::id()));
+        if dir.join("env.sh").is_file() {
+            let _ = cmd::status_quiet(Command::new("scripts/demo/demo.sh").arg("--stop").arg(&dir));
+        }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        let demo = Self { dir };
-        cmd::run(
-            Command::new("scripts/demo/demo.sh")
-                .arg(&demo.dir)
-                .env("DEMO_COLS", (COLS - 2).to_string())
-                // The demo wraps its screens to DEMO_COLS with `demo-wrap`.
-                .env("DEMO_XTASK", std::env::current_exe()?),
-        )?;
-        // The phone layout: the list on top, the live pane and a short
-        // details pane (its name, state, description and groups) below.
-        std::fs::write(
-            demo.dir.join("config/robot-overlord/config.toml"),
-            "layout = \"stack\"\ndetails_height = 7\n\n[overlord]\nmodel = \"opus\"\neffort = \"medium\"\n",
-        )?;
+        let demo = Self { dir, keep: false };
+        let mut c = Command::new("scripts/demo/demo.sh");
+        c.arg(&demo.dir)
+            // The demo wraps its screens to DEMO_COLS with `demo-wrap`.
+            .env("DEMO_XTASK", std::env::current_exe()?);
+        if let Some(cols) = cols {
+            c.env("DEMO_COLS", cols.to_string());
+        }
+        cmd::run(&mut c)?;
         Ok(demo)
     }
 
+    /// The demo's own tmux server (demo.sh: one per demo folder).
+    pub fn socket(&self) -> Result<String> {
+        let s = cmd::output(&mut self.sh("printf %s \"$RLORD_TMUX_SOCKET\""))?;
+        if s.is_empty() || s == "rlord" {
+            bail!("the demo's env.sh names no tmux socket of its own");
+        }
+        Ok(s)
+    }
+
+    /// `tmux` on the demo's server.
+    pub fn tmux(&self) -> Result<Command> {
+        let mut c = Command::new("tmux");
+        c.args(["-L", &self.socket()?]);
+        Ok(c)
+    }
+
     /// `sh -c` with the demo's environment (its env.sh) loaded.
-    fn sh(&self, script: &str) -> Command {
+    pub fn sh(&self, script: &str) -> Command {
         let mut c = Command::new("sh");
         c.arg("-c")
             .arg(format!(". \"$DEMO/env.sh\" && {script}"))
@@ -180,13 +204,9 @@ impl Demo {
         let Some(tmux) = tmux.lines().next().map(str::to_string) else {
             bail!("the demo has no running overlord");
         };
-        let demo_tmux = |args: &[&str]| {
-            let mut c = Command::new("tmux");
-            c.args(["-L", DEMO_SOCKET]).args(args);
-            c
-        };
+        let socket = self.socket()?;
         let target = format!("={tmux}:");
-        cmd::run(&mut demo_tmux(&[
+        cmd::run(self.tmux()?.args([
             "resize-window",
             "-t",
             &target,
@@ -196,7 +216,7 @@ impl Demo {
             &ROWS.to_string(),
         ]))?;
         cmd::sleep(Duration::from_secs(1))?;
-        shots.push(("overlord", self.grab(DEMO_SOCKET, &tmux)?));
+        shots.push(("overlord", self.grab(&socket, &tmux)?));
         Ok(shots)
     }
 
@@ -216,6 +236,9 @@ impl Demo {
 
 impl Drop for Demo {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         let _ = cmd::status_quiet(self.shots().arg("kill-server"));
         let _ = cmd::status_quiet(
             Command::new("scripts/demo/demo.sh")

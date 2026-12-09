@@ -151,6 +151,15 @@ shape but no overlord turn and no `confirm_*` tool at all: it forks by
 plain code (`session.fork`), since its few options each have a safe
 default (the user's decision). Give it a `confirm_fork` if options grow.
 
+## Show visible changes before asking the user to try them
+
+After a change to anything the user sees in rlord (the TUI, tmux bars and
+styles, the overlay, popups), run `cargo xtask ui-shots`. It shoots the
+demo fleet from this checkout in a dark and a light terminal and writes
+one review page (`target/ui-shots/index.html`, images inline). Publish
+that page for the user (as an Artifact, if you have the tool; otherwise
+give its path) before asking them to try the change.
+
 ## Review every PR before it merges
 
 After opening a PR (and after pushing more to it before merge), run the
