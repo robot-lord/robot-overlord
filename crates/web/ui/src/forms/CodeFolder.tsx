@@ -1,9 +1,9 @@
 // The code-folder form (`:setup` in the TUI): the folder the user keeps
 // repos in (the repo finder scans it; new repos go there) and what else
-// the finder scans. An optional description goes to the overlord, which
-// reopens the form with its proposal (`confirm_setup`); otherwise rlord
-// saves it, asking first before creating a folder or using the home
-// folder.
+// the finder scans. It goes to the overlord (an optional description, the
+// rest as hints), which checks the folder and reopens the form with its
+// proposal (`confirm_setup`); the user's confirm is saved by plain code,
+// asking first before creating a folder or using the home folder.
 
 import { useEffect, useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
@@ -13,7 +13,7 @@ import type { Store } from "../store";
 import {
   askFor,
   described,
-  describing,
+  toOverlord,
   fromSetup,
   prefill,
   rootsLabel,
@@ -88,6 +88,9 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
   const dir = f.codeDir.trim();
   return (
     <Modal title={title} onClose={close} busy={busy}>
+      <p class="dim small form-lead">
+        Sends this to the overlord, which checks the folder and updates your settings.
+      </p>
       {f.note && <p class="note">{f.note}</p>}
       <form
         class="form"
@@ -173,7 +176,7 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
         )}
         <div class="buttons">
           <button type="submit" class="primary" disabled={busy}>
-            {busy ? "saving…" : describing(f) ? "Ask the overlord" : "Save"}
+            {busy ? "sending…" : toOverlord(f) ? "Send to the overlord" : "Save"}
           </button>
           <button type="button" onClick={close} disabled={busy}>
             Cancel

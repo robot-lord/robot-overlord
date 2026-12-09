@@ -469,6 +469,22 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
      `page.report`/`ui.state` and pinned by tests) and `session.new`
      (the proposal's launch). Dropping `propose_session` too, in favour
      of `confirm_new_session`, would remove an MCP tool: the user's call.
+4. **The code-folder form goes through the overlord**, like new
+   sessions (`n`). It had a direct Save, on the web page and in the TUI
+   alike: with no description it wrote `code_dir` and `repo_roots` by
+   plain code. Now every send goes to the overlord
+   (`overlord.setup_request`, "Send to the overlord", the description
+   optional), which checks the folder and reopens the form with its
+   proposal (`confirm_setup`); only the user's confirm of that is saved
+   by plain code (`setup.apply`, `form.setup_save` on the page, kept for
+   that). With no overlord the form says so and saves nothing. The
+   request now says, by plain code, whether the folder exists (or that
+   macOS guards it), and `overlord.md` tells the overlord to check that
+   before proposing. One muted line under the title, **placeholder copy
+   for the user to approve**: "Sends this to the overlord, which checks
+   the folder and updates your settings." Devices stays user-only; Keys
+   stays read-only. Not changed, flagged: `rlord setup PATH` (the CLI)
+   still saves directly.
 
 ## Open questions (as asked; decided above)
 
@@ -918,6 +934,14 @@ Everything still owed by this effort, in one place (earlier rounds'
 items kept below by round for their detail).
 
 **The user's calls**
+- The code-folder form's line under its title is placeholder copy
+  ("Sends this to the overlord, which checks the folder and updates your
+  settings."): the user's wording wanted (decision 4 of 2026-12-09).
+- Keep `propose_session` (the overlord's filled-in proposal form, the
+  last form shaped like the old manual one) or drop it for
+  `confirm_new_session` alone (decision 3 of 2026-12-09).
+- `rlord setup PATH` (the CLI) still saves the code folder without the
+  overlord: keep it as the terminal's way, or route it too.
 - Look at the review page (`cargo xtask ui-shots --web --base
   origin/feature/web`: rounds 0 to 5 before and after, dark and light,
   with clips), to confirm or correct the gap
@@ -942,6 +966,12 @@ items kept below by round for their detail).
   PR needs one for `check-version-bump`.
 
 **Not verified here**
+- `app test-ios` not run after the manual form's screenshots were
+  dropped from `PairAndAskUITests.swift` (2026-12-09).
+- One full `web e2e` run failed once on `keys.spec.ts` "the overlord key
+  from the list and with nothing open" (a timeout, 11.9 s); it passed
+  alone, with its file's earlier tests, and in the next full run.
+  Watch for it.
 - CI hasn't run `web e2e` (nothing pushed): the Linux runner's
   `playwright install --with-deps chromium`, the cache path, and
   Ctrl-Shift-C on Linux Chromium.

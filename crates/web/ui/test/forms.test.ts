@@ -17,20 +17,42 @@ const answer = setupFx as unknown as FormSetup;
 const proposal = cmds.setup.prefill as unknown as SetupPrefill;
 
 describe("the code-folder form", () => {
-  it("with nothing set and nothing to suggest: asks for a folder", () => {
+  it("goes to the overlord, with or without a description; never saved without it", () => {
     const f = fromSetup(answer, true);
     expect(f.codeDir).toBe("");
     expect(f.describe).toBe("");
-    expect(saveCall(f)).toEqual({ error: "type the folder you keep your repos in" });
-    expect(saveCall(f, true)).toMatchObject({ error: expect.stringContaining("still finding") });
-    expect(fromSetup(answer, false).describe).toBeNull();
+    expect(saveCall(setFolder(f, "/h/code"))).toEqual({
+      op: "overlord.setup_request",
+      args: {
+        description: "",
+        code_dir: "/h/code",
+        code_dir_source: "picked by the user",
+        roots: "follow",
+        roots_source: "user",
+      },
+    });
+    expect(saveCall(f)).toMatchObject({
+      op: "overlord.setup_request",
+      args: { code_dir: "", code_dir_source: "not set" },
+    });
+    // No overlord: nothing to send it to, and no save either.
+    const none = setFolder(fromSetup(answer, false), "/h/code");
+    expect(none.describe).toBeNull();
+    expect(saveCall(none)).toMatchObject({ error: expect.stringContaining("no overlord yet") });
   });
 
-  it("saves a folder by plain code, asking before creating it or using home", () => {
-    const f = setFolder(fromSetup(answer, false), "/h/code");
+  it("the overlord's proposal, confirmed: saved by plain code, asking before creating or home", () => {
+    const p = prefill(fromSetup(answer, true), proposal);
+    const f = setFolder(p, "/h/code");
     expect(saveCall(f)).toEqual({
       op: "form.setup_save",
-      args: { code_dir: "/h/code", roots: "follow" },
+      args: { code_dir: "/h/code", roots: ["/tmp"] },
+    });
+    expect(saveCall({ ...f, codeDir: "" })).toEqual({
+      error: "type the folder you keep your repos in",
+    });
+    expect(saveCall({ ...f, codeDir: "" }, true)).toMatchObject({
+      error: expect.stringContaining("still finding"),
     });
     expect(askFor("/h/code doesn't exist (create it?)")).toBe("create");
     expect(saveCall({ ...f, confirmCreate: "/h/code" })).toMatchObject({

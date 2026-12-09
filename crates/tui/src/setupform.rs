@@ -3,10 +3,11 @@
 //!
 //! Describe, then confirm: an optional description for the overlord, and
 //! the folder and what the finder scans as hints with rlord's suggestion
-//! filled in. Saving with no description (or after the overlord reopened
-//! the form, `confirm_setup`) saves by plain code (`setup.apply`); a
-//! description goes to the overlord (`overlord.setup_request`), which
-//! reopens the form with its proposal.
+//! filled in. Sending goes to the overlord (`overlord.setup_request`),
+//! description or not; it checks the folder and reopens the form with its
+//! proposal (`confirm_setup`), and the user's confirm of that is saved by
+//! plain code (`setup.apply`). Nothing is saved without the overlord (the
+//! user's call, 2026-12-09): with none set up, the form says so.
 //!
 //! Opened on first run (after the overlord's own dialog), by `:setup`, and
 //! by the overlord.
@@ -369,12 +370,6 @@ impl SetupForm {
         self.note = None;
     }
 
-    fn describing(&self) -> bool {
-        self.describe
-            .as_deref()
-            .is_some_and(|d| !d.trim().is_empty())
-    }
-
     /// ← / → on the folder row: the next or previous suggestion.
     fn cycle(&mut self, forward: bool) {
         let n = self.choices.len();
@@ -449,7 +444,16 @@ impl SetupForm {
         exists: &dyn Fn(&str) -> Option<bool>,
     ) -> std::result::Result<SaveCall, String> {
         let dir = self.code_dir.trim();
-        if self.describing() && !self.confirmed {
+        if dir.is_empty() && self.loading {
+            return Err("still finding a suggestion: type a folder, or wait a moment".into());
+        }
+        if !self.confirmed {
+            if self.describe.is_none() {
+                return Err(
+                    "no overlord yet: set one up first (rlord asks on start), then send this"
+                        .into(),
+                );
+            }
             let source = if dir.is_empty() {
                 "not set"
             } else if self.code_dir_chosen {
@@ -977,7 +981,15 @@ impl App {
         let accent = Style::default().fg(theme::accent());
         let muted = theme::muted();
         let width = f.area().width.min(84).saturating_sub(8).max(10) as usize;
-        let mut lines: Vec<Line> = vec![Line::from("")];
+        // Under the title: where the form goes.
+        let mut lines: Vec<Line> = vec![
+            Line::from(Span::styled(
+                "  Sends this to the overlord, which checks the folder",
+                muted,
+            )),
+            Line::from(Span::styled("  and updates your settings.", muted)),
+            Line::from(""),
+        ];
         if let Some(n) = &s.note {
             lines.push(Line::from(vec![
                 Span::styled("  ✦ ", accent.bold()),
@@ -1160,7 +1172,7 @@ impl App {
                     lines.push(Line::from(""));
                     starts.pop();
                     starts.push(lines.len());
-                    let text = if s.describing() && !s.confirmed {
+                    let text = if !s.confirmed {
                         "[ Send to the overlord ]"
                     } else {
                         "[ Save ]"
@@ -1311,16 +1323,25 @@ mod tests {
                             "roots_default": "leave", "auto_resume": null});
         let mut f = SetupForm::loading(false, true, &status);
         assert_eq!(f.rows(), [Row::Folder, Row::AutoResume, Row::Save]);
+        // No overlord: nothing is saved without it.
+        assert!(f
+            .save_call(&|_| Some(true))
+            .unwrap_err()
+            .contains("no overlord"));
+        // (The overlord's proposal, confirmed: saved by plain code.)
+        f.confirmed = true;
         let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
             panic!("expected a save");
         };
         assert!(p.get("auto_resume").is_none(), "left unset: {p}");
+        f.confirmed = false;
         f.describe = Some("work in ~/ko".into());
         assert!(matches!(
             f.save_call(&|_| Some(true)).unwrap(),
             SaveCall::Request(_)
         ));
         f.describe = None;
+        f.confirmed = true;
         f.toggle_auto_resume();
         let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
             panic!("expected a save");
@@ -1336,8 +1357,9 @@ mod tests {
         for set in [json!(true), json!(false)] {
             let mut st = status.clone();
             st["auto_resume"] = set;
-            let f = SetupForm::loading(false, true, &st);
+            let mut f = SetupForm::loading(false, true, &st);
             assert_eq!(f.rows(), [Row::Folder, Row::Save]);
+            f.confirmed = true;
             let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
                 panic!("expected a save");
             };
@@ -1393,8 +1415,16 @@ mod tests {
     }
 
     #[test]
-    fn save_applies_or_asks_the_overlord() {
+    fn save_asks_the_overlord_then_applies_its_confirmed_proposal() {
         let mut f = SetupForm::from_suggest(&sugg(Some("/elsewhere/ko"), &["~"]), true, true);
+        // Unconfirmed, description or not: to the overlord.
+        let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
+            panic!("not a request")
+        };
+        assert_eq!(p["description"], "");
+        assert_eq!(p["code_dir"], "/elsewhere/ko");
+        // The overlord's proposal, confirmed: saved by plain code.
+        f.confirmed = true;
         assert_eq!(
             f.save_call(&|_| Some(true)).unwrap(),
             SaveCall::Apply(
@@ -1427,6 +1457,7 @@ mod tests {
             )
         );
         f.code_dir = "/elsewhere/ko".into();
+        f.confirmed = false;
         f.describe = Some("mine are in ~/proj".into());
         let SaveCall::Request(p) = f.save_call(&|_| Some(true)).unwrap() else {
             panic!("not a request")
@@ -1481,6 +1512,8 @@ mod tests {
         let mut f = SetupForm::loading(true, true, &st);
         assert_eq!(f.roots, Roots::Keep(vec!["/x".into()]));
         f.code_dir = "/c".into();
+        // (Confirmed: the overlord's proposal, saved by plain code.)
+        f.confirmed = true;
         let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
             panic!("not saved")
         };
@@ -1516,6 +1549,8 @@ mod tests {
         assert!(!f.loading);
         assert_eq!(f.roots, Roots::Keep(vec!["/x".into()]));
         f.code_dir = "/c".into();
+        // (Confirmed: the overlord's proposal, saved by plain code.)
+        f.confirmed = true;
         let SaveCall::Apply(p) = f.save_call(&|_| Some(true)).unwrap() else {
             panic!("not saved")
         };
@@ -1736,6 +1771,7 @@ mod tests {
         f.guard = rlord_core::privacy::Guard::with(Some(std::path::Path::new("/h")), false);
         f.code_dir = "/h/src/../Documents/code".into();
         f.refresh_hint();
+        f.confirmed = true;
         assert!(f.hint.starts_with("macOS will ask"), "{}", f.hint);
         // Saved as resolved, never stat-ed (guarded).
         let SaveCall::Apply(p) = f
@@ -1774,6 +1810,7 @@ mod tests {
         f.homes = vec![std::path::PathBuf::from("/h")];
         f.code_dir = "/srv/code".into();
         f.refresh_hint();
+        f.confirmed = true;
         assert!(f.hint.starts_with("not checked here"), "{}", f.hint);
         assert!(!f.may_stat(std::path::Path::new("/srv/code")));
         // Save: unknown (None), so no create unless the daemon says so.

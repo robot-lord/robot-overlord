@@ -407,19 +407,30 @@ pub fn format_request(p: &Value) -> Result<String> {
 }
 
 /// `{description, code_dir, code_dir_source, roots, roots_source}` from
-/// the code-folder form (`tui/src/setupform.rs`).
+/// the code-folder form (`tui/src/setupform.rs`). Every send of that form
+/// comes here (the description is optional); only the user's confirm of
+/// the overlord's proposal is saved without it (`setup.apply`).
 pub fn setup_request(d: &Daemon, params: &Value) -> Result<Value> {
-    deliver(d, "Your code-folder form", &format_setup_request(params)?)
+    let guard = rlord_core::privacy::Guard::new();
+    // Whether the folder is there, by plain code, so the overlord need not
+    // look; a folder macOS guards isn't touched (that would prompt).
+    let exists = |dir: &str| {
+        let dir = rlord_core::config::absolute_dir(dir).ok()?;
+        let p = std::path::Path::new(&dir);
+        guard.prompts(p).is_none().then(|| p.is_dir())
+    };
+    deliver(
+        d,
+        "Your code-folder form",
+        &format_setup_request(params, &exists),
+    )
 }
 
 /// The `[rlord setup request]` message: the form's hints, whose they
-/// were, and the description verbatim.
-pub fn format_setup_request(p: &Value) -> Result<String> {
-    let description = p["description"]
-        .as_str()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .context("the description is empty")?;
+/// were, whether the folder exists (`exists`: None when it can't be
+/// looked at), and the description verbatim, if any.
+pub fn format_setup_request(p: &Value, exists: &dyn Fn(&str) -> Option<bool>) -> String {
+    let description = p["description"].as_str().map(str::trim).unwrap_or("");
     let dir = p["code_dir"].as_str().map(str::trim).unwrap_or("");
     let source = p["code_dir_source"]
         .as_str()
@@ -438,7 +449,12 @@ pub fn format_setup_request(p: &Value) -> Result<String> {
     m += &if dir.is_empty() || source == "not set" {
         "- code folder: (not set)\n".to_string()
     } else {
-        format!("- code folder: {dir} ({source})\n")
+        let there = match exists(dir) {
+            Some(true) => "exists",
+            Some(false) => "doesn't exist yet",
+            None => "not checked: macOS guards it",
+        };
+        format!("- code folder: {dir} ({source}; {there})\n")
     };
     // Each roots line says how to pass that same choice back to
     // confirm_setup, so a choice the user made survives the round trip.
@@ -469,9 +485,13 @@ pub fn format_setup_request(p: &Value) -> Result<String> {
             "- repo finder scans: the code folder only (to keep this: repo_roots: [])\n".to_string()
         }
     };
-    m += "description:\n";
-    m += description;
-    Ok(m)
+    if description.is_empty() {
+        m += "description: (none: the user sent the hints as they are)";
+    } else {
+        m += "description:\n";
+        m += description;
+    }
+    m
 }
 
 #[cfg(test)]
@@ -480,23 +500,28 @@ mod tests {
 
     #[test]
     fn setup_request_message() {
-        let m = format_setup_request(&json!({
-            "description": " mine are in ~/ko and ~/proj ", "code_dir": "/h/ko",
-            "code_dir_source": "suggested by rlord", "roots": "follow",
-        }))
-        .unwrap();
+        let there = |_: &str| Some(true);
+        let m = format_setup_request(
+            &json!({
+                "description": " mine are in ~/ko and ~/proj ", "code_dir": "/h/ko",
+                "code_dir_source": "suggested by rlord", "roots": "follow",
+            }),
+            &there,
+        );
         assert_eq!(
             m,
             "[rlord setup request]\nhints (optional; the description wins if they disagree):\n\
-             - code folder: /h/ko (suggested by rlord)\n\
+             - code folder: /h/ko (suggested by rlord; exists)\n\
              - repo finder scans: the code folder only (to keep this: repo_roots: [])\n\
              description:\nmine are in ~/ko and ~/proj"
         );
-        let m = format_setup_request(&json!({"description": "x", "code_dir": "/h/x",
-            "code_dir_source": "picked by the user", "roots": ["~"], "roots_source": "config"}))
-        .unwrap();
+        let m = format_setup_request(
+            &json!({"description": "x", "code_dir": "/h/x",
+            "code_dir_source": "picked by the user", "roots": ["~"], "roots_source": "config"}),
+            &|_| Some(false),
+        );
         assert!(
-            m.contains("- code folder: /h/x (picked by the user)\n"),
+            m.contains("- code folder: /h/x (picked by the user; doesn't exist yet)\n"),
             "{m}"
         );
         assert!(
@@ -506,9 +531,11 @@ mod tests {
             ),
             "{m}"
         );
-        let m = format_setup_request(&json!({"description": "x", "code_dir": "",
-            "roots": ["/a", "/b"], "roots_source": "user"}))
-        .unwrap();
+        let m = format_setup_request(
+            &json!({"description": "x", "code_dir": "",
+            "roots": ["/a", "/b"], "roots_source": "user"}),
+            &there,
+        );
         assert!(m.contains("- code folder: (not set)\n"), "{m}");
         assert!(
             m.contains(
@@ -517,11 +544,26 @@ mod tests {
             ),
             "{m}"
         );
-        let m = format_setup_request(&json!({"description": "x", "roots": "follow",
-            "roots_source": "default"}))
-        .unwrap();
+        let m = format_setup_request(
+            &json!({"description": "x", "roots": "follow",
+            "roots_source": "default"}),
+            &there,
+        );
         assert!(m.contains("the code folder only (rlord's default; "), "{m}");
-        assert!(format_setup_request(&json!({"description": " "})).is_err());
+        // No description: the hints alone, said so; a guarded folder unchecked.
+        let m = format_setup_request(
+            &json!({"description": " ", "code_dir": "/h/Documents/code",
+            "code_dir_source": "picked by the user"}),
+            &|_| None,
+        );
+        assert!(
+            m.contains("(picked by the user; not checked: macOS guards it)"),
+            "{m}"
+        );
+        assert!(
+            m.ends_with("description: (none: the user sent the hints as they are)"),
+            "{m}"
+        );
     }
 
     /// The overlay's line: on while a request is on its way, then

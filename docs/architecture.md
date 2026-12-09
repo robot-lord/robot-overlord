@@ -2744,8 +2744,12 @@ privacy prompt guards them.
 It follows describe, then confirm (`tui/src/setupform.rs`), with one
 difference from the new-session form: the confirm saves by plain code
 (`setup.apply`, through `Config::set_code_dir`, which keeps the file as
-written). The overlord only proposes (`confirm_setup` reopens the form);
-it isn't called again. First run opens the form after the overlord
+written). Every other send goes to the overlord
+(`overlord.setup_request`, the description optional; the request says
+by plain code whether the folder exists, or that macOS guards it), on
+the TUI and the web page alike: nothing is saved from the form without
+it. The overlord only proposes (`confirm_setup` reopens the form); it
+isn't called again. First run opens the form after the overlord
 dialog (or the model-upgrade or Remote Control dialog), only during that
 startup sequence, never when a dialog closes mid-session; `:setup`,
 `rlord setup` and the overlord open it later. The form

@@ -1,9 +1,11 @@
 // The code-folder form's rules, as the TUI has them (crates/tui/src/
 // setupform.rs): the folder (rlord's suggestion, its alternatives, or
-// one typed), what the repo finder scans, and what saving does. With a
-// description (and not a form the overlord reopened), the overlord is
-// asked; otherwise rlord saves by plain code. Pure: forms/Setup.tsx draws
-// it.
+// one typed), what the repo finder scans, and what sending does. The
+// form goes to the overlord (description optional, the rest as hints),
+// which checks the folder and reopens it with its proposal
+// (`confirm_setup`); the user's confirm of that is saved by plain code.
+// There is no save without the overlord (the user's call, 2026-12-09).
+// Pure: forms/CodeFolder.tsx draws it.
 //
 // The browser can't look at the disk: a folder that doesn't exist, or the
 // home folder, is refused by the daemon's save with a message that asks;
@@ -122,9 +124,9 @@ export function setFolder(f: SetupForm, dir: string): SetupForm {
   return { ...f, codeDir: dir, codeDirChosen: true, confirmCreate: null, confirmHome: null };
 }
 
-/** Whether Save goes to the overlord: a description, not yet confirmed. */
-export function describing(f: SetupForm): boolean {
-  return Boolean(f.describe?.trim()) && !f.confirmed;
+/** Whether sending goes to the overlord: anything but its proposal, confirmed as shown. */
+export function toOverlord(f: SetupForm): boolean {
+  return !f.confirmed;
 }
 
 export type SaveCall =
@@ -132,10 +134,13 @@ export type SaveCall =
   | { op: "form.setup_save"; args: Record<string, unknown> }
   | { error: string };
 
-/** What Save sends (`save_call`). */
+/** What sending does (`save_call`). */
 export function saveCall(f: SetupForm, loading = false): SaveCall {
   const dir = f.codeDir.trim();
-  if (describing(f)) {
+  if (toOverlord(f)) {
+    if (f.describe === null) {
+      return { error: "no overlord yet: run rlord in a terminal to set one up, then send this" };
+    }
     let source = "suggested by rlord";
     if (!dir) source = "not set";
     else if (f.codeDirChosen) source = "picked by the user";

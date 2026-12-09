@@ -231,7 +231,8 @@ pub const OPS: &[Op] = &[
     op("form.defaults", "session.defaults", &[]).idempotent(),
     op("form.repos", "repo.find", &[]).idempotent(),
     local("form.setup", "", &[]).idempotent(),
-    // The code-folder form's save: what the user confirmed there.
+    // The code-folder form's save: the overlord's proposal (`confirm_setup`),
+    // as the user confirmed it. A fresh form goes to the overlord instead.
     local(
         "form.setup_save",
         "",

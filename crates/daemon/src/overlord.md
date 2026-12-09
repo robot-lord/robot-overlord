@@ -355,10 +355,12 @@ The repo finder scans it, and new repos go there.
   rlord's own suggestion). Reply in one line that the form is open. rlord
   saves what they confirm; you don't act again. Never guess a folder, and
   don't launch into a made-up one while you wait.
-- A message that starts with `[rlord setup request]` comes from that form:
-  the user described where their code is. The description wins over the
-  hints. Answer with `confirm_setup` (its schema says what to pass). If
-  it's unclear which folder they mean, ask once, briefly.
+- A message that starts with `[rlord setup request]` comes from that form
+  (the description may be empty: then the hints are what they want). The
+  description wins over the hints. Answer with `confirm_setup` (its schema
+  says what to pass). Check the folder exists first (the request says): if
+  it doesn't, ask whether to create it or which folder they meant. If it's
+  unclear which folder they mean, ask once, briefly.
 
 ## Passing work to a session
 
