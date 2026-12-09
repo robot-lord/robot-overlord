@@ -110,7 +110,11 @@ impl App {
                 // Sent in the background; `poll_import_offer` says how it
                 // went. The daemon records the answer only once it's sent.
                 self.import_offer_error = None;
-                let rx = self.spawn_call("setup.import_answer", json!({"answer": "yes"}));
+                // The manager the offer named, so the request matches it.
+                let rx = self.spawn_call(
+                    "setup.import_answer",
+                    json!({"answer": "yes", "from": self.import_offer_from}),
+                );
                 self.import_send = Some(rx);
                 self.status_line = "sending to the overlord…".into();
                 self.import_then_overlord = false;

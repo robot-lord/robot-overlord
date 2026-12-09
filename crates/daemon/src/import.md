@@ -129,8 +129,11 @@ You're given the approved list (ids, plus any changes the user made).
   when that leaves the status out, `agent-deck -p <profile> status --json`.
 - Its groups are paths (`work/api`); `from.group_path` is the path as
   written there. Its catch-all `my-sessions` means no group.
-- `from.stop_first` is `agent-deck session stop <id>` (with `-p <profile>`
-  outside the default profile). The user runs it; you never do.
+- `from.stop_first` is `agent-deck -p <profile> session stop <id>` (no
+  `-p` when the listing names no profile). The user runs it; you never do.
+- When Agent Deck is installed but couldn't be read (`unreadable`), any
+  conversation may still run there: the import result says to stop it
+  there first.
 - Its Claude and Codex sessions can come over; its Gemini, OpenCode and
   shell sessions can't.
 

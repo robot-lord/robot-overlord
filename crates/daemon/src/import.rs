@@ -92,19 +92,31 @@ pub fn scan(d: &Daemon, params: &Value) -> Result<Value> {
     }
     found.truncate(limit);
     found.iter_mut().for_each(add_git_info);
-    // Other session managers' listings: run without the DB lock.
-    let listings = sources::list(&sources::run_listing);
+    // Other session managers' listings: run without the DB lock. Not
+    // wanted for only resolving an id (`sources: false`).
+    let found_in = if params["sources"] == false {
+        sources::Found::default()
+    } else {
+        sources::list(&sources::run_listing)
+    };
     let narrow = Narrow {
         only: &only,
         words: &words,
     };
     let mut out = with_sources(
         &found,
-        &listings,
+        &found_in.listings,
         &|id| tracked.contains(id),
         &narrow,
         now_ms(),
     );
+    if !found_in.unreadable.is_empty() {
+        out["unreadable"] = found_in
+            .unreadable
+            .iter()
+            .map(|s| json!({"source": s.key(), "label": s.label()}))
+            .collect();
+    }
     out["rejected"] = json!(rejected);
     Ok(out)
 }
@@ -203,9 +215,9 @@ fn with_sources(
 /// The conversation's session in another manager, looked up again for the
 /// import itself (the listing is reused for a short while, so a batch runs
 /// it once). Without the DB lock.
-fn source_of(c: &Candidate) -> Option<sources::External> {
-    let listings = sources::list(&sources::run_listing);
-    sources::find(&listings, c)
+fn source_of(c: &Candidate) -> (Option<sources::External>, Vec<sources::Source>) {
+    let f = sources::list(&sources::run_listing);
+    (sources::find(&f.listings, c), f.unreadable)
 }
 
 /// `session.import`: import one conversation (`agent_session`: its id) as a
@@ -240,7 +252,7 @@ pub fn import(d: &Daemon, params: &Value) -> Result<Value> {
             anyhow::anyhow!("can't import conversation {sid}: {why}")
         })?;
     add_git_info(&mut c);
-    let ext = source_of(&c);
+    let (ext, unreadable) = source_of(&c);
     let mut recreated = false;
     if !c.dir_exists && c.recreatable && params["recreate_worktree"].as_bool() == Some(true) {
         if let (Some(repo), Some(branch)) = (&c.repo, &c.branch) {
@@ -249,28 +261,40 @@ pub fn import(d: &Daemon, params: &Value) -> Result<Value> {
             recreated = true;
         }
     }
-    finish(&d.db(), &c, params, recreated, ext.as_ref())
+    finish(&d.db(), &c, params, recreated, ext.as_ref(), &unreadable)
 }
 
 /// Add the conversation with exactly the given params: its session in
 /// another manager (`ext`) only decides the warning, never its name, tags
 /// or archive state (the overlord plans those with the user). One running
-/// there, or that may be, is imported stopped as always, with the command
-/// to stop it there; rlord never runs it.
+/// there, or that may be (`stop_first`), is imported stopped as always,
+/// with the command to stop it there; rlord never runs it. A manager that
+/// is installed but couldn't be read (`unreadable`) warns too. Warnings
+/// add to the import's own (open elsewhere).
 fn finish(
     db: &rlord_core::db::Db,
     c: &Candidate,
     params: &Value,
     recreated: bool,
     ext: Option<&sources::External>,
+    unreadable: &[sources::Source],
 ) -> Result<Value> {
     let mut out = methods::import_candidate(db, c, params, recreated)?;
+    let mut warnings: Vec<String> = out["warning"]
+        .as_str()
+        .map(str::to_string)
+        .into_iter()
+        .collect();
     if let Some(e) = ext {
         if let Some(w) = sources::running_warning(e) {
-            out["warning"] = json!(w);
+            warnings.push(w);
             out["running_in"] = json!({"source": e.source, "id": e.id,
-                                       "running": e.running, "stop_command": e.stop_command});
+                                       "running": e.running, "stop_command": e.stop_first});
         }
+    }
+    warnings.extend(unreadable.iter().map(|s| sources::unreadable_warning(*s)));
+    if !warnings.is_empty() {
+        out["warning"] = json!(warnings.join("; "));
     }
     Ok(out)
 }
@@ -378,7 +402,7 @@ mod tests {
     fn nothing_from_another_manager_is_applied_by_itself() {
         let db = Db::open_in_memory().unwrap();
         let e = sources::find(&listings(), &cand(A)).unwrap();
-        let out = finish(&db, &cand(A), &json!({}), false, Some(&e)).unwrap();
+        let out = finish(&db, &cand(A), &json!({}), false, Some(&e), &[]).unwrap();
         let s = db.resolve_ref(out["id"].as_str().unwrap()).unwrap();
         // Not Agent Deck's title, group or archive state: only what's given.
         assert_ne!(s.name, "auth-fix");
@@ -390,17 +414,37 @@ mod tests {
             .contains("still running in Agent Deck"));
         assert_eq!(
             out["running_in"]["stop_command"],
-            "agent-deck session stop ad-1"
+            "agent-deck -p default session stop ad-1"
         );
         // What the overlord passes is applied as given.
         let b = cand("22222222-2222-4222-8222-222222222222");
         let p = json!({"name": "api-auth", "tags": ["work"], "archive": true});
-        let out = finish(&db, &b, &p, false, None).unwrap();
+        let out = finish(&db, &b, &p, false, None, &[]).unwrap();
         let s = db.resolve_ref(out["id"].as_str().unwrap()).unwrap();
         assert_eq!(
             (s.name.as_str(), s.tags.as_slice()),
             ("api-auth", &["work".to_string()][..])
         );
         assert!(s.archived_at.is_some() && out["running_in"].is_null());
+    }
+
+    #[test]
+    fn every_warning_is_kept() {
+        let db = Db::open_in_memory().unwrap();
+        let e = sources::find(&listings(), &cand(A)).unwrap();
+        // Open elsewhere (by its process list) and running in Agent Deck.
+        let mut c = cand(A);
+        c.open_elsewhere = true;
+        let out = finish(&db, &c, &json!({}), false, Some(&e), &[]).unwrap();
+        let w = out["warning"].as_str().unwrap();
+        assert!(w.contains("may be open elsewhere"), "{w}");
+        assert!(w.contains("still running in Agent Deck"), "{w}");
+        // Agent Deck installed but unreadable: warned all the same.
+        let b = cand("22222222-2222-4222-8222-222222222222");
+        let out = finish(&db, &b, &json!({}), false, None, &[Source::AgentDeck]).unwrap();
+        assert_eq!(
+            out["warning"],
+            "Agent Deck couldn't be read: if this conversation runs there, stop it there first"
+        );
     }
 }

@@ -1682,8 +1682,12 @@ fn import_cmd(
         if !unmatched.is_empty() {
             println!("\nIn {}, not listed above:", source_labels(&r["setup"]));
             for u in &unmatched {
+                let conv = u["conversation"]
+                    .as_str()
+                    .map(|c| format!(" {c}"))
+                    .unwrap_or_default();
                 println!(
-                    "  {} ({}): {}",
+                    "  {} ({}{conv}): {}",
                     u["title"].as_str().unwrap_or("?"),
                     u["tool"].as_str().unwrap_or("?"),
                     u["reason"].as_str().unwrap_or("")
@@ -1758,10 +1762,10 @@ fn source_line(e: &Value) -> Option<String> {
     if e["archived"] == true {
         line += "  (archived there)";
     }
-    if let Some(cmd) = e["stop_command"].as_str() {
+    if let Some(cmd) = e["stop_first"].as_str() {
         if e["running"] == true {
             line += &format!("  [running there: stop it first with `{cmd}`]");
-        } else if e["running"].is_null() && e["archived"] != true {
+        } else {
             line += &format!("  [if it's running there, stop it first with `{cmd}`]");
         }
     }
@@ -1790,7 +1794,11 @@ fn resolve_conversation(id: &str) -> Result<String> {
     }
     // Matched by prefix in the daemon, at any age: the listing's window and
     // limit shouldn't decide what a prefix finds.
-    let r = call("session.import_scan", json!({"ids": [id], "limit": 200}))?;
+    // Only the id matters here: no other session manager is read.
+    let r = call(
+        "session.import_scan",
+        json!({"ids": [id], "limit": 200, "sources": false}),
+    )?;
     let hits: Vec<String> = r["candidates"]
         .as_array()
         .into_iter()
@@ -3245,19 +3253,19 @@ mod tests {
     fn import_lists_a_conversations_name_and_group_in_another_manager() {
         use serde_json::json;
         let e = json!({"source": "agent-deck", "title": "auth-fix", "source_group": "work/api",
-                       "running": true, "stop_command": "agent-deck session stop ad-1"});
+                       "running": true, "stop_first": "agent-deck session stop ad-1"});
         assert_eq!(
             super::source_line(&e).unwrap(),
             "in Agent Deck: auth-fix  group work/api  \
              [running there: stop it first with `agent-deck session stop ad-1`]"
         );
         let e = json!({"source": "agent-deck", "title": "x", "running": null,
-                       "stop_command": "agent-deck session stop ad-2"});
+                       "stop_first": "agent-deck session stop ad-2"});
         assert!(super::source_line(&e).unwrap().ends_with(
             "[if it's running there, stop it first with `agent-deck session stop ad-2`]"
         ));
         let e = json!({"source": "agent-deck", "title": "old", "archived": true,
-                       "running": null, "stop_command": "s"});
+                       "running": null, "stop_first": null});
         assert_eq!(
             super::source_line(&e).unwrap(),
             "in Agent Deck: old  (archived there)"

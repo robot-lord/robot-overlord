@@ -114,7 +114,7 @@ pub struct External {
     pub status: Option<String>,
     /// Its latest activity there (ms epoch), when the manager says.
     pub last_activity_ms: Option<i64>,
-    /// Its profile there (Agent Deck), when not the default.
+    /// Its profile there (Agent Deck), as the listing gave it.
     pub profile: Option<String>,
     /// The machine it runs on, when not this one (Agent Deck's `ssh_host`):
     /// its conversation isn't on this machine to import.
@@ -122,12 +122,19 @@ pub struct External {
     /// The command that stops it there (for the user to run; rlord never
     /// runs it).
     pub stop_command: String,
+    /// `stop_command` when it runs there or may (`maybe_running`): the one
+    /// place that rule is applied. Callers show this.
+    pub stop_first: Option<String>,
 }
 
 impl External {
     /// It runs there, or may (not archived, and the manager didn't say).
     pub fn maybe_running(&self) -> bool {
         self.running == Some(true) || (self.running.is_none() && !self.archived)
+    }
+
+    fn set_stop_first(&mut self) {
+        self.stop_first = self.maybe_running().then(|| self.stop_command.clone());
     }
 }
 
@@ -191,9 +198,9 @@ pub fn parse_agent_deck(out: &str) -> Option<Vec<External>> {
                     .filter(|_| tool != "codex")
                     .or_else(|| text(r, "codex_session_id"))
                     .or_else(|| transcript.as_deref().and_then(conversation_of));
-                let profile = text(r, "profile").filter(|p| p != "default");
+                let profile = text(r, "profile");
                 let source_group = text(r, "group");
-                Some(External {
+                let mut e = External {
                     source: Source::AgentDeck.key(),
                     title: text(r, "title"),
                     path: text(r, "path"),
@@ -211,8 +218,11 @@ pub fn parse_agent_deck(out: &str) -> Option<Vec<External>> {
                     stop_command: stop_command(profile.as_deref(), &id),
                     profile,
                     host: text(r, "ssh_host"),
+                    stop_first: None,
                     id,
-                })
+                };
+                e.set_stop_first();
+                Some(e)
             })
             .collect(),
     )
@@ -322,24 +332,57 @@ pub struct Listing {
     pub rows: Vec<External>,
 }
 
-/// Runs one of a manager's read-only commands (its arguments): what it
-/// printed, None when it isn't installed or failed. Injectable so tests
-/// never run one.
-pub type Lister<'a> = &'a dyn Fn(Source, &[String]) -> Option<String>;
+/// What running one of a manager's commands gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran {
+    /// The manager isn't installed.
+    Absent,
+    /// Installed, but the command failed or took too long.
+    Failed,
+    Printed(String),
+}
 
-/// Every installed manager's sessions, through `run`. One that is absent,
-/// fails or prints something unreadable is left out, quietly. Rows the
-/// listing gave no running state get it from each profile's status, when
-/// that answers; else it stays unknown.
-pub fn list(run: Lister) -> Vec<Listing> {
-    Source::ALL
-        .iter()
-        .filter_map(|&s| {
-            let mut rows = s.parse(&run(s, &s.list_args())?)?;
-            fill_running(s, &mut rows, run);
-            Some(Listing { source: s, rows })
-        })
-        .collect()
+impl From<Option<String>> for Ran {
+    fn from(o: Option<String>) -> Ran {
+        o.map_or(Ran::Absent, Ran::Printed)
+    }
+}
+
+/// Runs one of a manager's read-only commands (its arguments).
+/// Injectable so tests never run one.
+pub type Lister<'a> = &'a (dyn Fn(Source, &[String]) -> Ran + Sync);
+
+/// The installed managers' sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub listings: Vec<Listing>,
+    /// Installed, but its listing failed or couldn't be read: a
+    /// conversation may still run there.
+    pub unreadable: Vec<Source>,
+}
+
+/// Every installed manager's sessions, through `run`. An absent one is
+/// left out quietly; one whose listing fails or is unreadable is in
+/// `unreadable`. Rows the listing gave no running state get it from each
+/// profile's status (asked at once), when that answers; else it stays
+/// unknown.
+pub fn list(run: Lister) -> Found {
+    let mut f = Found::default();
+    for &s in Source::ALL {
+        let rows = match run(s, &s.list_args()) {
+            Ran::Absent => continue,
+            Ran::Failed => None,
+            Ran::Printed(out) => s.parse(&out),
+        };
+        match rows {
+            Some(mut rows) => {
+                fill_running(s, &mut rows, run);
+                f.listings.push(Listing { source: s, rows });
+            }
+            None => f.unreadable.push(s),
+        }
+    }
+    f
 }
 
 fn fill_running(s: Source, rows: &mut [External], run: Lister) {
@@ -348,11 +391,21 @@ fn fill_running(s: Source, rows: &mut [External], run: Lister) {
         .filter(|r| r.running.is_none())
         .map(|r| r.profile.clone().unwrap_or_else(|| "default".into()))
         .collect();
-    for p in profiles {
-        let Some(status) = run(s, &s.status_args(&p)).and_then(|o| parse_agent_deck_status(&o))
-        else {
-            continue;
-        };
+    let statuses: Vec<(String, HashMap<String, String>)> = std::thread::scope(|sc| {
+        let asks: Vec<_> = profiles
+            .into_iter()
+            .map(|p| {
+                sc.spawn(move || match run(s, &s.status_args(&p)) {
+                    Ran::Printed(o) => parse_agent_deck_status(&o).map(|m| (p, m)),
+                    _ => None,
+                })
+            })
+            .collect();
+        asks.into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    });
+    for (p, status) in statuses {
         for r in rows
             .iter_mut()
             .filter(|r| r.running.is_none() && r.profile.as_deref().unwrap_or("default") == p)
@@ -360,6 +413,7 @@ fn fill_running(s: Source, rows: &mut [External], run: Lister) {
             if let Some(st) = status.get(&r.id) {
                 r.running = Some(AGENT_DECK_LIVE.contains(&st.as_str()));
                 r.status = Some(st.clone());
+                r.set_stop_first();
             }
         }
     }
@@ -372,24 +426,30 @@ const LIMIT: Duration = Duration::from_secs(8);
 /// each command once, not once each.
 const REUSE: Duration = Duration::from_secs(20);
 
-type Cache = HashMap<(Source, Vec<String>), (Instant, Option<String>)>;
+type Cache = HashMap<(Source, Vec<String>), (Instant, String)>;
 static CACHE: std::sync::LazyLock<Mutex<Cache>> = std::sync::LazyLock::new(Default::default);
 
 /// The real `Lister`: the manager's own command, found on PATH or through
-/// the login shell, at most `LIMIT`. Reused for `REUSE`. May start the
+/// the login shell, at most `LIMIT`. What it printed is reused for
+/// `REUSE`; a failure isn't (the next call tries again). May start the
 /// login shell: never call it holding a lock others wait on.
-pub fn run_listing(s: Source, args: &[String]) -> Option<String> {
+pub fn run_listing(s: Source, args: &[String]) -> Ran {
     let key = (s, args.to_vec());
     if let Ok(c) = CACHE.lock() {
         if let Some((_, out)) = c.get(&key).filter(|(at, _)| at.elapsed() < REUSE) {
-            return out.clone();
+            return Ran::Printed(out.clone());
         }
     }
-    let out = crate::agents::install::resolve(s.bin()).and_then(|bin| run_bin(&bin, args));
+    let Some(bin) = crate::agents::install::resolve(s.bin()) else {
+        return Ran::Absent;
+    };
+    let Some(out) = run_bin(&bin, args) else {
+        return Ran::Failed;
+    };
     if let Ok(mut c) = CACHE.lock() {
         c.insert(key, (Instant::now(), out.clone()));
     }
-    out
+    Ran::Printed(out)
 }
 
 fn run_bin(bin: &Path, args: &[String]) -> Option<String> {
@@ -731,12 +791,20 @@ pub fn running_warning(e: &External) -> Option<String> {
                 .unwrap_or_default(),
             e.stop_command
         )),
-        None if !e.archived => Some(format!(
-            "if it's running in {label}, stop it there first: {}",
-            e.stop_command
-        )),
-        _ => None,
+        _ => e
+            .stop_first
+            .as_ref()
+            .map(|c| format!("if it's running in {label}, stop it there first: {c}")),
     }
+}
+
+/// What to tell the user when a manager is installed but couldn't be read:
+/// the conversation may run there.
+pub fn unreadable_warning(s: Source) -> String {
+    format!(
+        "{} couldn't be read: if this conversation runs there, stop it there first",
+        s.label()
+    )
 }
 
 #[cfg(test)]
@@ -820,7 +888,7 @@ mod tests {
     }
 
     fn listings() -> Vec<Listing> {
-        list(&|_, args| (args[0] == "list").then(|| FIXTURE.to_string()))
+        list(&|_, args| (args[0] == "list").then(|| FIXTURE.to_string()).into()).listings
     }
 
     fn all(_: &External) -> bool {
@@ -841,10 +909,22 @@ mod tests {
         assert_eq!(r.tag_hint, ["work", "api-team"]);
         assert_eq!(r.source_group.as_deref(), Some("work/API Team"));
         assert!(!r.archived);
-        assert_eq!(r.stop_command, "agent-deck session stop ad-1");
+        // The profile is always named, the default one too.
+        assert_eq!(r.stop_command, "agent-deck -p default session stop ad-1");
+        // Running there: stop first.
+        assert_eq!(r.stop_first.as_deref(), Some(r.stop_command.as_str()));
         // Another profile: the stop command names it. No session id: the
         // transcript's file name gives it.
         assert_eq!(rows[1].stop_command, "agent-deck -p side session stop ad-2");
+        assert_eq!(rows[1].stop_first, None);
+        // No profile in the listing: none in the command.
+        let np = parse_agent_deck(r#"[{"id": "n1", "tool": "claude"}]"#).unwrap();
+        assert_eq!(np[0].stop_command, "agent-deck session stop n1");
+        // Not known whether it runs, and not archived: stop first too.
+        assert_eq!(
+            np[0].stop_first.as_deref(),
+            Some("agent-deck session stop n1")
+        );
         assert!(rows[1].archived);
         assert_eq!(rows[1].conversation.as_deref(), Some(B));
         // Codex: its own id field.
@@ -880,26 +960,31 @@ mod tests {
         assert_eq!((old[0].running, old[1].running), (Some(true), None));
         let w = running_warning(&rows[0]).unwrap();
         assert!(w.contains("Agent Deck as 'auth-fix'"), "{w}");
-        assert!(w.contains("`agent-deck session stop ad-1`"), "{w}");
+        assert!(
+            w.contains("`agent-deck -p default session stop ad-1`"),
+            "{w}"
+        );
         assert!(running_warning(&rows[4]).is_none());
     }
 
     #[test]
     fn a_listing_without_status_asks_each_profiles_status() {
-        let asked = std::cell::RefCell::new(Vec::new());
+        let asked = std::sync::Mutex::new(Vec::new());
         let run = |_: Source, args: &[String]| {
-            asked.borrow_mut().push(args.join(" "));
+            asked.lock().unwrap().push(args.join(" "));
             match args {
-                [l, ..] if l == "list" => Some(BARE.to_string()),
-                [_, p, ..] if p == "default" => Some(STATUS_DEFAULT.to_string()),
+                [l, ..] if l == "list" => Ran::Printed(BARE.to_string()),
+                [_, p, ..] if p == "default" => Ran::Printed(STATUS_DEFAULT.to_string()),
                 // The other profile's status fails.
-                _ => None,
+                _ => Ran::Failed,
             }
         };
-        let rows = &list(&run)[0].rows;
+        let rows = &list(&run).listings[0].rows;
         assert_eq!(rows[0].running, Some(true));
         assert_eq!(rows[0].status.as_deref(), Some("idle"));
         assert_eq!(rows[1].running, Some(false));
+        // Filled in from the status: the stop-first rule follows it.
+        assert_eq!(rows[1].stop_first, None);
         // Not known: it may be running, so the import says to stop it first.
         assert_eq!(rows[2].running, None);
         assert!(rows[2].maybe_running() && !rows[1].maybe_running());
@@ -909,7 +994,7 @@ mod tests {
             "if it's running in Agent Deck, stop it there first: \
              agent-deck -p side session stop b-3"
         );
-        let mut asked = asked.into_inner();
+        let mut asked = asked.into_inner().unwrap();
         asked.sort();
         assert_eq!(
             asked,
@@ -920,7 +1005,9 @@ mod tests {
             ]
         );
         // With every status failing, every row stays unknown.
-        let rows = &list(&|_, a: &[String]| (a[0] == "list").then(|| BARE.to_string()))[0].rows;
+        let rows = &list(&|_, a: &[String]| (a[0] == "list").then(|| BARE.to_string()).into())
+            .listings[0]
+            .rows;
         assert!(rows
             .iter()
             .all(|r| r.running.is_none() && r.maybe_running()));
@@ -1136,17 +1223,25 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_or_failing_manager_is_quiet() {
-        assert!(list(&|_, _| None).is_empty());
-        assert!(list(&|_, _| Some("agent-deck: command failed".into())).is_empty());
-        assert!(list(&|_, _| Some(String::new())).is_empty());
-        assert!(list(&|_, _| Some("[{\"id\": \"x\"".into())).is_empty());
-        let m = match_rows(
-            &[cand(A, "/a.jsonl")],
-            &list(&|_, _| None),
-            &|_| false,
-            &all,
+    fn an_absent_manager_is_quiet_and_a_failing_one_is_reported() {
+        assert_eq!(list(&|_, _| Ran::Absent), Found::default());
+        // Installed but failing, or printing what can't be read: no
+        // sessions, and it may still run the conversation.
+        for ran in [
+            Ran::Failed,
+            Ran::Printed("agent-deck: command failed".into()),
+            Ran::Printed(String::new()),
+            Ran::Printed("[{\"id\": \"x\"".into()),
+        ] {
+            let f = list(&|_, _| ran.clone());
+            assert!(f.listings.is_empty());
+            assert_eq!(f.unreadable, [Source::AgentDeck]);
+        }
+        assert_eq!(
+            unreadable_warning(Source::AgentDeck),
+            "Agent Deck couldn't be read: if this conversation runs there, stop it there first"
         );
+        let m = match_rows(&[cand(A, "/a.jsonl")], &[], &|_| false, &all);
         assert_eq!(m.by_candidate, vec![None]);
         assert!(m.unmatched.is_empty());
     }

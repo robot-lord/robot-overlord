@@ -7,15 +7,15 @@
 //! pass, a bounded existence check of the agents' transcripts
 //! (`import::has_conversations`: the scan's own checks for Claude Code
 //! and Codex, stopping at the first match). When another session manager
-//! is installed (Agent Deck), the offer names it and the request starts
-//! the overlord's migration workflow instead.
+//! lists sessions (Agent Deck), the offer names it; the TUI sends back the
+//! manager it showed, and the request then starts the overlord's
+//! migration workflow instead.
 
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
-use rlord_core::agents::install;
 use rlord_core::import::has_conversations;
-use rlord_core::import_sources::Source;
+use rlord_core::import_sources::{self as sources, Source};
 use rlord_core::types::now_ms;
 
 use crate::{ask, overlord, Daemon};
@@ -44,17 +44,25 @@ pub(crate) fn request(from: Option<Source>) -> String {
     }
 }
 
-/// The first installed session manager rlord can read, if any. `ask`:
-/// may ask the login shell (outside any lock); else PATH and its last
-/// answer only.
-fn installed_source(ask: bool) -> Option<Source> {
-    Source::ALL.iter().copied().find(|s| {
-        if ask {
-            install::resolve(s.bin()).is_some()
-        } else {
-            install::resolved(s.bin()).is_some()
-        }
-    })
+/// The request for an answer's `from` (the manager the offer named).
+fn request_for(params: &Value) -> String {
+    let from = params["from"].as_str().and_then(|f| {
+        Source::ALL
+            .iter()
+            .copied()
+            .find(|s| s.label() == f || s.key() == f)
+    });
+    request(from)
+}
+
+/// The first session manager that lists sessions, if any (its read-only
+/// listing, outside any lock).
+fn source_with_sessions() -> Option<Source> {
+    sources::list(&sources::run_listing)
+        .listings
+        .into_iter()
+        .find(|l| !l.rows.is_empty())
+        .map(|l| l.source)
 }
 
 /// `setup.import_offer`: `{"offer": true, "from": <manager label|null>}`
@@ -63,7 +71,7 @@ fn installed_source(ask: bool) -> Option<Source> {
 /// there are Claude Code or Codex conversations to import (OpenCode
 /// isn't importable).
 pub(crate) fn offer(d: &Daemon) -> Result<Value> {
-    offer_with(d, &|| installed_source(true), &|| {
+    offer_with(d, &source_with_sessions, &|| {
         // Only once the cheap gate passed.
         let tracked = d.db().agent_session_ids()?;
         // The window the overlord's flow scans first (`scan_agent_sessions`'s
@@ -98,14 +106,11 @@ fn offer_with(
     Ok(json!({"offer": true, "from": from().map(Source::label)}))
 }
 
-/// `setup.import_answer`: `{"answer": "yes"|"no"}`. Recorded either way,
-/// so it isn't asked again; `yes` also sends the overlord `REQUEST`.
-/// Already answered yes: nothing is sent again.
+/// `setup.import_answer`: `{"answer": "yes"|"no", "from": <the offer's
+/// from>}`. Recorded either way, so it isn't asked again; `yes` also sends
+/// the overlord `request(from)`: the manager the user was shown, not
+/// looked for again. Already answered yes: nothing is sent again.
 pub(crate) fn answer(d: &Daemon, params: &Value) -> Result<Value> {
-    answer_with(d, params, &|| installed_source(false))
-}
-
-fn answer_with(d: &Daemon, params: &Value, from: &dyn Fn() -> Option<Source>) -> Result<Value> {
     let a = match params["answer"].as_str() {
         Some(a @ ("yes" | "no")) => a,
         _ => bail!("answer: \"yes\" or \"no\""),
@@ -116,7 +121,7 @@ fn answer_with(d: &Daemon, params: &Value, from: &dyn Fn() -> Option<Source>) ->
     // Sent first: if it can't be, nothing is recorded and it's offered
     // again next start.
     if a == "yes" {
-        ask::deliver(d, "Your yes to the import offer", &request(from()))?;
+        ask::deliver(d, "Your yes to the import offer", &request_for(params))?;
     }
     d.db().kv_set(KV, &format!("{a}:{}", now_ms()))?;
     Ok(json!({"ok": true}))
@@ -137,11 +142,11 @@ mod tests {
             false
         );
         // (Nothing to send to: a yes isn't recorded.)
-        assert!(answer_with(&d, &json!({"answer": "yes"}), &|| None).is_err());
+        assert!(answer(&d, &json!({"answer": "yes"})).is_err());
         assert!(d.db().kv_get(KV).unwrap().is_none());
-        assert!(answer_with(&d, &json!({"answer": "maybe"}), &|| None).is_err());
+        assert!(answer(&d, &json!({"answer": "maybe"})).is_err());
         // (`no` sends nothing: no overlord, no model call.)
-        answer_with(&d, &json!({"answer": "no"}), &|| None).unwrap();
+        answer(&d, &json!({"answer": "no"})).unwrap();
         assert_eq!(
             offer_with(&d, &|| None, &|| Ok(true)).unwrap()["offer"],
             false
@@ -182,7 +187,7 @@ mod tests {
         );
         // Already answered yes: a second yes sends nothing (no tmux here).
         d.db().kv_set(KV, "yes:1").unwrap();
-        answer_with(&d, &json!({"answer": "yes"}), &|| None).unwrap();
+        answer(&d, &json!({"answer": "yes"})).unwrap();
         d.db().kv_delete(KV).unwrap();
         row(&d.db(), "s1", "");
         assert_eq!(
@@ -215,6 +220,13 @@ mod tests {
         assert_eq!(v, json!({"offer": true, "from": "Agent Deck"}));
         let v = offer_with(&d, &|| None, &|| Ok(true)).unwrap();
         assert_eq!(v, json!({"offer": true, "from": null}));
+        // The answer carries what the user was shown.
+        let r = request_for(&json!({"answer": "yes", "from": "Agent Deck"}));
+        assert!(r.contains("using Agent Deck"), "{r}");
+        assert_eq!(
+            request_for(&json!({"answer": "yes", "from": null})),
+            REQUEST
+        );
         // Not offered: nothing said about it.
         let v = offer_with(&d, &ad, &|| Ok(false)).unwrap();
         assert_eq!(v, json!({"offer": false}));

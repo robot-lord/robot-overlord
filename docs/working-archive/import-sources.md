@@ -5,7 +5,7 @@
 Reconciled into `docs/architecture.md` ("Import from other session
 managers") and `docs/guide.md` ("Coming from Agent Deck"). Code:
 `crates/core/src/import_sources.rs`; instructions in
-`crates/daemon/src/import.md` ("Coming from another session manager").
+`crates/daemon/src/import.md` ("Migration workflow", "Other session managers").
 
 Owed, unscheduled:
 

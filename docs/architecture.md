@@ -1768,8 +1768,11 @@ including when the active one hits a usage limit.
   the user: `import.md` "Migration workflow"). The scan runs the read-only
   listing (`agent-deck list --json -all`; when it leaves the status out,
   as v1.16.x does, each profile's `agent-deck -p <p> status --json
-  -verbose`), 8s limit each, answers reused for 20s so a batch import
-  runs them once; absent, failing or unreadable is quietly no source. The
+  -verbose`, the profiles asked at once), 8s limit each; what they print
+  is reused for 20s so a batch import runs them once (a failure isn't
+  reused). Absent is quietly no source; installed but failing or
+  unreadable is `unreadable`, and an import then warns that the
+  conversation may run there. The
   JSON is the first value that starts a line, so notices around it don't
   hide it. Rows match a scanned conversation by the agent's id
   (`claude_session_id`, `codex_session_id`, else the id in the
@@ -1780,9 +1783,11 @@ including when the active one hits a usage limit.
   nothing says, treated as maybe running) and the stop command. `setup`
   summarises each manager (counts, group tree with depth, stale, ungrouped,
   near-duplicate titles); live rows that match nothing come back as
-  `unmatched` with a reason, narrowed like the scan. `session.import`
-  takes only the params given; for a row running or maybe running it adds
-  a warning with the stop command. rlord never runs anything in the
+  `unmatched` with a reason, narrowed like the scan. Whether a row runs or
+  may (`stop_first`, the stop command with `-p <profile>`) is decided in
+  one place, `External::set_stop_first`. `session.import` takes only the
+  params given, and adds its warning to any it already has (open
+  elsewhere). `rlord import <prefix>` resolves ids with `sources: false`. rlord never runs anything in the
   manager but those two read-only commands.
 - **MCP**: `rlord mcp` is a hand-rolled stdio JSON-RPC shim that speaks the
   protocol and forwards `tools/list` / `tools/call` to the daemon methods

@@ -807,9 +807,8 @@ fn summarize_candidate(c: &Value) -> Value {
         if let Some(t) = e["last_activity_ms"].as_i64() {
             src["last_active_there"] = json!(rel_age(Some(t)));
         }
-        let maybe = e["running"] == true || (e["running"].is_null() && e["archived"] != true);
-        if maybe {
-            src["stop_first"] = e["stop_command"].clone();
+        if e["stop_first"].is_string() {
+            src["stop_first"] = e["stop_first"].clone();
         }
         row["from"] = src;
     }
@@ -1354,7 +1353,13 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             if r["rejected"].as_array().is_some_and(|a| !a.is_empty()) {
                 out["not_importable"] = r["rejected"].clone();
             }
-            for k in ["setup", "unmatched", "unmatched_more", "already_in_rlord"] {
+            for k in [
+                "setup",
+                "unmatched",
+                "unmatched_more",
+                "already_in_rlord",
+                "unreadable",
+            ] {
                 if !r[k].is_null() {
                     out[k] = r[k].clone();
                 }
@@ -1474,7 +1479,8 @@ mod tests {
                        "source": {"source": "agent-deck", "id": "ad-1", "title": "auth-fix",
                                   "tag_hint": ["work", "api"], "source_group": "work/api",
                                   "archived": false, "running": true,
-                                  "stop_command": "agent-deck session stop ad-1"}});
+                                  "stop_command": "agent-deck session stop ad-1",
+                                  "stop_first": "agent-deck session stop ad-1"}});
         let row = summarize_candidate(&c);
         let f = &row["from"];
         assert_eq!(f["source"], "agent-deck");
@@ -1489,11 +1495,9 @@ mod tests {
         let f = summarize_candidate(&c)["from"].clone();
         assert_eq!(f["running"], "unknown");
         assert_eq!(f["stop_first"], "agent-deck session stop ad-1");
-        // Stopped there, or archived and unknown: no stop_first.
-        c["source"]["archived"] = json!(true);
-        assert!(summarize_candidate(&c)["from"]["stop_first"].is_null());
+        // No stop_first from the scan (stopped there): none here.
         c["source"]["running"] = json!(false);
-        c["source"]["archived"] = json!(false);
+        c["source"]["stop_first"] = Value::Null;
         assert!(summarize_candidate(&c)["from"]["stop_first"].is_null());
         c["source"] = Value::Null;
         assert!(summarize_candidate(&c)["from"].is_null());
