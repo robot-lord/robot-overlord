@@ -1666,6 +1666,21 @@ user runs it before a review); the relay itself is `docs/relay.md`.
   is `setup --reset`, and every device pairs again. No redirects, no
   fallbacks, no `permessage-deflate`.
 
+**TLS 1.3 only, on every link.** The relay's files mode
+(`relay::server::server_config`), the host's link
+(`web::remote::link::tls_config`) and the device engine's
+(`rlord_e2e_client::link::tls_config`, which `rlord-device` and the phone
+app use) build their rustls configs with TLS 1.3 alone, on ring. rustls's
+`tls12` feature is off too, so a config a websocket or HTTP crate builds
+by default can't offer 1.2 either: `cargo xtask check-deps` fails when
+any of those packages' trees turns it on. A relay behind a proxy
+(Caddy, Tailscale Serve) gets its TLS from the proxy: `deploy/relay/`'s
+Caddyfile is 1.3 only; one we can't configure, such as Tailscale Serve,
+may still accept 1.2 from others, and then it is the host's and device's
+side that holds every rlord link to 1.3. The TLS key exchange is
+classical (X25519 or P-256: ring has no ML-KEM); the content layer
+below carries the post-quantum step.
+
 **Three parties, three crate families.**
 
 | Party | Crates | Holds |

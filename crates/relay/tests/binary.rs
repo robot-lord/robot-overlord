@@ -301,7 +301,7 @@ fn tls(ca: &str) -> tokio_rustls::TlsConnector {
     let c = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
@@ -325,6 +325,49 @@ async fn challenge_over_tls(addr: &RelayAddress, ca: &str) -> Result<(), String>
         .map_err(|e| e.to_string())?;
     challenge(ws, addr).await;
     Ok(())
+}
+
+/// A TLS 1.2-only client (a ClientHello with no `supported_versions` and
+/// only TLS 1.2 suites) gets a fatal `protocol_version` alert, never a
+/// ServerHello.
+async fn tls12_client_is_refused(addr: &RelayAddress) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut body = vec![0x03, 0x03];
+    body.extend([7u8; 32]); // random
+    body.push(0); // empty session id
+
+    // ECDHE_{ECDSA,RSA}_AES_{128,256}_GCM and the CHACHA20 pair.
+    let suites = [0xc02b_u16, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8];
+    body.extend((suites.len() as u16 * 2).to_be_bytes());
+    suites.iter().for_each(|s| body.extend(s.to_be_bytes()));
+    body.extend([1, 0]); // compression: null
+    let ext: &[u8] = &[
+        0x00, 0x0a, 0, 6, 0, 4, 0x00, 0x1d, 0x00, 0x17, // groups: x25519, P-256
+        0x00, 0x0b, 0, 2, 1, 0, // point formats: uncompressed
+        0x00, 0x0d, 0, 8, 0, 6, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, // signatures
+    ];
+    body.extend((ext.len() as u16).to_be_bytes());
+    body.extend(ext);
+    let mut hs = vec![0x01, 0];
+    hs.extend((body.len() as u16).to_be_bytes());
+    hs.extend(body);
+    let mut rec = vec![0x16, 0x03, 0x01];
+    rec.extend((hs.len() as u16).to_be_bytes());
+    rec.extend(hs);
+
+    let port: u16 = addr.origin.rsplit(':').next().unwrap().parse().unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tcp.write_all(&rec).await.unwrap();
+    let mut reply = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    // An alert record: fatal (2), protocol_version (70).
+    assert_eq!(reply[0], 0x15, "not an alert: {reply:?}");
+    assert_eq!(&reply[5..], &[2, 70], "{reply:?}");
 }
 
 async fn challenge<S: AsyncRead + AsyncWrite + Unpin>(
@@ -378,6 +421,7 @@ async fn files_mode_terminates_tls_and_rereads_on_sighup() {
     let s = serve(&cfg, "info");
     assert!(s.addr.origin.starts_with("https://127.0.0.1:"));
     challenge_over_tls(&s.addr, &ca1).await.unwrap();
+    tls12_client_is_refused(&s.addr).await;
 
     // Renewed on disk; SIGHUP; the new certificate is served, no restart.
     let (ca2, key2) = make();

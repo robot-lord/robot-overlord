@@ -1,8 +1,8 @@
 //! The relay link from the device's side: one websocket to the pinned
 //! relay's one URL (`RelayAddress::ws_url`, never another), no redirects
 //! (a 3xx is a failed connection), no `permessage-deflate` (none is
-//! offered; one negotiated anyway is refused), TLS by rustls with ring
-//! against `webpki-roots` plus an optional extra CA. Then the connect
+//! offered; one negotiated anyway is refused), TLS 1.3 only by rustls with
+//! ring against `webpki-roots` plus an optional extra CA. Then the connect
 //! sequence: `hello`, the relay's `challenge` checked by `relay-proto`'s
 //! `check_challenge` before anything else is sent, `auth` signed by the
 //! platform's key, `ready`.
@@ -32,8 +32,9 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest websocket message accepted (a binary frame is at most 20 KiB).
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
-/// TLS for the relay link: rustls with ring, `webpki-roots`, and `ca_pem`
-/// (one or more PEM certificates) when given.
+/// TLS for the relay link: rustls with ring, TLS 1.3 only (rustls's TLS
+/// 1.2 isn't compiled in either: `cargo xtask check-deps`), `webpki-roots`,
+/// and `ca_pem` (one or more PEM certificates) when given.
 pub fn tls_config(ca_pem: Option<&str>) -> Result<rustls::ClientConfig, String> {
     use rustls::pki_types::pem::PemObject;
     let mut roots = rustls::RootCertStore {
@@ -48,7 +49,7 @@ pub fn tls_config(ca_pem: Option<&str>) -> Result<rustls::ClientConfig, String> 
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(&[&rustls::version::TLS13])
     .map_err(|e| e.to_string())?
     .with_root_certificates(roots)
     .with_no_client_auth())
@@ -212,5 +213,41 @@ async fn next(ws: &mut Ws, until: tokio::time::Instant) -> Result<FromRelay, Dia
             Some(Err(e)) => return Err(DialError::Other(e.to_string())),
             None => return Err(DialError::Closed(1006)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A TLS 1.2 server's ServerHello (no `supported_versions`, an ECDHE
+    /// suite), as one record.
+    fn tls12_server_hello() -> Vec<u8> {
+        let mut body = vec![0x03, 0x03];
+        body.extend([7u8; 32]); // random
+        body.push(0); // empty session id
+        body.extend([0xc0, 0x2b, 0x00]); // ECDHE_ECDSA_AES_128_GCM_SHA256, no compression
+        let mut hs = vec![0x02, 0, 0, body.len() as u8];
+        hs.extend(body);
+        let mut rec = vec![0x16, 0x03, 0x03, 0, hs.len() as u8];
+        rec.extend(hs);
+        rec
+    }
+
+    #[test]
+    fn the_link_refuses_a_tls12_server() {
+        let cfg = Arc::new(tls_config(None).unwrap());
+        let name = rustls::pki_types::ServerName::try_from("relay.example.com").unwrap();
+        let mut c = rustls::ClientConnection::new(cfg, name).unwrap();
+        let mut hello = Vec::new();
+        c.write_tls(&mut hello).unwrap();
+        assert!(!hello.is_empty());
+        c.read_tls(&mut tls12_server_hello().as_slice()).unwrap();
+        assert_eq!(
+            c.process_new_packets().unwrap_err(),
+            rustls::Error::PeerIncompatible(
+                rustls::PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig
+            )
+        );
     }
 }

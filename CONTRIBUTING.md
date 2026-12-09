@@ -122,6 +122,9 @@ rlord relay pair                    # scan with the app, check the code, confirm
 
 `tailscale serve reset` takes it down. `relay.key` in `data_dir` is the
 relay's identity: keep the folder, or every host sets the relay up again.
+Serve terminates TLS with Tailscale's own settings (it may accept TLS
+1.2); the host and the phone offer TLS 1.3 only, so the link is 1.3
+anyway.
 
 ## Demo and screenshots
 
