@@ -121,3 +121,12 @@ Owed:
 - main.rs:652: skipped next/prev keys are no longer printed at start.
 - `client_termtype_of` / `display_message_for` duplicate the existing helpers.
 - The layout is read once per process; the TUI and daemon may read it at different times.
+
+## Final review 2 (merged with these open)
+Fixed: `is_rlord_nav` now matches only the binary name right before ` nav ` (bare or quoted), so a user command that just mentions rlord and nav isn't taken for rlord's.
+Owed:
+- tmux.rs:1714: `prefix2` isn't checked against the back key. This can strand the user; next up.
+- keys.rs:757: the layout is cached per process, so a long-running daemon misses a newly added layout.
+- Mark rlord's bindings explicitly (`bind-key -N rlord-nav`) instead of matching command text.
+- refuse_blocked: always return Ok with `back_blocked`, and drop `allow_blocked` and the "daemon error:" matching.
+- main.rs:644: the profile check inside tmux reads the TUI's env, not the daemon's mode.

@@ -1400,7 +1400,16 @@ const HINTS_REF: &str = "#{E:@rlord-hints}";
 /// Whether a tmux binding's command is rlord's own nav (`rlord nav …`),
 /// however the binary's path is quoted (`'/a b/rlord' nav home`).
 pub fn is_rlord_nav(cmd: &str) -> bool {
-    cmd.contains("rlord") && cmd.contains(" nav ")
+    // The binary's name right before ` nav `, bare or closing a quote: not
+    // any command that happens to say "rlord" and "nav".
+    [
+        "rlord nav ",
+        "rlord' nav ",
+        "rlord\" nav ",
+        "rlord\\\" nav ",
+    ]
+    .iter()
+    .any(|p| cmd.contains(p))
 }
 
 /// Whether `key` in the root table runs rlord's nav (it's skipped when the
@@ -2115,6 +2124,9 @@ mod tests {
             "run-shell -b \"'/Users/A B/bin/rlord' nav home\""
         ));
         assert!(!super::is_rlord_nav("run-shell -b \"my-script home\""));
+        assert!(!super::is_rlord_nav(
+            "run-shell \"~/rlord-scripts/x nav up\""
+        ));
     }
 
     #[test]
