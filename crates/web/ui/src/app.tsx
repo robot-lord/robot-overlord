@@ -249,7 +249,7 @@ function App({ t }: { t: RemoteTransport }) {
           <Icon d={ICON.gear} size={22} />
         </a>
       </header>
-      <FormHost store={store} manualInside />
+      <FormHost store={store} />
       <Toast store={store} />
       <div class="body">
         <aside class="side">

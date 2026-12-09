@@ -744,7 +744,7 @@ impl App {
                     "the overlord updated your new session — check it, then send".into();
             }
             Some("new_session") => {
-                self.open_new_form(newform::FormKind::Manual);
+                self.open_new_form(newform::FormKind::Proposal);
                 if let Mode::NewSession(form) = &mut self.mode {
                     form.prefill(&cmd["prefill"]);
                 }

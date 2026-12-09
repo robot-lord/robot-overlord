@@ -40,7 +40,6 @@ export type ListAction =
   | "bottom"
   | "attach"
   | "new"
-  | "new_manual"
   | "fork"
   | "restart"
   | "stop"
@@ -105,7 +104,6 @@ const LIST: ReadonlySet<string> = new Set<ListAction>([
   "bottom",
   "attach",
   "new",
-  "new_manual",
   "fork",
   "restart",
   "stop",

@@ -796,12 +796,6 @@ export class Nav {
         words: "new session: describe it to the overlord",
         key: key("new"),
       },
-      {
-        id: "new_manual",
-        label: "new manual",
-        words: "new session: the form",
-        key: key("new_manual"),
-      },
     ];
     if (r.kind === "session") {
       out.push(
@@ -1010,9 +1004,6 @@ export class Nav {
         return;
       case "new":
         form("describe");
-        return;
-      case "new_manual":
-        form("manual");
         return;
       case "fork":
         if (s) this.rowAction("fork", s);
@@ -1467,9 +1458,6 @@ export class Nav {
       }
       case "new":
         openForm(store, "describe");
-        return true;
-      case "new_manual":
-        openForm(store, "manual");
         return true;
       case "help":
         this.help.value = true;

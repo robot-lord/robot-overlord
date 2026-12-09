@@ -75,7 +75,6 @@ for (const size of SIZES) {
 
     await page.evaluate(() => (location.hash = "#/"));
     await form(page, "describe", () => page.locator("body").press("n"));
-    await form(page, "manual", () => page.locator("body").press("N"));
     await row(page, "billing-webhooks").click();
     await paneOpen(page);
     await form(page, "fork", async () => {

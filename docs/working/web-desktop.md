@@ -450,6 +450,25 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
    the overlord, with optional hints.", is dropped as the same message)
    and on the web page (`NewSession.tsx`, shared, so the phone shows it
    too).
+3. **No manual new-session form, anywhere.** The user: "Kinda the whole
+   point of the project is to have things go to the overlord not be
+   done manually." New sessions are made through the overlord (the `n`
+   form) or by asking the overlord or any session. Removed: the TUI's
+   `N` (`[keys] new_manual`, its launcher command, help and key-screen
+   rows; an old config's `new_manual` line is ignored), the web page's
+   "Manual" button, its switcher command and key, and the describe
+   form's "Fill in every field yourself instead" link (the phone's
+   too), the "N for the manual form" hints in two errors, CLAUDE.md's
+   "a manual form can exist alongside" line.
+   - *Kept, flagged to the user:* the overlord's **proposal** form
+     (`propose_session`): the same full form, but filled in by the
+     overlord for the user to check and launch, so it is the overlord's
+     path, not a manual one. TUI `FormKind::Manual` is now
+     `FormKind::Proposal` ("The overlord's proposal"); the page keeps
+     the form kind's wire name `manual` (reported to the daemon in
+     `page.report`/`ui.state` and pinned by tests) and `session.new`
+     (the proposal's launch). Dropping `propose_session` too, in favour
+     of `confirm_new_session`, would remove an MCP tool: the user's call.
 
 ## Open questions (as asked; decided above)
 

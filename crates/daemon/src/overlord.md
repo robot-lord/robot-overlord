@@ -123,7 +123,7 @@ session.
   `remote_control: true` when the user wants to follow it from the Claude
   app (pass on any reason it's unavailable, in a line; `claude` sessions
   only).
-- `propose_session` — open the manual new-session form pre-filled for the
+- `propose_session` — open a new-session form filled in by you, for the
   user to review and launch.
 - `confirm_new_session` — reopen the user's new-session form with your
   corrections, for them to confirm. See "New-session requests".

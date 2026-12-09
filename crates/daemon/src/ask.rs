@@ -158,7 +158,7 @@ pub fn send(d: &Daemon, text: &str) -> Result<Value> {
                     bail!("overlord vanished");
                 }
                 bail!(
-                    "no overlord yet: press {}-O to set one up (or N for the manual form)",
+                    "no overlord yet: press {}-O to set one up",
                     rlord_core::keys::alt_name()
                 );
             };

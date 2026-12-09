@@ -142,7 +142,9 @@ the user's words lands them in it (`App::land_in_overlord`) and sends
 through `ask::deliver`, so the overlay says it was only a message they
 could have typed. Reference implementation: `n` in the
 list (`tui/src/newform.rs`, `confirm_new_session`, `ask::format_request`).
-A manual form (`N`) can exist alongside it for users who want no overlord.
+Forms go through the overlord: there is no form that does the same job
+without it (the user's call: the point of rlord is that things go to the
+overlord, not done by hand).
 The code-folder form (`tui/src/setupform.rs`, `confirm_setup`) is the
 second, with one difference: what the overlord only has to confirm is
 saved by plain code when the user confirms (`setup.apply`), without another

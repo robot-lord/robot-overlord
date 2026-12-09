@@ -151,7 +151,6 @@ pub const SLOTS: &[Slot] = &[
     w("next_waiting", "the next session waiting on you"),
     l("overlord", "show/hide the overlord"),
     l("new", "new session (ask the overlord)"),
-    l("new_manual", "new session (form)"),
     l("fork", "fork the session"),
     l("attach", "attach / resume"),
     l("up", "up"),

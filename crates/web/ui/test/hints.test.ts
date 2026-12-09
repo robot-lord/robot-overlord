@@ -97,7 +97,7 @@ describe("the describe form", () => {
   });
 });
 
-describe("the manual form", () => {
+describe("the overlord's proposal form (manual)", () => {
   it("takes the overlord's proposal and launches it by its id", () => {
     const f = prefill(fresh("manual", d, repos), proposal, d.agents);
     expect(f.location).toEqual({ kind: "folder", path: "/tmp" });

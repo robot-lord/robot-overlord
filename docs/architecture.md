@@ -2796,9 +2796,10 @@ doesn't work it out again; it carries the branch name too
 (`methods::precheck_new`: the background's limits, the agent installed,
 Remote Control possible) run before any of this, so a launch that will
 be refused waits on no fetch; `session_new` runs the same function, the
-one set of checks. The manual form (`N`) sends `session.new` from a
-thread of its own, one launch at a time, and reopens with the error if
-it fails. Editing its Base clears a `prefer` that came with a proposal. The
+one set of checks. The overlord's proposal form (`propose_session`'s;
+there is no form to launch without the overlord) sends `session.new`
+from a thread of its own, one launch at a time, and reopens with the
+error if it fails. Editing its Base clears a `prefer` that came with a proposal. The
 worktree is then `git worktree add --no-track -b <branch> <dir> <commit>`
 (`--no-track`: a private ref never becomes the upstream). An existing
 branch is checked out as it is. `[session] base = "head"` starts it at the main
@@ -2830,7 +2831,7 @@ never an overlord). The notes and links are rows in `session_context`;
 `session.context_add` (`update_session` `add_context` / `add_related`)
 adds more later. A
 session the overlord launched (`create_session` sets `by_overlord`, as
-does the manual form when it was `propose_session`'s) has a background
+does the launch of `propose_session`'s form) has a background
 even with no notes (kv `context_on:<id>`), since the header carries the
 "you are the session the user asked for" line. Such a session whose
 branch started from the latest code gets one more row first, `source =

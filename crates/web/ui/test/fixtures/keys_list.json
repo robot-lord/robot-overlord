@@ -110,15 +110,6 @@
       "where": "list"
     },
     {
-      "default": "N",
-      "does": "new session (form)",
-      "findings": [],
-      "id": "keys.new_manual",
-      "key": "N",
-      "spec": "N",
-      "where": "list"
-    },
-    {
       "default": "f",
       "does": "fork the session",
       "findings": [],

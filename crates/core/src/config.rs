@@ -30,8 +30,6 @@ pub struct Keys {
     pub attach: String,
     /// New session via the overlord: a request plus a few defaults.
     pub new: String,
-    /// New session via the manual form (no overlord).
-    pub new_manual: String,
     /// Fork the selected session (a small form).
     pub fork: String,
     pub restart: String,
@@ -78,7 +76,6 @@ impl Default for Keys {
             bottom: "G".into(),
             attach: "enter".into(),
             new: "n".into(),
-            new_manual: "N".into(),
             fork: "f".into(),
             restart: "r".into(),
             stop: "S".into(),
@@ -1360,7 +1357,6 @@ top = "g"
 bottom = "G"
 attach = "enter"
 new = "n"               # new session: describe it, the overlord launches it
-new_manual = "N"        # new session: the manual form
 fork = "f"              # fork the selected session: a copy of its conversation
 restart = "r"
 stop = "S"              # Shift-S: stops the agent, keeps the session listed

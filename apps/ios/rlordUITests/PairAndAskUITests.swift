@@ -383,7 +383,7 @@ final class PairAndAskUITests: XCTestCase {
     /// Screenshots of the screens round 3 added to the checklist: the
     /// app lock, the Scan step and the scanner, the list empty, with no
     /// match and with an archived row, a session's Edit and the fork form,
-    /// the manual form (top and bottom), the repo picker, a parked form's
+    /// the repo picker, a parked form's
     /// banner and the overlord's proposal. Light and dark, into the folder
     /// `TEST_RUNNER_RLORD_SHOTS` names. Skipped without it.
     func testShowsMoreScreens() throws {
@@ -504,15 +504,6 @@ final class PairAndAskUITests: XCTestCase {
             try shot("fork-\(look)")
             tap("close")
             tap("back to the list")
-
-            tap("New session")
-            tap("Fill in every field yourself instead (no overlord)")
-            waitFor(page().buttons["Launch"], "the manual form")
-            try shot("new-session-manual-\(look)")
-            page().buttons["Launch"].swipeUp()
-            try shot("new-session-manual-bottom-\(look)")
-            // (Close is scrolled away; the button bar's Cancel isn't.)
-            page().buttons["Cancel"].tap()
 
             tap("New session")
             let pick = page().buttons.matching(NSPredicate(format: "label BEGINSWITH '/'")).firstMatch

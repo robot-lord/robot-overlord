@@ -60,13 +60,11 @@ export function NewSession({
   store,
   kind,
   cmd,
-  manualInside = false,
 }: {
   store: Store;
+  /** `describe` goes to the overlord; `manual` is the overlord's proposal, launched as shown. */
   kind: NewForm["kind"];
   cmd: UiCmd | null;
-  /** The describe form offers the manual one (a page with one New button). */
-  manualInside?: boolean;
 }) {
   const [defaults, setDefaults] = useState<FormDefaults | null>(null);
   const [repos, setRepos] = useState<FormRepos | null>(null);
@@ -117,9 +115,7 @@ export function NewSession({
 
   const title =
     kind === "manual"
-      ? f?.proposal
-        ? "The overlord's proposal"
-        : "New session (manual)"
+      ? "The overlord's proposal"
       : f?.reopened
         ? "Your new session, as the overlord would launch it"
         : "New session";
@@ -148,7 +144,7 @@ export function NewSession({
       return;
     }
     if (f.kind === "describe" && !store.snapshot.value?.overlord) {
-      setError("no overlord yet: use the manual form (or run rlord in a terminal to set one up)");
+      setError("no overlord yet: run rlord in a terminal to set one up");
       return;
     }
     setBusy(true);
@@ -312,17 +308,6 @@ export function NewSession({
               Optional hints: leave them as they are and the overlord works them out from your
               description. Your description wins where they disagree.
             </p>
-            {manualInside && !cmd && (
-              <button
-                type="button"
-                class="dim link"
-                onClick={() => {
-                  store.form.value = { kind: "manual", cmd: null, touched: false };
-                }}
-              >
-                Fill in every field yourself instead (no overlord)
-              </button>
-            )}
             <div class="hints">
               {repoField}
               {agentField}

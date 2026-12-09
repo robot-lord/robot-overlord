@@ -268,7 +268,7 @@ pub const OPS: &[Op] = &[
             "roots_source",
         ],
     ),
-    // The manual form's launch. The overlord's background for a session it
+    // The launch of the overlord's proposal (`propose_session`'s form). Its background for a session it
     // proposed comes from the daemon (`proposal`), never from the page.
     op(
         "session.new",
@@ -585,7 +585,7 @@ fn folder_request(mut args: Value) -> Value {
     args
 }
 
-/// Op `session.new`: the manual form's launch. With `proposal` (a session
+/// Op `session.new`: the launch of the overlord's proposal form. With `proposal` (a session
 /// the overlord proposed), the overlord's background and related sessions
 /// come from the daemon's copy, and the session is told the overlord
 /// launched it.

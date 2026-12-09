@@ -357,14 +357,17 @@ from rlord's hooks when the session starts (Claude Code without rlord's
 hooks: as an added system prompt); Codex with untrusted hooks and
 OpenCode get one line after your words naming the file it is in
 (`~/.local/share/robot-overlord/sessions/<id>/context.md`). The overlord
-can add to it later and show it to you; a session it proposes (the
-manual form, filled in) shows a line previewing it. From
+can add to it later and show it to you; a session it proposes (its
+proposal form, filled in) shows a line previewing it. From
 anywhere: `rlord overlord ask "…"` (or pipe text in) sends the overlord any
 message.
 
-`N` opens the **manual** form, which launches directly, with the repo preselected (your default repo,
-else the repo around the current directory). `shift-enter`, `ctrl-s` or `Enter` on
-Launch launches; `Enter` on the repo line opens the repo list — default first (★), then
+There is no form to launch a session yourself: new sessions go through
+the overlord (the `n` form, or just ask it, or ask any of your sessions).
+When the overlord proposes a session (`propose_session`), it opens a form
+with every field filled in for you to check and launch as shown.
+`shift-enter`, `ctrl-s` or `Enter` on Launch launches; `Enter` on the
+repo line opens the repo list — default first (★), then
 every repo you've used, most recent first — plus "find another repo…" (a
 filter-as-you-type finder, MRU first; a typed path that is a repo is offered
 too) and "no repo — plain folder…".
@@ -904,8 +907,8 @@ In the list, `:web` opens it too, once it's installed.
   (the window takes the size of whichever was used last). Opening a
   stopped session never starts it: press Resume.
 - **New sessions, forks and the code folder** work as in the list:
-  "+ New session" (`n`) to describe one for the overlord, "Manual" (`N`)
-  to fill in every field and launch it yourself, Fork (`f`) on a session,
+  "+ New session" (`n`) to describe one for the overlord, Fork (`f`) on
+  a session,
   and "Code folder" in the header. "Keys" shows every key rlord binds,
   read-only: change one in a terminal (`:keys`), where rlord can check it
   reaches it. Setting up the overlord the first time is in a terminal too.

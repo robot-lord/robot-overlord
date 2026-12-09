@@ -39,7 +39,7 @@ export function List({
   store: Store;
   route: Route;
   caps: Caps;
-  /** One New button (describe; manual from inside it): no keyboard for `n` / `N`. */
+  /** The New button tinted, for a page without the keyboard's `n` (the phone). */
   oneNew?: boolean;
   /** No New button here (the phone's is in its title bar). */
   hideNew?: boolean;
@@ -61,29 +61,14 @@ export function List({
     <div class="list">
       {!hideNew && (
         <div class="new">
-          {oneNew ? (
-            <button type="button" class="tinted" onClick={() => open(store, "describe")}>
-              + New session
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                title="describe it; the overlord sets it up (n)"
-                onClick={() => open(store, "describe")}
-              >
-                + New session
-              </button>
-              <button
-                type="button"
-                class="dim"
-                title="pick every field yourself (N)"
-                onClick={() => open(store, "manual")}
-              >
-                Manual
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            class={oneNew ? "tinted" : undefined}
+            title={oneNew ? undefined : "describe it; the overlord sets it up (n)"}
+            onClick={() => open(store, "describe")}
+          >
+            + New session
+          </button>
         </div>
       )}
       <Controls store={store} view={view} compact={compact} usageSwitch={usageSwitch} />

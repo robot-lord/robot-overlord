@@ -354,7 +354,7 @@ struct App {
     fork_send: Option<forkform::ForkSend>,
     /// That form with its error, to reopen once nothing else is open.
     fork_retry: Option<Box<forkform::ForkForm>>,
-    /// A manual-form launch on its way (`session.new` may fetch for a few
+    /// A proposal's launch on its way (`session.new` may fetch for a few
     /// seconds: never on this thread), and the form it came from
     /// (`poll_launch`).
     launch_send: Option<newform::LaunchSend>,
@@ -1292,7 +1292,6 @@ impl App {
             }),
             Action::Tags => self.open_tags_form(),
             Action::New => self.open_new_form(newform::FormKind::Overlord),
-            Action::NewManual => self.open_new_form(newform::FormKind::Manual),
             Action::Fork => self.open_fork_form(),
             // Esc peels one layer (`esc_target`).
             Action::Cancel => match self.esc_target() {
@@ -3387,7 +3386,6 @@ enum Action {
     Bottom,
     Attach,
     New,
-    NewManual,
     Fork,
     Restart,
     Stop,
@@ -3532,7 +3530,6 @@ impl KeyMap {
             (Action::Bottom, &k.bottom),
             (Action::Attach, &k.attach),
             (Action::New, &k.new),
-            (Action::NewManual, &k.new_manual),
             (Action::Fork, &k.fork),
             (Action::Restart, &k.restart),
             (Action::Stop, &k.stop),

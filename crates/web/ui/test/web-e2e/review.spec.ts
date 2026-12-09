@@ -223,14 +223,6 @@ const SCREENS: [string, string, (page: Page) => Promise<void>][] = [
     },
   ],
   [
-    "form-manual",
-    "New session: manual (N)",
-    async (p) => {
-      await p.locator("body").press("N");
-      await dialog(p);
-    },
-  ],
-  [
     "form-fork",
     "Fork a session",
     async (p) => {

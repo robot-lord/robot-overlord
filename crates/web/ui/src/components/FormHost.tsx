@@ -22,13 +22,10 @@ const NAMES: Record<string, string> = {
 export function FormHost({
   store,
   local,
-  manualInside = false,
 }: {
   store: Store;
   /** The local page's own forms. */
   local?: (form: OpenForm) => ComponentChildren;
-  /** The describe form offers the manual one (a page with one New button). */
-  manualInside?: boolean;
 }) {
   const form = store.form.value;
   const parked = store.parked.value;
@@ -55,13 +52,7 @@ export function FormHost({
         </div>
       )}
       {form && (form.kind === "describe" || form.kind === "confirm") && (
-        <NewSession
-          key={formKey(form)}
-          store={store}
-          kind="describe"
-          cmd={form.cmd}
-          manualInside={manualInside}
-        />
+        <NewSession key={formKey(form)} store={store} kind="describe" cmd={form.cmd} />
       )}
       {form?.kind === "manual" && (
         <NewSession key={formKey(form)} store={store} kind="manual" cmd={form.cmd} />

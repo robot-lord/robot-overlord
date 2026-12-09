@@ -9,9 +9,11 @@
 //!   corrected for the user to confirm (`confirm_new_session`). That
 //!   describe → propose → confirm loop is rlord's standard for config-style
 //!   input (see CLAUDE.md).
-//! - `N` — the **manual form**: launch directly, no overlord involved. Field
+//! - the **overlord's proposal** (`propose_session`): every field filled in
+//!   by the overlord, for the user to review and launch as shown. Field
 //!   order puts the repo first. `Enter` on a field opens its picker; arrows
-//!   only ever move between fields.
+//!   only ever move between fields. There is no form to launch without the
+//!   overlord: new sessions go through it (the user's call, 2026-12-09).
 
 use super::*;
 use ratatui::widgets::{Clear, List, ListItem, ListState};
@@ -32,17 +34,17 @@ pub(crate) enum Field {
     Launch,
 }
 
-/// A manual launch on its way: its answer, and the form it came from.
+/// A proposal's launch on its way: its answer, and the form it came from.
 pub(crate) type LaunchSend = (
     mpsc::Receiver<std::result::Result<Value, String>>,
     Box<NewForm>,
 );
 
-/// Which form: the overlord request (`n`) or the manual launch (`N`).
+/// Which form: the overlord request (`n`) or the overlord's proposal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FormKind {
     Overlord,
-    Manual,
+    Proposal,
 }
 
 const OVERLORD_FIELDS: [Field; 8] = [
@@ -709,7 +711,7 @@ impl NewForm {
     fn fields(&self) -> &'static [Field] {
         match self.kind {
             FormKind::Overlord => &OVERLORD_FIELDS,
-            FormKind::Manual => &FIELDS,
+            FormKind::Proposal => &FIELDS,
         }
     }
 
@@ -1245,7 +1247,7 @@ impl App {
         }
         match f.kind {
             FormKind::Overlord => self.submit_request(f),
-            FormKind::Manual => self.submit_manual(f),
+            FormKind::Proposal => self.submit_proposal(f),
         }
     }
 
@@ -1301,7 +1303,7 @@ impl App {
             .is_some_and(|st| st["exists"] == true);
         if !exists {
             f.error = Some(format!(
-                "no overlord yet: press {} to set it up (or N for the manual form)",
+                "no overlord yet: press {} to set it up",
                 self.keys.label(Action::Overlord)
             ));
             return Ok(Some(f));
@@ -1354,7 +1356,7 @@ impl App {
         changed
     }
 
-    fn submit_manual(&mut self, mut f: Box<NewForm>) -> Result<Option<Box<NewForm>>> {
+    fn submit_proposal(&mut self, mut f: Box<NewForm>) -> Result<Option<Box<NewForm>>> {
         let mut params = json!({
             "name": if f.name.trim().is_empty() { None } else { Some(f.name.trim()) },
             "prompt": if f.prompt.trim().is_empty() { None } else { Some(f.prompt.trim()) },
@@ -1393,7 +1395,7 @@ impl App {
         Ok(None)
     }
 
-    /// The manual launch's answer, once it has come (the event loop asks
+    /// The proposal's launch answer, once it has come (the event loop asks
     /// on each pass): said in the status line; on failure the form comes
     /// back with the error, once nothing else is open. True when the
     /// screen changed.
@@ -1448,7 +1450,7 @@ impl App {
     pub(crate) fn draw_form(&self, f: &mut Frame, form: &NewForm) {
         let (area, title) = match form.kind {
             FormKind::Overlord => (centered(f.area(), 82, 28), "New session"),
-            FormKind::Manual => (centered(f.area(), 76, 20), "New session · manual"),
+            FormKind::Proposal => (centered(f.area(), 76, 20), "The overlord's proposal"),
         };
         f.render_widget(Clear, area);
         self.hits.add(f.area(), mouse::Hit::Outside);
@@ -1624,7 +1626,7 @@ impl App {
             let line = if *field == Field::Launch {
                 let label = match form.kind {
                     FormKind::Overlord => "Send to overlord",
-                    FormKind::Manual => "Launch",
+                    FormKind::Proposal => "Launch",
                 };
                 Line::from(vec![
                     Span::raw(marker),
@@ -2155,10 +2157,10 @@ mod tests {
     /// waiting to reopen and says both errors.
     #[test]
     fn launch_answers_redraw_and_keep_the_first_failure() {
-        /// A fresh manual form, whatever is open left as it is.
+        /// A fresh proposal form, whatever is open left as it is.
         fn form_of(app: &mut App) -> Box<NewForm> {
             let open = std::mem::replace(&mut app.mode, Mode::Normal);
-            app.open_new_form(FormKind::Manual);
+            app.open_new_form(FormKind::Proposal);
             match std::mem::replace(&mut app.mode, open) {
                 Mode::NewSession(f) => f,
                 _ => panic!("no form"),
@@ -2195,7 +2197,7 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         let keys = KeyMap::from_config(&Keys::default()).unwrap();
         let mut app = App::new(rx, Config::default(), keys);
-        app.open_new_form(FormKind::Manual);
+        app.open_new_form(FormKind::Proposal);
         let mut f = match std::mem::replace(&mut app.mode, Mode::Normal) {
             Mode::NewSession(f) => f,
             _ => panic!("no form"),
@@ -2217,7 +2219,7 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         let keys = KeyMap::from_config(&Keys::default()).unwrap();
         let mut app = App::new(rx, Config::default(), keys);
-        app.open_new_form(FormKind::Manual);
+        app.open_new_form(FormKind::Proposal);
         let mut f = match std::mem::replace(&mut app.mode, Mode::Normal) {
             Mode::NewSession(f) => f,
             _ => panic!("no form"),
@@ -2229,13 +2231,13 @@ mod tests {
         // One launch at a time: a second, while the first is on its way,
         // is refused with the form kept (the first's answer isn't lost).
         let (_tx2, rx2) = std::sync::mpsc::channel();
-        app.open_new_form(FormKind::Manual);
+        app.open_new_form(FormKind::Proposal);
         let first = match std::mem::replace(&mut app.mode, Mode::Normal) {
             Mode::NewSession(f) => f,
             _ => panic!("no form"),
         };
         app.launch_send = Some((rx2, first));
-        let kept = app.submit_manual(f).unwrap().expect("kept open");
+        let kept = app.submit_proposal(f).unwrap().expect("kept open");
         assert!(kept.error.as_deref().unwrap().contains("still on its way"));
         assert!(app.launch_send.is_some());
     }
@@ -2276,7 +2278,7 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         let keys = KeyMap::from_config(&Keys::default()).unwrap();
         let mut app = App::new(rx, Config::default(), keys);
-        app.open_new_form(FormKind::Manual);
+        app.open_new_form(FormKind::Proposal);
         let mut f = match std::mem::replace(&mut app.mode, Mode::Normal) {
             Mode::NewSession(f) => f,
             _ => panic!("no form"),
@@ -2440,9 +2442,9 @@ mod tests {
         let kept = app.submit_request(again).unwrap().expect("kept open");
         assert!(kept.error.as_deref().unwrap().contains("still on its way"));
         // Not delivered: the form comes back with its text and why, even
-        // with a failed manual launch waiting to reopen too (both kept).
+        // with a failed proposal's launch waiting to reopen too (both kept).
         let mut launch = form(&mut app);
-        launch.kind = FormKind::Manual;
+        launch.kind = FormKind::Proposal;
         launch.error = Some("not launched".into());
         app.launch_retry = Some(launch);
         let tx = app.rpc.spawned[0].2.clone();

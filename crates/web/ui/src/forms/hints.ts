@@ -1,8 +1,9 @@
 // The new-session forms' rules, as the TUI has them (crates/tui/src/
 // newform.rs): which hints are the user's own picks (`chosen`), which the
 // overlord set (`resolved`), the rest defaults; the request the describe
-// form sends; the launch the manual form sends; and how a proposal or a
-// reopened form fills them in. Pure: forms/NewSession.tsx draws them.
+// form sends; the launch the overlord's proposal form sends (`manual`:
+// there is no form to launch without the overlord); and how a proposal or
+// a reopened form fills them in. Pure: forms/NewSession.tsx draws them.
 //
 // Drift from the TUI shows up as a wrong label, not a wrong launch: the
 // daemon checks every launch argument again.
@@ -36,7 +37,7 @@ export type Location =
   | { kind: "auto" };
 
 export interface NewForm {
-  /** `describe` goes to the overlord; `manual` launches. */
+  /** `describe` goes to the overlord; `manual` (the overlord's proposal) launches as shown. */
   kind: "describe" | "manual";
   location: Location;
   name: string;
@@ -220,8 +221,8 @@ export function request(f: NewForm): Send | { error: string } {
 }
 
 /**
- * The manual form's launch (`submit_manual`). A proposed session names its
- * proposal: the daemon adds the overlord's background.
+ * The proposal form's launch (`submit_proposal`). It names its proposal:
+ * the daemon adds the overlord's background.
  */
 export function launch(f: NewForm): Send | { error: string } {
   const args: Record<string, unknown> = {
