@@ -63,8 +63,8 @@ pub const CODEX_MCP: bool = true;
 /// every other tool, and one added later, asks. False (the
 /// fallback, the form checked live on Codex 0.167.2 for the overlord's
 /// `confirm_sends`): default `approve`, and `prompt` for each tool that
-/// isn't pre-approved. Flip it if live check V1 shows Codex ignores a
-/// per-tool `approve` under a `prompt` default.
+/// isn't pre-approved. Checked live on Codex 0.169.0: a per-tool `approve`
+/// under a `prompt` default runs unasked, and the rest ask.
 pub const CODEX_PROMPT_DEFAULT: bool = true;
 
 const ANSWER_MAX: usize = 16_000;
