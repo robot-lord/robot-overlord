@@ -757,3 +757,7 @@ textarea {
   display: block;
   margin: 0 auto 6px;
 }
+/* One muted line under a form's title: where the form goes. */
+.form-lead {
+  margin: 2px 0 10px;
+}

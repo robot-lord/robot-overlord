@@ -441,6 +441,15 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
      the modal lacks; on a narrow window the modal fills the screen,
      which was the view's only remaining use. The phone keeps its own
      view (`views/Overlord.tsx`, now phone-only).
+2. **The new-session form says where it goes.** One muted line under
+   the "New session" title of the describe form (`n`), the user's
+   approved copy: "Sends this to the overlord, which starts the session.
+   You can also ask the overlord or any of your sessions to start one."
+   In the TUI (`newform.rs`, two lines at the sentence break: the box is
+   82 columns; its old last header line, "This form sends the same to
+   the overlord, with optional hints.", is dropped as the same message)
+   and on the web page (`NewSession.tsx`, shared, so the phone shows it
+   too).
 
 ## Open questions (as asked; decided above)
 

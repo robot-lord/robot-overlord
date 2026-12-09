@@ -1711,9 +1711,20 @@ fn draw_describe_form(
     // Text width inside the box: margins, borders and padding.
     let width = inner.width.saturating_sub(8).max(1) as usize;
 
-    // Header: the overlord's note when it reopened the form, else what
-    // happens on send.
-    let mut head: Vec<Line> = vec![Line::raw("")];
+    // Header: what the form does (the user's copy, under the title), then
+    // the overlord's note when it reopened the form, else the tip to just
+    // tell it.
+    let mut head: Vec<Line> = vec![
+        Line::from(Span::styled(
+            "  Sends this to the overlord, which starts the session.",
+            gray,
+        )),
+        Line::from(Span::styled(
+            "  You can also ask the overlord or any of your sessions to start one.",
+            gray,
+        )),
+        Line::raw(""),
+    ];
     match (&form.note, form.confirmed) {
         (Some(note), _) => {
             head.push(Line::from(vec![
@@ -1744,10 +1755,6 @@ fn draw_describe_form(
             head.push(Line::from(Span::styled(
                 "  \"start a session in ai to fix the flaky login tests\"",
                 Style::default().fg(theme::text()).italic(),
-            )));
-            head.push(Line::from(Span::styled(
-                "  This form sends the same to the overlord, with optional hints.",
-                gray,
             )));
         }
     }
@@ -2096,6 +2103,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("{s:?} missing:\n{out}"))
         };
         assert!(at("What should this session do?") < at("Optional hints"));
+        // Under the title: where the form goes.
+        assert!(
+            at("Sends this to the overlord, which starts the session.")
+                < at("You can also ask the overlord or any of your sessions to start one.")
+        );
+        assert!(at("start one.") < at("What should this session do?"));
         // The base hint: shown with its default, after the worktree.
         assert!(at("worktree") < at("latest default branch"), "{out}");
         assert!(out.contains("your description wins"));

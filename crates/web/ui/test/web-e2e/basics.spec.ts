@@ -31,6 +31,10 @@ test("n opens the new-session form", async ({ page }) => {
   await expect(dialog).toBeVisible();
   // (Escape waits until its defaults have loaded.)
   await expect(dialog.getByRole("button", { name: "Send to the overlord" })).toBeEnabled();
+  // Under the title: where it goes.
+  await expect(dialog.locator(".form-lead")).toHaveText(
+    "Sends this to the overlord, which starts the session. You can also ask the overlord or any of your sessions to start one.",
+  );
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });

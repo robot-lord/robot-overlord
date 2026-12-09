@@ -283,6 +283,12 @@ export function NewSession({
   );
   return (
     <Modal title={title} onClose={close} busy={busy}>
+      {f.kind === "describe" && (
+        <p class="dim small form-lead">
+          Sends this to the overlord, which starts the session. You can also ask the overlord or any
+          of your sessions to start one.
+        </p>
+      )}
       {f.note && <p class="note">{f.note}</p>}
       <form
         class="form"
