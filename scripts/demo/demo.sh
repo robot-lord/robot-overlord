@@ -49,7 +49,8 @@ mkdir -p "$d"/{data,config/robot-overlord,run,state,claude,codex,bin,src,screens
 # Its own tmux server, named by a short hash of the dir's full path: a
 # demo left running elsewhere (even in a dir of the same name) never
 # mixes in, and the name stays short for tmux's socket path.
-sock=rlord-demo-$(printf '%s' "$d" | cksum | awk '{printf "%x", $1}')
+# (bash's printf for the hex: older mawk caps awk's %x at 7fffffff.)
+sock=rlord-demo-$(printf '%x' "$(printf '%s' "$d" | cksum | cut -d' ' -f1)")
 
 # The rlord to demo: this checkout's release build.
 (cd "$root" && cargo build --release -q -p robot-overlord)

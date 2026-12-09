@@ -1170,7 +1170,13 @@ pub fn set_profile_theme(on: bool, refresh: bool) -> Result<()> {
     let loaded = !run(&["show-options", "-gqv", PROFILE_THEME])?.is_empty();
     if on && path.exists() {
         if !loaded || refresh {
-            run(&["source-file", &path.to_string_lossy()])?;
+            // A bad line in the user's file (a theme file since deleted)
+            // must not stop rlord's hooks reloading below, nor make every
+            // sync retry it: the error is logged and the file counts as
+            // loaded.
+            if let Err(e) = run(&["source-file", &path.to_string_lossy()]) {
+                tracing::warn!("loading your tmux theme hooks: {e:#}");
+            }
             // rlord's own theme hooks again: an import before 1.25.0 sets
             // its hooks without an index, which replaces the whole array.
             run(&["source-file", &write_hooks()?.to_string_lossy()])?;
@@ -2128,12 +2134,14 @@ mod tests {
         if std::env::var("RLORD_TMUX_TESTS").as_deref() != Ok("1") {
             return;
         }
-        // Safety: test process only; the daemon never sets this. (A
-        // socket given in the environment is kept: run it on a scratch
-        // one of your own.)
-        if std::env::var("RLORD_TMUX_SOCKET").is_err() {
-            std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test");
-        }
+        // Safety: test process only; the daemon never sets this. Always a
+        // scratch socket of the test's own, never one from the environment:
+        // the next line kills its server, and the environment may name a
+        // real one (`rlord`, or a demo's after sourcing its env.sh).
+        std::env::set_var(
+            "RLORD_TMUX_SOCKET",
+            format!("rlord-test-{}", std::process::id()),
+        );
         let _ = tmux_cmd().args(["kill-server"]).output();
 
         let name = "rlord_testsess";
