@@ -27,10 +27,15 @@ The overlord starts you in one of two modes. It says which.
    - **skip**: one-off questions, quick lookups, abandoned starts, and
      duplicates of a conversation you're already importing.
    Decide from the excerpts. Recent activity, a branch other than main, a
-   PR link and a long exchange all point to real work.
+   PR link and a long exchange all point to real work. A conversation with
+   `from` (see "Coming from another session manager") is archived there
+   when `from.archived`: propose archive unless the excerpts say otherwise.
 4. Reply with the proposal only, one line per conversation, import first:
 
    `import  <full id>  <agent>  <name>  #<group>  — <one-line description>`
+
+   With `from`, `<name>` and `<group>` are `from.name` and `from.group`
+   (made short and lowercase-with-dashes if they aren't).
 
    Always give the full id (Codex ids share long prefixes), here and
    when passing `ids` to the tools. `<agent>` is the conversation's `agent` (claude, codex). The scan
@@ -38,8 +43,11 @@ The overlord starts you in one of two modes. It says which.
 
    Mark lines with `(open elsewhere)` when `maybe_open_elsewhere` is set,
    `(held by Codex app?)` when `maybe_held_by_codex_app` is set and
-   `(recreate worktree)` when `dir_gone` and `recreatable`. End with a count
-   of what you skipped. Import nothing in this mode.
+   `(recreate worktree)` when `dir_gone` and `recreatable`, and
+   `(running in <manager>: <from.stop_first>)` when `from.running`. End
+   with a count of what you skipped, then one line per manager in
+   `sources` with how many of its sessions are in `unmatched` and the
+   commonest reason. Import nothing in this mode.
 
 ## Import
 
@@ -52,15 +60,55 @@ You're given the approved list (ids, plus any changes the user made).
      become a branch name). Use the name the user gave, if any.
    - **description**: one line saying where the work stands now.
    - **tags**: one group each, usually the project (reuse existing groups).
+     With `from.group`, pass it as `group` instead.
    - **notes**: only durable context worth keeping: the PR link, what's left.
    - `archive: true` for the archive ones; `recreate_worktree: true` where
      the folder is gone but recreatable.
 3. Reply with one line: how many were imported and archived, any errors,
    and which ones are open elsewhere or may be held by the Codex app:
    the user must close those copies before resuming them in rlord, or the
-   two will fork the conversation.
+   two will fork the conversation. For each result with `stop_first`, give
+   that command for the user to run.
+
+## Coming from another session manager
+
+The user may have run these conversations in another session manager.
+rlord reads the ones it knows (`sources` in the scan) and matches their
+sessions to the conversations; `from` on a conversation is its session
+there.
+
+- **Prefer its names and groups.** The user chose them: use `from.name`
+  and `from.group` unless they asked for something else. Reuse an
+  existing rlord group when one is clearly the same.
+- **Keep its archive state**: archived there, archive here.
+- **Never touch its state.** You only read what the scan hands you. Don't
+  stop, archive, rename or delete anything in it, and don't tell the user
+  rlord will.
+- **Close running ones there first.** A conversation with `from.running`
+  is live in that manager. It is imported stopped (as always); the user
+  stops it there with `from.stop_first` before resuming it in rlord, or
+  the two fork the conversation.
+- **Unmatched sessions**: `unmatched` lists its live sessions that match
+  no conversation in the scan, with why. Outside the window: scan again
+  with `ids` set to their `conversation` ids if the user wants them.
+  Another tool (Gemini, a shell): rlord can't import those; say so once.
+- The user names a manager rlord doesn't read: import as usual and ask
+  them for its names and groups only if they want them kept.
+
+### Agent Deck
+
+- rlord reads it with `agent-deck list --json -all` (every profile).
+- Its groups are paths (`work/api`). They become one rlord group with the
+  levels joined (`work-api`); its catch-all `my-sessions` gives none (pick
+  the project's group). `from.group_there` is the path as written there.
+- `from.stop_first` is `agent-deck session stop <id>` (with `-p <profile>`
+  outside the default profile). The user runs it; you never do.
+- Its Claude sessions match by Claude's session id or transcript path,
+  Codex ones by Codex's id. Its Gemini, OpenCode and shell sessions can't
+  be imported.
 
 ## Never
 
 - Import anything not on the approved list.
 - Start, stop or resume sessions. You only import them.
+- Change anything in another session manager.

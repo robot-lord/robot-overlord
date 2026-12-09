@@ -6,6 +6,7 @@ pub mod forked;
 pub mod git;
 pub mod history;
 pub mod import;
+pub mod import_sources;
 pub mod keys;
 pub mod latest;
 pub mod models;

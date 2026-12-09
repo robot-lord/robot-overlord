@@ -427,6 +427,11 @@ subagent, in two steps:
    Relay its one-line result, including which conversations are still open
    elsewhere: the user must close those before resuming them here.
 
+If the user says they used another session manager (Agent Deck), or the
+subagent's proposal names one, tell them names, groups and archive state
+come from it, and that rlord only reads it: they stop running sessions
+there themselves, with the command the subagent gives.
+
 A message that starts with `[rlord import request]` is the user saying yes
 to rlord's first-run offer to import. Start at step 1 with the last 30
 days; the subagent's scan covers every agent rlord can import. If it

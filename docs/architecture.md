@@ -1761,6 +1761,21 @@ including when the active one hits a usage limit.
   transcript written in the last 10 minutes, is flagged "maybe open
   elsewhere". The overlord's `rlord-import` subagent (`daemon/src/import.md`)
   proposes what to import and imports what the user approves.
+- **Import from other session managers** (`core/src/import_sources.rs`):
+  a `Source` per manager the user may be moving from (Agent Deck so far).
+  The scan runs its read-only listing (`agent-deck list --json -all`, 8s
+  limit, reused for 20s so a batch import runs it once; absent, failing or
+  unreadable is quietly no source) and matches each row to a scanned
+  conversation by the agent's id (`claude_session_id`,
+  `codex_session_id`), else by transcript path. A match rides on the
+  candidate as `source`: title, group (the path's levels joined into one
+  tag; the catch-all `my-sessions` gives none), archived, `running`
+  (a live status, or an attached terminal; with no status, a tmux
+  session) and the stop command. Live rows that match nothing come back
+  as `unmatched` with a reason. `session.import` fills in the name and
+  group from it when none are given, and for a running one adds a
+  warning with the stop command. rlord never runs anything in the manager
+  but its listing.
 - **MCP**: `rlord mcp` is a hand-rolled stdio JSON-RPC shim that speaks the
   protocol and forwards `tools/list` / `tools/call` to the daemon methods
   `mcp.tools` / `mcp.call`, one request at a time, in order (calls that

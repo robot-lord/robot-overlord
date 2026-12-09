@@ -1674,6 +1674,24 @@ fn import_cmd(
                 flags,
                 transcript::clip(what, 100),
             );
+            if let Some(line) = source_line(&c["source"]) {
+                println!("    {line}");
+            }
+        }
+        let unmatched = r["unmatched"].as_array().cloned().unwrap_or_default();
+        if !unmatched.is_empty() {
+            println!("\nIn {}, not listed above:", source_labels(&r["sources"]));
+            for u in &unmatched {
+                println!(
+                    "  {} ({}): {}",
+                    u["title"].as_str().unwrap_or("?"),
+                    u["tool"].as_str().unwrap_or("?"),
+                    u["reason"].as_str().unwrap_or("")
+                );
+            }
+            if let Some(n) = r["unmatched_more"].as_u64() {
+                println!("  … and {n} more");
+            }
         }
         println!(
             "\n{} conversation(s). Import with `rlord import <id>...`, or ask the overlord to pick and organize them.",
@@ -1714,6 +1732,48 @@ fn import_cmd(
         anyhow::bail!("{failed} of {} not imported", ids.len());
     }
     Ok(())
+}
+
+/// The `rlord import` line for a conversation's session in another
+/// session manager: its name and group there, archived, and the command
+/// that stops it there while it runs.
+fn source_line(e: &Value) -> Option<String> {
+    let src = e["source"].as_str()?;
+    let label = rlord_core::import_sources::Source::ALL
+        .iter()
+        .find(|s| s.key() == src)
+        .map_or(src, |s| s.label());
+    let mut line = format!("from {label}:");
+    if let Some(t) = e["title"].as_str() {
+        line += &format!(" {t}");
+    }
+    if let Some(g) = e["group"].as_str() {
+        line += &format!("  #{g}");
+    }
+    if e["archived"] == true {
+        line += "  (archived there)";
+    }
+    if e["running"] == true {
+        if let Some(cmd) = e["stop_command"].as_str() {
+            line += &format!("  [running there: stop it first with `{cmd}`]");
+        }
+    }
+    Some(line)
+}
+
+/// "Agent Deck" (or several, joined) from `session.import_scan`'s `sources`.
+fn source_labels(sources: &Value) -> String {
+    let names: Vec<&str> = sources
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["label"].as_str())
+        .collect();
+    if names.is_empty() {
+        "another session manager".into()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// A full conversation id from an id or unique prefix.
@@ -3174,6 +3234,28 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_lists_a_conversations_name_and_group_in_another_manager() {
+        use serde_json::json;
+        let e = json!({"source": "agent-deck", "title": "auth-fix", "group": "work-api",
+                       "running": true, "stop_command": "agent-deck session stop ad-1"});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "from Agent Deck: auth-fix  #work-api  \
+             [running there: stop it first with `agent-deck session stop ad-1`]"
+        );
+        let e = json!({"source": "agent-deck", "title": "old", "group": null, "archived": true});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "from Agent Deck: old  (archived there)"
+        );
+        assert!(super::source_line(&serde_json::Value::Null).is_none());
+        assert_eq!(
+            super::source_labels(&json!([{"label": "Agent Deck"}])),
+            "Agent Deck"
+        );
+    }
+
     #[test]
     fn attention_prints_one_line_an_entry() {
         use serde_json::json;
