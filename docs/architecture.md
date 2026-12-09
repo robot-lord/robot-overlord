@@ -1925,7 +1925,39 @@ The bindings are installed by the daemon at startup and whenever it creates a
 tmux session (idempotent), and by the TUI at launch; `rlord tmux unbind`
 removes them. They live in the root table because tmux key tables are
 per-client, not per-session — the cost is that these keys are global on your
-tmux server, so each is configurable and can be set to `""` to disable.
+tmux server, so each is configurable and can be set to `""` to disable
+(except `back`, below).
+
+**The back key is guarded** (`core/src/nav_keys.rs`). It is the only way
+from an agent session to the list, so an unbound one strands the user.
+`nav_keys::issues` classifies what stops `back` and `overlord`: off
+(`""`), another rlord key on it (bound later, so it wins), what
+`tmux::bind_nav_keys` refused (a root binding of the user's, the
+server's prefix), or the imported profile's prefix (tmux reads a prefix
+before any key table, so it kills the binding in profile sessions). A
+`back` issue blocks: `rlord` refuses to start, before exec'ing tmux for
+what the config alone shows, and inside rlord's tmux (a message, Enter,
+exit) once it has bound the keys. An `overlord` issue is a warning in the
+list's status line. While running, `Daemon::bind_nav_keys` re-checks on
+every bind (config reload, `tmux.reload` after an import, reset) and
+pushes a `notice` UI command when the set of problems changes. The key
+screen can't turn `back` off (`keys::SLOTS`). Per-session profile
+overrides (`rlord tmux profile on` with the config off) aren't checked.
+
+**Option-character fallback (macOS).** Terminal.app and iTerm2 don't send
+Option as Meta by default: ⌥d types `∂`, and an `M-d` binding never
+fires. `tmux::bind_nav_keys` therefore binds, beside every `M-<letter>`
+key it binds, the character Option+letter types on the US layout
+(`keys::option_fallback`, one table in `keys.rs`; `e i n u` and the
+backtick are dead keys there and get none), in both the root and the
+profile table, running the same nav with `--option-char`. Same rule as
+the key: never over a user's binding; unbound with the key. The overlay
+is a popup (tmux's tables don't reach it), so it maps the characters
+itself (`keys::from_option_char`). The first fallback press calls
+`keys.option_char`, which says once (kv `option_char_notice`) in the list
+how to set the terminal. `[tmux] option_chars = false` turns it off, for
+users who type those characters. Other layouts aren't covered. Every new
+`M-` key rlord binds must go through `bind_nav_keys` to get this.
 
 ## Configuration
 
