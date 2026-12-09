@@ -308,11 +308,35 @@ const CLIPS: [string, string, (page: Page) => Promise<void>][] = [
 ];
 
 async function context(browser: Browser, look: Look, video?: string): Promise<BrowserContext> {
-  return browser.newContext({
+  const ctx = await browser.newContext({
     viewport: VIEWPORT,
     colorScheme: look,
     ...(video ? { recordVideo: { dir: video, size: { width: 960, height: 600 } } } : {}),
   });
+  // (No step waits for ever: a stuck click is a missing screen, not a hung run.)
+  ctx.setDefaultTimeout(15_000);
+  return ctx;
+}
+
+/** One screen into `file`, in a fresh context; the reason if it can't be reached. */
+async function screen(
+  browser: Browser,
+  look: Look,
+  go: (page: Page) => Promise<void>,
+  file: string,
+): Promise<string | null> {
+  const ctx = await context(browser, look);
+  const page = await ctx.newPage();
+  try {
+    await open(page);
+    await go(page);
+    await page.screenshot({ path: join(stack.shots, file) });
+    return null;
+  } catch (e) {
+    return why(e);
+  } finally {
+    await ctx.close();
+  }
 }
 
 function why(e: unknown): string {
@@ -333,18 +357,15 @@ test("the review page's screens and clips", async ({ browser }) => {
   const done: Entry[] = [];
   for (const look of LOOKS) {
     for (const [id, title, go] of SCREENS) {
-      const ctx = await context(browser, look);
-      const page = await ctx.newPage();
       const file = `web-${id}-${look}.png`;
-      try {
-        await open(page);
-        await go(page);
-        await page.screenshot({ path: join(out, file) });
-        done.push({ kind: "shot", id, title, look, file });
-      } catch (e) {
-        done.push({ kind: "shot", id, title, look, missing: why(e) });
-      }
-      await ctx.close();
+      // (Once more on a failure: a slow pane shouldn't read as a missing screen.)
+      const missing =
+        (await screen(browser, look, go, file)) && (await screen(browser, look, go, file));
+      done.push(
+        missing
+          ? { kind: "shot", id, title, look, missing }
+          : { kind: "shot", id, title, look, file },
+      );
     }
   }
   if (process.env.RLORD_E2E_CLIPS === "1") {
