@@ -823,14 +823,29 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
     `check-app` (none of round 5's ops or modules in `dist-app`),
     `app test-e2e`, `app test-ios`.
 
+- The review page covers the desktop page (the user's ask: one claude.ai
+  page republished to the same link each round, not a screenshot
+  folder). `cargo xtask ui-shots --web` runs `review.spec.ts` (every key
+  screen dark and light, two clips of keyboard flows; asserts nothing,
+  so it also shoots an older page) and `--base REF` shoots REF from a
+  worktree in `target/ui-shots-base` and pairs each screen before/after;
+  `target/ui-shots/notes.toml` carries the round's summary and per-screen
+  notes. CLAUDE.md's "Show visible changes" rule and CONTRIBUTING.md
+  cover it. The demo's code folder is now its scratch `src/` (demo.sh,
+  and `xtask/src/demo.rs` for an older checkout's demo), so the forms no
+  longer show a real folder of this machine (round 0's note).
+  - First page: `--web --base origin/feature/web`, rounds 0 to 5 against
+    the pre-rounds page, captions from this doc.
+
 ## Owed
 
 Everything still owed by this effort, in one place (earlier rounds'
 items kept below by round for their detail).
 
 **The user's calls**
-- Look at the screenshots: rounds 0, 2, 3, 4 and 5 (this and earlier
-  sessions' scratchpads, `shots-round*`), to confirm or correct the gap
+- Look at the review page (`cargo xtask ui-shots --web --base
+  origin/feature/web`: rounds 0 to 5 before and after, dark and light,
+  with clips), to confirm or correct the gap
   ranking and the look (round 5: the details panel, the tags editor,
   the status colours, which may be iterated).
 - Should the overlord be able to tell the user's edits from its own?
@@ -883,6 +898,12 @@ items kept below by round for their detail).
   arrows over the chips, the overlord's "Switch to …" (the demo has one
   overlord), a narrow window's overlord key.
 - The 512 px icon is the 192 px robot scaled up.
+- The review page has no phone section: the iOS UI tests write
+  screenshots (`TEST_RUNNER_RLORD_SHOTS=DIR cargo xtask app test-ios`),
+  and `app dev` serves the phone page to a desktop browser, which the
+  review spec could shoot at a phone's size. Neither feeds `ui-shots` yet.
+- The review page's clips are recorded dark only; `ui-shots` on Linux is
+  untested (vhs, fonts, cwebp/ffmpeg optional).
 - Known edges kept: after a resize tmux reflows and the page's earlier
   lines don't, until the pane is reopened; a `/clear` clears tmux's
   history, not the page's; OSC 8 links don't reach the page (no

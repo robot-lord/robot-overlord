@@ -31,6 +31,7 @@ mod smoke;
 mod tap;
 mod tools;
 mod ui_shots;
+mod ui_shots_page;
 mod version;
 mod web;
 mod web_app;
@@ -76,8 +77,9 @@ usage: cargo xtask <task>
       install rlord on fresh Linux containers and run it end to end (Docker)
   screenshots --website DIR [--out DIR]
       phone-sized screenshots of the demo into the website's public/img
-  ui-shots [--out DIR] [--keep]
-      this checkout's UI in dark and light terminals, on one review page
+  ui-shots [--tui] [--web] [--base REF] [--notes FILE] [--no-clips] [--out DIR] [--keep]
+      the terminal UI and the desktop web page, dark and light (and REF's beside them),
+      on one review page
   demo-wrap COLS
       wrap the demo's stand-in screens (stdin) to COLS columns
   fake-model [--port N] [--delay-ms MS] [--dump DIR]

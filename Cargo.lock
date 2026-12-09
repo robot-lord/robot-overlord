@@ -4371,6 +4371,7 @@ dependencies = [
  "libc",
  "robot-overlord-e2e",
  "serde_json",
+ "toml",
  "uniffi_bindgen",
  "wasm-bindgen-cli-support",
 ]

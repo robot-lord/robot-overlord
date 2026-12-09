@@ -59,7 +59,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
     let out = std::fs::canonicalize(&out)?;
 
-    let demo = Demo::start("rls", Some(COLS - 2))?;
+    let demo = Demo::start(Path::new("."), "rls", Some(COLS - 2))?;
     // The phone layout: the list on top, the live pane and a short
     // details pane (its name, state, description and groups) below.
     std::fs::write(
@@ -106,25 +106,32 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
 /// The running demo (`scripts/demo/demo.sh`), stopped (and its folder
 /// removed) when dropped, unless kept.
 pub(crate) struct Demo {
+    /// The checkout whose demo.sh set it up.
+    root: PathBuf,
     pub dir: PathBuf,
     /// Leave it running when dropped (`ui-shots --keep`).
     pub keep: bool,
 }
 
 impl Demo {
-    /// Set up a demo in `<temp>/<prefix><pid>`. `cols`: how wide the
-    /// stand-in agents draw (default: demo.sh's).
-    pub fn start(prefix: &str, cols: Option<u16>) -> Result<Self> {
+    /// Set up a demo of the checkout at `root` in `<temp>/<prefix><pid>`.
+    /// `cols`: how wide the stand-in agents draw (default: demo.sh's).
+    pub fn start(root: &Path, prefix: &str, cols: Option<u16>) -> Result<Self> {
+        let demo_sh = root.join("scripts/demo/demo.sh");
         // A short path: the daemon's socket lives under it, and a unix
         // socket's path is limited to about 100 bytes.
         let dir = std::env::temp_dir().join(format!("{prefix}{}", std::process::id()));
         if dir.join("env.sh").is_file() {
-            let _ = cmd::status_quiet(Command::new("scripts/demo/demo.sh").arg("--stop").arg(&dir));
+            let _ = cmd::status_quiet(Command::new(&demo_sh).arg("--stop").arg(&dir));
         }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        let demo = Self { dir, keep: false };
-        let mut c = Command::new("scripts/demo/demo.sh");
+        let demo = Self {
+            root: root.to_path_buf(),
+            dir,
+            keep: false,
+        };
+        let mut c = Command::new(&demo_sh);
         c.arg(&demo.dir)
             // The demo wraps its screens to DEMO_COLS with `demo-wrap`.
             .env("DEMO_XTASK", std::env::current_exe()?);
@@ -241,7 +248,7 @@ impl Drop for Demo {
         }
         let _ = cmd::status_quiet(self.shots().arg("kill-server"));
         let _ = cmd::status_quiet(
-            Command::new("scripts/demo/demo.sh")
+            Command::new(self.root.join("scripts/demo/demo.sh"))
                 .arg("--stop")
                 .arg(&self.dir),
         );

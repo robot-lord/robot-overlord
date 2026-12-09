@@ -15,6 +15,7 @@
 //! or the default server, no real agent, no model.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
@@ -54,14 +55,7 @@ fn parse(args: &[String]) -> Result<Opts> {
 
 pub fn main(root: &Path, ui: &Path, args: &[String], invoked_from: &Path) -> Result<()> {
     let opts = parse(args)?;
-    for tool in ["tmux", "sqlite3", "python3"] {
-        if which(tool).is_none() {
-            bail!("web e2e needs {tool} (the demo uses it)");
-        }
-    }
-    let tmux = which("tmux").context("tmux")?;
-    web::ensure_installed(ui)?;
-    install_browser(ui)?;
+    prepare(ui)?;
     let shots = match opts.shots {
         Some(p) if p.is_absolute() => p,
         Some(p) => invoked_from.join(p),
@@ -70,28 +64,61 @@ pub fn main(root: &Path, ui: &Path, args: &[String], invoked_from: &Path) -> Res
     std::fs::create_dir_all(&shots)?;
 
     let demo = Demo::start(root, "rlord-web-e2e", &[], &[])?;
-    let out = cmd::output(&mut demo.rlord(&["web", "url"])?)?;
-    let url = page_url(&out).with_context(|| format!("`rlord web url` printed no URL:\n{out}"))?;
-
-    let mut c = web::tool(ui, "playwright")?;
-    c.args(["test", "--config", CONFIG]);
+    let mut c = playwright(ui, &demo, &shots)?;
     if let Some(g) = &opts.grep {
         c.args(["--grep", g]);
     }
     if opts.headed {
         c.arg("--headed");
     }
-    c.env("RLORD_E2E_URL", &url)
-        .env("RLORD_E2E_SHOTS", &shots)
-        .env("RLORD_E2E_TMUX", &tmux)
-        .env("RLORD_E2E_SOCKET", &demo.socket)
-        .env("RLORD_E2E_DAEMON", demo.daemon_socket())
-        .env("RLORD_E2E_CONFIG", demo.config_path());
     let r = run(&mut c);
     drop(demo);
     r.context("the desktop page's browser tests failed")?;
     println!("screenshots in {}", shots.display());
     Ok(())
+}
+
+/// The review page's screens (`ui-shots --web`): `test/web-e2e/review.spec.ts`
+/// from `ui` (this checkout's tests) against a demo of the checkout at
+/// `demo_root` (this one, or `--base`'s), into `shots`. With `clips`, also
+/// its short recorded flows.
+pub fn review(demo_root: &Path, ui: &Path, shots: &Path, clips: bool) -> Result<()> {
+    prepare(ui)?;
+    std::fs::create_dir_all(shots)?;
+    let demo = Demo::start(demo_root, "rlord-review", &[], &[])?;
+    let mut c = playwright(ui, &demo, shots)?;
+    c.env("RLORD_E2E_REVIEW", "1")
+        .env("RLORD_E2E_CLIPS", if clips { "1" } else { "0" });
+    let r = run(&mut c);
+    drop(demo);
+    r.context("the review page's browser run failed")
+}
+
+/// What the demo needs, the page's tools and Playwright's Chromium.
+fn prepare(ui: &Path) -> Result<()> {
+    for tool in ["tmux", "sqlite3", "python3"] {
+        if which(tool).is_none() {
+            bail!("web e2e needs {tool} (the demo uses it)");
+        }
+    }
+    web::ensure_installed(ui)?;
+    install_browser(ui)
+}
+
+/// `playwright test` against `demo`'s page, told where everything is.
+fn playwright(ui: &Path, demo: &Demo, shots: &Path) -> Result<Command> {
+    let tmux = which("tmux").context("tmux")?;
+    let out = cmd::output(&mut demo.rlord(&["web", "url"])?)?;
+    let url = page_url(&out).with_context(|| format!("`rlord web url` printed no URL:\n{out}"))?;
+    let mut c = web::tool(ui, "playwright")?;
+    c.args(["test", "--config", CONFIG]);
+    c.env("RLORD_E2E_URL", &url)
+        .env("RLORD_E2E_SHOTS", shots)
+        .env("RLORD_E2E_TMUX", &tmux)
+        .env("RLORD_E2E_SOCKET", &demo.socket)
+        .env("RLORD_E2E_DAEMON", demo.daemon_socket())
+        .env("RLORD_E2E_CONFIG", demo.config_path());
+    Ok(c)
 }
 
 /// Playwright's Chromium, if it isn't cached yet (`--with-deps` on CI,

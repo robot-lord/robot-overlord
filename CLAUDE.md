@@ -154,11 +154,16 @@ default (the user's decision). Give it a `confirm_fork` if options grow.
 ## Show visible changes before asking the user to try them
 
 After a change to anything the user sees in rlord (the TUI, tmux bars and
-styles, the overlay, popups), run `cargo xtask ui-shots`. It shoots the
-demo fleet from this checkout in a dark and a light terminal and writes
-one review page (`target/ui-shots/index.html`, images inline). Publish
-that page for the user (as an Artifact, if you have the tool; otherwise
-give its path) before asking them to try the change.
+styles, the overlay, popups, the desktop web page), run `cargo xtask
+ui-shots` (`--tui` or `--web` for one; `--base <ref>` puts that ref's
+shots beside each, e.g. the round's starting commit). Write the round's
+notes first in `target/ui-shots/notes.toml` (a "what changed" summary and
+per-screen "what to look at"; format in `xtask/src/ui_shots_page.rs`).
+It writes one self-contained page (`target/ui-shots/index.html`, dark and
+light, clips inline). Publish it for the user as an Artifact, republished
+to the same link each round (otherwise give its path), before asking them
+to try the change. The phone page isn't on it yet: show the iOS UI tests'
+screenshots (`TEST_RUNNER_RLORD_SHOTS=DIR cargo xtask app test-ios`).
 
 ## Review every PR before it merges
 

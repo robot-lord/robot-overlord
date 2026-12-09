@@ -184,12 +184,40 @@ interrupt an answer). `cargo xtask app test-term` starts such a demo by
 itself (its own tmux socket and web port, under `/tmp/rlord-term-<pid>`),
 with the relay and the engine, and fails on a `BLOCKED` line.
 
-To review a UI change, `cargo xtask ui-shots [--out DIR] [--keep]` builds
-this checkout into a fresh demo and has vhs shoot the list, an attached
-agent session and the overlord's overlay, in a dark and a light terminal.
-It writes the PNGs and one page to compare them (`target/ui-shots/index.html`),
-then stops the demo (`--keep` leaves it running). Needs `vhs`, `tmux`,
-`sqlite3` and `python3`.
+To review a UI change, `cargo xtask ui-shots` builds this checkout into
+fresh demos and shoots both UIs, dark and light: vhs takes the terminal
+UI (the list, an attached session per agent, the overlord's overlay), and
+Playwright the desktop web page (`test/web-e2e/review.spec.ts`: the list,
+a session with the list shown and hidden, the overlord's drawer and view,
+the switcher, the menu, the help, the details panel, the tags editor, the
+Groups tab and every form), plus short looping clips of keyboard flows.
+It writes one self-contained page (`target/ui-shots/index.html`, every
+image and clip inline) and stops the demos (`--keep` leaves the terminal
+one running).
+
+```sh
+cargo xtask ui-shots                            # both UIs
+cargo xtask ui-shots --web --base origin/main   # the web page, before and after
+```
+
+- `--tui` / `--web`: one UI only. `--no-clips`: no recordings.
+- `--base REF`: shoots REF too, from a git worktree in
+  `target/ui-shots-base` (kept between runs, so later builds are
+  incremental; `git worktree remove target/ui-shots-base` drops it), and
+  shows each screen before and after, side by side or flipped in place.
+  This checkout's spec drives both, so a screen the base can't reach shows
+  as missing, with the step it stopped at.
+- `--notes FILE` (default `target/ui-shots/notes.toml`): the round's notes,
+  TOML with `summary = """…"""` (shown as "What changed this round") and a
+  `[screens]` table of `"web/list" = "what to look at"`, by the ids the
+  page shows. Paragraphs, `- ` lists and `` `code` `` are kept.
+
+Images go in as lossless WebP when `cwebp` is installed and clips are
+re-encoded when `ffmpeg` is (PNG and Playwright's WebM otherwise); the run
+prints the page's size (an Artifact holds 16 MiB). Needs `tmux`,
+`sqlite3` and `python3`; `vhs` for the terminal UI; Node and the web
+page's tools (`cargo xtask web install`) for the web page. The demos use
+a scratch code folder, so no path from your machine shows in the forms.
 
 The website's phone screenshots (`public/img/phone-*.webp` in
 robot-lord/website) come from the same demo:

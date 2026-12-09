@@ -23,3 +23,5 @@ uniffi_bindgen = "=0.32.2"
 camino = "1"
 # The review page's inline images (ui_shots).
 base64 = "0.22"
+# The review page's notes file (ui_shots_page).
+toml.workspace = true
