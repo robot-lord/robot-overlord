@@ -54,8 +54,43 @@ impl Demo {
         let cfg = d.config_path();
         let mut text = std::fs::read_to_string(&cfg)?;
         text.push_str(&format!("\n[web]\nport = {}\n", free_port()?));
+        // An older checkout's demo (`ui-shots --base`) has no code folder of
+        // its own: give it the demo's, so its repo finder doesn't scan this
+        // machine's home into the new-session form.
+        let scratch_code_dir = !text.contains("code_dir");
+        if scratch_code_dir {
+            let src = dir.join("src");
+            text.push_str(&format!(
+                "\n[session]\ncode_dir = {:?}\n",
+                src.display().to_string()
+            ));
+        }
         std::fs::write(&cfg, text)?;
+        if scratch_code_dir {
+            d.rpc("config.reload")?;
+        }
         Ok(d)
+    }
+
+    /// One call to its daemon (JSON lines on its socket), no parameters.
+    pub fn rpc(&self, method: &str) -> Result<serde_json::Value> {
+        use std::io::{BufRead, BufReader, Write};
+        let mut s = std::os::unix::net::UnixStream::connect(self.daemon_socket())
+            .with_context(|| format!("connecting to the demo daemon for {method}"))?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writeln!(
+            s,
+            "{}",
+            serde_json::json!({"id": 1, "method": method, "params": {}})
+        )?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line)?;
+        let v: serde_json::Value = serde_json::from_str(&line)
+            .with_context(|| format!("{method}: the daemon answered {line:?}"))?;
+        if !v["error"].is_null() {
+            anyhow::bail!("{method}: {}", v["error"]);
+        }
+        Ok(v["result"].clone())
     }
 
     /// Its `config.toml`.

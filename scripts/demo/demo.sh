@@ -125,6 +125,9 @@ list_width_pct = 62
 model = "opus"
 effort = "medium"
 EOF
+# The code folder is the demo's own, so the repo finder (and the new-session
+# form's repo default) never scans this machine's home for real repos.
+printf '\n[session]\ncode_dir = "%s"\n' "$d/src" >> "$d/config/robot-overlord/config.toml"
 # The real Claude Code reports its state through rlord's hooks.
 if [[ -n $real_claude ]]; then rlord claude install-hooks >/dev/null; fi
 
