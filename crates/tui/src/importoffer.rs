@@ -46,7 +46,10 @@ impl App {
                 r => {
                     self.import_offer_rx = None;
                     match r.ok().flatten() {
-                        Some(v) => self.import_offer_ready = v["offer"] == true,
+                        Some(v) => {
+                            self.import_offer_ready = v["offer"] == true;
+                            self.import_offer_from = v["from"].as_str().map(str::to_string);
+                        }
                         // Not reached: not checked, so the next trigger asks.
                         None => self.import_offer_checked = false,
                     }
@@ -107,7 +110,11 @@ impl App {
                 // Sent in the background; `poll_import_offer` says how it
                 // went. The daemon records the answer only once it's sent.
                 self.import_offer_error = None;
-                let rx = self.spawn_call("setup.import_answer", json!({"answer": "yes"}));
+                // The manager the offer named, so the request matches it.
+                let rx = self.spawn_call(
+                    "setup.import_answer",
+                    json!({"answer": "yes", "from": self.import_offer_from}),
+                );
                 self.import_send = Some(rx);
                 self.status_line = "sending to the overlord…".into();
                 self.import_then_overlord = false;
@@ -165,34 +172,24 @@ impl App {
                 "  Bring in the work you already have?",
                 Style::default().bold(),
             )),
-            Line::from(Span::styled(
-                "  rlord can import conversations you started outside it (a terminal,",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  the desktop app, another session manager). Each becomes a session",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  here that resumes it. The overlord finds them and proposes which to",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  import, archive or skip; nothing is imported until you approve.",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  Claude Code and Codex conversations can be imported (not OpenCode).",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(format!("  Later: {LATER}."), theme::faint())),
+        ];
+        lines.extend(
+            offer_text(self.import_offer_from.as_deref())
+                .into_iter()
+                .map(|t| Line::from(Span::styled(format!("  {t}"), theme::muted()))),
+        );
+        lines.push(Line::from(Span::styled(
+            format!("  Later: {LATER}."),
+            theme::faint(),
+        )));
+        lines.extend([
             Line::from(""),
             keys_line(&[
                 ("y", "import my sessions", Cap::Context),
                 ("d", "don't ask again", Cap::Context),
             ]),
             keys_line(&[("esc", "later (asks next start)", Cap::Global)]),
-        ];
+        ]);
         if let Some(e) = &self.import_offer_error {
             lines.push(Line::from(Span::styled(
                 format!("  {e}"),
@@ -203,9 +200,40 @@ impl App {
     }
 }
 
+/// The offer's explanation, a line each; `from`: an installed session
+/// manager (Agent Deck) the overlord plans the move from.
+fn offer_text(from: Option<&str>) -> Vec<String> {
+    let mut t: Vec<String> = [
+        "rlord can import conversations you started outside it (a terminal,",
+        "the desktop app, another session manager). Each becomes a session",
+        "here that resumes it. The overlord finds them and proposes which to",
+        "import, archive or skip; nothing is imported until you approve.",
+        "Claude Code and Codex conversations can be imported (not OpenCode).",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Some(from) = from {
+        t.push(format!(
+            "{from} found: the overlord looks at your setup there and plans"
+        ));
+        t.push("the move with you (rlord never changes anything in it).".into());
+    }
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_offer_names_an_installed_session_manager() {
+        assert!(!offer_text(None).join(" ").contains("found"));
+        let t = offer_text(Some("Agent Deck")).join(" ");
+        assert!(
+            t.contains("Agent Deck found: the overlord looks at your setup"),
+            "{t}"
+        );
+    }
 
     /// `y` sends the overlord the import request and lands the user in
     /// it at once (its overlay forced open, nothing waited on).

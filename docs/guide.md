@@ -681,6 +681,34 @@ Claude Code and Codex conversations can be imported; OpenCode's can't yet.
 Headless runs (`claude -p`, `codex exec`) and Codex sub-agent threads
 aren't listed.
 
+### Coming from Agent Deck
+
+Moving over from Agent Deck (or another session manager) is a plan you
+make with the overlord, not a copy of your old setup. Tell it "I'm moving
+over from Agent Deck"; the first-run offer says so too when `agent-deck`
+is installed.
+
+- rlord reads Agent Deck (`agent-deck list --json -all`, and each
+  profile's `agent-deck status --json` when the listing leaves the status
+  out) and matches its sessions to the conversations it found. It never
+  stops or changes anything there.
+- The overlord summarises your setup there (sessions, groups and how deep
+  they nest, stale ones, near-duplicates, what still runs) and proposes a
+  layout for rlord with reasons: fewer, flatter groups, clearer names,
+  stale work archived or skipped. Change it as much as you like, or keep
+  your old layout. Nothing is imported until you approve.
+- `rlord import` shows each conversation's Agent Deck title and group, and
+  lists the Agent Deck sessions it couldn't match, with why (Gemini or
+  shell sessions, another machine, or older than `--since`).
+  `rlord import <id>` applies none of it: the name is what `--name` gives
+  (else the folder's), with no group.
+- A conversation still running in Agent Deck (or one whose state Agent
+  Deck didn't report) is imported stopped, like any other. Stop it there
+  first (`agent-deck session stop <id>`; the listing and the import give
+  the exact command), then open it in rlord. Running it in both forks the
+  conversation.
+- Only Claude Code and Codex sessions can come over from Agent Deck.
+
 ## Archived sessions and past work
 
 Archiving a session (`x`, or asking the overlord) keeps it as a record: it

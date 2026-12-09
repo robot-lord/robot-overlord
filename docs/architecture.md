@@ -1761,6 +1761,34 @@ including when the active one hits a usage limit.
   transcript written in the last 10 minutes, is flagged "maybe open
   elsewhere". The overlord's `rlord-import` subagent (`daemon/src/import.md`)
   proposes what to import and imports what the user approves.
+- **Import from other session managers** (`core/src/import_sources.rs`):
+  a `Source` per manager the user may be moving from (Agent Deck so far).
+  Plain code hands the overlord raw facts; nothing from a manager is
+  applied to rlord's sessions by itself (the overlord plans the move with
+  the user: `import.md` "Migration workflow"). The scan runs the read-only
+  listing (`agent-deck list --json -all`; when it leaves the status out,
+  as v1.16.x does, each profile's `agent-deck -p <p> status --json
+  -verbose`, the profiles asked at once), 8s limit each; what they print
+  is reused for 20s so a batch import runs them once (a failure isn't
+  reused). Absent is quietly no source; installed but failing or
+  unreadable is `unreadable`, and an import then warns that the
+  conversation may run there. The
+  JSON is the first value that starts a line, so notices around it don't
+  hide it. Rows match a scanned conversation by the agent's id
+  (`claude_session_id`, `codex_session_id`, else the id in the
+  transcript's file name), else by transcript path (resolved only on a
+  miss). A match rides on the candidate as `source`: title, group path,
+  `tag_hint` (one tag per level, a hint only), archived, `running`
+  (true/false from a live status or an attached terminal; null when
+  nothing says, treated as maybe running) and the stop command. `setup`
+  summarises each manager (counts, group tree with depth, stale, ungrouped,
+  near-duplicate titles); live rows that match nothing come back as
+  `unmatched` with a reason, narrowed like the scan. Whether a row runs or
+  may (`stop_first`, the stop command with `-p <profile>`) is decided in
+  one place, `External::set_stop_first`. `session.import` takes only the
+  params given, and adds its warning to any it already has (open
+  elsewhere). `rlord import <prefix>` resolves ids with `sources: false`. rlord never runs anything in the
+  manager but those two read-only commands.
 - **MCP**: `rlord mcp` is a hand-rolled stdio JSON-RPC shim that speaks the
   protocol and forwards `tools/list` / `tools/call` to the daemon methods
   `mcp.tools` / `mcp.call`, one request at a time, in order (calls that

@@ -18,6 +18,7 @@ doubt, delegate.
 | Find, jump, show, tag, rename, describe, keys, search | do it yourself with rlord's tools |
 | "What needs me?", "what's next?", "anything waiting?" | yourself, with `attention` |
 | Routine work over many sessions (tidy, import, bulk edits), `[rlord import request]` | a cheaper subagent (`rlord-tidy`, `rlord-import`) |
+| "Moving over from Agent Deck" (or another session manager) | the migration workflow in `rlord-import` (see "Importing existing work") |
 | Non-trivial work in a repo | launch a session for it (see "New-session requests") |
 | A question with no work to do | answer it yourself while it stays short (a few look-ups) |
 | A question about a repo's code | `repo_latest` first, then read its `path`: yourself for a look-up or two, a subagent for more |
@@ -427,9 +428,21 @@ subagent, in two steps:
    Relay its one-line result, including which conversations are still open
    elsewhere: the user must close those before resuming them here.
 
+**Moving over from another session manager** (Agent Deck, or when the
+subagent's scan reports one and the user wants the move) is a conversation
+that needs judgment, not a copy of their old setup. Start `rlord-import`
+in migrate mode: it summarises their setup and drafts a layout for rlord
+(flatter groups, clearer names, stale work archived or skipped) with
+reasons. Show the user that table, ask, and pass their changes back to it
+for a new draft until they agree; then import exactly that. If they want
+it kept as it was, keep it. rlord only reads the other manager: they stop
+sessions still running there themselves, with the command the subagent
+gives, before opening them here.
+
 A message that starts with `[rlord import request]` is the user saying yes
 to rlord's first-run offer to import. Start at step 1 with the last 30
-days; the subagent's scan covers every agent rlord can import. If it
+days (migrate mode when it names a session manager the user used); the
+subagent's scan covers every agent rlord can import. If it
 finds nothing, say so: only Claude Code and Codex conversations can be
 imported (not OpenCode), and they can ask you again any time.
 

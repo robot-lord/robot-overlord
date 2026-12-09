@@ -1674,11 +1674,40 @@ fn import_cmd(
                 flags,
                 transcript::clip(what, 100),
             );
+            if let Some(line) = source_line(&c["source"]) {
+                println!("    {line}");
+            }
+        }
+        let unmatched = r["unmatched"].as_array().cloned().unwrap_or_default();
+        if !unmatched.is_empty() {
+            println!("\nIn {}, not listed above:", source_labels(&r["setup"]));
+            for u in &unmatched {
+                let conv = u["conversation"]
+                    .as_str()
+                    .map(|c| format!(" {c}"))
+                    .unwrap_or_default();
+                println!(
+                    "  {} ({}{conv}): {}",
+                    u["title"].as_str().unwrap_or("?"),
+                    u["tool"].as_str().unwrap_or("?"),
+                    u["reason"].as_str().unwrap_or("")
+                );
+            }
+            if let Some(n) = r["unmatched_more"].as_u64() {
+                println!("  … and {n} more");
+            }
         }
         println!(
             "\n{} conversation(s). Import with `rlord import <id>...`, or ask the overlord to pick and organize them.",
             list.len()
         );
+        if r["setup"].as_array().is_some_and(|a| !a.is_empty()) {
+            println!(
+                "Names and groups from {} aren't applied by `rlord import <id>`: ask the \
+                 overlord to plan the move with you.",
+                source_labels(&r["setup"])
+            );
+        }
         return Ok(());
     }
     if name.is_some() && ids.len() > 1 {
@@ -1716,6 +1745,48 @@ fn import_cmd(
     Ok(())
 }
 
+/// The `rlord import` line for a conversation's session in another
+/// session manager: its title and group path there, archived, and the
+/// command that stops it there while it runs (or may). Shown only:
+/// `rlord import <id>` applies none of it.
+fn source_line(e: &Value) -> Option<String> {
+    let src = e["source"].as_str()?;
+    let label = rlord_core::import_sources::Source::from_key(src).map_or(src, |s| s.label());
+    let mut line = format!("in {label}:");
+    if let Some(t) = e["title"].as_str() {
+        line += &format!(" {t}");
+    }
+    if let Some(g) = e["source_group"].as_str() {
+        line += &format!("  group {g}");
+    }
+    if e["archived"] == true {
+        line += "  (archived there)";
+    }
+    if let Some(cmd) = e["stop_first"].as_str() {
+        if e["running"] == true {
+            line += &format!("  [running there: stop it first with `{cmd}`]");
+        } else {
+            line += &format!("  [if it's running there, stop it first with `{cmd}`]");
+        }
+    }
+    Some(line)
+}
+
+/// "Agent Deck" (or several, joined) from `session.import_scan`'s `setup`.
+fn source_labels(sources: &Value) -> String {
+    let names: Vec<&str> = sources
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["label"].as_str())
+        .collect();
+    if names.is_empty() {
+        "another session manager".into()
+    } else {
+        names.join(", ")
+    }
+}
+
 /// A full conversation id from an id or unique prefix.
 fn resolve_conversation(id: &str) -> Result<String> {
     if id.len() == 36 {
@@ -1723,7 +1794,11 @@ fn resolve_conversation(id: &str) -> Result<String> {
     }
     // Matched by prefix in the daemon, at any age: the listing's window and
     // limit shouldn't decide what a prefix finds.
-    let r = call("session.import_scan", json!({"ids": [id], "limit": 200}))?;
+    // Only the id matters here: no other session manager is read.
+    let r = call(
+        "session.import_scan",
+        json!({"ids": [id], "limit": 200, "sources": false}),
+    )?;
     let hits: Vec<String> = r["candidates"]
         .as_array()
         .into_iter()
@@ -3174,6 +3249,34 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_lists_a_conversations_name_and_group_in_another_manager() {
+        use serde_json::json;
+        let e = json!({"source": "agent-deck", "title": "auth-fix", "source_group": "work/api",
+                       "running": true, "stop_first": "agent-deck session stop ad-1"});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "in Agent Deck: auth-fix  group work/api  \
+             [running there: stop it first with `agent-deck session stop ad-1`]"
+        );
+        let e = json!({"source": "agent-deck", "title": "x", "running": null,
+                       "stop_first": "agent-deck session stop ad-2"});
+        assert!(super::source_line(&e).unwrap().ends_with(
+            "[if it's running there, stop it first with `agent-deck session stop ad-2`]"
+        ));
+        let e = json!({"source": "agent-deck", "title": "old", "archived": true,
+                       "running": null, "stop_first": null});
+        assert_eq!(
+            super::source_line(&e).unwrap(),
+            "in Agent Deck: old  (archived there)"
+        );
+        assert!(super::source_line(&serde_json::Value::Null).is_none());
+        assert_eq!(
+            super::source_labels(&json!([{"label": "Agent Deck"}])),
+            "Agent Deck"
+        );
+    }
+
     #[test]
     fn attention_prints_one_line_an_entry() {
         use serde_json::json;
