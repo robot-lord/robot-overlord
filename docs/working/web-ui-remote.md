@@ -1,5 +1,12 @@
 **Status:** in progress (slices 1 to 3, the local web UI, the web as a UI target, and the e2e core and the relay, are built and merged into `feature/web`; slice 4, the phone app, is built for iOS on `feat/web-ui-4` (local commits) with Android deferred; slice 5, live terminals on the phone, is built on `feat/web-ui-5` (local commits; "Slice 5 plan" and "Slice 5 build" at the end), with the by-hand iPhone pass owed. The feature branch stays dark: no releases, TestFlight or store builds until the final merge to `main`; the app is built and installed locally only)
 
+> 2026-12-09: the reopened forms this doc mentions (`confirm_new_session`,
+> `confirm_setup`, `propose_session`, the page's `form.setup_save` and
+> `session.new` ops, the `new_session` / `confirm_new_session` / `setup` UI
+> commands) are gone, and the remote API is level 3. Forms hand off to the
+> overlord: `docs/working/overlord-forms.md`. Mentions below are a dated
+> record.
+
 # rlord web UI and end-to-end encrypted relay
 
 Two components: the **web UI** and the **transit** (a relay). Built in

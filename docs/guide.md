@@ -45,9 +45,9 @@ and switch between them: see "An overlord per agent" below.
   deeper ones).
 - **Starting a session**: just tell the overlord ("start a session in ai to
   fix the flaky login tests"). The list's `n` form is a thin wrapper around
-  the same thing, with optional hints (describe → confirm via
-  `confirm_new_session`); `ctrl-e` in it opens the description in your
-  `$EDITOR` (e.g. vim).
+  the same thing, with optional hints: it sends your prompt and hints to
+  the overlord and takes you there, where it asks if something is
+  unclear; `ctrl-e` in it opens the prompt in your `$EDITOR` (e.g. vim).
 - **It starts fresh after sitting idle.** After an idle hour (while
   you're not looking at it, and not while its last turn asked you
   something) rlord restarts it on a fresh conversation, so its context
@@ -96,13 +96,12 @@ rests on ("14 of 17 projects rlord has seen"). ←/→ shows the alternatives;
 type to change it. An optional box lets you describe it in your own
 words ("work in ~/ko, personal in ~/proj"). `enter` sends the form to
 the overlord as a message (description or not) and opens its overlay:
-it checks the folder and reopens the form with its reading of it.
-Saving that saves what it shows (a folder that doesn't exist is created
-once you press `enter` again to confirm; one macOS guards, like
-`~/Documents/x`, is saved without checking, so create it yourself; your
-home folder itself is taken only after a second `enter`, since the
-finder then scans all of it; a system folder or a repo is refused).
-Nothing is saved from the form without the overlord. `esc`
+it checks the folder and saves it, asking you there first if the folder
+doesn't exist (it creates it on your yes) or is your whole home folder
+(the finder would then scan all of it). One macOS guards, like
+`~/Documents/x`, is saved without checking, so create it yourself; a
+system folder or a repo is refused. Nothing is saved from the form
+without the overlord. `esc`
 puts it off until the next start; `ctrl-d` there stops asking (with no code
 folder, the finder then lists only repos you've used, unless `repo_roots`
 is set). `:setup` opens it any time, and you can just tell the overlord
@@ -360,16 +359,14 @@ from rlord's hooks when the session starts (Claude Code without rlord's
 hooks: as an added system prompt); Codex with untrusted hooks and
 OpenCode get one line after your words naming the file it is in
 (`~/.local/share/robot-overlord/sessions/<id>/context.md`). The overlord
-can add to it later and show it to you; a session it proposes (its
-proposal form, filled in) shows a line previewing it. From
+can add to it later and show it to you. From
 anywhere: `rlord overlord ask "…"` (or pipe text in) sends the overlord any
 message.
 
 There is no form to launch a session yourself: new sessions go through
 the overlord (the `n` form, or just ask it, or ask any of your sessions).
-When the overlord proposes a session (`propose_session`), it opens a form
-with every field filled in for you to check and launch as shown.
-`shift-enter`, `ctrl-s` or `Enter` on Launch launches; `Enter` on the
+Unsure of the repo or what you meant, the overlord says its plan in one
+line and waits for your yes. In the `n` form, `Enter` on the
 repo line opens the repo list — default first (★), then
 every repo you've used, most recent first — plus "find another repo…" (a
 filter-as-you-type finder, MRU first; a typed path that is a repo is offered
@@ -389,9 +386,7 @@ scanned, wherever it is: your code folder and each `repo_roots` entry
 (`repo_roots = ["~"]` with `code_dir = "~/Documents/code"` still scans
 `~/Documents/code`; a code folder on another disk is scanned too), and
 nothing else in those places is. A repo you've run a session in always
-shows, as a repo you've used. `Tab`/`↑↓` move between fields (name, model,
-workspace toggle, branch — auto-derived from the name until you edit it —
-first prompt). From the CLI: `rlord new [--repo R | --project DIR]
+shows, as a repo you've used. From the CLI: `rlord new [--repo R | --project DIR]
 [--no-workspace] [--branch B] [--model M] [--name N] [prompt…]`;
 `rlord repos` lists known repos; `rlord setup [PATH] [-d TEXT]` asks the
 overlord to set the code folder.
@@ -592,8 +587,8 @@ Or have rlord do this for every limited session by itself:
 `[limits] auto_resume = true` in `config.toml`. Each session stopped on a
 limit then gets a scheduled resume as above, except the overlords (switch
 agents instead); cancel one and it stays cancelled for that limit.
-`false` never resumes on its own. Until you choose, it is off. The first-run
-setup form offers it as an optional row ("ask me later" by default), and
+`false` never resumes on its own. Until you choose, it is off. The
+code-folder form offers it as an optional row ("ask me later" by default), and
 the first time a session hits a limit a dialog asks (`y` on, `n` off, Esc
 asks again next start). You can also ask the overlord to turn it on or
 off. The answer goes in your `config.toml`. Edited there by hand, it takes effect

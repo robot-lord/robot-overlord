@@ -117,55 +117,46 @@ the user can keep talking to the overlord while it runs.
 - Gemini (`.gemini/agents/*.md`) has its own format; add it when its
   adapter lands.
 
-## Input: describe, then confirm
+## Input: describe, then hand off to the overlord
 
-The standard way rlord takes config-style input (a new session today; any
-form with options tomorrow) is a conversation with the overlord, not a
-terminal form to fill in:
+rlord takes config-style input (a new session, the code folder; any
+form with options tomorrow) as a request to the overlord, not a
+terminal form that edits settings:
 
 1. **Describe.** The user says what they want in their own words. Option
-   fields sit below as *optional hints*: shown with their defaults, visibly
-   secondary, and labelled so the user knows they can skip them.
-2. **The description wins.** The form sends the description plus each hint
-   and whether the user picked it or left the default.
-3. **Propose.** If the description contradicts a hint, the overlord doesn't
-   act on either. It reopens the same form with the hints as it would apply
-   them, marks what it changed, and says why in one line.
-4. **Confirm.** The user checks it, edits if they like, and sends it back
-   marked confirmed. Then the overlord acts exactly as shown.
+   fields sit below as *optional hints*: shown with their defaults,
+   visibly secondary, and labelled "optional", nothing more. One muted
+   line under the title says the form goes to the overlord. Keep form
+   copy minimal: short labels, no explanatory paragraphs.
+2. **Send.** The form sends the description plus each hint and whether
+   the user picked it or left the default, closes, and lands the user in
+   the overlord (the TUI's overlay, the web page's modal, the phone's
+   overlord view). The request shows there as the message the overlord
+   received; nothing else summarizes it.
+3. **The overlord resolves it in its own conversation.** The description
+   wins over a default. If it contradicts a hint the user picked, or
+   something that changes the outcome is unknown, the overlord asks
+   there, briefly, and waits. No form is reopened, and no plain-code
+   guard checks picked hints: `overlord.md` ("Requests from a form")
+   says how to treat them (the user's decision).
+4. **The overlord acts through a cheap rlord tool** that does the
+   deterministic part (the folder exists, the config write, the launch)
+   and returns what changed, then says in one line what it did.
 
-The user stays in control of every option without having to set any of
-them. A new form or option should follow this loop: a describe field, hint
-fields with defaults, a `confirm_*` MCP tool that reopens the form, and
-`overlord.md` rules for when to use it. Anything that sends the overlord
-the user's words lands them in it (`App::land_in_overlord`) and sends
-through `ask::deliver`, so the overlay says it was only a message they
-could have typed. Reference implementation: `n` in the
-list (`tui/src/newform.rs`, `confirm_new_session`, `ask::format_request`).
-Forms go through the overlord: there is no form that does the same job
-without it (the user's call: the point of rlord is that things go to the
-overlord, not done by hand).
-The code-folder form (`tui/src/setupform.rs`, `confirm_setup`) is the
-second, with one difference: what the overlord only has to confirm is
-saved by plain code when the user confirms (`setup.apply`), without another
-overlord turn; every other send goes to the overlord. The fork form (`f`, `tui/src/forkform.rs`) has the same
-shape but no overlord turn and no `confirm_*` tool at all: it forks by
-plain code (`session.fork`), since its few options each have a safe
-default (the user's decision). Give it a `confirm_fork` if options grow.
+A form never saves by itself and never comes back pre-filled. A new
+form follows this loop: a describe field, hint fields with defaults, a
+`[rlord … request]` message (`ask.rs`), a plain-code tool for the
+overlord to act with, and `overlord.md` rules for when to ask and when
+to act. Reference: `n` in the list (`tui/src/newform.rs`,
+`ask::format_request`, `create_session`) and the code-folder form
+(`tui/src/setupform.rs`, `ask::format_setup_request`,
+`set_code_folder`; `rlord setup` sends the same request).
 
-## Show visible changes before asking the user to try them
-
-After a change to anything the user sees in rlord (the TUI, tmux bars and
-styles, the overlay, popups, the desktop web page), run `cargo xtask
-ui-shots` (`--tui` or `--web` for one; `--base <ref>` puts that ref's
-shots beside each, e.g. the round's starting commit). Write the round's
-notes first in `target/ui-shots/notes.toml` (a "what changed" summary and
-per-screen "what to look at"; format in `xtask/src/ui_shots_page.rs`).
-It writes one self-contained page (`target/ui-shots/index.html`, dark and
-light, clips inline). Publish it for the user as an Artifact, republished
-to the same link each round (otherwise give its path), before asking them
-to try the change. The phone page isn't on it yet: show the iOS UI tests'
-screenshots (`TEST_RUNNER_RLORD_SHOTS=DIR cargo xtask app test-ios`).
+The exception is a direct action on one session the user selected, with
+a few options that each have a safe default: the fork form (`f`,
+`tui/src/forkform.rs`) forks by plain code (`session.fork`), as stop
+and archive do (the user's decision). The overlord forks too
+(`fork_session`) when asked in words, and so does `rlord fork`.
 
 ## Review every PR before it merges
 

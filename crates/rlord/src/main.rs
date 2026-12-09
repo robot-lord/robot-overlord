@@ -2106,7 +2106,8 @@ fn setup_cmd(path: Option<String>, describe: Option<String>) -> Result<()> {
         return nav_overlord();
     }
     println!(
-        "sent to the overlord: it checks the folder and takes it from there. Carry on with it: \
+        "sent to the overlord: it checks the folder and saves it, asking you there first if it \
+         needs your yes. Carry on with it: \
          run `rlord` and press {}-O, or open the web UI (`rlord web`).",
         rlord_core::keys::alt_name()
     );

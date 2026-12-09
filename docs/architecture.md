@@ -617,9 +617,10 @@ hooks and `discover` keep the stored status to themselves.
   lock). With the setting off (however: the dialog, a reload, a
   restart), the next tick drops the `auto` jobs, logged as
   `limit_resume_cancelled`; asked-for ones stay. The resume message
-  fallback is `LimitsConfig::message`. Unset is off; the first-run setup
-  form offers it as an optional hint ("ask me later" by default;
-  `setup.apply {auto_resume}`, one config write with the folder), and a
+  fallback is `LimitsConfig::message`. Unset is off; the code-folder
+  form offers it as an optional row while it is unset ("ask me later"
+  by default; saved by plain code as the form is sent,
+  `limits.auto_resume`), and a
   dialog asks when a listed session is limited and `limits.auto_resume {on}` writes the
   answer to rlord's `config.toml` and takes it without a restart. The
   overlord's `set_auto_resume` tool calls the same method, only on the
@@ -970,9 +971,8 @@ shell gets.
   (`session_tools::tools`: `session_brief`, `related_sessions`,
   `session_summary`, `search_history`, `read_history`), then `mcp::tools()`
   without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
-  `mark_reviewed`, `recall`, the form answers `confirm_setup` /
-  `confirm_new_session`, `propose_session` (its form's submit counts as
-  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  `mark_reviewed`, `recall`, the user settings `set_code_folder` and
+  `set_auto_resume` (changed only on the user's word), `resume_after_limit`
   (overlord upkeep that fans out to every limited session), the import
   flow, and the
   overlord's own `search_history` / `read_history`). Descriptions in the
@@ -1085,7 +1085,7 @@ shell gets.
   action is the agent's permission prompt. A user who wants an action to
   run unasked allows it in their own agent settings.
 
-`create_session` and `propose_session` take the user's words (`prompt`)
+`create_session` takes the user's words (`prompt`)
 apart from the overlord's notes (`context`) and related sessions
 (`related`); `update_session` adds to them (`add_context`,
 `add_related`); `get_session` shows them as `background`. See "Session
@@ -1580,8 +1580,8 @@ hooks only through props the phone page doesn't pass (`Pane`'s
 `edit` is unused since the details panel took the edits.
 
 **The web as a UI target.** The overlord's UI tools (`goto_session`,
-`show_list`, `set_list_view`, `propose_session`, `confirm_new_session`,
-`confirm_setup`, `open_keys`, `go` on a launch) land on one *surface*:
+`show_list`, `set_list_view`, `open_keys`, `go` on a launch, and
+`set_code_folder`'s notice) land on one *surface*:
 the user's terminal (a tmux client), one web page (a browser tab's
 control socket), or one paired device (the phone, through the relay:
 "The phone as a surface" below).
@@ -1598,7 +1598,7 @@ control socket), or one paired device (the phone, through the relay:
   ui_target = "terminal" | "web"` prefers one whenever it is there. No
   surface: the tools fail naming both ways in. Each tool picks once and
   passes the choice down, every answer says where (`on`), and the other
-  surface gets a one-line `notice` for navigation and forms. When the web
+  surface gets a one-line `notice` for navigation and the key screen. When the web
   is the target nothing touches the terminal (no overlay to hide, no
   switch). `open_keys` prefers a terminal whatever the target (keys change
   only there); with only a page, the page shows them read-only.
@@ -1621,19 +1621,19 @@ control socket), or one paired device (the phone, through the relay:
   (op `page.pending`), handed over only when the page it was for closed
   without saying anything after it (each page answers a command with an
   empty `page.report`). The page's commands (`ui.ts`): `goto`,
-  `show_list`, `set_view`, `new_session`, `confirm_new_session`, `setup`,
-  `keys`, `notice`; a form command never replaces a form the user typed
-  into (a banner offers it).
+  `show_list`, `set_view`, `keys`, `notice`; `keys` never replaces a
+  form the user typed into (a banner offers it). No command opens a
+  form filled in by the overlord: forms hand off to it ("Input:
+  describe, then hand off" in CLAUDE.md).
 - *Hand-answered ops.* `ui.*` and `setup.*` stay forbidden families: the
   forms' ops that need them are answered in `web.rs` with their
-  arguments picked one by one (`form.setup`, `form.setup_save`,
-  `view.default`, `page.*`). `session.new` and `session.fork` take the
-  forms' fields only; a session the overlord proposed is launched by its
-  proposal id, and the daemon adds the overlord's background (`context`,
-  `related`, launched by the overlord) from its *proposal store* (the
-  last 8 `propose_session`s, `Daemon::proposals`), so a browser can't
-  write text a session is told is the overlord's. `overlord.new_session`
-  turns a plain `project` into the TUI form's wire shape. The forms'
+  arguments picked one by one (`form.setup`, `view.default`,
+  `page.*`). No op saves the code folder or launches a session from a
+  page: the forms send `overlord.new_session` and
+  `overlord.setup_request`. `session.fork` takes the fork form's fields
+  only, so a browser can't write text a session is told is the
+  overlord's. `overlord.new_session` turns a plain `project` into the
+  TUI form's wire shape. The forms'
   rules are the TUI's (`newform.rs`, `setupform.rs`), repeated in
   `ui/src/forms/hints.ts` and `setup.ts` and held to the daemon by
   fixtures (`ui_cmds.json`, `form_*.json`, written by `web_api.rs`);
@@ -1793,7 +1793,7 @@ paired. Its last use is the daemon's clock at a user-driven op from it or
 a `page.report` with `input`; one never used counts only while it has a
 live session. `ui::pick` takes devices beside pages by the same rule
 (`ui_target = "web"` covers both); `target_local` leaves them out for
-what needs this computer (`confirm_setup`, `open_keys`; the overlay is
+what needs this computer (`open_keys`; the overlay is
 the terminal's anyway), which then takes a terminal or page, or fails
 naming them. Answers say `"on": "phone"`; `ui.state` has `phone`, shaped
 like `web`. A device's command is the line `{"notify":"ui","to":
@@ -2446,15 +2446,16 @@ including when the active one hits a usage limit.
   `from` is `overlord`, or `session` with `by` (a worker's
   `send_to_session`; a delivery of mixed parts says `mixed`).
   `overlord.new_session` formats the list's `n` form as a
-  `[rlord new-session request]` message: `confirmed:`, the hints with
-  whether each was picked or defaulted, then the description verbatim;
-  `overlord.md` defines what the overlord does with one. On a contradiction
-  it calls `ui.confirm_new_session`, which reopens the form (TUI
-  `confirm_new_session` command) with corrected hints marked; sending it
-  back says `confirmed: yes`. This describe → propose → confirm loop is the
-  pattern for config-style input (CLAUDE.md). `rlord overlord ask` is the CLI.
-  Every TUI flow that hands the overlord the user's words (the `n` form
-  and its confirm round, the code-folder form's description, the import
+  `[rlord new-session request]` message: one hints line
+  (`ask::HINTS_LINE`: the description wins over a default; ask before
+  overriding a hint the user picked), the hints with whether each was
+  picked or defaulted, then the description verbatim; `overlord.md`
+  ("Requests from a form") defines what the overlord does with one. On
+  a contradiction it asks in its own conversation; no form is reopened.
+  This describe → hand off loop is the pattern for config-style input
+  (CLAUDE.md). `rlord overlord ask` is the CLI.
+  Every TUI flow that hands the overlord the user's words (the `n` form,
+  the code-folder form, the import
   offer's `y`) lands the user in the overlord: `App::land_in_overlord`
   asks `ui.overlord` with `show: true` (reopened, never toggled shut) on
   another thread (as `show_overlord` does for every other opening), so
@@ -2756,37 +2757,42 @@ could be suggested itself (not `$HOME` in any spelling, a system parent
 or a repo). Only the folders shown are `stat`-ed, and only when no
 privacy prompt guards them.
 
-It follows describe, then confirm (`tui/src/setupform.rs`), with one
-difference from the new-session form: the confirm saves by plain code
-(`setup.apply`, through `Config::set_code_dir`, which keeps the file as
-written). Every other send goes to the overlord
-(`overlord.setup_request`, the description optional; the request says
-by plain code whether the folder exists, or that macOS guards it), on
-the TUI and the web page alike: nothing is saved from the form without
-it. The overlord only proposes (`confirm_setup` reopens the form); it
-isn't called again. First run opens the form after the overlord
-dialog (or the model-upgrade or Remote Control dialog), only during that
-startup sequence, never when a dialog closes mid-session; `:setup`,
-and the overlord open it later. `rlord setup [PATH] [-d TEXT]` (the CLI)
-saves nothing: it sends the same `overlord.setup_request` (PATH as the
-user's pick, the configured `repo_roots`) and tells the user to carry on
-with the overlord (inside rlord's tmux it lands them in its overlay); with
-no overlord yet it says to run `rlord` first. The form
-opens at once with the configured roots (`setup.status`, cheap) and fills
-in the suggestion from another thread; it asks before creating a folder
-that doesn't exist. A folder macOS guards is saved unchecked
-(`checked: false`): checking or creating it would raise the prompt.
-`setup.apply` refuses what the suggestion never offers (a system or
-mount parent, a git repo where it can check), and takes `$HOME` itself
-only with `allow_home` (the form warns and asks twice). The
-form looks at the disk from the UI thread only under `$HOME`; anything
-else is "not checked here" and left to `setup.apply`.
-What saving rlord's own suggestion does with `repo_roots` is the
-daemon's call (`setup::default_roots`, returned as `roots_default` and
-used as given by the TUI): an old `["~"]` is dropped only
-until a folder has been saved once. An overlord proposal without
-`repo_roots` always leaves them. `confirm_setup` never reads the agents'
-files; the form loads the suggestion itself.
+It follows describe, then hand off (`tui/src/setupform.rs`, the web
+page's `CodeFolder.tsx`): every send goes to the overlord
+(`overlord.setup_request`, the description optional), on the TUI and
+the web page alike, and the form saves nothing itself. The request says
+by plain code where the folder stands (exists, doesn't exist yet, the
+whole home folder, or that macOS guards it) and how to keep each roots
+choice. The overlord saves with `set_code_folder` (`setup.set_code_folder`
+→ `setup::apply`, which keeps the config file as written via
+`Config::set_setup_at`), asking the user first in its own conversation
+before creating a folder (`create`) or taking `$HOME` (`allow_home`):
+the tool refuses both without the flag. Without a folder the tool saves
+nothing and returns rlord's suggestion (`setup::suggest`). A save pushes
+a one-line `notice` to the user's screen ("code folder: ~/ko · the repo
+finder scans it") and answers with `was` and `changed`. With no
+overlord the form says so and saves nothing. First run opens the form
+after the overlord dialog (or the model-upgrade or Remote Control
+dialog), only during that startup sequence, never when a dialog closes
+mid-session; `:setup` opens it later. First run's Esc records the skip
+by plain code (`setup.apply {skip}`: the user declining, not a save).
+`rlord setup [PATH] [-d TEXT]` (the CLI) saves nothing either: it sends
+the same `overlord.setup_request` (PATH as the user's pick, the
+configured `repo_roots`) and tells the user to carry on with the
+overlord (inside rlord's tmux it lands them in its overlay); with no
+overlord yet it says to run `rlord` first. The form opens at once with
+the configured roots (`setup.status`, cheap) and fills in the
+suggestion from another thread. A folder macOS guards is saved
+unchecked (`checked: false`): checking or creating it would raise the
+prompt. `setup::apply` refuses what the suggestion never offers (a
+system or mount parent, a git repo where it can check), and takes
+`$HOME` itself only with `allow_home`. The form looks at the disk from
+the UI thread only under `$HOME`; anything else is "not checked here".
+What sending rlord's own suggestion does with `repo_roots` is the
+daemon's call (`setup::default_roots`, returned as `roots_default`,
+which the form sends as the request's roots line): an old `["~"]` is
+dropped only until a folder has been saved once. `set_code_folder`
+without `repo_roots` always leaves them.
 
 ## Session creation
 
@@ -2818,23 +2824,19 @@ doesn't work it out again; it carries the branch name too
 (`methods::precheck_new`: the background's limits, the agent installed,
 Remote Control possible) run before any of this, so a launch that will
 be refused waits on no fetch; `session_new` runs the same function, the
-one set of checks. The overlord's proposal form (`propose_session`'s;
-there is no form to launch without the overlord) sends `session.new`
-from a thread of its own, one launch at a time, and reopens with the
-error if it fails. Editing its Base clears a `prefer` that came with a proposal. The
+one set of checks. No form launches a session: the `n` form hands its
+request to the overlord, which launches with `create_session`. The
 worktree is then `git worktree add --no-track -b <branch> <dir> <commit>`
 (`--no-track`: a private ref never becomes the upstream). An existing
 branch is checked out as it is. `[session] base = "head"` starts it at the main
 checkout's `HEAD`, with no fetch; `create_session`'s `base` names a branch (or
 `<remote>/<branch>`) to build on, or `"head"`; with `prefer` (`local`,
 `remote`), the side the user chose when that branch had diverged. It is also a hint on the
-`n` form, carried through the request, `confirm_new_session` and
-`propose_session` like the other hints. Left alone, the form shows and
-sends the configured `base` marked as a default, so it never overrides
-`[session] base`; only the user's pick or a confirmed change does. A
-`confirm_new_session` that leaves `base` out keeps it as the request
-sent it (with its `prefer`); only `""` puts it back to the configured
-default. No remote, offline, a
+`n` form, carried through the request like the other hints. Left
+alone, the form shows and sends the configured `base` marked as a
+default, so it never overrides `[session] base`; only the user's pick
+does, or a change the user agreed to in the overlord's conversation.
+No remote, offline, a
 failed fetch or no default branch fall back (to the last known commit,
 or to `HEAD`) and never refuse the launch; only a named `base` that has
 diverged or doesn't exist does, with both sides in the error. The
@@ -2852,8 +2854,7 @@ refs to sessions the work builds on (at most 8 per call, 16 per session,
 never an overlord). The notes and links are rows in `session_context`;
 `session.context_add` (`update_session` `add_context` / `add_related`)
 adds more later. A
-session the overlord launched (`create_session` sets `by_overlord`, as
-does the launch of `propose_session`'s form) has a background
+session the overlord launched (`create_session` sets `by_overlord`) has a background
 even with no notes (kv `context_on:<id>`), since the header carries the
 "you are the session the user asked for" line. Such a session whose
 branch started from the latest code gets one more row first, `source =

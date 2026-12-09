@@ -1,8 +1,9 @@
-**Status:** planned
+**Status:** in progress (built on `feat/web-ui-6`; real runs on each agent's overlord owed to the user, "Owed")
 
 # Forms hand off to the overlord
 
-A plan, no code yet. It replaces the "propose" and "confirm" steps of
+The plan below is Fable's; "The user's calls" overrides it where they
+differ. It replaces the "propose" and "confirm" steps of
 CLAUDE.md's "Input: describe, then confirm" with a hand-off: the form
 sends what the user typed to the overlord, the user lands in the
 overlord, and any back-and-forth happens there in conversation. The
@@ -22,6 +23,57 @@ The user's direction (2026-12-09):
 
 > the whole point of the project is to have things go to the overlord,
 > not be done manually.
+
+## The user's calls (2026-12-09)
+
+These override the plan below where they differ.
+
+1. **Fork stays plain code** (open question 1: no). The list's fork
+   action forks directly, with no overlord turn. Forking is easy for the
+   overlord too: `fork_session` (MCP, a worker tool that asks) and
+   `rlord fork` (CLI) already existed, and `overlord.md` routes "fork X"
+   to `fork_session`. Nothing added.
+2. **No picked-hint guard** (open question 3: no). `create_session`
+   takes no `request_id` or `overrides`; the `request_provenance` kv row
+   and `request_id:` line are gone. The user: the form's request, with
+   which hints were picked or defaulted, shows in the overlord's own
+   conversation as the prompt it was sent, and that is enough;
+   `overlord.md` ("Requests from a form") tells it how to treat picked
+   hints.
+3. **No summary of the sent request.** The request appears in the
+   overlord session as the message it received; the outbox line stays
+   as it was (sending, delivered, failed). Section 5's "outbox line
+   gains a plain-code summary" is dropped, and with it open question 7.
+4. **Rollout: the old path goes in this same change** (open question
+   8): `confirm_new_session`, `confirm_setup`, `propose_session`, the
+   reopened forms on TUI, web and phone, `form.setup_save` and
+   `session.new` on the page. `setup.apply` stays only for the first
+   run's skip. Real runs on Claude Code, Codex and OpenCode overlords
+   are owed to the user ("Owed").
+5. **`propose_session` goes** (open question 2: as recommended).
+6. Open questions 4 and 5 as recommended: the auto-resume row stays
+   saved by plain code as the form is sent; one tool for the code
+   folder (`set_code_folder` without a folder suggests).
+7. **Form copy, final** (the user: don't choke forms with verbose copy;
+   minimal labels):
+   - New session: the description field is labelled "Prompt", with the
+     placeholder `Describe the session you want to create: "Make me a
+     session named data-analytics for working on our KPI pipeline in my
+     data-science repo"`. Hint fields are simply labelled optional. The
+     explanatory paragraph ("Optional hints: leave them as they are and
+     the overlord works them out… Your description wins…") is removed,
+     and Fable's "Skip any of these…" line is not added. The approved
+     line under the title stays: "Sends this to the overlord, which
+     starts the session. You can also ask the overlord or any of your
+     sessions to start one."
+   - Code folder: only the approved line under the title ("Sends this
+     to the overlord, which checks the folder and updates your
+     settings."); Fable's "If the folder doesn't exist or something is
+     unclear, the overlord asks you there." is dropped. Field labels
+     short, with the same "optional" marker (no "(optional, for the
+     overlord)").
+   - Fork: no copy line (Fable's "Forks this session right away. You
+     can also ask the overlord to fork one." is dropped).
 
 It builds on `docs/working/web-desktop.md`, Decisions 2026-12-09 (no
 manual form anywhere; the code-folder form and `rlord setup PATH` go
@@ -146,7 +198,7 @@ description:
 fix the login flake
 ```
 
-**In-form guidance** (copy for the user to approve, except the first):
+**In-form guidance** (*superseded by call 7*; copy for the user to approve, except the first):
 
 - Under the title, approved 2026-12-09, unchanged: "Sends this to the
   overlord, which starts the session. You can also ask the overlord or
@@ -185,7 +237,7 @@ Folder states, all by plain code: `exists`, `doesn't exist yet`,
 `picked by the user`, `suggested by rlord`, `current setting` (the
 `proposed by the overlord` source goes: no form carries a proposal).
 
-**In-form guidance** (copy for the user to approve):
+**In-form guidance** (*superseded by call 7*; copy for the user to approve):
 
 - Under the title, the placeholder from decision 4, still awaiting
   approval: "Sends this to the overlord, which checks the folder and
@@ -233,7 +285,8 @@ backbone"). The overlord already forks on a request in words
 (`fork_session`).
 
 One muted line under the title, for approval: "Forks this session right
-away. You can also ask the overlord to fork one."
+away. You can also ask the overlord to fork one." *Dropped (call 7): no
+copy line.*
 
 If the user wants it through the overlord for consistency (open
 question 1): the form sends a `[rlord fork request]` (session, prompt,
@@ -291,7 +344,7 @@ the repo finder scans it", the TUI's status line of today.
 - `get_session_defaults`: its description, `methods.rs`'s `scan_note`
   and `find_repos`' note name `set_code_folder` instead of
   `confirm_setup`.
-- Optional guard, **recommended** (open question 3): the daemon keeps
+- *Not built (call 2).* Optional guard, **recommended** (open question 3): the daemon keeps
   the last form request's picked hints (the `request_provenance` kv
   row, cut down to `chosen` and the picked values; the message keeps
   its `request_id:` line for this). `create_session` takes an optional
@@ -411,7 +464,8 @@ permission prompt, or didn't start): the form stays with what was
 typed and shows why, as today (`setup_send`/`poll_setup_send`, the
 page's `await` before `close()`).
 
-**The request in view.** The agents fold a multi-line paste into a
+**The request in view.** *Dropped (call 3): the request shows only as
+the message the overlord received.* The agents fold a multi-line paste into a
 placeholder, so the pasted message itself doesn't read as the request.
 Extend the outbox line (`ask::Outbox`, `overlord.outbox`) with a
 plain-code summary, built where the message is formatted:
@@ -589,6 +643,8 @@ the three front ends, then docs.
 
 ## Open questions for the user
 
+All answered 2026-12-09: see "The user's calls" at the top.
+
 1. **Fork through the overlord?** Recommend no: keep `f` plain code, as
    a direct action on one session, and add the one guidance line. The
    overlord already forks when asked in words.
@@ -623,8 +679,62 @@ the three front ends, then docs.
 
 ## Progress
 
-- 2026-12-09: plan written. Nothing built.
+- 2026-12-09: plan written.
+- 2026-12-09: the user's calls (above); built on `feat/web-ui-6`:
+  - Daemon: the three tools, their `ui.*` methods, the proposal store,
+    the `request_provenance` and `confirm_pending` kv rows, the page's
+    `form.setup_save` and `session.new` ops are gone. Form requests open
+    with one hints line (`ask::HINTS_LINE`) and lose `confirmed:` and
+    `request_id:`; the setup request says when the folder is the whole
+    home folder. `set_code_folder` added (`setup::set_code_folder`,
+    `MUTATING`, `WORKER_HIDDEN`), with a one-line notice on the user's
+    screen and `on`, `was`, `changed` in its answer. `waiting_on_user`
+    lost the reopened-form hour.
+  - `overlord.md`: "Requests from a form", the setup bullets, the tool
+    list and routing row; tests check both headers and that the three
+    tools are never named again.
+  - Remote API level 3 (`web::API`, the engine's `API_MIN`/`API_MAX`,
+    `remote_api.json` without `session.new`).
+  - TUI, web page, phone and the iOS UI test: the reopened forms and the
+    proposal form removed; the copy in call 7.
+  - CLAUDE.md "Input: describe, then hand off to the overlord";
+    `docs/architecture.md`, `docs/guide.md`, `rlord setup`'s closing
+    line.
 
 ## Owed
 
-- Everything above. The user's answers to the open questions first.
+- **Real runs on each agent's overlord** (the user; no agent may run
+  them). On a scratch rlord, once each with the active overlord on
+  Claude Code, Codex and OpenCode:
+  1. `n`, Prompt only ("fix the login flake in web"), hints left alone:
+     it launches one session at once in the right repo and replies in
+     one line; no question asked.
+  2. `n`, pick the agent hint `claude`, and write "…on Codex" in the
+     Prompt: it asks which agent you meant and launches nothing until
+     you answer; after "Codex", it launches on Codex and says it
+     changed the hint.
+  3. `n`, Prompt with "launch as is": no question, launched as sent.
+  4. Ask in words "start a session on the auth bug" with no repo it can
+     find: it says its plan in one line and waits for a yes.
+  5. Code folder form (`:setup`), pick an existing folder: it saves at
+     once (`set_code_folder`), the list's status line shows "code
+     folder: … · the repo finder scans it", and its reply says what
+     changed.
+  6. Code folder form, type a folder that doesn't exist: it asks
+     whether to create it; on yes it saves with `create` and the folder
+     exists.
+  7. Code folder form, pick your home folder: it asks first; on yes it
+     saves with `allow_home`.
+  8. Code folder form, pick a git repo: it passes on the refusal in one
+     line and asks which folder you meant.
+  9. `rlord setup ~/somewhere` from a plain terminal: the overlord
+     handles it as in 5 or 6.
+  10. "Set up rlord" in words with no folder: it calls `set_code_folder`
+      with nothing, offers the suggestion in one line, saves on yes.
+  11. "Fork X to try another approach": it forks with `fork_session`;
+      the list's `f` still forks at once with no overlord turn.
+  Watch for: asking when nothing is unclear, acting on a picked hint
+  the Prompt contradicts, or calling a removed tool.
+- Reconcile when the user calls this effort done: CLAUDE.md and
+  `docs/architecture.md` already describe the loop, so this doc goes
+  to the archive (residue only if a real run turns something up).

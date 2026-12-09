@@ -524,6 +524,12 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
    needed. A separate planning pass designs it; until then
    `confirm_setup` and `setup.apply`-on-confirm stay as they are. The
    review page (`ui-shots`) is regenerated after it.
+   - *Built 2026-12-09* (`docs/working/overlord-forms.md`): the forms
+     hand off to the overlord; `confirm_new_session`, `confirm_setup`
+     and `propose_session` are gone (settling decision 3's flag: the
+     proposal form went too), and the overlord saves the code folder
+     with `set_code_folder`. Decision 4's save path (`setup.apply` on
+     the user's confirm, `form.setup_save`) is superseded.
 
 ## Open questions (as asked; decided above)
 
@@ -973,12 +979,10 @@ Everything still owed by this effort, in one place (earlier rounds'
 items kept below by round for their detail).
 
 **The user's calls**
-- The describe-then-confirm redesign (decision 7): its plan, then the
-  forms, `overlord.md`, CLAUDE.md's "Input: describe, then confirm" and
-  the review page regenerated.
-- Keep `propose_session` (the overlord's filled-in proposal form, the
-  last form shaped like the old manual one) or drop it for
-  `confirm_new_session` alone (decision 3 of 2026-12-09).
+- ~~The describe-then-confirm redesign (decision 7)~~ and ~~keep or
+  drop `propose_session`~~: settled and built 2026-12-09
+  (`docs/working/overlord-forms.md`, which carries what is still owed:
+  real runs on each agent's overlord).
 - Look at the review page (`cargo xtask ui-shots --web --base
   origin/feature/web`: rounds 0 to 5 before and after, dark and light,
   with clips), to confirm or correct the gap
