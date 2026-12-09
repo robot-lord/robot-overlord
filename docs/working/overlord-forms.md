@@ -700,6 +700,12 @@ All answered 2026-12-09: see "The user's calls" at the top.
   - CLAUDE.md "Input: describe, then hand off to the overlord";
     `docs/architecture.md`, `docs/guide.md`, `rlord setup`'s closing
     line.
+  - Gates: fmt, clippy `-D warnings`, `RLORD_TMUX_TESTS=1 cargo test
+    --workspace` (1414), check-deps, web check (265), web e2e (41), web
+    build `--app` + check-app, app test-e2e (6), app test-ios (succeeded;
+    3 of its 4 UI tests skip without `TEST_RUNNER_RLORD_SHOTS`, so the
+    edited screenshot step wasn't run). Review page regenerated
+    (`cargo xtask ui-shots --base origin/feature/web`).
 
 ## Owed
 
