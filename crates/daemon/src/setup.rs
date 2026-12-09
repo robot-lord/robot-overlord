@@ -329,10 +329,10 @@ pub(crate) fn set_code_folder(d: &Daemon, params: &Value) -> Result<Value> {
         "code folder: {} · the repo finder scans it",
         contract_tilde(r["code_dir"].as_str().unwrap_or_default())
     );
-    d.ui_cmd_to(
-        &crate::ui::target(d),
-        json!({"cmd": "notice", "text": text}),
-    );
+    let to = crate::ui::target(d);
+    d.ui_cmd_to(&to, json!({"cmd": "notice", "text": text}));
+    let mut r = r;
+    r["on"] = json!(to.name());
     Ok(r)
 }
 

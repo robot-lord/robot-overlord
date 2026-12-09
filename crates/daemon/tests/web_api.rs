@@ -955,13 +955,7 @@ fn the_overlords_ui_tools_land_on_a_page() {
     for (name, args) in [
         ("show_list", json!({})),
         ("set_list_view", json!({"query": "tag:web"})),
-        ("propose_session", json!({"name": "x", "prompt": "p"})),
         ("goto_session", json!({"session": "alpha"})),
-        (
-            "confirm_new_session",
-            json!({"description": "d", "changed": [], "note": "n"}),
-        ),
-        ("confirm_setup", json!({"code_dir": "/tmp"})),
         ("open_keys", json!({})),
     ] {
         let got = tool(&r.sock, name, args);
@@ -1023,57 +1017,48 @@ fn the_overlords_ui_tools_land_on_a_page() {
     tool(&r.sock, "show_list", json!({}));
     assert_eq!(stream.next_ui()["cmd"]["cmd"], "show_list");
 
-    // propose_session: the form, with the background kept back by id.
+    // set_code_folder: without a folder it saves nothing and suggests;
+    // with one it saves (its checks are setup.rs's) and tells the page.
+    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tool(&r.sock, "set_code_folder", json!({"repo_roots": []}))["result"].clone();
+    assert_eq!(t["saved"], false, "{t}");
+    assert!(t.get("suggestion").is_some(), "{t}");
+    let code = env().join("home").join("tool-code");
+    let e = method_error(&tool(
+        &r.sock,
+        "set_code_folder",
+        json!({"code_dir": code.to_str().unwrap()}),
+    ));
+    assert!(e.contains("create it?"), "{e}");
+    let e = method_error(&tool(
+        &r.sock,
+        "set_code_folder",
+        json!({"code_dir": env().join("home").to_str().unwrap()}),
+    ));
+    assert!(e.contains("whole home folder"), "{e}");
     let t = on_web(
         &tool(
             &r.sock,
-            "propose_session",
-            json!({"name": "x", "prompt": "do it", "context": "the overlord's note", "related": ["alpha"]}),
+            "set_code_folder",
+            json!({"code_dir": code.to_str().unwrap(), "create": true, "repo_roots": []}),
         ),
-        "propose_session",
+        "set_code_folder",
     );
+    assert_eq!(
+        (t["saved"].as_bool(), t["created"].as_bool()),
+        (Some(true), Some(true)),
+        "{t}"
+    );
+    assert_eq!(t["changed"][0], "code_dir", "{t}");
+    assert!(code.is_dir());
     let c = stream.next_ui();
-    assert_eq!(c["cmd"]["cmd"], "new_session");
-    assert_eq!(c["cmd"]["prefill"]["prompt"], "do it");
-    assert_eq!(c["cmd"]["prefill"]["related_names"], json!(["alpha"]));
-    let id = c["cmd"]["prefill"]["proposal"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(t["proposed"]["proposal"], id.as_str());
-
-    let t = on_web(
-        &tool(
-            &r.sock,
-            "confirm_new_session",
-            json!({"description": "a web thing", "agent": "codex", "changed": ["agent"],
-                   "note": "codex, as you said"}),
-        ),
-        "confirm_new_session",
+    assert_eq!(c["page"], "p1-aaaa");
+    assert_eq!(c["cmd"]["cmd"], "notice");
+    assert_eq!(
+        c["cmd"]["text"],
+        "code folder: ~/tool-code · the repo finder scans it"
     );
-    let c = stream.next_ui();
-    assert_eq!(c["cmd"]["cmd"], "confirm_new_session");
-    assert_eq!(c["cmd"]["prefill"], t["shown"]);
-    assert_eq!(c["cmd"]["prefill"]["resolved"], json!(["agent"]));
-
-    on_web(
-        &tool(
-            &r.sock,
-            "confirm_setup",
-            json!({"code_dir": "/tmp", "note": "n"}),
-        ),
-        "confirm_setup",
-    );
-    let c = stream.next_ui();
-    assert_eq!(c["cmd"]["cmd"], "setup");
-    assert!(
-        c["cmd"]["prefill"]["code_dir"]
-            .as_str()
-            .unwrap()
-            .ends_with("tmp"),
-        "{c}"
-    );
-    assert!(c["cmd"]["status"].is_object());
+    drop(config);
 
     // The key screen: read-only in the page, and the answer says so.
     let t = on_web(
@@ -1241,35 +1226,9 @@ fn the_forms_ops_and_fixtures() {
     assert!(setup["suggest"].is_object(), "{setup}");
     fixture("form_setup", &setup);
 
-    // form.setup_save: `skip` isn't the browser's (dropped, so this asks
-    // for a folder); a folder is saved to config.toml (a scratch one).
-    let config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-    let e = method_error(&op(&r.sock, "form.setup_save", json!({"skip": true})));
-    assert!(e.contains("code_dir"), "{e}");
-    let code = env().join("home").join("code");
-    let e = method_error(&op(
-        &r.sock,
-        "form.setup_save",
-        json!({"code_dir": code.to_str().unwrap()}),
-    ));
-    assert!(e.contains("create it?"), "{e}");
-    let saved = res(
-        "form.setup_save",
-        json!({"code_dir": code.to_str().unwrap(), "roots": "follow", "create": true}),
-    );
-    assert_eq!(saved["created"], true, "{saved}");
-    assert!(code.is_dir());
-    let cfg = std::fs::read_to_string(saved["config"].as_str().unwrap()).unwrap();
-    assert!(cfg.contains("code_dir"), "{cfg}");
-    drop(config);
-
     // The launches and the requests reach their methods (no tmux or
     // overlord here: they fail there, not at the allow-list).
     for (o, args) in [
-        (
-            "session.new",
-            json!({"project": "/tmp", "name": "n", "agent": "claude"}),
-        ),
         ("session.fork", json!({"ref": "alpha"})),
         (
             "overlord.new_session",
@@ -1282,14 +1241,6 @@ fn the_forms_ops_and_fixtures() {
     ] {
         method_error(&op(&r.sock, o, args));
     }
-    // A proposal the daemon doesn't have is refused before anything starts.
-    let e = method_error(&op(
-        &r.sock,
-        "session.new",
-        json!({"project": "/tmp", "proposal": "p99"}),
-    ));
-    assert!(e.contains("too old"), "{e}");
-
     // One of each UI command, as a page gets them.
     let mut stream = WebStream::open(&r.sock);
     ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
@@ -1307,27 +1258,6 @@ fn the_forms_ops_and_fixtures() {
         json!({"query": "tag:web", "select": "alpha", "show": false}),
     );
     take(&mut stream, "set_view");
-    tool(
-        &r.sock,
-        "propose_session",
-        json!({"project": "/tmp", "name": "n", "agent": "claude", "model": "opus", "branch": "b",
-               "prompt": "p", "context": "c", "related": ["alpha"], "workspace": false,
-               "base": "main", "prefer": "local"}),
-    );
-    take(&mut stream, "new_session");
-    tool(
-        &r.sock,
-        "confirm_new_session",
-        json!({"description": "d", "project": "/tmp", "agent": "codex", "model": "", "workspace": false,
-               "tags": ["web"], "base": "main", "prefer": "local", "changed": ["agent"], "note": "n"}),
-    );
-    take(&mut stream, "confirm_new_session");
-    tool(
-        &r.sock,
-        "confirm_setup",
-        json!({"code_dir": "/tmp", "repo_roots": ["/tmp"], "description": "d", "changed": ["code_dir"], "note": "n"}),
-    );
-    take(&mut stream, "setup");
     tool(&r.sock, "open_keys", json!({"key": "keys.quit"}));
     take(&mut stream, "keys");
     // goto (the session isn't running and can't be started here, so the
@@ -1338,7 +1268,7 @@ fn the_forms_ops_and_fixtures() {
     );
     cmds.insert(
         "notice".into(),
-        json!({"cmd": "notice", "text": "the overlord opened a new-session form in the terminal"}),
+        json!({"cmd": "notice", "text": "code folder: ~/ko · the repo finder scans it"}),
     );
     fixture("ui_cmds", &Value::Object(cmds));
 }
@@ -1390,7 +1320,6 @@ fn a_device_reaches_only_the_remote_ops() {
             "keys.list",
             "term.theme",
             "form.setup",
-            "form.setup_save",
             "overlord.setup_request",
             "device.list",
             "device.pair",
@@ -1980,22 +1909,13 @@ fn a_paired_phone_is_a_surface() {
     on_phone(
         &tool(
             &r.sock,
-            "propose_session",
-            json!({"name": "x", "prompt": "p"}),
+            "set_list_view",
+            json!({"sort": "state", "show": false}),
         ),
-        "propose_session",
-    );
-    assert_eq!(stream.next_ui()["cmd"]["cmd"], "new_session");
-    on_phone(
-        &tool(
-            &r.sock,
-            "confirm_new_session",
-            json!({"description": "from the phone", "changed": [], "note": "n"}),
-        ),
-        "confirm_new_session",
+        "set_list_view",
     );
     let c = stream.next_ui();
-    assert_eq!(c["cmd"]["cmd"], "confirm_new_session");
+    assert_eq!(c["cmd"]["cmd"], "set_view");
     let t = tool(&r.sock, "get_ui_state", json!({}))["result"].clone();
     assert_eq!(t["target"], "phone");
     assert_eq!(t["phone"]["open"], true);
@@ -2003,7 +1923,7 @@ fn a_paired_phone_is_a_surface() {
     // Parked: the last command, handed to the phone's next `page.pending`
     // once (its live session never had it).
     let got = op_remote(&r.sock, PHONE, "page.pending", json!({}));
-    assert_eq!(got["result"]["cmd"], "confirm_new_session", "{got}");
+    assert_eq!(got["result"]["cmd"], "set_view", "{got}");
     assert_eq!(
         op_remote(&r.sock, PHONE, "page.pending", json!({}))["result"],
         Value::Null
@@ -2074,8 +1994,8 @@ fn a_paired_phone_is_a_surface() {
     assert_eq!((&s["target"], &s["phone"]), (&json!("web"), &Value::Null));
 }
 
-/// What needs a screen on this computer (the code-folder form, the key
-/// screen) never goes to a phone: it takes a terminal or a page, and with
+/// What needs a screen on this computer (the key screen) never goes to a
+/// phone: it takes a terminal or a page, and with
 /// only a phone it fails naming the ways in.
 #[test]
 fn screens_on_this_computer_never_go_to_a_phone() {
@@ -2084,28 +2004,16 @@ fn screens_on_this_computer_never_go_to_a_phone() {
     paired(&r.sock, json!([{"id": PHONE, "name": "p", "linked": true}]));
     op_remote(&r.sock, PHONE, "page.report", json!({"input": true}));
     assert_eq!(ui_state(&r.sock)["target"], "phone");
-    for (name, args) in [
-        ("confirm_setup", json!({"code_dir": "/tmp"})),
-        ("open_keys", json!({})),
-    ] {
-        let e = method_error(&tool(&r.sock, name, args));
-        assert!(
-            e.contains("phone") && e.contains("rlord web") && e.contains("terminal"),
-            "{name}: {e}"
-        );
-    }
+    let e = method_error(&tool(&r.sock, "open_keys", json!({})));
+    assert!(
+        e.contains("phone") && e.contains("rlord web") && e.contains("terminal"),
+        "{e}"
+    );
     // With a page open (used before the phone): the page.
     ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
     std::thread::sleep(Duration::from_millis(1100));
     op_remote(&r.sock, PHONE, "page.report", json!({"input": true}));
     assert_eq!(ui_state(&r.sock)["target"], "phone");
-    let t = tool(&r.sock, "confirm_setup", json!({"code_dir": "/tmp"}));
-    assert_eq!(t["result"]["on"], "web", "{t}");
-    let c = stream.next_ui();
-    assert_eq!(
-        (&c["page"], &c["cmd"]["cmd"]),
-        (&json!("p1-aaaa"), &json!("setup"))
-    );
     let t = tool(&r.sock, "open_keys", json!({}));
     assert_eq!(t["result"]["on"], "web", "{t}");
     assert_eq!(stream.next_ui()["cmd"]["cmd"], "keys");
@@ -2299,7 +2207,7 @@ fn pane_open_from_a_device() {
         "web.hello",
         json!({"protocol": plugin::WEB_PROTOCOL, "version": "x"}),
     );
-    assert_eq!(h["api"], 2);
+    assert_eq!(h["api"], 3);
     let idem = h["idempotent"].as_array().unwrap();
     assert!(
         idem.contains(&json!("pane.open")) && idem.contains(&json!("pane.take")),
