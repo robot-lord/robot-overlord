@@ -240,10 +240,14 @@ impl Daemon {
             cfg.tmux.profile_env = c.tmux.profile_env.take();
             *c = cfg;
         });
-        let problems = self.bind_nav_keys();
+        let report = self.bind_nav_keys();
         profile::sync_all(self, false);
         overlord::style(&self.db(), &self.config());
-        Ok(json!({"reloaded": true, "nav_problems": problems}))
+        Ok(json!({
+            "reloaded": true,
+            "nav_problems": report.messages(),
+            "back_blocked": report.blocked,
+        }))
     }
 
     /// Push a UI command to TUIs; park it for the next TUI if none is up.
@@ -289,7 +293,7 @@ impl Daemon {
     /// Install the navigation bindings on the tmux server. Best-effort: no
     /// server yet (nothing running) is normal at daemon start; we retry on
     /// every session launch.
-    pub fn bind_nav_keys(&self) -> Vec<String> {
+    pub fn bind_nav_keys(&self) -> nav_keys::Report {
         let cfg = self.config();
         // Terminals moving or changing focus tell the attention queue.
         // (Never from tests: they must not touch rlord's own server.)
@@ -317,7 +321,8 @@ impl Daemon {
                 cfg.tmux.overlord_switch
             ));
         }
-        self.nav_problems(&report, other)
+        self.nav_problems(&report, other);
+        report
     }
 
     /// What stops rlord's back and overlord keys (`nav_keys::Report`):
@@ -326,7 +331,7 @@ impl Daemon {
     /// this covers what changes while it runs (config.toml edited and
     /// reloaded, a profile re-imported with that key as its prefix). Once
     /// fixed, the list's stale notice is cleared.
-    fn nav_problems(&self, report: &nav_keys::Report, other: Vec<String>) -> Vec<String> {
+    fn nav_problems(&self, report: &nav_keys::Report, other: Vec<String>) {
         let msgs = report.messages();
         let mut st = self.nav_state.lock().expect("nav mutex");
         let logged: Vec<String> = msgs.iter().chain(&other).cloned().collect();
@@ -351,7 +356,6 @@ impl Daemon {
                 .send(json!({"notify": "ui", "cmd": cmd}).to_string());
             st.said.clone_from(&msgs);
         }
-        msgs
     }
 
     /// `keys.option_char`: whether the one-time Option-as-Meta notice was
@@ -1131,7 +1135,7 @@ impl Daemon {
             "admin.reset" => ui::reset(self, params),
             "tmux.profile" => profile::profile(self, params),
             "tmux.profile_mode" => profile::profile_mode(self, params),
-            "tmux.reload" => profile::reload(self),
+            "tmux.reload" => profile::reload(self).and_then(refuse_blocked),
             "ui.overlay.close_on" => ui::close_overlay_on(self, params),
             "ui.overlay.report" => {
                 // The overlay closed itself (Option-O inside it, or exit).
@@ -1158,7 +1162,7 @@ impl Daemon {
             "overlord.outbox" => Ok(self.outbox.view()),
             "keys.list" => ui::keys_list(self),
             "keys.option_char" => self.option_char_seen(params),
-            "config.reload" => self.reload_config(),
+            "config.reload" => self.reload_config().and_then(refuse_blocked),
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
@@ -1710,6 +1714,19 @@ fn take_status_filter(params: &mut Value) -> Option<(Vec<Overlay>, Vec<String>)>
         params["status"] = json!([]);
     }
     Some((taken, others))
+}
+
+/// A reload (`config.reload`, `tmux.reload`) after which the back key
+/// doesn't work (`back_blocked`): an error for the caller, saying why.
+/// The rest of it applied, and rlord's earlier back key stays bound
+/// (`tmux::bind_nav_keys`), so the user is never left without one.
+fn refuse_blocked(v: Value) -> Result<Value> {
+    match v["back_blocked"].as_str() {
+        Some(why) => {
+            anyhow::bail!("{why}. Until it's fixed, rlord keeps the back key it had bound before")
+        }
+        None => Ok(v),
+    }
 }
 
 #[cfg(test)]
@@ -3382,5 +3399,19 @@ mod tests {
         let s = get();
         assert_eq!(s.agent_session.as_deref(), Some("thread-3"));
         assert_eq!(s.status, rlord_core::types::Status::Idle);
+    }
+
+    /// A reload leaving the back key blocked is an error for the caller,
+    /// saying why; otherwise its result passes through.
+    #[test]
+    fn a_reload_that_blocks_the_back_key_is_refused() {
+        let ok = json!({"reloaded": true, "back_blocked": null});
+        assert_eq!(super::refuse_blocked(ok.clone()).unwrap(), ok);
+        let e = super::refuse_blocked(json!({"back_blocked": "back is off"})).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.starts_with("back is off.") && e.contains("keeps the back key"),
+            "{e}"
+        );
     }
 }

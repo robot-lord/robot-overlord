@@ -481,6 +481,9 @@ enum Command {
         /// A form's request is on its way: show it until delivered.
         #[arg(long)]
         outbox: bool,
+        /// The Option-character fallback is on (the daemon works it out)
+        #[arg(long)]
+        option_chars: bool,
     },
 }
 
@@ -682,10 +685,22 @@ fn main() -> Result<()> {
             let env = std::env::var("RLORD_TMUX_PROFILE").ok();
             let bin = methods::rlord_bin();
             let checked = nav_keys::bind_and_check(&cfg, Some(&bin), Profile::Read(env.as_deref()));
-            for (k, v) in cfg.tmux.bindings() {
-                println!("{k:<6} → rlord nav {v}");
+            if checked.no_server {
+                anyhow::bail!(
+                    "rlord's tmux server isn't running: nothing to bind on (start rlord first)"
+                );
             }
-            for m in checked.messages().iter().chain(&checked.skipped) {
+            for (k, v) in cfg.tmux.bindings() {
+                match checked.conflicts.iter().find(|c| c.key == k) {
+                    Some(c) if c.rejected => {
+                        println!("{k:<6} REJECTED by tmux: {}", c.bound_to)
+                    }
+                    Some(c) => println!("{k:<6} SKIPPED — already bound to: {}", c.bound_to),
+                    None => println!("{k:<6} → rlord nav {v}"),
+                }
+            }
+            // (Including a back key that is off or held: say why.)
+            for m in checked.messages() {
                 println!("{m}");
             }
             Ok(())
@@ -741,7 +756,11 @@ fn main() -> Result<()> {
             channel,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
-        Command::Overlay { token, outbox } => rlord_tui::run_overlay(token, outbox),
+        Command::Overlay {
+            token,
+            outbox,
+            option_chars,
+        } => rlord_tui::run_overlay(token, outbox, option_chars),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()
@@ -1569,6 +1588,11 @@ fn tmux_import(dry_run: bool, remove: bool) -> Result<()> {
             for m in v["nav_problems"].as_array().into_iter().flatten() {
                 println!("{}", m.as_str().unwrap_or_default());
             }
+        }
+        // The daemon answered: applied, but the back key no longer works
+        // (the profile's prefix took it).
+        Err(e) if format!("{e:#}").starts_with("daemon error:") => {
+            anyhow::bail!("rlord's tmux reloaded, but: {e:#}")
         }
         Err(e) => println!("not applied yet ({e:#}): it applies when rlord's daemon starts"),
     }

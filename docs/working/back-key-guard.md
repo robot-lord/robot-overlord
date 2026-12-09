@@ -49,6 +49,14 @@ Branch `back-key-guard`, PR #106 (1.26.0).
   First press: `rlord nav` checks the server flag `@rlord-option-notice`,
   then `keys.option_char` (kv `option_char_notice`), shows the hint on the
   pressing terminal (`display-message -d 15000`), then marks it.
+- Review round 2: keys compare however spelled (`keys::same_key`, one
+  helper); with no `home` key bound, the earlier `home` binding is kept
+  and `config.reload`/`tmux.reload` return the error (`refuse_blocked`);
+  fallbacks skip the user's `rlord-user` bindings too; `bind_nav_keys`
+  returns the root keys (`NavBind`), no second `list-keys`; `rlord tmux
+  bind` marks skipped/rejected keys and fails without a server; the
+  overlay gets `--option-chars` from the daemon (no `defaults read` per
+  open).
 - Daemon tests no longer bind nav keys on a real tmux server
   (`cfg!(test)` guard in `Daemon::bind_nav_keys`).
 
@@ -70,7 +78,10 @@ Branch `back-key-guard`, PR #106 (1.26.0).
   `RLORD_TMUX_PROFILE`, which may differ from the daemon's
   (`tmux.profile_mode`); the daemon's own check uses its value.
 - A `back` that breaks while running (config reload, re-import) only gets a
-  status-line notice and a log error, not a blocking screen.
+  status-line notice, a log error and an error to the reload's caller, not
+  a blocking screen. The earlier `home` binding is kept only when no new
+  one gets bound: a new back key that binds but is dead in profile
+  sessions (the profile's prefix) replaces it.
 - Up-front syntax checking catches only list-style spellings (`alt-`,
   `ctrl-`, `meta-`, `shift-`); other bad keys are caught when tmux rejects
   them (inside rlord's tmux, not before exec).

@@ -10,7 +10,7 @@
 //! bind`, the daemon): it binds the keys and reports. The rest is pure.
 
 use crate::config::{Config, ProfileMode, TmuxKeys};
-use crate::keys::Key;
+use crate::keys::{same_key, Key};
 use crate::tmux::KeyConflict;
 
 /// Why a key rlord needs doesn't work.
@@ -119,14 +119,14 @@ pub fn issues(
                 ("prev", &keys.prev),
                 ("overlord", &keys.overlord),
             ];
-            if let Some((other, _)) = later.iter().find(|(_, k)| same(k, key)) {
+            if let Some((other, _)) = later.iter().find(|(_, k)| same_key(k, key)) {
                 out.push(issue(Problem::Taken(format!(
                     "it's also [tmux] {other}, which wins"
                 ))));
                 continue;
             }
         }
-        if let Some(c) = conflicts.iter().find(|c| same(&c.key, key)) {
+        if let Some(c) = conflicts.iter().find(|c| same_key(&c.key, key)) {
             let problem = if c.rejected {
                 Problem::Invalid(format!("tmux says: {}", clip(&c.bound_to)))
             } else if c.bound_to == "your tmux prefix" {
@@ -140,7 +140,7 @@ pub fn issues(
             out.push(issue(problem));
             continue;
         }
-        if profile_prefixes.iter().any(|p| same(p, key)) {
+        if profile_prefixes.iter().any(|p| same_key(p, key)) {
             out.push(issue(Problem::Taken(
                 "it's the prefix of your imported tmux profile (`rlord tmux import`)".into(),
             )));
@@ -185,7 +185,7 @@ pub fn suggest(bad: &str, busy: &[String]) -> Option<&'static str> {
     const CANDIDATES: &[&str] = &["M-d", "M-q", "M-h", "M-j", "F12"];
     CANDIDATES
         .iter()
-        .find(|c| !same(c, bad) && !busy.iter().any(|b| same(b, c)))
+        .find(|c| !same_key(c, bad) && !busy.iter().any(|b| same_key(b, c)))
         .copied()
 }
 
@@ -216,7 +216,7 @@ pub fn busy(
         .chain(conflicts.iter().map(|c| c.key.clone()))
         .chain(profile_prefixes.iter().cloned())
         // (Its own binding is rlord's, not in the way.)
-        .chain(root.iter().filter(|k| !same(k, own)).cloned())
+        .chain(root.iter().filter(|k| !same_key(k, own)).cloned())
         .collect()
 }
 
@@ -229,6 +229,11 @@ pub struct Report {
     pub warnings: Vec<String>,
     /// Other keys tmux didn't take (`next`, `prev`), for the log.
     pub skipped: Vec<String>,
+    /// What `tmux::bind_nav_keys` didn't bind (every key, for `rlord tmux
+    /// bind`).
+    pub conflicts: Vec<KeyConflict>,
+    /// tmux was to be asked (`bin`) but no server runs: nothing bound.
+    pub no_server: bool,
 }
 
 impl Report {
@@ -253,27 +258,30 @@ pub enum Profile<'a> {
 /// bind` and the daemon share. No tmux server: only what the config
 /// shows.
 pub fn bind_and_check(cfg: &Config, bin: Option<&str>, profile: Profile) -> Report {
-    let (conflicts, root) = match bin {
-        Some(bin) => match crate::tmux::bind_nav_keys(
+    let mut no_server = false;
+    let bound = match bin {
+        Some(bin) => crate::tmux::bind_nav_keys(
             bin,
             &cfg.tmux.bindings(),
             cfg.tmux.mouse,
             cfg.tmux.option_chars_on(),
-        ) {
-            Ok(c) => (c, crate::tmux::root_keys()),
-            Err(e) => {
-                tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)");
-                (vec![], vec![])
-            }
-        },
-        None => (vec![], vec![]),
+        )
+        .unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)");
+            no_server = true;
+            Default::default()
+        }),
+        None => Default::default(),
     };
     let prefixes = match profile {
         Profile::Skip => vec![],
         Profile::Read(env) => profile_prefixes(cfg, env),
     };
     let config = crate::paths::config_path().display().to_string();
-    report(&cfg.tmux, &conflicts, &prefixes, &root, &config)
+    let mut r = report(&cfg.tmux, &bound.conflicts, &prefixes, &bound.root, &config);
+    r.conflicts = bound.conflicts;
+    r.no_server = no_server;
+    r
 }
 
 /// `bind_and_check`'s report from what tmux said (pure).
@@ -289,7 +297,7 @@ pub fn report(
         let busy = busy(keys, i.field, conflicts, profile_prefixes, root);
         // A misspelled key's own tmux spelling is the best fix, if free.
         let respelled = Key::parse(&i.key).map(|k| k.tmux()).filter(|t| {
-            matches!(i.problem, Problem::Invalid(_)) && !busy.iter().any(|b| same(b, t))
+            matches!(i.problem, Problem::Invalid(_)) && !busy.iter().any(|b| same_key(b, t))
         });
         let m = match respelled {
             Some(t) => i.message(config, Some(&t)),
@@ -303,7 +311,7 @@ pub fn report(
     }
     let ours = [keys.back.trim(), keys.overlord.trim()];
     for c in conflicts {
-        if !ours.iter().any(|k| same(k, &c.key)) {
+        if !ours.iter().any(|k| same_key(k, &c.key)) {
             r.skipped.push(format!(
                 "nav key {} skipped: {} (change [tmux] in config.toml)",
                 c.key, c.bound_to
@@ -311,18 +319,6 @@ pub fn report(
         }
     }
     r
-}
-
-/// The same key, however spelled (`M-d`, `alt-d`).
-fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim(), b.trim());
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    match (Key::parse(a), Key::parse(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => a == b,
-    }
 }
 
 fn clip(s: &str) -> String {

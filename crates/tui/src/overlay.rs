@@ -42,8 +42,10 @@ const FRAME_MS: u64 = 40;
 
 /// `token` identifies this overlay to the daemon (it was minted when the
 /// daemon opened the popup). `outbox`: a form just sent the overlord a
-/// request; its top row says so until it is delivered.
-pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
+/// request; its top row says so until it is delivered. `option_chars`:
+/// the Option-character fallback is on (the daemon worked it out once,
+/// `TmuxKeys::option_chars_on`).
+pub fn run(token: Option<u64>, outbox: bool, option_chars: bool) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
@@ -56,7 +58,7 @@ pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
     let _ =
         ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let cfg = rlord_core::config::Config::load().unwrap_or_default();
-    let keys = OverlayKeys::from_config(&cfg);
+    let keys = OverlayKeys::from_config(&cfg, option_chars);
     // The overlay draws in the user's theme: the copy bar wears the
     // overlord's colour.
     crate::theme::set(rlord_core::themes::resolve(
@@ -1305,7 +1307,8 @@ fn parse_key(spec: &str) -> Option<(bool, bool, char)> {
 }
 
 impl OverlayKeys {
-    fn from_config(cfg: &rlord_core::config::Config) -> Self {
+    /// `option_chars`: the Option-character fallback is on (`run`).
+    fn from_config(cfg: &rlord_core::config::Config, option_chars: bool) -> Self {
         // An empty or unreadable key falls back to the default.
         // The same notation the key screen saves (F-keys and named keys too).
         use rlord_core::keys::Key;
@@ -1314,7 +1317,7 @@ impl OverlayKeys {
             // Off is off (the overlord's key still closes it).
             close: Key::parse(&cfg.tmux.back),
             switch: Key::parse(cfg.tmux.switch_key()),
-            option_chars: cfg.tmux.option_chars_on(),
+            option_chars,
         }
     }
 
@@ -1660,20 +1663,13 @@ mod tests {
 
     #[test]
     fn option_keys_close_the_overlay() {
-        use rlord_core::config::{Config, OptionChars};
-        // (Never "auto" here: that asks the Mac's keyboard layout.)
-        let mut cfg = Config::default();
-        cfg.tmux.option_chars = OptionChars::Off;
-        let keys = OverlayKeys::from_config(&cfg);
+        let cfg = rlord_core::config::Config::default();
+        let keys = OverlayKeys::from_config(&cfg, false);
         let k = |c, m| keys.closes(&ev(KeyCode::Char(c), m));
-        // The fallback characters only when it's on (and on a Mac).
+        // The fallback characters only when it's on.
         assert!(!k('∂', KeyModifiers::NONE));
-        cfg.tmux.option_chars = OptionChars::On;
-        let on = OverlayKeys::from_config(&cfg);
-        assert_eq!(
-            on.closes(&ev(KeyCode::Char('∂'), KeyModifiers::NONE)),
-            cfg!(target_os = "macos")
-        );
+        let on = OverlayKeys::from_config(&cfg, true);
+        assert!(on.closes(&ev(KeyCode::Char('∂'), KeyModifiers::NONE)));
         assert!(!on.closes(&ev(KeyCode::Char('d'), KeyModifiers::NONE)));
         assert!(k('o', KeyModifiers::ALT));
         assert!(k('d', KeyModifiers::ALT));

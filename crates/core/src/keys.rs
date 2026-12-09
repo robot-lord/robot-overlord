@@ -701,6 +701,21 @@ pub fn option_typed(letter: char) -> Option<char> {
         .map(|(o, _)| *o)
 }
 
+/// Two key specs name the same key, however spelled (`M-d`, `m-d`,
+/// `alt-d`; `F12`, `f12`, as tmux lists them and as config.toml may
+/// write them); anything `Key` can't read, compared as written. An empty
+/// spec (a key that is off) never equals anything.
+pub fn same_key(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    match (Key::parse(a), Key::parse(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 /// The Option-character fallback of a tmux key: `M-d` → `∂`, what ⌥d
 /// types in a macOS terminal that doesn't send Option as Meta. None for
 /// any other key (Ctrl, Shift, named keys, dead keys). rlord binds it
@@ -909,6 +924,17 @@ mod tests {
         assert_eq!(from_option_char(&typed), Key::parse("M-d"));
         assert_eq!(from_option_char(&Key::char('d', false, false)), None);
         assert_eq!(from_option_char(&Key::char('∂', false, true)), None);
+    }
+
+    /// One key however tmux or config.toml spells it; an empty one never
+    /// matches, not even another empty one.
+    #[test]
+    fn same_key_ignores_spelling() {
+        assert!(same_key("M-d", "m-d") && same_key("alt-d", "M-d"));
+        assert!(same_key("F12", "f12") && same_key("∂", "∂"));
+        assert!(!same_key("M-d", "M-D") && !same_key("M-d", "C-d"));
+        assert!(!same_key("", "") && !same_key(" ", "M-d"));
+        assert!(same_key("MouseDown1Status", "MouseDown1Status"));
     }
 
     /// U.S. or ABC only, quoted or not; another layout beside it, or

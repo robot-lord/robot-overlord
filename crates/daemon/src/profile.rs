@@ -274,12 +274,13 @@ pub fn profile(d: &Daemon, params: &Value) -> Result<Value> {
 pub fn reload(d: &Daemon) -> Result<Value> {
     // (No tmux server yet is fine: it loads the new config when it starts.)
     let _ = tmux::source_conf();
-    let problems = d.bind_nav_keys();
+    let report = d.bind_nav_keys();
     sync_all(d, true);
     Ok(json!({
         "reloaded": true,
         "imported": tmux_profile::exists(),
-        "nav_problems": problems,
+        "nav_problems": report.messages(),
+        "back_blocked": report.blocked,
     }))
 }
 
