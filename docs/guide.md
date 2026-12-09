@@ -727,9 +727,46 @@ its tools return an error. Add it like any other stdio server:
     opencode mcp add rlord -- rlord mcp     # OpenCode (add --global for every project)
 
 Tools that change things (sending to a session, stopping, archiving,
-renaming, tagging, moving the user's view, creating sessions) are only
-served to the overlord, which rlord starts with `rlord mcp --overlord`.
-A call to one of them on the read-only server is refused.
+renaming, tagging, moving the user's view, creating sessions) aren't on
+this read-only server: a call to one is refused. rlord serves them to
+the overlord (`rlord mcp --overlord`) and, with a permission prompt, to
+the sessions it starts (below).
+
+## rlord's tools in your sessions
+
+Every session rlord starts gets rlord's tools as its own MCP server,
+`rlord_session`, bound to that session. With them it can look up its
+own brief, related sessions and any session's history, and also start,
+fork, message, stop, tag or describe sessions, on its own or when you
+ask it to ("start a session for the API half", "tell the docs session
+the schema changed").
+
+- **Look-ups run unasked. Anything that changes a session or your
+  screen asks you first**, through the agent's own permission prompt,
+  the same as a shell command would. To let one run unasked, allow it
+  in your own agent settings (in Claude Code, "always allow" on the
+  prompt, or an allow rule for `mcp__rlord_session__<tool>`).
+- What a session does is recorded as that session's: a message it sends
+  says it is from that session, not from you or the overlord; a session
+  it starts says who started it in its log, its background and its
+  first prompt, and is linked to it.
+- A session can't stop, restart or message itself (Remote Control on
+  or off restarts it too), or touch or read the overlord. rlord caps how many sessions sessions start (10 an hour
+  from one, 20 from all of them) and how many messages one sends (30
+  an hour), as a backstop for a session running without prompts.
+- The overlord's own upkeep tools (`triage`, `recall`, the forms, the
+  import flow, resuming sessions after a usage limit and the
+  auto-resume setting) aren't served to sessions.
+- Look-ups can read any other session's screen and history unasked:
+  text from one session can reach another's context.
+- Codex on its background server and OpenCode get no MCP server (it
+  would mean writing your agent config). They call the same tools
+  through their shell, `rlord context <tool>` (`rlord context help`
+  lists them; `key=value` pairs take `true`/`false`, numbers and comma
+  lists where the tool wants them, or pass `--json '{…}'`), and every call
+  goes through their shell's permission prompt, look-ups included. It
+  needs rlord's socket, so a sandboxed agent (Codex) is told to run it
+  outside its sandbox.
 
 ## Remote Control (from your phone)
 

@@ -949,57 +949,137 @@ keeps an agent that added plain `rlord mcp` to look-ups, but it is no
 boundary against local processes, which can reach the socket anyway.
 
 The third, `rlord mcp --session --token-file <p>` (server
-`rlord_session`), is a session's own look-ups (`session_tools.rs`):
-`session_brief`, `related_sessions`, `session_summary`,
-`search_history`, `read_history`, read-only and bound to one session by
-a token. `rlord context <tool> key=value…` is the same through the
-shell. RPC `sctx.tools` / `sctx.call` take the token and nothing else
-naming a session; it is a dispatch of its own, so no overlord tool is
-reachable through it.
+`rlord_session`), is a worker session's rlord toolset
+(`session_tools.rs`), bound to one session by a token. RPC `sctx.tools`
+/ `sctx.call` take the token and nothing else naming a session. `rlord
+context <tool> key=value… [--json '{…}']` is the same surface through
+the shell (each pair typed by the tool's schema: booleans, numbers,
+comma lists). Workers get the overlord's tools as well as their own
+look-ups: the read-only limit was never a boundary (a worker has a
+shell, the CLI and the socket), and what really differs between a tool
+and a CLI call is the permission prompt. So: **only look-ups are
+pre-approved; every tool that changes something goes through the
+agent's own permission prompt**, the same gate a CLI call through its
+shell gets.
 
+- **The list** (`mcp::worker_tools`): the session's own look-ups
+  (`session_tools::tools`: `session_brief`, `related_sessions`,
+  `session_summary`, `search_history`, `read_history`), then `mcp::tools()`
+  without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
+  `mark_reviewed`, `recall`, the form answers `confirm_setup` /
+  `confirm_new_session`, `propose_session` (its form's submit counts as
+  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  (overlord upkeep that fans out to every limited session), the import
+  flow, and the
+  overlord's own `search_history` / `read_history`). Descriptions in the
+  overlord's voice are replaced (`WORKER_WORDING`); every `session`
+  parameter offers `self`; `annotations.readOnlyHint` is true exactly for
+  `mcp::WORKER_PREAPPROVED` (the session's own tools, `READ_ONLY_TOOLS`
+  not hidden, plus `get_session_defaults` and `list_agents`, which run
+  agent CLIs but change nothing). A test places every tool in exactly one
+  of hidden, pre-approved or prompting; another caps the list's size (it
+  is loaded into every worker's context).
+- **Dispatch** (`session_tools::call`): the token's session is the caller;
+  the tool must be on the worker list; `self` in `session`, `sessions`,
+  `related`, `add_related` and `changes[].session` becomes the caller's id
+  (no id from the arguments ever says who calls). Then refusals in plain
+  code: `session_action` stop/archive/restart on itself and
+  `remote_control` on/off on itself (either restarts it, ending the turn
+  making the call), `send_to_session` to itself, and any tool, look-ups
+  included, naming an overlord or a session in an overlord's folder (as
+  a target or in `related` / `add_related`). Then
+  the
+  limits, then its own look-up (`run`) or `mcp::call_as(d,
+  &Caller::Session{..}, …)`. The overlord's `mcp::call` is `call_as(…,
+  &Caller::Overlord, …)`.
+- **Attribution.** A worker's action is that session's, never the
+  overlord's or the user's. A prompting tool that succeeds leaves a
+  `worker_tool` event (`tool`, `by`, `by_name`, `target`) on its target
+  (the new session for `create_session`; the parent and the fork for
+  `fork_session`), else on the caller. Sends carry
+  `from` (`session.send`): framed `[rlord] From session "<name>" (another
+  agent session, not the user):` with its context labelled as that
+  session's (`context::frame_message`; queued parts keep one header per
+  session id, `send::framed`), logged `from: "session", by: <id>` (over
+  every part a send carries: `mixed` and a list of ids when it varies). Launches
+  and forks take `launched_by` (stored in the launch spec, in the
+  `launched` / `forked` event, shown by `summarize` and on the row as
+  `launched_by`): the caller is linked, its note stored with source
+  `session` under its name (`From session "<name>": …`), the first prompt
+  prefixed `[rlord] Started by session "<name>" (an agent, not the
+  user):` (shortened to `From session "<name>": …` for the "first
+  prompt" excerpt, `first_prompt::task` and `launch_words`; a Codex
+  pointer and a background pointer say the message is that session's,
+  `first_prompt::place_by`, `context::launch_prompt_by`) and marked as rlord's own (`own::mark`, source
+  `launch`: it moves `last_rlord_msg_at`, not the user's), the note cap
+  holding with the name put first and the link within `LINKS_MAX`; and
+  the background opens with a header saying a
+  session, not the overlord, launched it, without the "you are the
+  session the user asked for" paragraph (kv `context_on` = `session`).
+  `update_session add_context` from a worker is stored the same way.
+  `move_session` passes `by: "session"`. A worker's
+  `update_session` / `organize` doesn't mark the session reviewed, so
+  `triage` still shows the change to the overlord.
 - **Token.** 32 random bytes (two v4 uuids), hex, made at a session's
   first start (`methods::start_args`, the one helper every start path
   uses: `session.new`, `session.restart`, `session.fork`, a fresh
   conversation) and kept across restarts: kv `session_token:<id>` and
   the 0600 file `<data>/sessions/<id>/token`. Removed on archive; a start
   after unarchiving makes a new one. Overlords get none and are refused.
-- **Visible set.** The session itself; sessions linked to it (its
-  background links either way, its fork parent and forks); sessions in
-  the same repo; sessions sharing a tag. Archived ones count; overlords,
-  and sessions that ran in an overlord's folder, never do. Search runs
-  only over that set (`search::search_in`), never outside rlord. A
-  session ref resolves only within it (id, exact name, unique name
-  prefix). `read_history` takes a hit's `transcript` (an older
-  conversation, before a `/clear`), and only one of that session's own.
-- **Wiring**, computed at every start, never stored: Claude
-  `--mcp-config=<data>/sessions/<id>/mcp.json` and
-  `--allowedTools=mcp__rlord_session` (`=` form: both take several
-  values and the first prompt may follow). Codex in the pane:
-  `-c mcp_servers.rlord_session.{command,args,default_tools_approval_mode}`
-  (`session_tools::CODEX_MCP`; any `-c` runs Codex embedded, which
-  `--no-daemon` already does). Daemon-mode Codex and OpenCode have only
-  the CLI, which isn't relied on inside Codex's sandbox. `get_session` and the launch
-  and fork answers say which (`lookup`: `mcp` only when the last start's
-  wiring produced flags, kv `session_lookup:<id>`; else `cli`, or `none`
-  without a token), so the
-  overlord copies the needed facts into `context` for the last two. A
+- **Visible set** (the session's own look-ups). The session itself;
+  sessions linked to it (its background links either way, its fork
+  parent and forks); sessions in the same repo; sessions sharing a tag.
+  Archived ones count; overlords, and sessions that ran in an overlord's
+  folder, never do. `related_sessions`, `session_summary` and
+  `search_history` (default `scope: related`) stay within it;
+  `search_history scope: all` searches every rlord session (never
+  conversations outside rlord). `read_history` reads any rlord session
+  but an overlord's; a hit's `transcript` (an older conversation, before
+  a `/clear`) only for a visible session, and only one of that session's
+  own. The overlord's tools reached through the worker list
+  (`list_sessions`, `get_session`, `read_screen`) see every session, as
+  any shell could.
+- **Wiring**, computed at every start, never stored; rlord writes only
+  the session's own `<data>/sessions/<id>/mcp.json` and launch flags,
+  never the user's agent config or a file in their repo:
+
+  | Agent | Tools reach it by | Pre-approved | Everything else |
+  |---|---|---|---|
+  | Claude | `--mcp-config=<data>/sessions/<id>/mcp.json` | `--allowedTools=mcp__rlord_session__<tool>,…`, one per `WORKER_PREAPPROVED` tool (`session_tools::claude_allowed`); never the bare `mcp__rlord_session` | Claude's prompt, under the session's permission mode |
+  | Codex in its pane | `-c mcp_servers.rlord_session.{command,args}` (`CODEX_MCP`) | `default_tools_approval_mode="prompt"`, then `tools.<tool>.approval_mode="approve"` for each pre-approved tool (the default asks for the rest) (`session_tools::codex_approvals`; `CODEX_PROMPT_DEFAULT` false switches to default `"approve"` plus `"prompt"` per prompting tool, the form checked on Codex 0.167.2) | Codex's MCP approval |
+  | Codex daemon mode, OpenCode | no MCP: per-session MCP would mean writing the user's config | nothing | `rlord context` through the shell, gated by its command permission |
+
+  (`=` form for Claude's flags: both take several values and the first
+  prompt may follow; any `-c` runs Codex embedded, which `--no-daemon`
+  already does.) `get_session` and the launch and fork answers say which
+  (`lookup`: `mcp` only when the last start's wiring produced flags, kv
+  `session_lookup:<id>`; else `cli`, or `none` without a token). A
   Claude or in-pane Codex pane's env gets `RLORD_SESSION_LOOKUP_FILE` (a
   path; no `TOKEN`, `KEY` or `SECRET` in its name, which Codex's default
-  env policy drops); OpenCode and Codex daemon-mode panes don't, since their shell
-  commands run in a shared server. The variable is scrubbed with
-  `RLORD_SESSION_ID` from everything shared between sessions
+  env policy drops); OpenCode and Codex daemon-mode panes don't, since
+  their shell commands run in a shared server. The variable is scrubbed
+  with `RLORD_SESSION_ID` from everything shared between sessions
   (`agents::PANE_ENV`: the daemon drops it from its own environment at
   start, every pane unsets what it isn't given, Codex's server, OpenCode's
-  shared server, commands rlord runs). The background ends
-  with a "Looking up more" section, once the token exists, naming the
-  tools and the CLI form with `--token-file` and `--socket` always
-  given, so it works from any shell.
-- **Bounds.** 30 calls a minute and 300 an hour per session (in memory,
-  per daemon; idle ids dropped),
-  answers at most 16,000 chars, no model, agent CLI or tmux.
-- Same trust model as the rest: a process running as the user can read
-  any token file. What the token gives is a read-only surface bound to
-  the worker that can't be steered into acting on other sessions.
+  shared server, commands rlord runs). The MCP `initialize` instructions
+  and the background's closing "rlord tools" section say the same: use
+  these tools for rlord sessions, not the CLI; look-ups run unasked,
+  actions ask; `self` is you; and the CLI form with `--token-file` and
+  `--socket` always given, for an agent without the server.
+- **Bounds** (`session_tools::Limiter`, in memory, per daemon; idle ids
+  dropped): 30 calls a minute and 300 an hour per session; launches
+  (`create_session`, `fork_session`) 10 an hour per session and 20 an
+  hour for all workers together (a launched session can launch);
+  sends (`send_to_session`) 30 an hour per session.
+  A refused call counts nowhere; a launch or send that fails is taken
+  back from its cap (`Limiter::refund`). They are the plain-code backstop for a
+  session in a no-prompt permission mode. Answers, forwarded ones too,
+  are at most 16,000 chars.
+- Same trust model as the rest: not a boundary against a process running
+  as the user, which can read any token file and call the socket. What
+  the token gives is attribution and the refusals above; what gates an
+  action is the agent's permission prompt. A user who wants an action to
+  run unasked allows it in their own agent settings.
 
 `create_session` and `propose_session` take the user's words (`prompt`)
 apart from the overlord's notes (`context`) and related sessions
@@ -1598,7 +1678,9 @@ including when the active one hits a usage limit.
   session's lock. Stopped, starting, error, archived and the overlord
   itself are refused; pending messages are dropped when their session
   stops or goes. Logged as `message_sent` / `message_queued` /
-  `message_held` / `message_delivered` (with `via`) / `message_dropped`.
+  `message_held` / `message_delivered` (with `via`) / `message_dropped`;
+  `from` is `overlord`, or `session` with `by` (a worker's
+  `send_to_session`; a delivery of mixed parts says `mixed`).
   `overlord.new_session` formats the list's `n` form as a
   `[rlord new-session request]` message: `confirmed:`, the hints with
   whether each was picked or defaulted, then the description verbatim;

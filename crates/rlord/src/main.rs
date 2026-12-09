@@ -438,9 +438,9 @@ enum Command {
         /// control). Only rlord's overlord config passes it.
         #[arg(long, conflicts_with = "session")]
         overlord: bool,
-        /// A session's own read-only look-ups (server `rlord_session`),
+        /// A worker session's rlord tools (server `rlord_session`),
         /// bound to the session whose token `--token-file` holds. rlord
-        /// wires it into the sessions it starts.
+        /// wires it into the sessions it starts, look-ups pre-approved.
         #[arg(long, requires = "token_file")]
         session: bool,
         /// The session's token file (with `--session`).
@@ -453,8 +453,9 @@ enum Command {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
-    /// A session's own read-only look-ups, for its agent: `rlord context
-    /// help` lists them; `rlord context <tool> key=value…` calls one.
+    /// A worker session's rlord tools from its shell (agents without
+    /// rlord's MCP server): `rlord context help` lists them; `rlord
+    /// context <tool> key=value… [--json '{…}']` calls one.
     Context {
         /// The session's token file (default: $RLORD_SESSION_LOOKUP_FILE)
         #[arg(long)]
@@ -464,6 +465,10 @@ enum Command {
         socket: Option<std::path::PathBuf>,
         /// `help`, or a tool name
         tool: String,
+        /// The tool's arguments as a JSON object (for lists and
+        /// booleans); key=value pairs are added to it
+        #[arg(long)]
+        json: Option<String>,
         /// The tool's arguments, as key=value
         args: Vec<String>,
     },
@@ -700,8 +705,9 @@ fn main() -> Result<()> {
             token_file,
             socket,
             tool,
+            json,
             args,
-        } => context_cli(token_file, socket, &tool, &args),
+        } => context_cli(token_file, socket, &tool, json.as_deref(), &args),
         Command::Update {
             tag,
             force,
@@ -2562,9 +2568,11 @@ fn restart_daemon() -> Result<()> {
 
 /// `rlord mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
 /// line). Protocol handling lives here; tools live in the daemon
-/// (`mcp.tools` / `mcp.call`), so this stays a thin, stateless bridge.
-/// Without `overlord` it is read-only (the daemon serves and accepts only
-/// `mcp::READ_ONLY_TOOLS`) and never starts a daemon.
+/// (`mcp.tools` / `mcp.call`, or `sctx.tools` / `sctx.call` for a
+/// session), so this stays a thin, stateless bridge. Plain `rlord mcp` is
+/// read-only (the daemon serves and accepts only `mcp::READ_ONLY_TOOLS`);
+/// `--session` serves a worker its tools by its token
+/// (`mcp::worker_tools`). Neither starts a daemon.
 fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
     use std::io::{BufRead, Write};
     let overlord = matches!(mode, McpMode::Overlord);
@@ -2608,7 +2616,7 @@ fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
                 "serverInfo": {"name": if scoped { rlord_daemon::session_tools::SERVER } else { "rlord" },
                                "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if scoped {
-                    "This session's own rlord look-ups (read-only): its brief, related sessions, and their history."
+                    "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session."
                 } else if overlord {
                     "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, propose or create sessions)."
                 } else {
@@ -2666,16 +2674,18 @@ enum McpMode {
     Overlord,
     /// `mcp::READ_ONLY_TOOLS`.
     ReadOnly,
-    /// A session's own look-ups (`--session --token-file`).
+    /// A worker session's rlord tools, bound to it by its token
+    /// (`--session --token-file`).
     Session(std::path::PathBuf),
 }
 
-/// `rlord context`: a session's own look-ups from its shell. Never starts
-/// a daemon.
+/// `rlord context`: a worker session's rlord tools from its shell (the
+/// same `sctx.call` as its MCP server). Never starts a daemon.
 fn context_cli(
     token_file: Option<std::path::PathBuf>,
     socket: Option<std::path::PathBuf>,
     tool: &str,
+    json_args: Option<&str>,
     args: &[String],
 ) -> Result<()> {
     let file = token_file
@@ -2697,42 +2707,89 @@ fn context_cli(
         print!("{}", context_help(&tools));
         return Ok(());
     }
+    // The tool's schema types its key=value pairs (lists, booleans,
+    // numbers); a tool not listed is refused by the daemon anyway.
+    let tools = client_call(&socket, "sctx.tools", json!({"token": token}))?;
+    let props = tools
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["name"] == tool)
+        .map(|t| t["inputSchema"]["properties"].clone());
     let r = client_call(
         &socket,
         "sctx.call",
-        json!({"token": token, "name": tool, "arguments": context_args(args)?}),
+        json!({"token": token, "name": tool,
+               "arguments": context_args(json_args, args, props.as_ref())?}),
     )?;
     println!("{}", serde_json::to_string_pretty(&r)?);
     Ok(())
 }
 
-/// `key=value` pairs as a tool's arguments. Only the count arguments
-/// (`line`, `before`, `after`, `limit`) are numbers; everything else (a
-/// session named `2024`, a query) stays a string.
-fn context_args(args: &[String]) -> Result<Value> {
-    let mut m = serde_json::Map::new();
+/// A tool's arguments: the `--json` object, if given, then `key=value`
+/// pairs on top, each typed by the tool's schema (`props`, its
+/// `inputSchema.properties`): `boolean` takes true/false, `integer` and
+/// `number` a number, `array` a comma list; a string stays a string (a
+/// session named `2024`). A key the schema doesn't name: true/false are
+/// booleans, the count arguments (`line`, `before`, `after`, `limit`,
+/// `lines`) numbers, anything else a string.
+fn context_args(json_args: Option<&str>, args: &[String], props: Option<&Value>) -> Result<Value> {
+    let mut m = match json_args {
+        None => serde_json::Map::new(),
+        Some(j) => match serde_json::from_str::<Value>(j).context("--json: not valid JSON")? {
+            Value::Object(m) => m,
+            _ => anyhow::bail!("--json: a JSON object, like '{{\"session\": \"self\"}}'"),
+        },
+    };
     for a in args {
         let (k, v) = a
             .split_once('=')
             .with_context(|| format!("'{a}': arguments are key=value"))?;
         let k = k.trim();
-        let v = if matches!(k, "line" | "before" | "after" | "limit") {
-            json!(v
-                .trim()
-                .parse::<u64>()
-                .with_context(|| format!("{k}: a whole number"))?)
-        } else {
-            json!(v)
-        };
-        m.insert(k.to_string(), v);
+        let kind = props
+            .and_then(|p| p[k]["type"].as_str())
+            .unwrap_or(match v.trim() {
+                "true" | "false" => "boolean",
+                _ if matches!(k, "line" | "before" | "after" | "limit" | "lines") => "integer",
+                _ => "string",
+            });
+        m.insert(k.to_string(), typed_arg(k, v, kind)?);
     }
     Ok(Value::Object(m))
+}
+
+/// One `key=value` value as the schema's `kind` says.
+fn typed_arg(k: &str, v: &str, kind: &str) -> Result<Value> {
+    Ok(match kind {
+        "boolean" => match v.trim() {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => anyhow::bail!("{k}: true or false"),
+        },
+        "integer" => json!(v
+            .trim()
+            .parse::<i64>()
+            .with_context(|| format!("{k}: a whole number"))?),
+        "number" => json!(v
+            .trim()
+            .parse::<f64>()
+            .with_context(|| format!("{k}: a number"))?),
+        "array" => json!(v
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()),
+        _ => json!(v),
+    })
 }
 
 /// The tool list as `rlord context help` prints it.
 fn context_help(tools: &Value) -> String {
     let mut out = String::from(
-        "rlord context <tool> [key=value ...]  (read-only look-ups for this session)\n\n",
+        "rlord context <tool> [key=value ...] [--json '{...}']  (rlord tools for this session; \
+         actions ask the user)\n\
+         It needs rlord's socket: in a sandbox, run it outside the sandbox (ask to escalate, \
+         or run it unsandboxed).\n\n",
     );
     for t in tools.as_array().into_iter().flatten() {
         out.push_str(&format!(
@@ -2760,11 +2817,64 @@ mod context_cli_tests {
 
     #[test]
     fn context_arguments_parse() {
-        let v =
-            context_args(&["session=2024".into(), "limit=3".into(), "query=42".into()]).unwrap();
+        let v = context_args(
+            None,
+            &["session=2024".into(), "limit=3".into(), "query=42".into()],
+            None,
+        )
+        .unwrap();
         assert_eq!(v, json!({"session": "2024", "limit": 3, "query": "42"}));
-        assert!(context_args(&["line=x".into()]).is_err());
-        assert!(context_args(&["oops".into()]).is_err());
+        assert!(context_args(None, &["line=x".into()], None).is_err());
+        assert!(context_args(None, &["oops".into()], None).is_err());
+    }
+
+    /// Pairs are typed by the tool's schema: booleans, numbers and comma
+    /// lists, never strings where the tool wants something else; a
+    /// string stays a string.
+    #[test]
+    fn context_pairs_follow_the_schema() {
+        let props = json!({
+            "session": {"type": "string"}, "pinned": {"type": "boolean"},
+            "add_tags": {"type": "array", "items": {"type": "string"}},
+            "lines": {"type": "integer"},
+        });
+        let v = context_args(
+            None,
+            &[
+                "session=2024".into(),
+                "pinned=true".into(),
+                "add_tags=web, api".into(),
+                "lines=40".into(),
+            ],
+            Some(&props),
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"session": "2024", "pinned": true, "add_tags": ["web", "api"], "lines": 40})
+        );
+        assert!(context_args(None, &["pinned=yes".into()], Some(&props)).is_err());
+        // A key the schema doesn't name: true/false are still booleans.
+        let v = context_args(None, &["cancel=false".into()], Some(&props)).unwrap();
+        assert_eq!(v, json!({"cancel": false}));
+    }
+
+    /// `--json` takes lists and booleans; pairs go on top; a bad object
+    /// is refused.
+    #[test]
+    fn context_args_take_json() {
+        let v = context_args(
+            Some(r#"{"add_tags": ["web", "api"], "pinned": true, "session": "x"}"#),
+            &["session=self".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v,
+            json!({"add_tags": ["web", "api"], "pinned": true, "session": "self"})
+        );
+        assert!(context_args(Some("[1, 2]"), &[], None).is_err());
+        assert!(context_args(Some("{oops"), &[], None).is_err());
     }
 
     #[test]
@@ -2772,6 +2882,11 @@ mod context_cli_tests {
         let t = json!([{"name": "read_history", "description": "Read it.",
                         "inputSchema": {"properties": {"session": {"description": "Which"}}}}]);
         let h = context_help(&t);
+        assert!(
+            h.lines().next().unwrap().contains("actions ask the user"),
+            "{h}"
+        );
+        assert!(h.contains("outside the sandbox"), "{h}");
         assert!(h.contains("read_history: Read it."), "{h}");
         assert!(h.contains("  session=...  Which"), "{h}");
     }

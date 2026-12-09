@@ -33,7 +33,9 @@ const SESSION_COLS: &str = "id, name, name_locked, agent, agent_session, agent_s
      repo_path, workspace_path, branch, description, notes, launch_spec, role, summary, summary_at, \
      last_rlord_msg_at, forked_from, \
      (SELECT p.name FROM sessions p WHERE p.id = sessions.forked_from), \
-     last_viewed_at, attention_reason";
+     last_viewed_at, attention_reason, \
+     (SELECT l.name FROM sessions l WHERE json_valid(sessions.launch_spec) \
+        AND l.id = json_extract(sessions.launch_spec, '$.launched_by'))";
 
 /// The first string after every one that starts with `prefix` (its last
 /// character bumped). None: no such string (empty, or ends in the last
@@ -2008,6 +2010,11 @@ fn row_to_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         forks: Vec::new(),
         fork_count: 0,
         live_fork_count: 0,
+        launched_by: spec
+            .as_ref()
+            .and_then(|v| v.get("launched_by").and_then(|m| m.as_str()))
+            .map(str::to_string),
+        launched_by_name: r.get(30)?,
     })
 }
 

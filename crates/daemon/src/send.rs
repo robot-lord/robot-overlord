@@ -1,8 +1,10 @@
-//! Passing a message to an existing session: the overlord's
-//! `send_to_session` tool (`session.send`). Any agent the overlord runs on
-//! can use it, and any agent's session can receive it. The text is framed
-//! by code (`context::frame_message`): the user's words, then the
-//! overlord's optional `context`, labelled as not the user's.
+//! Passing a message to an existing session: the `send_to_session` tool
+//! (`session.send`), the overlord's and a worker session's. Any agent the
+//! overlord runs on can use it, and any agent's session can receive it.
+//! The text is framed by code (`context::frame_message`): the user's
+//! words, then the overlord's optional `context`, labelled as not the
+//! user's; or, from a worker (`from`), that session's words and context,
+//! labelled as its own.
 //!
 //! How it gets there, per agent:
 //!
@@ -452,9 +454,13 @@ fn draft(agent: Agent, screen: &str) -> Option<String> {
 /// Why a session can't be sent anything at all (whatever its turn), if
 /// it can't. `limited`: when the usage limit it is stopped on resets, if
 /// it is (typed in now, the message gets only another limit reply).
-fn refusal(s: &Session, limited: Option<i64>) -> Option<String> {
+fn refusal(s: &Session, limited: Option<i64>, from_session: bool) -> Option<String> {
     if crate::overlord::is_overlord_role(&s.role) {
-        return Some("that is you (the overlord): answer the user directly".into());
+        return Some(if from_session {
+            "that is the overlord: sessions don't message it".into()
+        } else {
+            "that is you (the overlord): answer the user directly".into()
+        });
     }
     if s.archived_at.is_some() {
         return Some(format!("{} is archived", s.name));
@@ -536,7 +542,46 @@ pub(crate) fn type_message(
     type_into(d, &s.id, &pane, text, &checks)
 }
 
-/// `session.send {ref, text, context, when_idle}`.
+/// Who a message part is from, for its log: the overlord, or a worker
+/// session (`from: {session, name}`, set only by `mcp::call_as`).
+fn sender_log(part: &Value) -> (Value, Value) {
+    match part["from"]["session"].as_str() {
+        Some(id) => (json!("session"), json!(id)),
+        None => (json!("overlord"), Value::Null),
+    }
+}
+
+/// The sessions `parts` are from, for a log's `by`: null (none), the id
+/// (one), or the ids (several).
+fn parts_by(parts: &[Value]) -> Value {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in parts.iter().filter_map(|p| p["from"]["session"].as_str()) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    match ids.as_slice() {
+        [] => Value::Null,
+        [one] => json!(one),
+        many => json!(many),
+    }
+}
+
+/// Who waiting `parts` are from, for a delivery's log: `overlord`,
+/// `session` (all from worker sessions) or `mixed`.
+fn parts_sender(parts: &[Value]) -> &'static str {
+    let by_session = parts
+        .iter()
+        .filter(|p| p["from"]["session"].is_string())
+        .count();
+    match by_session {
+        0 => "overlord",
+        n if n == parts.len() => "session",
+        _ => "mixed",
+    }
+}
+
+/// `session.send {ref, text, context, when_idle, from?}`.
 pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
     let r = params
         .get("ref")
@@ -555,7 +600,16 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
         .map(crate::context::clean)
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
-    let part = json!({"text": text, "context": background});
+    let mut part = json!({"text": text, "context": background});
+    // A worker session's message (`mcp::call_as`): framed and logged as
+    // its own.
+    let from = params["from"]
+        .as_object()
+        .filter(|f| f.get("session").and_then(Value::as_str).is_some());
+    if let Some(f) = from {
+        part["from"] =
+            json!({"session": f["session"], "name": f.get("name").cloned().unwrap_or(Value::Null)});
+    }
     if framed(std::slice::from_ref(&part)).chars().count() > MAX_CHARS {
         bail!("message too long ({MAX_CHARS} characters at most, with its context)");
     }
@@ -566,8 +620,8 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
     let _session = d.sessions.lock(&id);
     let limited = crate::limits::limited(d).get(&id).copied();
     let s = d.db().resolve_ref(&id)?;
-    if let Some(why) = refusal(&s, limited) {
-        if limited.is_some() && when_idle && refusal(&s, None).is_none() {
+    if let Some(why) = refusal(&s, limited, from.is_some()) {
+        if limited.is_some() && when_idle && refusal(&s, None, from.is_some()).is_none() {
             // Held until the limit resets (then a settled turn). (Not
             // "try again": it is queued.)
             let why = match limited.filter(|t| *t > now_ms()) {
@@ -622,7 +676,7 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
                 tracing::info!(session = %s.id, why, "OpenCode refused a message: typing it");
             }
             None => {}
-            Some(p) => return sent(d, &s, &waiting, &whole, Via::Server(p)),
+            Some(p) => return sent(d, &s, &part, &waiting, &whole, Via::Server(p)),
         }
     }
     if s.status != Status::Idle {
@@ -633,7 +687,7 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
     if let Typed::NotNow(why) = type_message(d, &s, &whole, Some(Source::Send))? {
         return not_now(d, &s, &part, when_idle, &format!("{}: {why}", s.name));
     }
-    sent(d, &s, &waiting, &whole, Via::Typed)
+    sent(d, &s, &part, &waiting, &whole, Via::Typed)
 }
 
 /// The user's words made safe like the overlord's notes
@@ -656,9 +710,16 @@ enum Via {
     Server(Posted),
 }
 
-/// `whole` went in (`via`), carrying `taken`, the messages that were
-/// waiting: those leave the queue, and the log says so.
-fn sent(d: &Daemon, s: &Session, taken: &[Value], whole: &str, via: Via) -> Result<Value> {
+/// `whole` went in (`via`): `part`, carrying `taken`, the messages that
+/// were waiting: those leave the queue, and the log says so.
+fn sent(
+    d: &Daemon,
+    s: &Session,
+    part: &Value,
+    taken: &[Value],
+    whole: &str,
+    via: Via,
+) -> Result<Value> {
     let db = d.db();
     take(&db, &s.id, taken)?;
     let (how, unknown) = match &via {
@@ -666,14 +727,15 @@ fn sent(d: &Daemon, s: &Session, taken: &[Value], whole: &str, via: Via) -> Resu
         Via::Server(Posted::Unknown(why)) => ("server", Some(why.clone())),
         Via::Server(_) => ("server", None),
     };
-    db.insert_event(
-        &s.id,
-        now_ms(),
-        "message_sent",
-        &json!({"from": "overlord", "chars": whole.chars().count(), "via": how,
-                "with_pending": taken.len(), "unknown": unknown})
-        .to_string(),
-    )?;
+    // (Over every part that went in: the waiting ones and this one.)
+    let all: Vec<Value> = taken.iter().chain(std::iter::once(part)).cloned().collect();
+    let mut ev = json!({"from": parts_sender(&all), "chars": whole.chars().count(), "via": how,
+                        "with_pending": taken.len(), "unknown": unknown});
+    let by = parts_by(&all);
+    if !by.is_null() {
+        ev["by"] = by;
+    }
+    db.insert_event(&s.id, now_ms(), "message_sent", &ev.to_string())?;
     drop(db);
     d.changed();
     let mut v = json!({"sent": true, "session": s.name, "via": how,
@@ -734,18 +796,46 @@ fn claim_out(db: &Db, id: &str) -> Result<bool> {
     Ok(db.kv_map(PENDING_KEY)?.get(id).is_some_and(claimed_now))
 }
 
-/// All `parts` framed as one message: one header, then each part as
-/// `context::frame_message` frames it (the user's words, then the
-/// overlord's background for them), in order.
+/// All `parts` framed as one message, in order: each part as
+/// `context::frame_message` frames it (the words, then the sender's
+/// background for them), one header per run of parts from the same
+/// sender (the overlord, or a worker session: `from`), so parts from
+/// different senders never merge under one header.
 pub(crate) fn framed(parts: &[Value]) -> String {
-    let header = crate::context::frame_message("", None);
-    let body = |p: &Value| {
-        let text = p["text"].as_str().unwrap_or_default();
-        let one = crate::context::frame_message(text, p["context"].as_str());
-        one.strip_prefix(&header).unwrap_or(&one).to_string()
+    // (By `from.session`, as the log has it; its name, else its id.)
+    let sender = |p: &Value| {
+        p["from"]["session"].as_str().map(|id| {
+            p["from"]["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(id)
+                .to_string()
+        })
     };
-    let bodies: Vec<String> = parts.iter().map(body).collect();
-    format!("{header}{}", bodies.join("\n\n---\n\n"))
+    let mut out = String::new();
+    // (Runs are by session id; the name is only what the header shows.)
+    let mut last: Option<Option<&str>> = None;
+    for p in parts {
+        let key = p["from"]["session"].as_str();
+        let who = sender(p);
+        let header = crate::context::frame_message(who.as_deref(), "", None);
+        let text = p["text"].as_str().unwrap_or_default();
+        let one = crate::context::frame_message(who.as_deref(), text, p["context"].as_str());
+        let body = one.strip_prefix(&header).unwrap_or(&one);
+        match &last {
+            Some(prev) if *prev == key => {
+                out.push_str("\n\n---\n\n");
+                out.push_str(body);
+            }
+            Some(_) => {
+                out.push_str("\n\n---\n\n");
+                out.push_str(&one);
+            }
+            None => out.push_str(&one),
+        }
+        last = Some(key);
+    }
+    out
 }
 
 /// The messages waiting for session `id`, in order.
@@ -795,14 +885,13 @@ pub(crate) fn queue(db: &Db, id: &str, part: &Value) -> Result<usize> {
         e.remove("held_logged");
     }
     db.kv_set_map(PENDING_KEY, &m)?;
-    db.insert_event(
-        id,
-        now,
-        "message_queued",
-        &json!({"from": "overlord", "chars": part["text"].as_str().map_or(0, |t| t.chars().count()),
-                "with_pending": earlier})
-        .to_string(),
-    )?;
+    let (from, by) = sender_log(part);
+    let mut ev = json!({"from": from, "chars": part["text"].as_str().map_or(0, |t| t.chars().count()),
+                        "with_pending": earlier});
+    if !by.is_null() {
+        ev["by"] = by;
+    }
+    db.insert_event(id, now, "message_queued", &ev.to_string())?;
     Ok(earlier)
 }
 
@@ -971,7 +1060,7 @@ pub(crate) fn claim_ack(db: &Db, ack: &str, now: i64) -> Result<bool> {
                 id,
                 now,
                 "message_delivered",
-                &json!({"from": "overlord", "via": "stop_hook", "messages": n,
+                &json!({"from": parts_sender(taken), "via": "stop_hook", "messages": n,
                         "chars": framed(taken).chars().count()})
                 .to_string(),
             )?;
@@ -1010,7 +1099,7 @@ fn next(s: Option<&Session>, limited: Option<i64>, now: i64) -> Next {
     let Some(s) = s else {
         return Next::Drop("session gone".into());
     };
-    if let Some(why) = refusal(s, None) {
+    if let Some(why) = refusal(s, None, false) {
         // (Still starting: a restart; it comes back to your turn.)
         if s.status != Status::Starting {
             return Next::Drop(why);
@@ -1208,7 +1297,7 @@ fn deliver(d: &Daemon, id: &str, key: &str) -> Result<()> {
                     id,
                     now_ms(),
                     "message_delivered",
-                    &json!({"from": "overlord", "chars": text.chars().count(),
+                    &json!({"from": parts_sender(&parts), "chars": text.chars().count(),
                             "via": "server", "unknown": unknown})
                     .to_string(),
                 )?;
@@ -1268,7 +1357,7 @@ fn deliver(d: &Daemon, id: &str, key: &str) -> Result<()> {
         ),
         Ok(_) => (
             "message_delivered",
-            json!({"from": "overlord", "chars": text.chars().count()}),
+            json!({"from": parts_sender(&parts), "chars": text.chars().count()}),
         ),
         Err(e) => (dropped_kind(key), json!({"reason": format!("{e:#}")})),
     };
@@ -1410,7 +1499,7 @@ mod tests {
     }
 
     fn refusal_now(s: &Session) -> Option<String> {
-        refusal(s, None)
+        refusal(s, None, false)
     }
 
     #[test]
@@ -1418,10 +1507,10 @@ mod tests {
         let now = 100_000;
         let mut s = session(Status::Idle, "");
         s.last_state_change_at = Some(0);
-        let why = refusal(&s, Some(now_ms() + 60_000)).unwrap();
+        let why = refusal(&s, Some(now_ms() + 60_000), false).unwrap();
         assert!(why.contains("stopped on a usage limit until"), "{why}");
         // Past its reset, held for the margin: said so, not a past time.
-        let why = refusal(&s, Some(now_ms() - 1_000)).unwrap();
+        let why = refusal(&s, Some(now_ms() - 1_000), false).unwrap();
         assert!(why.contains("reset just now"), "{why}");
         // A queued message waits for the reset, then goes as usual.
         assert_eq!(next(Some(&s), Some(now + 60_000), now), Next::Wait);
@@ -1708,12 +1797,74 @@ mod tests {
 
     /// Messages framed by code: the user's words, then the overlord's
     /// background, labelled; several waiting ones as one.
+    /// Waiting parts from different senders each keep their own header;
+    /// a run from one sender shares one.
+    #[test]
+    fn queued_parts_from_different_senders_keep_their_headers() {
+        let from = |name: &str, text: &str| json!({"text": text, "from": {"session": format!("01{name}"), "name": name}});
+        let parts = [
+            json!({"text": "fix the footer"}),
+            from("api", "schema changed"),
+            from("api", "and the docs"),
+            json!({"text": "also the header"}),
+        ];
+        let text = framed(&parts);
+        assert_eq!(
+            text.matches("[rlord] Passed on by the rlord overlord")
+                .count(),
+            2,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("[rlord] From session \"api\"").count(),
+            1,
+            "{text}"
+        );
+        let api = text.find("From session").unwrap();
+        assert!(
+            text[api..].contains("schema changed\n\n---\n\nand the docs"),
+            "{text}"
+        );
+        // One sender: as before.
+        assert_eq!(
+            framed(&[json!({"text": "a"})]),
+            crate::context::frame_message(None, "a", None)
+        );
+        // A part from a session with no name is still that session's,
+        // never framed as the user's words.
+        let nameless = framed(&[json!({"text": "hi", "from": {"session": "01X"}})]);
+        assert!(
+            nameless.starts_with("[rlord] From session \"01X\""),
+            "{nameless}"
+        );
+        assert!(!nameless.contains("for the user"), "{nameless}");
+        assert_eq!(parts_sender(&parts), "mixed");
+        assert_eq!(parts_sender(&parts[1..3]), "session");
+        // A queued message from a session is logged as that session's.
+        let db = Db::open_in_memory().unwrap();
+        let id = insert(&db);
+        queue(&db, &id, &parts[1]).unwrap();
+        queue(&db, &id, &parts[0]).unwrap();
+        let ev = db.list_events(&id, 10).unwrap();
+        let payloads: Vec<Value> = ev
+            .iter()
+            .filter(|e| e.kind == "message_queued")
+            .map(|e| e.payload.clone())
+            .collect();
+        assert!(payloads
+            .iter()
+            .any(|p| p["from"] == "session" && p["by"] == "01api"));
+        assert!(payloads
+            .iter()
+            .any(|p| p["from"] == "overlord" && p.get("by").is_none()));
+    }
+
     #[test]
     fn messages_are_framed_and_add_up() {
         let one = framed(&[json!({"text": "fix the footer", "context": "web/footer.tsx"})]);
         assert_eq!(
             one,
-            crate::context::frame_message("fix the footer", Some("web/footer.tsx"))
+            crate::context::frame_message(None, "fix the footer", Some("web/footer.tsx"))
         );
         let two = framed(&[
             json!({"text": "fix the footer", "context": "web/footer.tsx"}),
