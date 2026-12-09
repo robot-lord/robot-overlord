@@ -915,9 +915,11 @@ In the list, `:web` opens it too, once it's installed.
   shows over the pane until you open something or press Escape),
   Option-O the overlord, Option-T take over a pane another screen holds
   (`[tmux] back`, `overlord`, `take`; `next` and `prev` when you set
-  them). Over an open session Option-O opens the overlord as a drawer
-  on the right, with its own live pane, and the session stays as it was
-  under it; Option-O again closes it. The page has three keys of its
+  them). Option-O opens the overlord over whatever you are on, as the
+  terminal's overlay: a large window in the middle with its own live
+  pane, and the session under it stays as it was. Option-O again (or
+  Option-D, its close button, a click outside it) closes it, and you
+  are back where you were. The page has three keys of its
   own, set under `[web]` like the others (the terminal has none of
   these): Option-K (Alt-K, `switcher`) the switcher, Option-L (Alt-L,
   `previous_session`) back to the session you were in before, Option-J

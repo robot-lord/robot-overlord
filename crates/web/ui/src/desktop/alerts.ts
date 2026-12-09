@@ -65,7 +65,7 @@ export class Alerts {
   private readonly store: Store;
   private readonly storage: Storage | null;
   private readonly go: (r: Route) => void;
-  /** The ids the page shows: the open session, and the overlord when its drawer or view is open. */
+  /** The ids the page shows: the open session, or the overlord while its modal is open. */
   private readonly shown: () => string[];
 
   constructor(

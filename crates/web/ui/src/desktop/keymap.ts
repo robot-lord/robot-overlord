@@ -370,7 +370,7 @@ export function helpSections(km: Keymap, mac: boolean): { title: string; lines: 
 /** What a page key does, in the page's words. */
 const PAGE_WORDS: Record<PageAction, string> = {
   back: "back to the list",
-  overlord: "the overlord over the session (a drawer), and back",
+  overlord: "the overlord over the page (a modal), and back",
   take: "take over a pane another screen holds",
   next: "next session in the list",
   prev: "previous session in the list",

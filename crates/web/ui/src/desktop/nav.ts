@@ -2,8 +2,8 @@
 // docs/working/web-desktop.md): page keys anywhere, the pane included
 // (keymap.ts: rlord's tmux keys and the page's own), the TUI's keys in the
 // list, focus that is never lost, the sidebar (width, hidden, a peek over
-// the pane), the switcher, the actions menu, and the overlord as a drawer
-// over a session. The keys come from the daemon (`keys.list`), so they are
+// the pane), the switcher, the actions menu, and the overlord as a modal
+// over whatever is shown (`#/overlord`, the TUI's overlay). The keys come from the daemon (`keys.list`), so they are
 // the user's own. Round 3: each pane's terminal (termx.ts, by slot), its
 // look (rlord's theme from `term.theme`, the page's font and size) and the
 // terminal's own keys (copy, paste, find, text size: look.ts `termKey`).
@@ -80,8 +80,8 @@ const NARROW = "(max-width: 899px)";
 /** Where focus may come back to: a list row, the filter, a group, a pane. */
 const HOME = ".side a.row, .side .filter, .side .group, .pane .xterm-helper-textarea";
 
-/** The page's panes: the open session's or overlord's, and the overlord's drawer over a session. */
-export type Slot = "main" | "drawer";
+/** The page's panes: the open session's, and the overlord's in its modal over it. */
+export type Slot = "main" | "overlord";
 
 /** What the actions menu is for. */
 export type MenuFor =
@@ -144,8 +144,16 @@ export class Nav {
   readonly details = signal<DetailsAt | null>(null);
   /** The group being renamed (its tag), in its dialog. */
   readonly renaming = signal<string | null>(null);
-  /** The overlord's drawer is open over the session. */
-  readonly drawer = signal(false);
+  /**
+   * What is shown under the overlord's modal: the last place that wasn't
+   * `#/overlord` (the overlord isn't a place: it opens over one).
+   */
+  readonly under = signal<Route>({ kind: "list" });
+  /** What the main area shows: the route, or under the overlord, what it opened over. */
+  readonly place: ReadonlySignal<Route> = computed(() => {
+    const r = route.value;
+    return r.kind === "overlord" ? this.under.value : r;
+  });
   /** The page calls you: the title, notifications, keys to the agent (round 4). */
   readonly alerts: Alerts;
   /** The sidebar's width and whether the user hid it (kept). */
@@ -170,12 +178,12 @@ export class Nav {
   /** The sidebar's grip is being dragged: the panes keep their size until it's let go. */
   readonly dragging = signal(false);
 
-  private panes: Record<Slot, PaneApi | null> = { main: null, drawer: null };
-  private terms: Record<Slot, DesktopTerm | null> = { main: null, drawer: null };
+  private panes: Record<Slot, PaneApi | null> = { main: null, overlord: null };
+  private terms: Record<Slot, DesktopTerm | null> = { main: null, overlord: null };
   /** The next pane to open in this slot takes the keyboard (opened by a key). */
   private paneFocus: Slot | null = null;
-  /** Where the overlord key goes back to (the fallback, without a drawer). */
-  private before: Route | null = null;
+  /** What had the keyboard when the overlord's modal opened (it goes back there on close). */
+  private overlordFrom: HTMLElement | null = null;
   /** The last place focus was at home (see HOME). */
   private home: HTMLElement | null = null;
   /** Focus goes back here when the switcher closes without going anywhere. */
@@ -307,21 +315,46 @@ export class Nav {
 
   /** Listen on the document. */
   install(): void {
-    // The details panel is for the session it named: leaving it closes it.
-    // A new place also closes the drawer and the peek, and is remembered
-    // for the "previous session" key.
+    // The details panel is for the session it named: leaving it closes it
+    // (the overlord's modal over it doesn't). A new place also closes the
+    // peek and the menu; a session is remembered for the "previous
+    // session" key. `#/overlord` opens the modal over the place shown,
+    // which keeps its pane; leaving it hands the keyboard back.
     let was = "";
+    let wasOverlord = false;
     effect(() => {
       const r = route.value;
+      const under = this.under.peek();
+      if (r.kind !== "overlord") this.under.value = r;
+      const place = r.kind === "overlord" ? under : r;
       const d = this.details.peek();
-      if (d && !(r.kind === "session" && r.id === d.id)) this.details.value = null;
+      if (d && !(place.kind === "session" && place.id === d.id)) this.details.value = null;
       const h = href(r);
       if (h === was) return;
       was = h;
-      this.drawer.value = false;
       this.peek.value = false;
       this.menu.value = null;
-      if (r.kind !== "list") this.recent.visit(h);
+      if (r.kind === "session") this.recent.visit(h);
+      const opened = r.kind === "overlord" && !wasOverlord;
+      const closed = r.kind !== "overlord" && wasOverlord;
+      wasOverlord = r.kind === "overlord";
+      if (opened) {
+        // (A key set these already; a link, a notification or the overlord's command didn't.)
+        const a = document.activeElement;
+        this.overlordFrom ??= a instanceof HTMLElement && a !== document.body ? a : null;
+        this.paneFocus = "overlord";
+      } else if (closed) {
+        if (this.paneFocus === "overlord") this.paneFocus = null;
+        const from = this.overlordFrom;
+        this.overlordFrom = null;
+        // Back to what it opened over: the keyboard goes back where it was.
+        if (h === href(under)) {
+          requestAnimationFrame(() => {
+            if (shownEl(from)) from.focus({ preventScroll: true });
+            else this.restore();
+          });
+        }
+      }
     });
     // A toggle the snapshot now shows is no longer pending.
     effect(() => {
@@ -349,7 +382,7 @@ export class Nav {
     document.addEventListener("focusin", (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
-      if (t.matches(HOME)) this.home = t;
+      if (t.matches(HOME) && !t.closest(".overlord-modal")) this.home = t;
       if (t.matches(".modal-head .close")) toField(t);
       // Into the pane: the peeking list goes away again.
       if (this.peek.peek() && t.closest(".main")) this.peek.value = false;
@@ -446,6 +479,10 @@ export class Nav {
   restore(): void {
     if (this.store.form.peek() || this.help.peek() || this.ask.peek()) return;
     if (this.switcher.peek() || this.menu.peek() || this.renaming.peek()) return;
+    if (route.peek().kind === "overlord") {
+      this.panes.overlord?.focus();
+      return;
+    }
     const h = this.home;
     if (shownEl(h)) {
       h.focus({ preventScroll: true });
@@ -456,7 +493,7 @@ export class Nav {
       row.focus({ preventScroll: true });
       return;
     }
-    (this.panes.drawer ?? this.panes.main)?.focus();
+    this.panes.main?.focus();
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -519,6 +556,8 @@ export class Nav {
       this.page(p);
       return;
     }
+    // The list's keys don't reach the list under the overlord's modal.
+    if (route.peek().kind === "overlord") return;
     if (t?.closest("input, textarea, select, [contenteditable]")) {
       if (t.closest(".side")) this.inField(t, c, e);
       return;
@@ -575,22 +614,26 @@ export class Nav {
     }
   }
 
-  /** The pane that has the keyboard, else the drawer's, else the main one. */
+  /** The pane that has the keyboard, else the overlord's when its modal is open, else the main one. */
   private focusedPane(): PaneApi | null {
     return this.panes[this.focusedSlot()];
   }
 
   private focusedSlot(): Slot {
     const a = document.activeElement;
-    if (a?.closest(".drawer")) return "drawer";
+    if (a?.closest(".overlord-modal")) return "overlord";
     if (a?.closest(".main")) return "main";
-    return this.panes.drawer ? "drawer" : "main";
+    return route.peek().kind === "overlord" ? "overlord" : "main";
   }
 
   /** Back to the list, on the row of what was shown (a hidden list peeks over the pane). */
   back(): void {
     const r = route.peek();
-    this.drawer.value = false;
+    // Over the overlord's modal it closes it, as in the TUI's overlay.
+    if (r.kind === "overlord") {
+      this.closeOverlord();
+      return;
+    }
     if (narrow() && r.kind !== "list") {
       location.hash = "#/";
       requestAnimationFrame(() => this.focusRow(this.rowFor(r) ?? this.rows()[0]));
@@ -605,39 +648,31 @@ export class Nav {
   }
 
   /**
-   * The overlord: a drawer over the open session (its pane beside the
-   * session's, which keeps its size), and the key again closes it. With
-   * no session open (or a narrow window) it goes to the overlord's view
-   * and back to where you were.
+   * The overlord key: its modal over whatever is shown (the list, a
+   * session, nothing), as the TUI's overlay; the key again closes it.
    */
   overlord(): void {
-    const r = route.peek();
-    if (this.drawer.peek()) {
-      this.closeDrawer();
-      return;
-    }
-    if (r.kind === "session" && !narrow()) {
-      this.paneFocus = "drawer";
-      this.details.value = null;
-      this.drawer.value = true;
-      return;
-    }
-    if (r.kind === "overlord") {
-      const to = this.before ?? { kind: "list" };
-      this.before = null;
-      this.go(to);
-      return;
-    }
-    this.before = r;
-    this.go({ kind: "overlord" });
+    if (route.peek().kind === "overlord") this.closeOverlord();
+    else this.openOverlord();
   }
 
-  /** Close the overlord's drawer; the session's pane takes the keyboard. */
-  closeDrawer(): void {
-    this.drawer.value = false;
-    this.paneFocus = null;
-    const p = this.panes.main;
-    if (p) requestAnimationFrame(() => p.focus());
+  /** Open the overlord's modal over what is shown; its pane takes the keyboard. */
+  openOverlord(): void {
+    if (route.peek().kind === "overlord") {
+      this.panes.overlord?.focus();
+      return;
+    }
+    const a = document.activeElement;
+    this.overlordFrom = a instanceof HTMLElement && a !== document.body ? a : null;
+    this.paneFocus = "overlord";
+    this.peek.value = false;
+    location.hash = href({ kind: "overlord" });
+  }
+
+  /** Close the overlord's modal: back to what it opened over, and the keyboard to where it was. */
+  closeOverlord(): void {
+    if (route.peek().kind !== "overlord") return;
+    location.hash = href(this.under.peek());
   }
 
   /** The session the user was in before this one (and pressed again, back). */
@@ -746,8 +781,7 @@ export class Nav {
         key: pk("previous"),
       },
       { id: "needs", label: "needs you", words: "next waiting your turn", key: pk("needs") },
-      { id: "overlord", label: "overlord", words: "open drawer", key: pk("overlord") },
-      { id: "overlord_full", label: "overlord full view", words: "open page" },
+      { id: "overlord", label: "overlord", words: "open it over this", key: pk("overlord") },
       { id: "list", label: "list", words: "back home sessions", key: pk("back") },
       {
         id: "sidebar",
@@ -886,13 +920,13 @@ export class Nav {
     return out;
   }
 
-  /** The ids the page shows: the open session, and the overlord in its drawer or view. */
+  /** The ids the page shows: the open session, or the overlord while its modal covers it. */
   private shownIds(): string[] {
     const r = route.peek();
     const o = this.store.snapshot.peek()?.overlord?.id;
     const ids: string[] = [];
     if (r.kind === "session") ids.push(r.id);
-    if (o && (r.kind === "overlord" || (r.kind === "session" && this.drawer.peek()))) ids.push(o);
+    if (o && r.kind === "overlord") ids.push(o);
     return ids;
   }
 
@@ -963,9 +997,6 @@ export class Nav {
         return;
       case "overlord":
         this.overlord();
-        return;
-      case "overlord_full":
-        this.go({ kind: "overlord" });
         return;
       case "list":
         this.back();
@@ -1118,8 +1149,7 @@ export class Nav {
 
   /**
    * Open the details panel over session `s` (its view opens first), on
-   * `tab`, with `edit` opened for editing. It replaces the overlord's
-   * drawer: one panel over the pane at a time.
+   * `tab`, with `edit` opened for editing.
    */
   openDetails(
     s: Pick<SessionBase, "id">,
@@ -1132,7 +1162,6 @@ export class Nav {
       this.detailsFrom = a;
     }
     this.detailsN += 1;
-    this.drawer.value = false;
     this.details.value = { id: s.id, tab, edit, n: this.detailsN };
     if (href(route.peek()) !== href({ kind: "session", id: s.id })) {
       location.hash = href({ kind: "session", id: s.id });
@@ -1265,12 +1294,21 @@ export class Nav {
       requestAnimationFrame(() => this.back());
       return;
     }
-    const same = href(route.peek()) === href(r);
+    if (r.kind === "overlord") {
+      this.openOverlord();
+      return;
+    }
+    const now = route.peek();
+    // The session the overlord's modal is over: close it (its pane is still there).
+    if (now.kind === "overlord" && href(this.under.peek()) === href(r)) {
+      this.closeOverlord();
+      return;
+    }
+    const same = href(now) === href(r);
     this.paneFocus = "main";
     const p = this.panes.main;
     if (same && p) {
       this.paneFocus = null;
-      this.drawer.value = false;
       p.focus();
       return;
     }

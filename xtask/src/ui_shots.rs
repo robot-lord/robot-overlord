@@ -736,19 +736,19 @@ mod tests {
             after.join("review.json"),
             r#"[{"kind":"shot","id":"list","title":"List","look":"dark","file":"web-list-dark.png"},
                 {"kind":"shot","id":"list","title":"List","look":"light","file":"web-list-light.png"},
-                {"kind":"shot","id":"drawer","title":"Drawer","look":"dark","file":"web-drawer-dark.png"},
+                {"kind":"shot","id":"overlord","title":"Overlord","look":"dark","file":"web-overlord-dark.png"},
                 {"kind":"clip","id":"keys","title":"Keys","file":"clip-keys.webm","start":1.25}]"#,
         )
         .unwrap();
         std::fs::write(
             before.join("review.json"),
             r#"[{"kind":"shot","id":"list","title":"List","look":"dark","file":"web-list-dark.png"},
-                {"kind":"shot","id":"drawer","title":"Drawer","look":"dark","missing":"Timeout 4000ms"}]"#,
+                {"kind":"shot","id":"overlord","title":"Overlord","look":"dark","missing":"Timeout 4000ms"}]"#,
         )
         .unwrap();
         let s = web_section(&after, Some(&before)).unwrap();
         let ids: Vec<_> = s.screens.iter().map(|x| x.id.as_str()).collect();
-        assert_eq!(ids, ["web/list", "web/drawer"]);
+        assert_eq!(ids, ["web/list", "web/overlord"]);
         let list = &s.screens[0];
         assert_eq!(list.looks.len(), 2);
         assert_eq!(

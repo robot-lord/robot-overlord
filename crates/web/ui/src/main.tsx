@@ -1,7 +1,7 @@
 // The page: the token, the control socket, the store, and the routes.
 // Wide screens show the list as a sidebar (resizable, hideable) beside the
 // pane, which takes the rest under one slim line; narrow ones one at a
-// time.
+// time. The overlord (`#/overlord`) is a modal over whatever is shown.
 
 import { effect } from "@preact/signals";
 import { render } from "preact";
@@ -18,19 +18,18 @@ import { surfaceOf } from "./control";
 import { LOCAL_CAPS, menu } from "./transport";
 import { Reporter } from "./ui";
 import { List, open as openForm } from "./views/List";
-import { Overlord } from "./views/Overlord";
-import { OverlordPane, SessionPane } from "./views/panes";
+import { SessionPane } from "./views/panes";
 import { Session } from "./views/Session";
 import { Ask } from "./desktop/Ask";
 import { Details } from "./desktop/Details";
-import { Drawer } from "./desktop/Drawer";
 import { FindBar } from "./desktop/Find";
 import { Help } from "./desktop/Help";
 import { pageTokens } from "./desktop/look";
 import { Home } from "./desktop/Home";
-import { OverlordLine, SessionLine } from "./desktop/Line";
+import { SessionLine } from "./desktop/Line";
 import { Menu } from "./desktop/Menu";
 import { Nav } from "./desktop/nav";
+import { OverlordModal } from "./desktop/OverlordModal";
 import { RenameGroup } from "./desktop/RenameGroup";
 import { Grip, HideSide } from "./desktop/Side";
 import { Switcher } from "./desktop/Switcher";
@@ -148,11 +147,14 @@ const caps = control?.caps ?? LOCAL_CAPS;
 
 function App() {
   const r = route.value;
+  // Under the overlord's modal: what it opened over (nav.ts `place`).
+  const at = nav.place.value;
   const conn = store.conn.value;
   const side = nav.side.value;
   const cls = [
     "app",
-    `at-${r.kind}`,
+    `at-${at.kind}`,
+    r.kind === "overlord" ? "overlord-open" : "",
     side.hidden ? "side-hidden" : "",
     side.hidden && nav.peek.value ? "side-peek" : "",
     side.dense ? "dense" : "",
@@ -178,6 +180,7 @@ function App() {
         <RenameGroup key={nav.renaming.value} nav={nav} store={store} from={nav.renaming.value} />
       )}
       <Toast store={store} />
+      {token && r.kind === "overlord" && <OverlordModal store={store} nav={nav} token={token} />}
       <div class="body">
         <aside class="side">
           <header class="bar">
@@ -209,19 +212,13 @@ function App() {
         <main class="main">
           {!token ? (
             <p class="hint">{words.no_token}</p>
-          ) : r.kind === "list" ? (
+          ) : at.kind !== "session" ? (
             <Home store={store} nav={nav} />
-          ) : r.kind === "overlord" ? (
-            <Overlord
-              store={store}
-              line={(o, run) => <OverlordLine o={o} r={run} nav={nav} store={store} />}
-              body={(o) => <OverlordPane store={store} o={o} token={token} nav={nav} />}
-            />
           ) : (
             <Session
-              key={r.id}
+              key={at.id}
               store={store}
-              id={r.id}
+              id={at.id}
               line={(s, act) => <SessionLine s={s} act={act} nav={nav} store={store} />}
               body={(s, act) => (
                 <SessionPane store={store} s={s} act={act} token={token} nav={nav} />
@@ -229,10 +226,7 @@ function App() {
             />
           )}
           {nav.find.value === "main" && <FindBar key="main" nav={nav} slot="main" />}
-          {token && r.kind === "session" && nav.drawer.value && (
-            <Drawer store={store} nav={nav} token={token} />
-          )}
-          {r.kind === "session" && nav.details.value?.id === r.id && (
+          {at.kind === "session" && nav.details.value?.id === at.id && (
             <Details store={store} nav={nav} at={nav.details.value} />
           )}
         </main>

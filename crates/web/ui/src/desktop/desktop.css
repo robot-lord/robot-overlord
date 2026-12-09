@@ -264,7 +264,7 @@ html.dragging * {
   margin-left: 0;
 }
 
-/* One slim line over a pane: name, status, a few facts, then the drawer and ⋯. */
+/* One slim line over a pane: name, status, a few facts, then details, overlord and ⋯. */
 .line {
   flex: none;
   display: flex;
@@ -328,23 +328,44 @@ html.dragging * {
   flex: none;
 }
 
-/* The overlord's drawer, over the session's right side (the session's pane keeps its size). */
-.drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 12;
-  width: min(62%, 1000px);
-  min-width: min(480px, 100%);
+/* The overlord's modal (OverlordModal.tsx), centred over a dimmed page as
+   the TUI's overlay (90% by 85% of the screen); a narrow window it fills.
+   Fixed over everything, so the session under it keeps its pane's size.
+   Under dialogs, the switcher and menus (20+): they may open over it. */
+.overlord-back {
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 55%);
+}
+.overlord-modal {
+  position: relative;
+  width: 90vw;
+  height: 85vh;
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border-left: 1px solid var(--accent);
-  box-shadow: -12px 0 40px var(--shadow-c);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px var(--shadow-c);
+  overflow: hidden;
 }
-.drawer .hint {
+.overlord-modal .hint {
   margin: auto;
+}
+.overlord-modal .roster {
+  margin-left: 0;
+}
+@media (max-width: 899px) {
+  .overlord-modal {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
 }
 
 /* The actions menu (⋯, a row's right-click). */
@@ -578,8 +599,8 @@ html.dragging * {
   font-size: 12px;
 }
 
-/* The details panel (round 5), over the session's right side like the
-   overlord's drawer: the session's pane keeps its size. It starts under
+/* The details panel (round 5), over the session's right side: the
+   session's pane keeps its size. It starts under
    the session's line, whose buttons (details, overlord, ⋯) stay usable. */
 .details-panel {
   position: absolute;

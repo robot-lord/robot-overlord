@@ -273,7 +273,6 @@ function App({ t }: { t: RemoteTransport }) {
             snap ? (
               <Overlord
                 store={store}
-                compact
                 trail={dot}
                 none={
                   <Empty

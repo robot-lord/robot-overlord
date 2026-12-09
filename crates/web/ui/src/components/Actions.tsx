@@ -328,61 +328,10 @@ function EditForm({
   );
 }
 
-/** The overlord's buttons: restart, stop, and its agents to switch to. */
-export function OverlordActions({ o, r }: { o: Overlord; r: Runner }) {
-  const busy = r.busy !== null;
-  const ref = o.id;
-  return (
-    <div class="actions">
-      {isRunning(o) && (
-        <>
-          <ConfirmButton
-            label="Restart"
-            ask="Restart the overlord?"
-            disabled={busy}
-            onConfirm={() => void r.run("restarting…", [{ op: "session.restart", args: { ref } }])}
-          />
-          <ConfirmButton
-            label="Stop"
-            ask="Stop the overlord?"
-            disabled={busy}
-            onConfirm={() => void r.run("stopping…", [{ op: "session.stop", args: { ref } }])}
-          />
-        </>
-      )}
-      <span class="roster" title="the overlord's agents: pick one to make it the overlord">
-        {o.overlords.map((a) =>
-          a.active ? (
-            <span class="agent-chip on">{a.label}</span>
-          ) : (
-            <button
-              type="button"
-              class="agent-chip"
-              disabled={busy || !a.installed}
-              title={
-                a.installed ? `switch the overlord to ${a.label}` : `${a.label} isn't installed`
-              }
-              onClick={() =>
-                void r.run(`switching to ${a.label}…`, [
-                  { op: "overlord.switch", args: { agent: a.agent } },
-                ])
-              }
-            >
-              {a.label}
-              {a.exists && a.status_label && <span class="dim"> · {a.status_label}</span>}
-            </button>
-          ),
-        )}
-      </span>
-      <RunnerNote r={r} />
-    </div>
-  );
-}
-
 /**
  * The overlord's agents and buttons on the phone (its Details tab): a
  * card of agents (the active one checked, the others to switch to, as
- * OverlordActions' chips), then Restart and Stop.
+ * the desktop modal's chips), then Restart and Stop.
  */
 export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
   const busy = r.busy !== null;

@@ -1520,8 +1520,8 @@ turns them on with a click (the browser's prompt needs one; kept in
 `localStorage` `rlord.notify`, and they go out only while the browser's
 permission is granted). The rule (`NotifyRule`): once per change into
 needs you, only while the page is away (hidden, or without the focus),
-never for what it shows (the open session, the overlord in its drawer
-or view), and the first look after connecting only learns what already
+never for what it shows (the open session, or the overlord while its
+modal is open), and the first look after connecting only learns what already
 waits. A click on one focuses the page and opens the session.
 
 **The app window.** `public/` (copied into `dist/` only, not the
@@ -1538,9 +1538,8 @@ the agent" (`Alerts.toggleKeys`) requests full screen and then
 line the empty screen and `?` show about which keys the browser keeps.
 
 **The details panel** (`Details.tsx`; its rules in `edits.ts`, pure)
-lies over the right of an open session under its line, like the
-drawer (one or the other: each closes the other), so the pane keeps its
-size. It asks `session.details` on opening and on every new `rev`. Its
+lies over the right of an open session under its line, so the pane
+keeps its size; the overlord's modal opens over it and leaves it there. It asks `session.details` on opening and on every new `rev`. Its
 edits are the TUI's, each straight to its op (`session.rename`,
 `describe`, `notes`; `session.tag` with `add`/`remove`, never the whole
 list, so a tag the overlord added meanwhile stays); the row keys `R`,
@@ -1558,16 +1557,26 @@ A pane takes the keyboard when it opens only if the user hasn't moved
 it elsewhere since the pane was mounted (term.ts, desktop only), so a
 slow open or a reconnect never takes it from a field.
 
-**The overlord's drawer** (`Drawer.tsx`) lays the overlord's pane over
-the right of an open session: the page then holds two panes, each its
-own pane socket, its own holder in Control and its own slot in `nav.ts`
-(`main`, `drawer`; a pane unbinds only itself, so the order of Preact's
-mount and unmount doesn't matter). The session's pane keeps its size
-under it. Without a session open, or on a narrow window, the overlord
-key goes to `#/overlord` and back instead. Shared components take the
-desktop's hooks only through props the phone page doesn't pass (`Pane`'s
-`pageKey`, `extend`, `bind`, `onOpen`; `Session`'s `line`; `Overlord`'s
-`line`; `SessionActions`' `bare`; `List`'s `usageSwitch`). `Session`'s
+**The overlord's modal** (`OverlordModal.tsx`) is the TUI's overlay on
+the page: the overlord is its own overarching session, not tied to what
+is open, so it opens over anything (the list, a session, nothing),
+centred and large (90% by 85% of the window, the overlay's default; a
+narrow window it fills) over a dimmed page. It is the route
+`#/overlord`: a link, a notification, the overlord's `goto_session` and
+the forms that hand a request to it all open the modal, and the
+browser's Back closes it. The main area shows `Nav.place`, the last
+route that wasn't `#/overlord`, so the session under it stays mounted
+with its pane and its size. The overlord key or the back key (the
+overlay's two; Escape stays the agent's), the close button or a click
+on the backdrop close it, and the keyboard goes back where it was. The
+page then holds two panes, each its own pane socket, its own holder in
+Control and its own slot in `nav.ts` (`main`, `overlord`; a pane
+unbinds only itself, so the order of Preact's mount and unmount doesn't
+matter). The desktop has no full-page overlord view; the phone keeps
+its own (`views/Overlord.tsx`). Shared components take the desktop's
+hooks only through props the phone page doesn't pass (`Pane`'s
+`pageKey`, `extend`, `bind`, `onOpen`; `Session`'s `line`;
+`SessionActions`' `bare`; `List`'s `usageSwitch`). `Session`'s
 `edit` is unused since the details panel took the edits.
 
 **The web as a UI target.** The overlord's UI tools (`goto_session`,

@@ -84,7 +84,7 @@ function keyLines(km: Keymap): { keys: string; does: string }[] {
     [page("switcher"), "the switcher: type a session's name, Enter"],
     [page("needs"), "the next session waiting on you"],
     [page("previous"), "back to the session you were in"],
-    [page("overlord"), "the overlord (over a session, as a drawer)"],
+    [page("overlord"), "the overlord, over anything (again: close)"],
     [page("back"), "back to the list, from anywhere"],
     [list("filter"), "filter the list"],
     [list("new"), "new session"],

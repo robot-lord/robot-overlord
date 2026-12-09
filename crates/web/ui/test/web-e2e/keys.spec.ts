@@ -1,11 +1,11 @@
 // Round 1 of docs/working/web-desktop.md: the page without the pointer.
 // From page load: open a session, type, come back, filter, open another,
-// archive one, all by keys; the overlord key and back; take over; the
+// archive one, all by keys; the overlord's modal and back; take over; the
 // row keys; and a key moved in config.toml moves on the page.
 
 import { expect, type Page, test } from "@playwright/test";
 import {
-  DRAWER,
+  MODAL,
   openPage,
   paneOpen,
   paneShows,
@@ -20,7 +20,7 @@ test.describe.configure({ mode: "serial" });
 
 /** The list row that has the keyboard. */
 const cursor = (page: Page) => page.locator(".side a.row:focus");
-/** The open pane's terminal (or the drawer's) has the keyboard. */
+/** The open pane's terminal (or the overlord modal's) has the keyboard. */
 const paneFocused = (page: Page, where = VIEW) =>
   expect(page.locator(`${where} .pane .xterm-helper-textarea`)).toBeFocused();
 
@@ -89,28 +89,59 @@ test("open, type, back, filter, open another, archive: no pointer", async ({ pag
   await paneFocused(page);
 });
 
-test("the overlord key: a drawer over a session, and back", async ({ page }) => {
+test("the overlord key over a session: the modal, and back to the pane", async ({ page }) => {
   await openPage(page);
   await filterOpen(page, "terraform", "terraform-upgrade");
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(DRAWER)).toBeVisible();
-  await paneOpen(page, DRAWER);
-  await paneFocused(page, DRAWER);
-  await page.keyboard.press("Alt+o");
-  await expect(page.locator(DRAWER)).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/overlord$/);
+  await expect(page.locator(MODAL)).toBeVisible();
+  await paneOpen(page, MODAL);
+  await paneFocused(page, MODAL);
+  // The session is still under it.
   await expect(page.locator(".main > .view .line h1")).toHaveText("terraform-upgrade");
+  await page.keyboard.press("Alt+o");
+  await expect(page.locator(MODAL)).toHaveCount(0);
+  await expect(page.locator(".main > .view .line h1")).toHaveText("terraform-upgrade");
+  await paneFocused(page);
+  // The back key closes it too (the TUI overlay's other key), back to the pane.
+  await page.keyboard.press("Alt+o");
+  await paneFocused(page, MODAL);
+  await page.keyboard.press("Alt+d");
+  await expect(page.locator(MODAL)).toHaveCount(0);
   await paneFocused(page);
 });
 
-test("the overlord key with no session open: its view, and back", async ({ page }) => {
+test("the overlord key from the list and with nothing open: the modal, and back", async ({
+  page,
+}) => {
   await openPage(page);
+  // Nothing open: over the empty state, and back to the list's row.
+  await page.locator(".side a.row").first().focus();
   await page.keyboard.press("Alt+o");
   await expect(page).toHaveURL(/#\/overlord$/);
-  await paneOpen(page);
-  await paneFocused(page);
+  await expect(page.locator(".main .home")).toBeVisible();
+  await paneOpen(page, MODAL);
+  await paneFocused(page, MODAL);
   await page.keyboard.press("Alt+o");
   await expect(page).toHaveURL(/#\/$/);
+  await expect(page.locator(MODAL)).toHaveCount(0);
   await expect(cursor(page)).toHaveCount(1);
+  // From the list with a session open: back to the row that had the keyboard.
+  await filterOpen(page, "docs", "docs-navigation");
+  await page.keyboard.press("Alt+d");
+  await expect(cursor(page)).toContainText("docs-navigation");
+  await page.keyboard.press("Alt+o");
+  await paneFocused(page, MODAL);
+  // The close button.
+  await page.getByRole("button", { name: "close the overlord" }).click();
+  await expect(page.locator(MODAL)).toHaveCount(0);
+  await expect(cursor(page)).toContainText("docs-navigation");
+  // A click on the backdrop.
+  await page.keyboard.press("Alt+o");
+  await paneOpen(page, MODAL);
+  await page.mouse.click(4, 4);
+  await expect(page.locator(MODAL)).toHaveCount(0);
+  await expect(page.locator(".main > .view .line h1")).toHaveText("docs-navigation");
 });
 
 test("take over by key", async ({ page, browser }) => {

@@ -188,7 +188,8 @@ To review a UI change, `cargo xtask ui-shots` builds this checkout into
 fresh demos and shoots both UIs, dark and light: vhs takes the terminal
 UI (the list, an attached session per agent, the overlord's overlay), and
 Playwright the desktop web page (`test/web-e2e/review.spec.ts`: the list,
-a session with the list shown and hidden, the overlord's drawer and view,
+a session with the list shown and hidden, the overlord's modal over a
+session and from its row,
 the switcher, the menu, the help, the details panel, the tags editor, the
 Groups tab and every form), plus short looping clips of keyboard flows.
 It writes one self-contained page (`target/ui-shots/index.html`, every

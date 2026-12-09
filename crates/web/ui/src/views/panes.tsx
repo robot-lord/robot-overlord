@@ -58,7 +58,7 @@ export function OverlordPane({
   o: Overlord;
   token: string;
   nav: Nav;
-  /** Its own view (`#/overlord`), or the drawer over a session. */
+  /** Its modal over the page (`#/overlord`, the `overlord` slot). */
   slot?: Slot;
 }) {
   const makeLink = useSocket(store, "overlord", token);

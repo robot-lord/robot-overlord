@@ -1,10 +1,10 @@
 // Screenshots of the desktop page at two laptop sizes, into the folder
 // `cargo xtask web e2e` names (target/web-e2e/shots by default; never in
-// git): the list, a session (the list shown and hidden), the overlord (its
-// view and its drawer), the switcher, the actions menu, and each form.
+// git): the list, a session (the list shown and hidden), the overlord's
+// modal (over a session and over the list), the switcher, the actions menu, and each form.
 
 import { expect, type Page, test } from "@playwright/test";
-import { DRAWER, hold, openPage, paneOpen, row, shot } from "./stack";
+import { MODAL, hold, openPage, paneOpen, row, shot } from "./stack";
 
 test.describe.configure({ mode: "serial" });
 
@@ -44,7 +44,7 @@ for (const size of SIZES) {
     await hold(page);
     await page.waitForTimeout(300);
     await shot(page, "session");
-    // The actions menu, the switcher, the overlord's drawer.
+    // The actions menu, the switcher, the overlord's modal.
     await page.getByRole("button", { name: "session actions" }).click();
     await expect(page.getByRole("menu")).toBeVisible();
     await shot(page, "menu");
@@ -56,9 +56,9 @@ for (const size of SIZES) {
     await shot(page, "switcher");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Alt+o");
-    await hold(page, DRAWER);
+    await hold(page, MODAL);
     await page.waitForTimeout(300);
-    await shot(page, "drawer");
+    await shot(page, "overlord-modal");
     await page.keyboard.press("Alt+o");
     // The list hidden: the pane takes the window but for its line.
     await page.getByRole("button", { name: "hide the list" }).click();
@@ -68,9 +68,10 @@ for (const size of SIZES) {
     await page.getByRole("button", { name: "show the list" }).click();
 
     await page.locator(".row.overlord").click();
-    await hold(page);
+    await hold(page, MODAL);
     await page.waitForTimeout(300);
     await shot(page, "overlord");
+    await page.keyboard.press("Alt+o");
 
     await page.evaluate(() => (location.hash = "#/"));
     await form(page, "describe", () => page.locator("body").press("n"));

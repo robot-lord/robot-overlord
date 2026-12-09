@@ -416,6 +416,32 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
 3. **Go straight to round 5.** A spike with no other users: move fast,
    keep the repo's hard rules and gates.
 
+### Decisions (the user, 2026-12-09)
+
+1. **The overlord is a modal, not a drawer.** Round 2's drawer (a
+   right-side panel beside the open session) was wrong: the overlord
+   isn't tied to the session you are on, it is its own overarching
+   session. It is now a modal centred over the page, as the TUI's
+   overlay: Option-O opens and closes it from anywhere (the list, a
+   pane, nothing open); Option-D (the overlay's other close key), its
+   close button and a click on the backdrop close it too; Escape does
+   not (it is the agent's). Focus goes into its pane on open and back
+   where it was on close. 90% by 85% of the window (the overlay's
+   default `[overlord] width`/`height`), filling a narrow window, over a
+   dimmed list and session; the session under it keeps its pane and its
+   size. Its own pane slot (`overlord`, round 2's per-pane slots); its
+   line: name, status, agent (chips to switch when more than one is
+   installed, as the overlay's top row), model, `⋯`, close.
+   - *Decided here:* **no full-page overlord view on the desktop.**
+     `#/overlord` now means "the modal is open" over the last place
+     shown, so every link to it (the list's overlord row, a
+     notification, the overlord's `goto`, the forms that hand a request
+     to it) opens the modal, and the browser's Back closes it. A
+     separate view would be a second way to the same pane with nothing
+     the modal lacks; on a narrow window the modal fills the screen,
+     which was the view's only remaining use. The phone keeps its own
+     view (`views/Overlord.tsx`, now phone-only).
+
 ## Open questions (as asked; decided above)
 
 1. **Which browser tool drives the e2e tests and screenshots?**
@@ -837,6 +863,27 @@ PR into `feature/web`, opened after round 2 with the user's go-ahead.
   - First page: `--web --base origin/feature/web`, rounds 0 to 5 against
     the pre-rounds page, captions from this doc.
 
+- 2026-12-09: the overlord's drawer became a modal (decision 1 of
+  2026-12-09). `desktop/OverlordModal.tsx` (was `Drawer.tsx`); nav.ts's
+  `under`/`place` (the main area shows the last place that wasn't
+  `#/overlord`, so the session under the modal stays mounted), slot
+  `overlord` (was `drawer`), `openOverlord`/`closeOverlord`, focus kept
+  in `overlordFrom` and handed back when the route returns to that
+  place, the list's keys off while it is open, the back key closes it.
+  Removed: the drawer, the desktop's own overlord view and its "full
+  view" link, menu item and switcher command, `Overlord`'s `line` prop
+  and its non-compact layout, `OverlordActions` (all desktop-only, now
+  dead). e2e: the modal from a session, the list and nothing open
+  (`keys.spec.ts`), Option-D, the close button, the backdrop, focus back
+  each time; typing reaches the overlord only, the session's pane and
+  tmux window unchanged, 90%×85% centred (`layout.spec.ts`); a narrow
+  window filled; the ⋯ and Take over in the modal; the details panel
+  stays under it. The review page: the `drawer` screen is now
+  `overlord` (over a session) and `overlord-row` (from its row); the
+  details/events/tags screens no longer depend on Option-D (an older
+  page gets the row focused directly), so a missing one names its own
+  key.
+
 ## Owed
 
 Everything still owed by this effort, in one place (earlier rounds'
@@ -891,12 +938,11 @@ items kept below by round for their detail).
   TUI writes `~`. The daemon could send them shortened.
 - The phone page has no details panel (`session.details` is local);
   a remote op within the `api` level if the phone wants one.
-- The panel at a narrow window (under 900 px) is untested; the drawer
-  falls back to `#/overlord` there, the panel doesn't.
+- The panel at a narrow window (under 900 px) is untested.
 - e2e gaps: the Groups tab keys `H`/`L`/`h`, `o`/`O`/`a`/`U`,
   `r`/`S`/`u`/`f`, `R` into the name field, the tags editor's Tab and
-  arrows over the chips, the overlord's "Switch to …" (the demo has one
-  overlord), a narrow window's overlord key.
+  arrows over the chips, the overlord's "Switch to …" and its line's
+  agent chips (the demo has one overlord running).
 - The 512 px icon is the 192 px robot scaled up.
 - The review page has no phone section: the iOS UI tests write
   screenshots (`TEST_RUNNER_RLORD_SHOTS=DIR cargo xtask app test-ios`),
@@ -917,7 +963,7 @@ branch's merge), and where:
 
 - Already in `docs/architecture.md` "Web UI" and `docs/guide.md` "The
   web UI", kept current each round: page keys and where they come from,
-  the layout, the switcher, the drawer, the terminal (history, clipboard,
+  the layout, the switcher, the overlord's modal, the terminal (history, clipboard,
   links, find, look), the page calls you, the app window, the details
   panel and the group ops. At the end, check them against the code and
   trim what reads as round history.

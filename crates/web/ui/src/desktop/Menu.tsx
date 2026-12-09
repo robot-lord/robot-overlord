@@ -134,14 +134,6 @@ function overlordItems(nav: Nav, store: Store): Item[] {
       },
     });
   }
-  if (route.value.kind !== "overlord") {
-    out.push({
-      label: "Full view",
-      run: () => {
-        location.hash = "#/overlord";
-      },
-    });
-  }
   return out;
 }
 

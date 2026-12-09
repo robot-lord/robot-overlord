@@ -79,15 +79,16 @@ test("the details panel: the card in rlord's words, the event log, over the pane
   await panel.getByRole("tab", { name: "Events" }).click();
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
-  // The overlord's drawer and the panel take turns over the pane.
+  // The overlord's modal opens over the panel, which is still there after.
   await page.keyboard.press("Alt+d");
   await page.keyboard.press("i");
   await expect(panel).toBeVisible();
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(".main > .drawer")).toBeVisible();
-  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".overlord-modal")).toBeVisible();
+  await expect(panel).toBeVisible();
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(".main > .drawer")).toHaveCount(0);
+  await expect(page.locator(".overlord-modal")).toHaveCount(0);
+  await expect(panel).toBeVisible();
 });
 
 test("describe and notes in place; a change made meanwhile asks first", async ({ page }) => {

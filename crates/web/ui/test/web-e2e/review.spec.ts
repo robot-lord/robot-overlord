@@ -93,10 +93,20 @@ async function button(page: Page, name: string | RegExp): Promise<void> {
   }
 }
 
-/** Back to the list from the pane, the cursor on the open session's row. */
-async function toList(page: Page): Promise<void> {
+/**
+ * The list's cursor on session `name`'s row (opened first). Option-D from
+ * the pane; a page without it (before round 1) gets the row focused
+ * directly, so a screen that is missing names its own key, not this step.
+ */
+async function onRow(page: Page, name = "checkout-redesign"): Promise<void> {
+  await session(page, name);
   await page.keyboard.press("Alt+d");
-  await shows(page, ".side a.row:focus", "list cursor after Option-D");
+  const cursor = page.locator(".side a.row:focus");
+  try {
+    await cursor.first().waitFor({ timeout: 1500 });
+  } catch {
+    await row(page, name).focus();
+  }
 }
 
 /** The screens, in page order: [id, title, how to get there from the list]. */
@@ -114,21 +124,25 @@ const SCREENS: [string, string, (page: Page) => Promise<void>][] = [
     },
   ],
   [
-    "drawer",
-    "The overlord's drawer over a session",
+    "overlord",
+    "The overlord over a session (Option-O)",
     async (p) => {
       await session(p);
       await p.keyboard.press("Alt+o");
-      await shows(p, ".main > .drawer .xterm", "drawer after Option-O");
-      await hold(p, ".main > .drawer");
+      await shows(p, ".overlord-modal .xterm", "overlord modal after Option-O");
+      await hold(p, ".overlord-modal");
+      await p.waitForTimeout(300);
     },
   ],
   [
-    "overlord",
-    "The overlord's own view",
+    "overlord-row",
+    "The overlord from its row in the list",
     async (p) => {
       await p.locator("a.row.overlord").first().click();
-      await hold(p);
+      await p.waitForTimeout(500);
+      // (Its modal on this page; its own view on an older one.)
+      const modal = await p.locator(".overlord-modal").count();
+      await hold(p, modal ? ".overlord-modal" : ".main");
     },
   ],
   [
@@ -163,8 +177,7 @@ const SCREENS: [string, string, (page: Page) => Promise<void>][] = [
     "details",
     "The details panel",
     async (p) => {
-      await session(p);
-      await toList(p);
+      await onRow(p);
       await p.keyboard.press("i");
       await shows(p, ".details-panel .card-status", "details panel after `i`");
       await p.waitForTimeout(300);
@@ -174,8 +187,7 @@ const SCREENS: [string, string, (page: Page) => Promise<void>][] = [
     "events",
     "The details panel: event log",
     async (p) => {
-      await session(p);
-      await toList(p);
+      await onRow(p);
       await p.keyboard.press("l");
       await shows(p, ".details-panel .events li", "event log after `l`");
     },
@@ -184,8 +196,7 @@ const SCREENS: [string, string, (page: Page) => Promise<void>][] = [
     "tags",
     "The tags editor (typed: a)",
     async (p) => {
-      await session(p);
-      await toList(p);
+      await onRow(p);
       await p.keyboard.press("#");
       await shows(p, ".details-panel input", "tags editor after `#`");
       await p.keyboard.type("a");
@@ -286,7 +297,7 @@ const CLIPS: [string, string, (page: Page) => Promise<void>][] = [
   ],
   [
     "switch",
-    "Switcher, the overlord's drawer, the details panel",
+    "Switcher, the overlord's modal, the details panel",
     async (p) => {
       await session(p);
       await p.keyboard.press("Alt+k");

@@ -3,14 +3,14 @@
 // hide, peek, all kept), the switcher (any session by a filter word and
 // Enter; commands), previous session and the next that needs you, the
 // actions menu (the line's ⋯ and a row's right-click), the overlord as a
-// drawer over a session, the empty state, and two quick `p` presses.
+// modal over a session, the empty state, and two quick `p` presses.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
-  DRAWER,
+  MODAL,
   hold,
   openPage,
   paneOpen,
@@ -261,7 +261,7 @@ test("the actions menu: the line's ⋯ and a row's right-click", async ({ page }
   await expect(more).toBeFocused();
 });
 
-test("the overlord as a drawer over a session: two panes, each held", async ({ page }) => {
+test("the overlord as a modal over a session: two panes, each held", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPage(page);
   await switchTo(page, "image", "image-pipeline");
@@ -269,11 +269,19 @@ test("the overlord as a drawer over a session: two panes, each held", async ({ p
   const t = await tmuxOf("image-pipeline");
   await page.waitForTimeout(500);
   const size = windowSize(t);
+  const box = await page.locator(`${VIEW} .pane`).boundingBox();
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(DRAWER)).toBeVisible();
-  await hold(page, DRAWER);
-  await page.locator(`${DRAWER} .pane .xterm`).click();
-  await paneFocused(page, DRAWER);
+  await expect(page.locator(MODAL)).toBeVisible();
+  await hold(page, MODAL);
+  // Centred and large, as the TUI's overlay (90% by 85% of the screen).
+  const m = await page.locator(MODAL).boundingBox();
+  if (!m) throw new Error("no modal");
+  expect(m.width).toBeCloseTo(1440 * 0.9, -1);
+  expect(m.height).toBeCloseTo(900 * 0.85, -1);
+  expect(m.x + m.width / 2).toBeCloseTo(720, -1);
+  expect(m.y + m.height / 2).toBeCloseTo(450, -1);
+  await page.locator(`${MODAL} .pane .xterm`).click();
+  await paneFocused(page, MODAL);
   // Typing goes to the overlord, not the session under it.
   const o = await rpc<{ tmux_session: string }>("overlord.get");
   await page.keyboard.type("hello overlord");
@@ -281,21 +289,29 @@ test("the overlord as a drawer over a session: two panes, each held", async ({ p
     .poll(() => screenOf(o.tmux_session), { timeout: 10_000 })
     .toContain("hello overlord");
   expect(screenOf(t)).not.toContain("hello overlord");
-  // The session's pane kept its size under the drawer, and is still open.
+  // The session's pane kept its size under the modal, and is still open.
+  await page.waitForTimeout(500);
   expect(windowSize(t)).toEqual(size);
-  await expect(page.locator(`${VIEW} .pane .xterm`)).toBeVisible();
-  // The key again closes it; the session has the keyboard.
+  expect(await page.locator(`${VIEW} .pane`).boundingBox()).toEqual(box);
+  await expect(page.locator(`${VIEW} .pane .xterm`)).toBeAttached();
+  // The key again closes it; the session has the keyboard, at the same size.
   await page.keyboard.press("Alt+o");
-  await expect(page.locator(DRAWER)).toHaveCount(0);
+  await expect(page.locator(MODAL)).toHaveCount(0);
   await paneFocused(page);
+  expect(windowSize(t)).toEqual(size);
   await page.keyboard.type("and the session");
   await paneShows("image-pipeline", "and the session");
-  // Opened again, the back key closes it and goes to the list.
+});
+
+test("the overlord's modal fills a narrow window", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 800 });
+  await openPage(page);
   await page.keyboard.press("Alt+o");
-  await paneOpen(page, DRAWER);
-  await page.keyboard.press("Alt+d");
-  await expect(page.locator(DRAWER)).toHaveCount(0);
-  await expect(cursor(page)).toContainText("image-pipeline");
+  await paneOpen(page, MODAL);
+  const m = await page.locator(MODAL).boundingBox();
+  expect(m).toEqual({ x: 0, y: 0, width: 700, height: 800 });
+  await page.keyboard.press("Alt+o");
+  await expect(page.locator(MODAL)).toHaveCount(0);
 });
 
 test("nothing open: what is waiting on you, and the keys", async ({ page }) => {
@@ -360,7 +376,7 @@ test("the grip: arrow keys, a double-click, and no resizing until it's let go", 
 
 test("the overlord's ⋯: restart and stop ask first", async ({ page }) => {
   await openPage(page, "#/overlord");
-  await paneOpen(page);
+  await paneOpen(page, MODAL);
   await page.getByRole("button", { name: "overlord actions" }).click();
   const menu = page.getByRole("menu", { name: "overlord: actions" });
   await expect(menu).toBeVisible();
@@ -372,7 +388,7 @@ test("the overlord's ⋯: restart and stop ask first", async ({ page }) => {
   await expect(ask).toHaveCount(0);
   // Nothing was stopped.
   await page.waitForTimeout(300);
-  await expect(page.locator(`${VIEW} .pane-note`)).toHaveCount(0);
+  await expect(page.locator(`${MODAL} .pane-note`)).toHaveCount(0);
   await page.getByRole("button", { name: "overlord actions" }).click();
   await page.getByRole("menuitem", { name: "Restart…" }).click();
   await expect(page.getByRole("alertdialog", { name: "Restart the overlord?" })).toBeVisible();
@@ -380,30 +396,30 @@ test("the overlord's ⋯: restart and stop ask first", async ({ page }) => {
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
 });
 
-test("the drawer's Take over, when another page holds the overlord", async ({ page, browser }) => {
+test("the modal's Take over, when another page holds the overlord", async ({ page, browser }) => {
   // Another page holds the overlord's pane.
   const other = await browser.newPage();
   await openPage(other, "#/overlord");
-  await hold(other);
+  await hold(other, MODAL);
   await openPage(page);
   await switchTo(page, "image", "image-pipeline");
   await hold(page);
   await page.keyboard.press("Alt+o");
-  await paneOpen(page, DRAWER);
-  const bar = page.locator(`${DRAWER} .control-bar`);
+  await paneOpen(page, MODAL);
+  const bar = page.locator(`${MODAL} .control-bar`);
   await expect(bar).toBeVisible();
-  // Typing there doesn't reach the overlord; Take over in the drawer does it.
-  await page.locator(`${DRAWER} .pane .xterm`).click();
+  // Typing there doesn't reach the overlord; Take over in the modal does it.
+  await page.locator(`${MODAL} .pane .xterm`).click();
   await page.keyboard.type("not yet");
   await expect(bar).toContainText("Take over to type here");
   await bar.getByRole("button", { name: "Take over" }).click();
   await expect(bar).toHaveCount(0);
-  await page.locator(`${DRAWER} .pane .xterm`).click();
-  await page.keyboard.type("taken in the drawer");
+  await page.locator(`${MODAL} .pane .xterm`).click();
+  await page.keyboard.type("taken in the modal");
   const o = await rpc<{ tmux_session: string }>("overlord.get");
-  await expect.poll(() => screenOf(o.tmux_session)).toContain("taken in the drawer");
+  await expect.poll(() => screenOf(o.tmux_session)).toContain("taken in the modal");
   expect(screenOf(o.tmux_session)).not.toContain("not yet");
   // The other page is a viewer now.
-  await expect(other.locator(`${VIEW} .control-bar`)).toBeVisible();
+  await expect(other.locator(`${MODAL} .control-bar`)).toBeVisible();
   await other.close();
 });

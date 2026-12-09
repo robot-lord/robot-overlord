@@ -1,7 +1,8 @@
 // The one slim line over a pane on the desktop page (round 2 of
 // docs/working/web-desktop.md: the terminal first): what it is, its status
-// and a few facts, then the overlord's drawer and the `⋯` menu with the
-// actions (desktop/Menu.tsx). The pane takes everything below it.
+// and a few facts, then the overlord's modal and the `⋯` menu with the
+// actions (desktop/Menu.tsx). The pane takes everything below it. The
+// overlord's modal has a line of its own atop its pane.
 
 import type { ComponentChildren } from "preact";
 import { type Runner, RunnerNote } from "../components/Actions";
@@ -110,9 +111,8 @@ export function SessionLine({
         <button
           type="button"
           class="drawer-toggle"
-          aria-pressed={nav.drawer.value}
-          title={`the overlord over this session${key ? ` (${key})` : ""}`}
-          onClick={() => nav.overlord()}
+          title={`the overlord, over this${key ? ` (${key})` : ""}`}
+          onClick={() => nav.openOverlord()}
         >
           overlord
         </button>
@@ -122,56 +122,79 @@ export function SessionLine({
   );
 }
 
-/** The overlord's line: in its own view (`#/overlord`), or atop the drawer. */
+/**
+ * The overlord's line atop its modal: its name, status, agent (each
+ * installed agent as a chip to switch to, when there is more than one,
+ * as the TUI overlay's top row), model, `⋯` and close.
+ */
 export function OverlordLine({
   o,
   r,
   nav,
   store,
-  drawer = false,
 }: {
-  o: Overlord;
+  o: Overlord | null;
   r: Runner | null;
   nav: Nav;
   store: Store;
-  drawer?: boolean;
 }) {
-  const active = o.overlords.find((a) => a.active);
   const key = nav.keys.value?.page.find((b) => b.action === "overlord")?.label;
+  const back = nav.keys.value?.page.find((b) => b.action === "back")?.label;
+  const keys = [key, back].filter(Boolean).join(" or ");
+  const agents = o?.overlords.filter((a) => a.installed) ?? [];
+  const active = o?.overlords.find((a) => a.active);
+  const busy = r?.busy != null;
   return (
     <Line>
-      {!drawer && <ShowSide nav={nav} />}
-      {!drawer && <Back />}
       <h1 class="overlord-name">overlord</h1>
-      <Status s={o} full />
-      <span class="facts">
-        <span class="dim">{active?.label ?? store.agentLabel(o.agent)}</span>
-        {o.model && <span class="dim">{o.model}</span>}
-      </span>
+      {o && <Status s={o} full />}
+      {o && (
+        <span class="facts">
+          {agents.length > 1 && r ? (
+            <span class="roster" title="the overlord's agents: pick one to make it the overlord">
+              {agents.map((a) =>
+                a.active ? (
+                  <span class="agent-chip on">{a.label}</span>
+                ) : (
+                  <button
+                    type="button"
+                    class="agent-chip"
+                    disabled={busy}
+                    title={`switch the overlord to ${a.label}`}
+                    onClick={() =>
+                      void r.run(`switching to ${a.label}…`, [
+                        { op: "overlord.switch", args: { agent: a.agent } },
+                      ])
+                    }
+                  >
+                    {a.label}
+                  </button>
+                ),
+              )}
+            </span>
+          ) : (
+            <span class="dim">{active?.label ?? store.agentLabel(o.agent)}</span>
+          )}
+          {o.model && <span class="dim">{o.model}</span>}
+        </span>
+      )}
       {r && (
         <span class="line-note">
           <RunnerNote r={r} />
         </span>
       )}
       <span class="line-end">
-        {!drawer && <Conn store={store} />}
-        {drawer && (
-          <a class="dim small" href="#/overlord" title="the overlord's own view">
-            full view
-          </a>
-        )}
-        <More nav={nav} of={{ kind: "overlord", o }} label="overlord actions" />
-        {drawer && (
-          <button
-            type="button"
-            class="icon-button"
-            aria-label="close the overlord"
-            title={`close${key ? ` (${key})` : ""}`}
-            onClick={() => nav.closeDrawer()}
-          >
-            <Icon d={ICON.close} size={16} />
-          </button>
-        )}
+        <Conn store={store} />
+        {o && <More nav={nav} of={{ kind: "overlord", o }} label="overlord actions" />}
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="close the overlord"
+          title={`close${keys ? ` (${keys})` : ""}`}
+          onClick={() => nav.closeOverlord()}
+        >
+          <Icon d={ICON.close} size={16} />
+        </button>
       </span>
     </Line>
   );

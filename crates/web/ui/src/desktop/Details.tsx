@@ -1,6 +1,6 @@
 // The details panel (round 5 of docs/working/web-desktop.md): the TUI
 // card's fields over the right of the open session (its pane keeps its
-// size, as under the overlord's drawer), opened by a key (`i`; the log
+// size), opened by a key (`i`; the log
 // key on the Events tab), the line's button or the menu. The daemon words
 // the card (op `session.details`: the status, shells, Remote Control,
 // lineage, sub-agents) and keeps the event log; the panel edits the name,

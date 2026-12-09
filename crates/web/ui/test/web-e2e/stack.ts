@@ -109,10 +109,10 @@ export function row(page: Page, name: string) {
   return page.locator(".rows a.row", { has: page.locator(".name", { hasText: name }) });
 }
 
-/** The open session's or overlord's view (not the overlord's drawer over it). */
+/** The open session's view (under the overlord's modal, when that is open). */
 export const VIEW = ".main > .view";
-/** The overlord's drawer over a session. */
-export const DRAWER = ".main > .drawer";
+/** The overlord's modal over the page. */
+export const MODAL = ".overlord-modal";
 
 /** The pane in `where` is live (its link is open: no note over it). */
 export async function paneOpen(page: Page, where = VIEW): Promise<void> {
