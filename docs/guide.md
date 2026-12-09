@@ -837,12 +837,16 @@ Anthropic's servers.
 rlord runs its own private tmux server (`tmux -L rlord`) with a generated
 config: no prefix key, mouse on. The only keys it binds are Option-D (to
 the list) and Option-O (the overlord). Agent sessions get a slim status bar:
-the session's name on the left, `⌥d list · ⌥o overlord` on the right, on a soft
-band that matches your system's light or dark appearance when rlord's tmux
-starts, then follows your terminal's background when it reports one (tmux
-3.6 and later; with two terminals attached, the last to report sets it for
-both). On Linux without a GNOME light/dark setting, the bar stays plain
-until the terminal reports. Click
+the agent's marker, the session's name and its status (`○ your turn`, as in
+the list) on the left, `⌥d list` and `⌥o overlord` on the right. It sits on
+a band that matches your system's light or dark appearance when rlord's
+tmux starts, then follows your terminal's background when it reports one
+(tmux 3.6 and later; with two terminals attached, the last to report sets
+it for both). On Linux without a GNOME light/dark setting, the bar stays
+plain until the terminal reports. The band comes in three tints, iris, teal
+and slate: by default each session gets one of them, always the same one
+(`[tmux] bar_tint = "mix"`); set `bar_tint` to one of them to use it
+everywhere. Click
 a hint to do what its key does (with `[tmux] mouse` on; a click elsewhere
 on the bar is tmux's own). Your personal tmux is never
 touched. Starting `rlord` from inside your own tmux nests cleanly. Put your
@@ -869,8 +873,9 @@ and one session's profile never affects another.
 - The overlord keeps its own bar but gets your keys (as with `"keys"`)
   whenever agent sessions get your profile.
 - Agent sessions show rlord's keys on their status bar (`⌥d list · ⌥o
-  overlord`): in front of your status-right with the profile on, or on a
-  slim bar of their own without it. The hints are clickable either way.
+  overlord`): in front of your status-right with the whole profile on, or
+  on rlord's own bar (above) without it or with `"keys"`. The hints are
+  clickable either way.
 - Per session: `rlord tmux profile on|off|toggle|default [REF]`.
 - **To see the setup a new user gets** without removing your profile, open
   the list with `RLORD_TMUX_PROFILE=default rlord`. That run puts every

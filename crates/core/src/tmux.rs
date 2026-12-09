@@ -1143,13 +1143,25 @@ pub fn set_profile_theme(on: bool, refresh: bool) -> Result<()> {
     Ok(())
 }
 
-/// Key hints on an agent session's status bar: rlord's own keys (back to
-/// the list, the overlord). With the user's profile on, they lead the
-/// profile's status-right (re-applied after every re-import); without it,
-/// the session gets a slim bar of its own: its name left, the hints right.
-pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
+/// What rlord's bar on an agent session shows (`tmux_bar`): its agent,
+/// tint, display name and status, and rlord's keys.
+pub struct AgentBar<'a> {
+    pub hints: &'a [crate::tmux_bar::Hint],
+    pub agent: &'a str,
+    pub tint: &'static crate::tmux_bar::Tint,
+    pub name: &'a str,
+    /// `tmux_bar::status_value`.
+    pub status: &'a str,
+}
+
+/// An agent session's status bar. With the user's whole profile on:
+/// rlord's keys lead the profile's status-right (re-applied after every
+/// re-import), and the rest is theirs. Otherwise rlord's own bar
+/// (`tmux_bar`): the agent, the session's name and status left, the keys
+/// right, on a band in the session's tint.
+pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<()> {
     let t = format!("{}:", exact(name));
-    if hints.is_empty() {
+    if bar.hints.is_empty() {
         // No rlord keys bound: nothing to show (and no bar of our own).
         run(&["set-option", "-t", &t, HINTS_OPT, ""])?;
         if !profile_on {
@@ -1168,15 +1180,11 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
         }
         return Ok(());
     }
-    // In the user's own bar: muted grey, whatever their colours. In
-    // rlord's bar: the bar's own text colour.
-    let styled = if profile_on {
-        format!("#[fg=colour245] {hints} #[default]")
-    } else {
-        format!(" {hints} ")
-    };
-    run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
     if profile_on {
+        // In the user's own bar: muted grey, whatever their colours.
+        let hints = crate::tmux_bar::inline_hints(bar.hints);
+        let styled = format!("#[fg=colour245] {hints} #[default]");
+        run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
         if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
             return Ok(()); // their profile hides the bar: respect it
         }
@@ -1194,68 +1202,86 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
                 .trim()
                 .parse()
                 .unwrap_or(40);
-            let want = (len + visible_len(hints) + 2).to_string();
+            let want = (len + visible_len(&hints) + 2).to_string();
             run(&["set-option", "-t", &t, "status-right-length", &want])?;
         }
         return Ok(());
     }
-    for (opt, val) in [
-        ("status", "on"),
-        ("status-style", BAR_STYLE),
-        ("status-left", BAR_LEFT),
-        ("status-left-length", "40"),
-        ("status-right", HINTS_REF),
-        ("status-right-length", "60"),
-        ("window-status-format", ""),
-        ("window-status-current-format", ""),
-    ] {
-        run(&["set-option", "-t", &t, opt, val])?;
+    let mut opts = crate::tmux_bar::session_options(bar.agent, bar.tint, bar.hints);
+    opts.push((
+        crate::tmux_bar::NAME_OPT,
+        crate::tmux_bar::name_value(bar.name),
+    ));
+    opts.push((crate::tmux_bar::STATUS_OPT, bar.status.to_string()));
+    set_session_options(name, &opts)
+}
+
+/// Keep rlord's bar on an agent session current: its display name and
+/// status (`tmux_bar::name_value`, `status_value`). One tmux call.
+pub fn set_bar_state(name: &str, label: &str, status: &str) -> Result<()> {
+    set_session_options(
+        name,
+        &[
+            (
+                crate::tmux_bar::NAME_OPT,
+                crate::tmux_bar::name_value(label),
+            ),
+            (crate::tmux_bar::STATUS_OPT, status.to_string()),
+        ],
+    )
+}
+
+/// Set session options on `name`, in one tmux call.
+fn set_session_options(name: &str, opts: &[(&str, String)]) -> Result<()> {
+    let t = format!("{}:", exact(name));
+    let mut args: Vec<String> = Vec::new();
+    for (opt, val) in opts {
+        if !args.is_empty() {
+            args.push(";".into());
+        }
+        // (An argument ending in `;` ends a command; `\;` is a `;`.)
+        let val = match val.strip_suffix(';') {
+            Some(v) => format!("{v}\\;"),
+            None => val.clone(),
+        };
+        args.extend([
+            "set-option".into(),
+            "-t".into(),
+            t.clone(),
+            (*opt).into(),
+            val,
+        ]);
     }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(&refs)?;
     Ok(())
 }
 
-/// The agent session bar (no profile): a soft band a shade off the
-/// terminal's background, muted text, the session's name in the
-/// terminal's own text colour. tmux (3.6 and later) reports each client's
-/// light or dark background through the `client-light-theme` / `client-dark-theme`
-/// hooks; rlord's server config (`theme_hooks`) has them set
-/// `@rlord-bar-style`, and the bar reads it. Terminals don't always report
-/// at first, so the config also picks a band from the system's appearance
-/// when it loads. Without either (an appearance it can't tell), the option
-/// is unset: the plain bar, no band.
-const BAR_STYLE: &str = "#{?@rlord-bar-style,#{@rlord-bar-style},bg=default#,fg=colour245}";
-const BAR_LEFT: &str = " #{?@rlord-bar-style,#[fg=terminal],}#S ";
-
-/// The band on a light / dark background (`@rlord-bar-style`).
-pub const BAR_LIGHT: &str = "bg=#e3e5ea,fg=#636875";
-pub const BAR_DARK: &str = "bg=#2a2c33,fg=#9a9eaa";
-
-/// Server option marking `@rlord-bar-style` as the startup pick, not a
-/// terminal's report: a reload picks again only then (or when unset).
-const BAR_PICK: &str = "@rlord-bar-pick";
-
-/// The lines behind `BAR_STYLE`.
+/// The lines behind the bar's band (`tmux_bar::THEME_OPT`).
 ///
-/// The hooks, for a server whose tmux runs them (3.6 and later, as the
-/// profile import also assumes: `tmux_profile`). Gated in the config on
-/// the server's own `#{version}`, since the tmux on PATH may be newer than
-/// the running server. Index 90 (as the presence hooks): the light/dark
-/// hooks an imported profile brings keep index 0. The option is
-/// server-wide: with two terminals attached, the last to report a theme
-/// sets the band for both.
+/// tmux (3.6 and later) reports each client's light or dark background
+/// through the `client-light-theme` / `client-dark-theme` hooks; these set
+/// `@rlord-theme`, which every agent session's bar reads. Gated in the
+/// config on the server's own `#{version}`, since the tmux on PATH may be
+/// newer than the running server. Index 90 (as the presence hooks): the
+/// light/dark hooks an imported profile brings keep index 0. The option
+/// is server-wide: with two terminals attached, the last to report a
+/// theme sets the band for both.
 ///
-/// Then the startup pick, on any tmux: the system's appearance when it can
-/// tell (`themes::appearance_shell_checks`; on Linux without a GNOME
-/// setting it can't, and the bar stays plain). It runs when the config
-/// loads (start, `rlord reset`, a config reload), but never over a value a
-/// terminal's report set.
+/// Terminals don't always report at first, so then the startup pick, on
+/// any tmux: the system's appearance when it can tell
+/// (`themes::appearance_shell_checks`; on Linux without a GNOME setting it
+/// can't, and the bar stays plain). It runs when the config loads (start,
+/// `rlord reset`, a config reload), but never over a value a terminal's
+/// report set: it marks its own (`BAR_PICK`).
 ///
 /// Before `tmux.local.conf`, so the user's own lines win.
 fn theme_hooks() -> String {
     let (dark, light) = crate::themes::appearance_shell_checks();
     let gate =
         r##"%if "#{m/r:^(next-)?(3[.]([6-9]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}""##;
-    let set = |style: &str, pick: &str| format!(r#"set -g @rlord-bar-style "{style}" ; {pick}"#);
+    let opt = crate::tmux_bar::THEME_OPT;
+    let set = |theme: &str, pick: &str| format!("set -g {opt} {theme} ; {pick}");
     let reported = format!("set -gu {BAR_PICK}");
     let picked = format!("set -g {BAR_PICK} 1");
     format!(
@@ -1263,16 +1289,20 @@ fn theme_hooks() -> String {
          set-hook -g client-light-theme[90] '{}'\n\
          set-hook -g client-dark-theme[90] '{}'\n\
          %endif\n\
-         %if \"#{{||:#{{==:#{{@rlord-bar-style}},}},#{{{BAR_PICK}}}}}\"\n\
+         %if \"#{{||:#{{==:#{{{opt}}},}},#{{{BAR_PICK}}}}}\"\n\
          if-shell '{dark}' '{}'\n\
          if-shell '{light}' '{}'\n\
          %endif\n",
-        set(BAR_LIGHT, &reported),
-        set(BAR_DARK, &reported),
-        set(BAR_DARK, &picked),
-        set(BAR_LIGHT, &picked),
+        set("light", &reported),
+        set("dark", &reported),
+        set("dark", &picked),
+        set("light", &picked),
     )
 }
+
+/// Server option marking `@rlord-theme` as the startup pick, not a
+/// terminal's report: a reload picks again only then (or when unset).
+const BAR_PICK: &str = "@rlord-bar-pick";
 
 /// Whether the running rlord server's tmux is 3.8 or later (a regex over
 /// its `#{version}`; one tmux call).
@@ -1949,8 +1979,12 @@ mod tests {
         if std::env::var("RLORD_TMUX_TESTS").as_deref() != Ok("1") {
             return;
         }
-        // Safety: test process only; the daemon never sets this.
-        std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test");
+        // Safety: test process only; the daemon never sets this. (A
+        // socket given in the environment is kept: run it on a scratch
+        // one of your own.)
+        if std::env::var("RLORD_TMUX_SOCKET").is_err() {
+            std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test");
+        }
         let _ = tmux_cmd().args(["kill-server"]).output();
 
         let name = "rlord_testsess";
@@ -1979,27 +2013,84 @@ mod tests {
         let panes = agent_panes().unwrap();
         assert!(!panes[name].dead);
 
-        // Key hints: a slim bar of rlord's own without a profile...
+        // rlord's own bar without a profile...
         let opt = |o: &str| run(&["show-options", "-v", "-t", &format!("={name}:"), o]).unwrap();
-        set_hint_bar(name, "⌥d list · ⌥o overlord", false).unwrap();
+        let hint = |key: &str, what, range| crate::tmux_bar::Hint {
+            key: key.into(),
+            what,
+            range,
+        };
+        let hints = [
+            hint("⌥d", "list", hint_range("home")),
+            hint("⌥o", "overlord", hint_range("overlord")),
+        ];
+        let tint = &crate::tmux_bar::TINTS[1];
+        let status = crate::tmux_bar::status_value("idle", 0);
+        let bar = AgentBar {
+            hints: &hints,
+            agent: "claude",
+            tint,
+            name: "fix #2; the bar",
+            status: &status,
+        };
+        set_hint_bar(name, &bar, false).unwrap();
         assert_eq!(opt("status").trim(), "on");
-        assert_eq!(opt("status-right").trim(), HINTS_REF);
-        assert!(opt(HINTS_OPT).contains("⌥d list"));
+        assert_eq!(opt("status-style").trim(), crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(opt("status-left").trim(), crate::tmux_bar::STATUS_LEFT);
+        assert_eq!(opt("status-right").trim(), crate::tmux_bar::STATUS_RIGHT);
+        assert_eq!(opt("@rlord-name"), "fix ##2; the bar");
         // The overlay's style is one this tmux accepts (and it isn't the
         // default grey popup block).
         run(&["set-option", "-g", "popup-style", plain_popup_style()]).unwrap();
         let ps = run(&["show-options", "-gv", "popup-style"]).unwrap();
         assert_eq!(ps.trim(), plain_popup_style());
         run(&["set-option", "-gu", "popup-style"]).unwrap();
-        // The bar reads the theme hooks' style; none set: plain.
-        assert_eq!(opt("status-style").trim(), BAR_STYLE);
-        assert_eq!(opt("status-left").trim(), BAR_LEFT.trim());
+        // The bar follows `@rlord-theme`: plain while unset, the tint's
+        // band and chips for dark or light.
         let shown =
             |f: &str| run(&["display-message", "-p", "-t", &format!("={name}:"), f]).unwrap();
         let gopt = |o: &str| run(&["show-options", "-gqv", o]).unwrap();
-        run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+        let theme = crate::tmux_bar::THEME_OPT;
+        run(&["set-option", "-gu", theme]).unwrap();
         run(&["set-option", "-gu", BAR_PICK]).unwrap();
-        assert_eq!(shown(BAR_STYLE).trim(), "bg=default,fg=colour245");
+        let style = || shown(crate::tmux_bar::STATUS_STYLE).trim().to_string();
+        let left = || shown(crate::tmux_bar::STATUS_LEFT).trim().to_string();
+        let right = || shown(crate::tmux_bar::STATUS_RIGHT).trim().to_string();
+        assert_eq!(style(), "bg=default,fg=colour245");
+        assert!(
+            left().contains("#[bold]fix ##2; the bar#[nobold]  #[fg=colour37]○ your turn"),
+            "{}",
+            left()
+        );
+        assert!(right().contains("#[bold]⌥d#[nobold] list"), "{}", right());
+        run(&["set-option", "-g", theme, "dark"]).unwrap();
+        assert_eq!(style(), "bg=#1d2d30,fg=#93b5b3");
+        assert!(
+            left().starts_with("#[fg=#e8835f]✻ #[bg=#2f5a5c,fg=#e4f5f3,bold] fix ##2; the bar "),
+            "{}",
+            left()
+        );
+        assert!(left().ends_with("#[fg=#6fd6d0]○ your turn"), "{}", left());
+        assert!(
+            right().contains(
+                "#[bg=#2b4346,fg=#e4f5f3,bold] ⌥o #[bg=#1d2d30,fg=#93b5b3,nobold] overlord"
+            ),
+            "{}",
+            right()
+        );
+        run(&["set-option", "-g", theme, "light"]).unwrap();
+        assert_eq!(style(), "bg=#dff0ee,fg=#4b6a69");
+        assert!(left().ends_with("#[fg=#0f7f86]○ your turn"), "{}", left());
+        // The daemon's updates: name and status.
+        set_bar_state(
+            name,
+            "renamed;",
+            &crate::tmux_bar::status_value("working", 0),
+        )
+        .unwrap();
+        assert_eq!(opt("@rlord-name"), "renamed;");
+        assert!(left().ends_with("#[fg=#2b7a30]● working"), "{}", left());
+        run(&["set-option", "-gu", theme]).unwrap();
         // The generated lines load: the hooks (on this tmux, if it has
         // them) at index 90, leaving index 0 to the user's; the startup
         // pick, from the system's appearance where it can tell.
@@ -2007,41 +2098,41 @@ mod tests {
         std::fs::write(&conf, theme_hooks()).unwrap();
         let source = || run(&["source-file", &conf.to_string_lossy()]).unwrap();
         source();
-        let picked = gopt("@rlord-bar-style");
+        let picked = gopt(theme);
         if cfg!(target_os = "macos") {
             let want = if crate::themes::system_is_dark() {
-                BAR_DARK
+                "dark"
             } else {
-                BAR_LIGHT
+                "light"
             };
             assert_eq!(picked, want);
-            assert_eq!(shown(BAR_STYLE).trim(), want);
             assert_eq!(gopt(BAR_PICK), "1");
         } else {
-            assert!(picked.is_empty() || picked == BAR_DARK || picked == BAR_LIGHT);
+            assert!(["", "dark", "light"].contains(&picked.as_str()), "{picked}");
         }
         let hooks = run(&["show-hooks", "-g"]).unwrap();
         if server_at_least_3_8() {
             assert!(hooks.contains("client-light-theme[90]"), "{hooks}");
-            assert!(hooks.contains("@rlord-bar-style"), "{hooks}");
-            // What a terminal's report runs: the band, and no more picks
+            assert!(hooks.contains(theme), "{hooks}");
+            // What a terminal's report runs: the theme, and no more picks
             // over it on a reload.
             run(&["set-hook", "-gR", "client-light-theme"]).unwrap();
-            assert_eq!(shown(BAR_STYLE).trim(), BAR_LIGHT);
+            assert_eq!(gopt(theme), "light");
+            assert_eq!(style(), "bg=#dff0ee,fg=#4b6a69");
             assert_eq!(gopt(BAR_PICK), "");
-            run(&["set-option", "-g", "@rlord-bar-style", "reported"]).unwrap();
+            run(&["set-option", "-g", theme, "reported"]).unwrap();
             source();
-            assert_eq!(gopt("@rlord-bar-style"), "reported");
+            assert_eq!(gopt(theme), "reported");
         }
         // A pick (not a report) is picked again on a reload.
-        run(&["set-option", "-g", "@rlord-bar-style", "stale"]).unwrap();
+        run(&["set-option", "-g", theme, "stale"]).unwrap();
         run(&["set-option", "-g", BAR_PICK, "1"]).unwrap();
         source();
         if cfg!(target_os = "macos") {
-            assert_ne!(gopt("@rlord-bar-style"), "stale");
+            assert_ne!(gopt(theme), "stale");
         }
         let _ = std::fs::remove_file(&conf);
-        run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+        run(&["set-option", "-gu", theme]).unwrap();
         run(&["set-option", "-gu", BAR_PICK]).unwrap();
         // ...and in front of the profile's own status-right, once.
         run(&[
@@ -2052,9 +2143,14 @@ mod tests {
             "%H:%M",
         ])
         .unwrap();
-        set_hint_bar(name, "⌥d list", true).unwrap();
-        set_hint_bar(name, "⌥d list", true).unwrap();
+        let one = AgentBar {
+            hints: &hints[..1],
+            ..bar
+        };
+        set_hint_bar(name, &one, true).unwrap();
+        set_hint_bar(name, &one, true).unwrap();
         assert_eq!(opt("status-right").trim(), format!("{HINTS_REF}%H:%M"));
+        assert!(opt(HINTS_OPT).contains("⌥d list"));
         if cfg!(target_os = "macos") {
             assert_eq!(key_label("M-d"), "⌥d");
         } else {
@@ -2168,14 +2264,27 @@ mod tests {
         let wlocal = |o: &str| run(&["show-options", "-wqv", "-t", &window(), o]).unwrap();
 
         // Keys only: the keys and behaviour, rlord's bar.
-        set_hint_bar(name, "⌥d list", false).unwrap();
+        let hints = [crate::tmux_bar::Hint {
+            key: "⌥d".into(),
+            what: "list",
+            range: None,
+        }];
+        let bar = AgentBar {
+            hints: &hints,
+            agent: "codex",
+            tint: &crate::tmux_bar::TINTS[0],
+            name: "prof",
+            status: "● working",
+        };
+        set_hint_bar(name, &bar, false).unwrap();
         set_profile(name, ProfileMode::Keys).unwrap();
         assert_eq!(profile_state(name), ProfileMode::Keys);
         assert_eq!(local("prefix"), "C-a");
         assert_eq!(local("mouse"), "off");
         assert_eq!(local("key-table"), PROFILE_TABLE);
-        assert_eq!(local("status-style"), BAR_STYLE);
-        assert_eq!(local("status-right"), HINTS_REF);
+        assert_eq!(local("status-style"), crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(local("status-right"), crate::tmux_bar::STATUS_RIGHT);
+        assert_eq!(local("@rlord-name"), "prof");
         assert_eq!(wlocal("mode-keys"), "vi");
         assert_eq!(wlocal("pane-border-style"), "");
         // Off: what keys set goes; rlord's bar stays.
@@ -2184,7 +2293,8 @@ mod tests {
         assert_eq!(local("prefix"), "");
         assert_eq!(local("key-table"), "");
         assert_eq!(wlocal("mode-keys"), "");
-        assert_eq!(local("status-style"), BAR_STYLE);
+        assert_eq!(local("status-style"), crate::tmux_bar::STATUS_STYLE);
+        assert_eq!(local("@rlord-status"), "● working");
         assert!(!local(AGENT_PANE).is_empty());
         // The whole profile: its look too; off clears it.
         set_profile(name, ProfileMode::Full).unwrap();

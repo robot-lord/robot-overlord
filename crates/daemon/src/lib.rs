@@ -3,6 +3,7 @@ pub mod attention;
 pub mod attention_report;
 pub mod autostart;
 pub mod background;
+pub mod bar;
 pub mod codex_daemon;
 pub mod context;
 pub mod discover;

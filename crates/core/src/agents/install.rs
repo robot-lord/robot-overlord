@@ -30,6 +30,10 @@ pub struct Tool {
     /// pads it and adds a space), as
     /// coloured pieces (text, RGB; None: the theme's text colour).
     pub marker: &'static [MarkerPiece],
+    /// The marker's colour on rlord's agent session bar, on a dark band
+    /// and on a light one (`tmux_bar`): the same hue, tuned to read on
+    /// each. Lowercase hex (tmux reads `#D`, `#F` as formats).
+    pub bar_colour: (&'static str, &'static str),
     /// The vendor's install page.
     pub docs: &'static str,
     /// The vendor's install script (macOS and Linux).
@@ -50,6 +54,7 @@ pub const TOOLS: [Tool; 3] = [
         name: "claude",
         label: "Claude Code",
         marker: &[("✻", Some((217, 119, 87)))],
+        bar_colour: ("#e8835f", "#c4532f"),
         agent: Some(Agent::Claude),
         docs: "https://code.claude.com/docs/en/setup",
         script: "curl -fsSL https://claude.ai/install.sh | bash",
@@ -62,6 +67,7 @@ pub const TOOLS: [Tool; 3] = [
         name: "codex",
         label: "Codex",
         marker: &[(">", Some((59, 130, 246))), ("_", None)],
+        bar_colour: ("#6ea4f8", "#2360d0"),
         agent: Some(Agent::Codex),
         docs: "https://github.com/openai/codex#readme",
         script: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
@@ -74,6 +80,7 @@ pub const TOOLS: [Tool; 3] = [
         name: "opencode",
         label: "OpenCode",
         marker: &[("▣", Some((20, 184, 166)))],
+        bar_colour: ("#3fcfbd", "#0d857a"),
         agent: Some(Agent::OpenCode),
         docs: "https://opencode.ai/docs/",
         script: "curl -fsSL https://opencode.ai/v2/install | bash",

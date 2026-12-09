@@ -4,12 +4,14 @@
 //!
 //! It starts the throwaway demo (`scripts/demo/demo.sh` builds this
 //! checkout; made-up sessions, stand-in agents, its own data, config and
-//! tmux server, no model) and has vhs (a real terminal) take three views
-//! per theme: the list, an agent session attached, and the overlord's
-//! overlay over the list. Per theme it sets the list's colours
-//! (`theme = "rlord-dark"` / `"rlord-light"`, then `rlord reset`) and the
-//! agent bar's band: vhs's terminal never reports a light or dark
-//! background, so it runs rlord's own theme hook on the demo's server.
+//! tmux server, no model) and has vhs (a real terminal) take the views
+//! per theme: the list, three agent sessions attached (one per agent, each
+//! bar in another tint), and the overlord's overlay over the list. Per
+//! theme it sets the list's colours (`theme = "rlord-dark"` /
+//! `"rlord-light"`) and per session shot the bar's tint
+//! (`[tmux] bar_tint`), each followed by `rlord reset`; and the agent
+//! bar's band: vhs's terminal never reports a light or dark background, so
+//! it runs rlord's own theme hook on the demo's server.
 //! The PNGs and `index.html` (images inline, dark and light side by side)
 //! land in the output folder (default `target/ui-shots`).
 
@@ -49,10 +51,41 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 3] = [
+const VIEWS: [(&str, &str); 5] = [
     ("list", "Session list"),
-    ("session", "Agent session"),
+    ("session", "Agent session: Claude Code, iris bar"),
+    ("session-codex", "Agent session: Codex, teal bar"),
+    ("session-opencode", "Agent session: OpenCode, slate bar"),
     ("overlord", "Overlord overlay"),
+];
+
+/// One agent session shot.
+struct SessionShot {
+    /// Its file stem (in `VIEWS`).
+    stem: &'static str,
+    /// The demo session attached; None: the one three rows down the list
+    /// (waiting on you), opened from the list.
+    session: Option<&'static str>,
+    /// `[tmux] bar_tint` for it.
+    tint: &'static str,
+}
+
+const SESSIONS: [SessionShot; 3] = [
+    SessionShot {
+        stem: "session",
+        session: None,
+        tint: "iris",
+    },
+    SessionShot {
+        stem: "session-codex",
+        session: Some("image-pipeline"),
+        tint: "teal",
+    },
+    SessionShot {
+        stem: "session-opencode",
+        session: Some("onboarding-emails"),
+        tint: "slate",
+    },
 ];
 
 pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
@@ -81,17 +114,33 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
     for t in &THEMES {
-        std::fs::write(&config, format!("theme = \"{}\"\n{base_config}", t.rlord))?;
-        // The list and the overlord's bar take the new theme.
-        cmd::run(
-            demo.sh("rlord reset >/dev/null")
-                .stdin(std::process::Stdio::null()),
-        )?;
-        // The band, as a terminal of this kind reporting its background
-        // would set it (rlord's hook; none on tmux before 3.6: plain bar).
-        let _ = cmd::status_quiet(demo.tmux()?.args(["set-hook", "-gR", t.hook]));
+        // The list and the overlord's bar take the new theme; the agent
+        // bars their tint. The band, as a terminal of this kind reporting
+        // its background would set it (rlord's hook; none on tmux before
+        // 3.6: plain bar).
+        let setup = |tint: &str| -> Result<()> {
+            std::fs::write(
+                &config,
+                format!(
+                    "theme = \"{}\"\n{base_config}\n[tmux]\nbar_tint = \"{tint}\"\n",
+                    t.rlord
+                ),
+            )?;
+            cmd::run(
+                demo.sh("rlord reset >/dev/null")
+                    .stdin(std::process::Stdio::null()),
+            )?;
+            let _ = cmd::status_quiet(demo.tmux()?.args(["set-hook", "-gR", t.hook]));
+            Ok(())
+        };
+        setup(SESSIONS[0].tint)?;
         vhs(&list_and_overlay_tape(&demo.dir, &out, t))?;
-        vhs(&session_tape(&demo.dir, &out, t))?;
+        for (i, shot) in SESSIONS.iter().enumerate() {
+            if i > 0 {
+                setup(shot.tint)?;
+            }
+            vhs(&session_tape(&demo.dir, &out, t, shot))?;
+        }
     }
 
     let page = out.join("index.html");
@@ -116,9 +165,8 @@ fn vhs(tape: &str) -> Result<()> {
     cmd::sleep(Duration::from_millis(300))
 }
 
-/// The terminal every shot is taken in, opened on the list (past the
-/// first-run prompt, at the top).
-fn tape_head(demo: &Path, t: &Theme) -> String {
+/// The terminal every shot is taken in.
+fn tape_settings(t: &Theme) -> String {
     format!(
         "Set Shell \"bash\"\n\
          Set FontSize 15\n\
@@ -126,8 +174,16 @@ fn tape_head(demo: &Path, t: &Theme) -> String {
          Set Height 940\n\
          Set Padding 16\n\
          Set Theme \"{vhs}\"\n\
-         Set TypingSpeed 0\n\
-         Hide\n\
+         Set TypingSpeed 0\n",
+        vhs = t.vhs,
+    )
+}
+
+/// The terminal, opened on the list (past the first-run prompt, at the
+/// top).
+fn tape_head(demo: &Path, t: &Theme) -> String {
+    format!(
+        "{}Hide\n\
          Type \"source {d}/env.sh && clear && rlord\"\n\
          Enter\n\
          Sleep 3s\n\
@@ -137,7 +193,7 @@ fn tape_head(demo: &Path, t: &Theme) -> String {
          Sleep 1s\n\
          Show\n\
          Sleep 1s\n",
-        vhs = t.vhs,
+        tape_settings(t),
         d = demo.display(),
     )
 }
@@ -163,18 +219,28 @@ fn list_and_overlay_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     )
 }
 
-/// A session waiting on you, attached (its bar, hints and band).
-fn session_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+/// An agent session attached (its bar, hints and band): opened from the
+/// list, or attached directly by name.
+fn session_tape(demo: &Path, out: &Path, t: &Theme, shot: &SessionShot) -> String {
     let o = out.display();
     let n = t.name;
+    let stem = shot.stem;
+    let open = match shot.session {
+        None => format!("{}Down 3\nSleep 1s\nEnter\n", tape_head(demo, t)),
+        Some(name) => format!(
+            "{}Hide\n\
+             Type \"source {d}/env.sh && clear && rlord attach {name}\"\n\
+             Enter\n\
+             Sleep 1s\n\
+             Show\n",
+            tape_settings(t),
+            d = demo.display(),
+        ),
+    };
     format!(
-        "{}Down 3\n\
-         Sleep 1s\n\
-         Enter\n\
-         Sleep 2s\n\
-         Screenshot \"{o}/session-{n}.png\"\n\
-         Sleep 1s\n",
-        tape_head(demo, t)
+        "{open}Sleep 2s\n\
+         Screenshot \"{o}/{stem}-{n}.png\"\n\
+         Sleep 1s\n"
     )
 }
 
@@ -272,13 +338,21 @@ mod tests {
         assert!(a.contains("source /d/env.sh && clear && rlord"));
         assert!(a.contains("Screenshot \"/o/list-light.png\""));
         assert!(a.contains("Screenshot \"/o/overlord-light.png\""));
-        let b = session_tape(d, o, &THEMES[0]);
+        let b = session_tape(d, o, &THEMES[0], &SESSIONS[0]);
         assert!(b.contains("Screenshot \"/o/session-dark.png\""));
-        // Every view has a shot in every theme.
+        assert!(b.contains("Down 3"));
+        let c = session_tape(d, o, &THEMES[0], &SESSIONS[1]);
+        assert!(c.contains("rlord attach image-pipeline\""));
+        assert!(c.contains("Screenshot \"/o/session-codex-dark.png\""));
+        // Every view has a shot in every theme; each session shot its own
+        // tint.
+        let tints: std::collections::HashSet<_> = SESSIONS.iter().map(|s| s.tint).collect();
+        assert_eq!(tints.len(), SESSIONS.len());
         for (stem, _) in VIEWS {
             for t in &THEMES {
                 let shot = format!("/o/{stem}-{}.png", t.name);
-                let tapes = [list_and_overlay_tape(d, o, t), session_tape(d, o, t)];
+                let mut tapes = vec![list_and_overlay_tape(d, o, t)];
+                tapes.extend(SESSIONS.iter().map(|s| session_tape(d, o, t, s)));
                 assert!(tapes.iter().any(|x| x.contains(&shot)), "{shot}");
             }
         }
@@ -293,7 +367,7 @@ mod tests {
             }
         }
         let html = index_html(dir.path()).unwrap();
-        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 6);
+        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 10);
         assert!(html.contains("<title>rlord UI shots</title>"));
         assert!(html.find("Session list") < html.find("Overlord overlay"));
     }

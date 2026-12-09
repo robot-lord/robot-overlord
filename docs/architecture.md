@@ -1246,11 +1246,12 @@ generated `<data>/tmux.conf`. That config turns the status bar off, sets no
 prefix, unbinds the prefix table, and turns mouse and extended keys on. On a tmux that reports the terminal's light or dark background (3.6+,
 gated by `%if` on the server's `#{version}`), it adds
 `client-light-theme[90]` / `client-dark-theme[90]` hooks that set the
-server-wide `@rlord-bar-style`, which the agent session bar reads (index
-90 leaves index 0 to an imported profile's hooks). Terminals don't always
-report at first, so on any tmux the config also picks the band from the
-system appearance when it loads (`themes::appearance_shell_checks`; plain
-when it can't tell, e.g. Linux without GNOME's `color-scheme`). The pick
+server-wide `@rlord-theme` (`dark` or `light`), which the agent session
+bar reads (index 90 leaves index 0 to an imported profile's hooks).
+Terminals don't always report at first, so on any tmux the config also
+picks it from the system appearance when it loads
+(`themes::appearance_shell_checks`; left unset when it can't tell, e.g.
+Linux without GNOME's `color-scheme`, and the bar is plain). The pick
 marks itself (`@rlord-bar-pick`); a reload picks again only over its own
 value, never over a terminal's report. Last, it sources `tmux.local.conf` if present, so the
 user's lines win. The overlord overlay popup uses the terminal's own
@@ -1262,7 +1263,23 @@ rlord's navigation keys. Every tmux invocation goes through
 which tmux needs to resolve "current client"). `inside_rlord()` (the socket
 in `$TMUX`) decides between switch-client and exec'ing an attach. Started
 from inside the user's tmux, `rlord` nests a client. The overlord's session
-alone turns its status bar on (magenta, `◆ OVERLORD`).
+has its own bar (magenta, `◆ OVERLORD`).
+
+**The agent session bar** (`core::tmux_bar`; rlord's own, with no profile
+or `profile = "keys"`): the agent's marker, the session's display name in
+a chip and its status (the list's glyph, label and hue) on the left;
+rlord's keys as clickable chips on the right; on a band in one of three
+tints (`[tmux] bar_tint`; `mix` picks one per session from a hash of its
+id, so nothing is stored). Each session carries its rendering for dark,
+light and plain as session options (`@rlord-left-dark` and so on), set by
+`profile::sync`; `status-style`/`-left`/`-right` pick one with a `#{?…}`
+on `@rlord-theme`. The name and status change, so they live in
+`@rlord-name` and `@rlord-status`, which a daemon thread (`daemon::bar`)
+keeps current: woken by the daemon's change notifications (and a slow
+fallback), it reads the live sessions' shown status (the list's
+precedence: background work over your turn) and makes one tmux call per
+session whose text changed. Colours are lowercase hex: tmux reads `#D`
+and `#F` in a format as the pane id and window flags.
 
 ### The user's tmux profile, per session
 

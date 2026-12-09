@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use rlord_core::config::{Config, ProfileMode};
 use rlord_core::db::{Db, SessionQuery};
 use rlord_core::types::Session;
-use rlord_core::{tmux, tmux_profile};
+use rlord_core::{tmux, tmux_bar, tmux_profile};
 
 use crate::{methods, overlord, Daemon};
 
@@ -117,17 +117,28 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
         tmux::name_agent_window(name, &s.name)?;
         return Ok(());
     }
-    // rlord's keys on the session's bar (after the profile: turning it on or
-    // off resets the bar). In the user's own bar only with the whole
-    // profile; keys only keeps rlord's.
-    tmux::set_hint_bar(name, &hints(cfg), want == ProfileMode::Full)?;
+    // The session's bar (after the profile: turning it on or off resets
+    // the bar): rlord's own (`tmux_bar`), or with the whole profile
+    // rlord's keys in the user's bar. Its name and status as they are
+    // now; the daemon keeps them current (`bar.rs`).
+    let hints = hints(cfg);
+    let status = tmux_bar::status_value(s.status.as_str(), 0);
+    let bar = tmux::AgentBar {
+        hints: &hints,
+        agent: &s.agent,
+        tint: tmux_bar::pick(cfg.tmux.bar_tint, &s.id),
+        name: &s.name,
+        status: &status,
+    };
+    tmux::set_hint_bar(name, &bar, want == ProfileMode::Full)?;
+    crate::bar::forget(name);
     // Last: turning the profile off unsets window options, this included.
     tmux::name_agent_window(name, &s.name)?;
     Ok(())
 }
 
-/// `⌥d list · ⌥o overlord`: the configured keys rlord actually bound.
-fn hints(cfg: &Config) -> String {
+/// `⌥d list`, `⌥o overlord`: the configured keys rlord actually bound.
+fn hints(cfg: &Config) -> Vec<tmux_bar::Hint> {
     [
         (&cfg.tmux.back, "home", "list"),
         (&cfg.tmux.overlord, "overlord", "overlord"),
@@ -136,15 +147,12 @@ fn hints(cfg: &Config) -> String {
     .filter(|(k, _, _)| !k.trim().is_empty() && tmux::nav_key_bound(k))
     // Each a status-line range: a click does what the key does
     // (`tmux::bind_nav_keys`).
-    .map(|(k, verb, what)| {
-        let hint = format!("{} {what}", tmux::key_label(k));
-        match tmux::hint_range(verb) {
-            Some(r) => format!("#[range=user|{r}]{hint}#[norange]"),
-            None => hint,
-        }
+    .map(|(k, verb, what)| tmux_bar::Hint {
+        key: tmux::key_label(k),
+        what,
+        range: tmux::hint_range(verb),
     })
-    .collect::<Vec<_>>()
-    .join(" · ")
+    .collect()
 }
 
 pub fn sync_ref(d: &Daemon, r: &str) {

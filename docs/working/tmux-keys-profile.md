@@ -75,6 +75,28 @@ their imported tmux keys but rlord's default look.
 - CLAUDE.md: run `cargo xtask ui-shots` and publish the page after a
   visible change.
 
+- Agent bar redesign (approved from mockups): marker, name chip, status
+  left; key chips right; three tints (`[tmux] bar_tint = "mix"|"iris"|
+  "teal"|"slate"`, mix by a djb2 hash of the session id). The band's flag
+  is now `@rlord-theme` (`dark`/`light`, unset: plain) in place of
+  `@rlord-bar-style`; each session carries its dark/light/plain rendering
+  as session options (`core::tmux_bar`). The daemon's `bar.rs` thread
+  pushes `@rlord-name` and `@rlord-status` (the list's shown status,
+  background work included) on change notifications plus a 10 s fallback,
+  one tmux call per changed session. Status glyphs moved to
+  `Status::glyph` (core), shared with the TUI; the agents' bar colours sit
+  next to their markers (`install::TOOLS`, `bar_colour`).
+- ui-shots: three session shots per theme (Claude/iris, Codex/teal,
+  OpenCode/slate), each tint set through the config + `rlord reset`.
+
 ## Owed
 
 - `ui-shots` on Linux is untested (vhs, fonts).
+- With no rlord keys bound (`back` and `overlord` both ""), agent sessions
+  still get no bar at all, as before; now that the bar carries the name and
+  status, the user may want it shown anyway. Needs their call.
+- Hint key labels aren't `#`-escaped on the bar (a key like `M-#` would
+  misdraw); names are (`tmux_bar::name_value`).
+- Live check on a real install: the bar's status follows a session through
+  working, needs you, your turn and background work; a rename shows on the
+  bar.

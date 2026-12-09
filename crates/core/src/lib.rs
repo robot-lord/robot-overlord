@@ -19,6 +19,7 @@ pub mod releases;
 pub mod themes;
 pub mod timefmt;
 pub mod tmux;
+pub mod tmux_bar;
 pub mod tmux_profile;
 pub mod types;
 pub mod usage;

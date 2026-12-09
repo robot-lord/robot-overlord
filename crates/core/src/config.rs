@@ -135,6 +135,10 @@ pub struct TmuxKeys {
     /// (Option in some macOS terminals). An imported profile's own `mouse`
     /// setting wins in agent sessions.
     pub mouse: bool,
+    /// The colour of agent sessions' bar (rlord's own bar: no profile, or
+    /// `profile = "keys"`): `"mix"` gives each session one of the tints,
+    /// the same one every time; or one tint for all.
+    pub bar_tint: BarTint,
     /// `RLORD_TMUX_PROFILE` (`default`, `keys` or `imported`) as the `rlord` that
     /// opened the list had it: a testing override that wins over the
     /// config and each session's own choice. Never read from or written
@@ -142,6 +146,18 @@ pub struct TmuxKeys {
     /// it across reloads.
     #[serde(skip)]
     pub profile_env: Option<String>,
+}
+
+/// The tint of rlord's agent session bar (`[tmux] bar_tint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BarTint {
+    /// Each session its own, picked from its id (stable, nothing stored).
+    #[default]
+    Mix,
+    Iris,
+    Teal,
+    Slate,
 }
 
 /// How much of the user's imported tmux profile an agent session gets
@@ -220,6 +236,7 @@ impl Default for TmuxKeys {
             overlord_switch: "M-s".into(),
             profile: ProfileMode::Full,
             mouse: true,
+            bar_tint: BarTint::Mix,
             profile_env: None,
         }
     }
@@ -1213,6 +1230,8 @@ mouse = true     # click and scroll in the list, the overlay and agent panes
                  # (drag-select then needs Shift; Option in some macOS
                  # terminals). An imported profile's own setting wins in
                  # agent sessions.
+bar_tint = "mix" # agent sessions' bar: "iris", "teal", "slate", or "mix"
+                 # (each session one of them, the same one every time)
 
 # Archiving a session writes a short summary of what it did (once, in the
 # background, on a cheap model), shown and searched with archived sessions.
