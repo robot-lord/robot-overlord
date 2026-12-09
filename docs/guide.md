@@ -860,8 +860,12 @@ and one session's profile never affects another.
 - `--dry-run` shows the report and writes nothing. `--remove` deletes the
   profile. Re-run the import after you change your config.
 - The profile is on for agent sessions by default (`[tmux] profile`).
-- The overlord keeps its own bar but gets your keys (prefix, root bindings,
-  copy mode) when a profile is imported.
+- **Your keys, rlord's look:** `[tmux] profile = "keys"`. Sessions get your
+  prefix, key bindings, copy-mode keys and behaviour options (mouse,
+  history, window numbering and the like), but keep rlord's status bar and
+  colours. Your light/dark theme hooks are left out too.
+- The overlord keeps its own bar but gets your keys (as with `"keys"`)
+  whenever agent sessions get your profile.
 - Agent sessions show rlord's keys on their status bar (`⌥d list · ⌥o
   overlord`): in front of your status-right with the profile on, or on a
   slim bar of their own without it. The hints are clickable either way.
@@ -869,11 +873,15 @@ and one session's profile never affects another.
 - **To see the setup a new user gets** without removing your profile, open
   the list with `RLORD_TMUX_PROFILE=default rlord`. That run puts every
   agent session on rlord's own tmux; the next plain `rlord` puts your
-  profile back (`RLORD_TMUX_PROFILE=imported` forces it on). Running
-  sessions switch at once. To make it stick, set `[tmux] profile = false`
-  (takes effect on `rlord reset` or the next start).
+  profile back (`RLORD_TMUX_PROFILE=imported` forces it on, `keys` your
+  keys only). Running sessions switch at once. To make it stick, set
+  `[tmux] profile` (takes effect on `rlord reset` or the next start).
+  Switching away from the whole profile takes your theme hooks and the
+  pane colours they set off the server; anything else they set stays
+  until `rlord reset --hard`.
 - `rlord tmux profile` (outside a session) prints which setup is active
-  and why: `RLORD_TMUX_PROFILE`, `[tmux] profile`, or no profile imported.
+  (`imported`, `keys` or `default`) and why: `RLORD_TMUX_PROFILE`,
+  `[tmux] profile`, or no profile imported.
 - rlord tracks the agent's pane, so splits never confuse the preview or
   status.
 

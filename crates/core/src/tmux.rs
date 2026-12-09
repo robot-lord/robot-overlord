@@ -63,7 +63,8 @@ pub fn write_conf() -> Result<()> {
     let local = p.with_file_name("tmux.local.conf");
     let mut conf = CONF.to_string();
     // `[tmux] mouse` (on unless turned off; unreadable config: on).
-    let mouse = crate::config::Config::load().map_or(true, |c| c.tmux.mouse);
+    let cfg = crate::config::Config::load().ok();
+    let mouse = cfg.as_ref().is_none_or(|c| c.tmux.mouse);
     conf.push_str(if mouse {
         "set -g mouse on\n"
     } else {
@@ -76,6 +77,21 @@ pub fn write_conf() -> Result<()> {
         conf.push_str(&format!(
             "source-file -q {}\n",
             shell_quote(&profile.to_string_lossy())
+        ));
+    }
+    // Its light/dark theme hooks: server-wide, so only with the full
+    // profile (`RLORD_TMUX_PROFILE` as this process has it, else the
+    // config). The daemon switches them while the server runs
+    // (`set_profile_theme`).
+    let theme = crate::tmux_profile::theme_path();
+    let env = crate::tmux_profile::env_value(std::env::var("RLORD_TMUX_PROFILE").ok().as_deref());
+    let setting = cfg.map_or(ProfileMode::Full, |c| c.tmux.profile);
+    if theme.exists()
+        && crate::tmux_profile::effective(setting, env.as_deref()).0 == ProfileMode::Full
+    {
+        conf.push_str(&format!(
+            "source-file -q {}\nset -g {PROFILE_THEME} 1\n",
+            shell_quote(&theme.to_string_lossy())
         ));
     }
     conf.push_str(THEME_HOOKS);
@@ -1077,46 +1093,53 @@ pub fn paste(pane: &str, text: &str) -> Result<()> {
 
 // ---- the user's tmux profile, per session ----
 
+use crate::config::ProfileMode;
 use crate::tmux_profile::TABLE as PROFILE_TABLE;
 
-/// Marks a session whose profile is on.
+/// Marks a session whose profile is on: `full` or `keys` (from older rlord:
+/// `1`, the full profile).
 const PROFILE_ON: &str = "@rlord_profile";
 
 /// Session options rlord itself sets on agent sessions (kept when the
 /// profile is turned off).
 const RLORD_SESSION_OPTS: &[&str] = &[AGENT_PANE, PROFILE_ON];
 
-/// The overlord keeps its own bar, but gets the user's keys: their key
-/// table (root bindings, with rlord's nav keys), prefix, and copy-mode keys.
-/// `on: false` takes them away again.
-pub fn set_profile_keys(name: &str, on: bool) -> Result<()> {
-    let t = format!("{}:", exact(name));
-    if !on {
-        for opt in ["key-table", "prefix", "prefix2"] {
-            let _ = run(&["set-option", "-u", "-t", &t, opt]);
+/// Server option marking the user's theme hooks as loaded
+/// (`tmux.user.theme.conf`).
+const PROFILE_THEME: &str = "@rlord_profile_theme";
+
+/// The user's light/dark theme hooks on rlord's server: on only with the
+/// full profile. The server config loads them at start (`write_conf`);
+/// this switches them on a running server. `refresh` loads them again
+/// (after a re-import). Off takes out the hooks (index 0, where the import
+/// puts them) and the pane colours they manage, then re-reads
+/// `tmux.local.conf` so the user's own tweaks still win. Anything else
+/// their hook commands set stays until the server restarts
+/// (`rlord reset --hard`).
+pub fn set_profile_theme(on: bool, refresh: bool) -> Result<()> {
+    let path = crate::tmux_profile::theme_path();
+    let loaded = !run(&["show-options", "-gqv", PROFILE_THEME])?.is_empty();
+    if on && path.exists() {
+        if !loaded || refresh {
+            run(&["source-file", &path.to_string_lossy()])?;
+            run(&["set-option", "-g", PROFILE_THEME, "1"])?;
         }
         return Ok(());
     }
-    let session = std::fs::read_to_string(crate::tmux_profile::session_path()).unwrap_or_default();
-    let window = std::fs::read_to_string(crate::tmux_profile::window_path()).unwrap_or_default();
-    for line in session.lines() {
-        if let Some(rest) = line.strip_prefix("set-option ") {
-            let (opt, val) = rest.split_once(' ').unwrap_or((rest, ""));
-            if matches!(opt, "prefix" | "prefix2") {
-                run(&["set-option", "-t", &t, opt, val.trim_matches('"')])?;
-            }
-        }
+    if !loaded {
+        return Ok(());
     }
-    let mode_keys = window
-        .lines()
-        .find_map(|l| l.strip_prefix("set-option -w mode-keys "))
-        .map(str::trim);
-    if let Some(mk) = mode_keys {
-        for w in run(&["list-windows", "-t", &exact(name), "-F", "#{window_id}"])?.lines() {
-            run(&["set-option", "-w", "-t", w, "mode-keys", mk])?;
-        }
+    for h in crate::tmux_profile::THEME_HOOKS {
+        let _ = run(&["set-hook", "-gu", &format!("{h}[0]")]);
     }
-    run(&["set-option", "-t", &t, "key-table", PROFILE_TABLE])?;
+    for o in crate::tmux_profile::THEMED_WINDOW {
+        let _ = run(&["set-option", "-gwu", o]);
+    }
+    run(&["set-option", "-gu", PROFILE_THEME])?;
+    let local = conf_path().with_file_name("tmux.local.conf");
+    if local.exists() {
+        run(&["source-file", "-q", &local.to_string_lossy()])?;
+    }
     Ok(())
 }
 
@@ -1265,10 +1288,13 @@ pub fn key_label(key: &str) -> String {
     }
 }
 
-/// Turn the user's imported tmux profile on or off for one session. Only
-/// that session changes: its key table, its options, its windows. Requires
-/// an imported profile to turn on.
-pub fn set_profile(name: &str, on: bool) -> Result<()> {
+/// Put one session on the user's imported tmux profile (`Full`), on its
+/// keys only (`Keys`: the session and window files without their look,
+/// `tmux_profile::keys_only`), or back on rlord's own (`Off`). Only that
+/// session changes: its key table, its options, its windows. Requires an
+/// imported profile to turn on. Switching between `Full` and `Keys`: turn
+/// it off first.
+pub fn set_profile(name: &str, mode: ProfileMode) -> Result<()> {
     let t = format!("{}:", exact(name));
     let windows = || -> Result<Vec<String>> {
         Ok(
@@ -1278,12 +1304,18 @@ pub fn set_profile(name: &str, on: bool) -> Result<()> {
                 .collect(),
         )
     };
-    if on {
-        let session = crate::tmux_profile::session_path();
-        let window = crate::tmux_profile::window_path();
+    if mode != ProfileMode::Off {
         if !crate::tmux_profile::exists() {
             bail!("no tmux profile imported — run `rlord tmux import`");
         }
+        let (session, window) = if mode == ProfileMode::Keys {
+            crate::tmux_profile::keys_paths()?
+        } else {
+            (
+                crate::tmux_profile::session_path(),
+                crate::tmux_profile::window_path(),
+            )
+        };
         // Pin the agent pane before the user can split around it.
         if run(&["show-options", "-qv", "-t", &t, AGENT_PANE])?.is_empty() {
             pin_agent_pane(name)?;
@@ -1297,20 +1329,31 @@ pub fn set_profile(name: &str, on: bool) -> Result<()> {
         let hook = format!("source-file -q {}", shell_quote(&window));
         run(&["set-hook", "-t", &t, "after-new-window", &hook])?;
         run(&["set-option", "-t", &t, "key-table", PROFILE_TABLE])?;
-        run(&["set-option", "-t", &t, PROFILE_ON, "1"])?;
+        let mark = if mode == ProfileMode::Keys {
+            "keys"
+        } else {
+            "full"
+        };
+        run(&["set-option", "-t", &t, PROFILE_ON, mark])?;
         return Ok(());
     }
-    if run(&["show-options", "-qv", "-t", &t, PROFILE_ON])?.is_empty() {
+    let was = profile_state(name);
+    if was == ProfileMode::Off {
         return Ok(()); // never on: nothing of ours to undo
     }
     // Unset every session-local option except rlord's own, then every
     // window-local one except remain-on-exit (rlord's dead-pane handling).
+    // Keys only never set a look or `@` option: those are rlord's (its
+    // bar, the overlord's), and stay.
+    let rlord_owned = |n: &str| {
+        was == ProfileMode::Keys && (n.starts_with('@') || crate::tmux_profile::is_look(n))
+    };
     let mut args: Vec<String> = Vec::new();
     let mut unset = |target: &str, window: bool, listing: String, keep: &[&str]| {
         let mut names: Vec<&str> = listing
             .lines()
             .filter_map(|l| l.split([' ', '[']).next())
-            .filter(|n| !n.is_empty() && !keep.contains(n))
+            .filter(|n| !n.is_empty() && !keep.contains(n) && !rlord_owned(n))
             .collect();
         names.dedup();
         for n in names {
@@ -1345,16 +1388,20 @@ pub fn set_profile(name: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether a session's profile is on (per tmux, not the database).
-pub fn profile_on(name: &str) -> bool {
-    run(&[
+/// Which profile a session has on (per tmux, not the database).
+pub fn profile_state(name: &str) -> ProfileMode {
+    let v = run(&[
         "show-options",
         "-qv",
         "-t",
         &format!("{}:", exact(name)),
         PROFILE_ON,
-    ])
-    .is_ok_and(|v| !v.is_empty())
+    ]);
+    match v.as_deref() {
+        Ok("keys") => ProfileMode::Keys,
+        Ok(v) if !v.is_empty() => ProfileMode::Full,
+        _ => ProfileMode::Off,
+    }
 }
 
 // ---- navigation: server-wide root-table bindings + the "home" pointer ----
@@ -2028,6 +2075,83 @@ mod tests {
         kill_session(name).unwrap();
         assert!(!has_session(name));
 
+        profile_modes_on_private_server();
+
         let _ = tmux_cmd().args(["kill-server"]).output();
+    }
+
+    /// The profile on one session: whole, keys only, off; and the theme
+    /// hooks switching server-wide. (Part of the lifecycle test: same
+    /// private server. Its own data dir for the profile files.)
+    fn profile_modes_on_private_server() {
+        let data = std::env::temp_dir().join(format!("rlord-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        // Safety: test process only (gated, as the caller).
+        std::env::set_var("XDG_DATA_HOME", &data);
+        crate::tmux_profile::write(&crate::tmux_profile::Profile {
+            keys: "bind-key -T rlord-user M-h select-pane -L\n".into(),
+            theme: "set-hook -g client-dark-theme 'set -g @dark 1'\n\
+                    set-option -gw window-style bg=colour235\n"
+                .into(),
+            session: "set-option prefix C-a\nset-option mouse off\n\
+                      set-option status-style bg=red\nset-option status-right mine\n"
+                .into(),
+            window: "set-option -w mode-keys vi\nset-option -w pane-border-style fg=blue\n".into(),
+            report: Default::default(),
+        })
+        .unwrap();
+        let name = "rlord_profsess";
+        new_session(name, "/tmp", "sleep 30").unwrap();
+        let t = format!("={name}:");
+        let local = |o: &str| run(&["show-options", "-qv", "-t", &t, o]).unwrap();
+        let window = || window_pane_ids(name).unwrap().0;
+        let wlocal = |o: &str| run(&["show-options", "-wqv", "-t", &window(), o]).unwrap();
+
+        // Keys only: the keys and behaviour, rlord's bar.
+        set_hint_bar(name, "⌥d list", false).unwrap();
+        set_profile(name, ProfileMode::Keys).unwrap();
+        assert_eq!(profile_state(name), ProfileMode::Keys);
+        assert_eq!(local("prefix"), "C-a");
+        assert_eq!(local("mouse"), "off");
+        assert_eq!(local("key-table"), PROFILE_TABLE);
+        assert_eq!(local("status-style"), BAR_STYLE);
+        assert_eq!(local("status-right"), HINTS_REF);
+        assert_eq!(wlocal("mode-keys"), "vi");
+        assert_eq!(wlocal("pane-border-style"), "");
+        // Off: what keys set goes; rlord's bar stays.
+        set_profile(name, ProfileMode::Off).unwrap();
+        assert_eq!(profile_state(name), ProfileMode::Off);
+        assert_eq!(local("prefix"), "");
+        assert_eq!(local("key-table"), "");
+        assert_eq!(wlocal("mode-keys"), "");
+        assert_eq!(local("status-style"), BAR_STYLE);
+        assert!(!local(AGENT_PANE).is_empty());
+        // The whole profile: its look too; off clears it.
+        set_profile(name, ProfileMode::Full).unwrap();
+        assert_eq!(profile_state(name), ProfileMode::Full);
+        assert_eq!(local("status-style"), "bg=red");
+        assert_eq!(wlocal("pane-border-style"), "fg=blue");
+        set_profile(name, ProfileMode::Off).unwrap();
+        assert_eq!(local("status-style"), "");
+        assert_eq!(local("prefix"), "");
+        // An older rlord's mark (`1`) reads as the whole profile.
+        run(&["set-option", "-t", &t, PROFILE_ON, "1"]).unwrap();
+        assert_eq!(profile_state(name), ProfileMode::Full);
+        run(&["set-option", "-u", "-t", &t, PROFILE_ON]).unwrap();
+
+        // The theme hooks: on (once), off again.
+        let hooks = || run(&["show-hooks", "-g"]).unwrap();
+        let ws = || run(&["show-options", "-gwv", "window-style"]).unwrap();
+        set_profile_theme(true, false).unwrap();
+        assert!(hooks().contains("client-dark-theme[0]"), "{}", hooks());
+        assert_eq!(ws(), "bg=colour235");
+        set_profile_theme(false, false).unwrap();
+        assert!(!hooks().contains("client-dark-theme[0]"), "{}", hooks());
+        assert_eq!(ws(), "default");
+        assert_eq!(run(&["show-options", "-gqv", PROFILE_THEME]).unwrap(), "");
+
+        kill_session(name).unwrap();
+        std::env::remove_var("XDG_DATA_HOME");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

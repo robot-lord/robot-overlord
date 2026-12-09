@@ -1,13 +1,15 @@
 //! Which sessions use the user's imported tmux profile (see
-//! `rlord_core::tmux_profile`). Per session: an explicit on/off in the kv
-//! table, else `[tmux] profile` from the config. Never the list's home
-//! session; the overlord gets only the user's keys (it keeps its own bar).
-//! Agent sessions also get rlord's key hints on their status bar.
+//! `rlord_core::tmux_profile`), and how much of it. Per session: an
+//! explicit on/off in the kv table, else `[tmux] profile` from the config;
+//! "on" is the whole profile, or only its keys with `[tmux] profile =
+//! "keys"`. Never the list's home session; the overlord gets only the
+//! user's keys (it keeps its own bar). Agent sessions also get rlord's key
+//! hints on their status bar.
 
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use rlord_core::config::Config;
+use rlord_core::config::{Config, ProfileMode};
 use rlord_core::db::{Db, SessionQuery};
 use rlord_core::types::Session;
 use rlord_core::{tmux, tmux_profile};
@@ -27,29 +29,47 @@ fn choice(db: &Db, s: &Session) -> Result<Option<bool>> {
     })
 }
 
-/// Which tmux setup agent sessions get, and why: (`imported` uses the
-/// user's profile; `default` is rlord's own everywhere, as a new user sees
-/// it). Without `RLORD_TMUX_PROFILE`, each session's own choice still
-/// decides for it (`wanted`); with it, the override wins over those.
-pub fn mode(cfg: &Config) -> (&'static str, &'static str) {
-    match cfg.tmux.profile_env.as_deref() {
-        Some("default") => ("default", "RLORD_TMUX_PROFILE"),
-        Some(_) if tmux_profile::exists() => ("imported", "RLORD_TMUX_PROFILE"),
-        _ if !tmux_profile::exists() => ("default", "no profile imported"),
-        _ if cfg.tmux.profile => ("imported", "[tmux] profile = true"),
-        _ => ("default", "[tmux] profile = false"),
+/// Which tmux setup agent sessions get, and why (`tmux_profile::effective`):
+/// the user's whole profile, its keys only, or rlord's own everywhere (as
+/// a new user sees it). Without `RLORD_TMUX_PROFILE`, each session's own
+/// on/off still decides for it (`wanted`); with it, the override wins
+/// over those.
+pub fn mode(cfg: &Config) -> (ProfileMode, &'static str) {
+    tmux_profile::effective(cfg.tmux.profile, cfg.tmux.profile_env.as_deref())
+}
+
+/// How `mode` reads in replies: `imported`, `keys` or `default` (the
+/// `RLORD_TMUX_PROFILE` values).
+fn mode_name(m: ProfileMode) -> &'static str {
+    match m {
+        ProfileMode::Full => "imported",
+        ProfileMode::Keys => "keys",
+        ProfileMode::Off => "default",
     }
 }
 
-fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<bool> {
-    if overlord::is_overlord_role(&s.role) || !tmux_profile::exists() {
-        return Ok(false);
+/// What a session gets. The overlord: the user's keys whenever agent
+/// sessions get any of the profile. An agent session that is on: the
+/// whole profile, or its keys with `[tmux] profile = "keys"` (an explicit
+/// "on" in a config of `false` is the whole profile).
+fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<ProfileMode> {
+    let (m, _) = mode(cfg);
+    if overlord::is_overlord_role(&s.role) {
+        return Ok(if m == ProfileMode::Off {
+            ProfileMode::Off
+        } else {
+            ProfileMode::Keys
+        });
     }
-    match cfg.tmux.profile_env.as_deref() {
-        Some("default") => Ok(false),
-        Some(_) => Ok(true),
-        None => Ok(choice(db, s)?.unwrap_or(cfg.tmux.profile)),
+    if !tmux_profile::exists() || cfg.tmux.profile_env.is_some() {
+        return Ok(m);
     }
+    let on = choice(db, s)?.unwrap_or(cfg.tmux.profile != ProfileMode::Off);
+    Ok(match (on, cfg.tmux.profile) {
+        (false, _) => ProfileMode::Off,
+        (true, ProfileMode::Keys) => ProfileMode::Keys,
+        (true, _) => ProfileMode::Full,
+    })
 }
 
 /// `tmux.profile_mode {env?}`: the `rlord` opening the list reports its
@@ -57,13 +77,10 @@ fn wanted(db: &Db, cfg: &Config, s: &Session) -> Result<bool> {
 /// Without `set`, only reports.
 pub fn profile_mode(d: &Daemon, params: &Value) -> Result<Value> {
     if params.get("set") == Some(&Value::Bool(true)) {
-        let env = params["env"]
-            .as_str()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| !v.is_empty());
+        let env = tmux_profile::env_value(params["env"].as_str());
         if let Some(v) = &env {
-            if v != "default" && v != "imported" {
-                anyhow::bail!("RLORD_TMUX_PROFILE={v}: use default or imported");
+            if !matches!(v.as_str(), "default" | "keys" | "imported") {
+                anyhow::bail!("RLORD_TMUX_PROFILE={v}: use default, keys or imported");
             }
         }
         // (Compared and set under one lock: two at once can't both miss.)
@@ -77,7 +94,7 @@ pub fn profile_mode(d: &Daemon, params: &Value) -> Result<Value> {
         }
     }
     let (mode, why) = mode(&d.config());
-    Ok(json!({"mode": mode, "why": why, "imported": tmux_profile::exists()}))
+    Ok(json!({"mode": mode_name(mode), "why": why, "imported": tmux_profile::exists()}))
 }
 
 /// Bring one session's tmux in line: its profile, and its window named
@@ -87,24 +104,23 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     let Some(name) = s.tmux_session.as_deref().filter(|n| tmux::has_session(n)) else {
         return Ok(());
     };
-    // The overlord keeps its own bar but gets the user's keys (copy mode,
-    // prefix, pane moves), when they have a profile.
+    let want = wanted(db, cfg, s)?;
+    let on = tmux::profile_state(name);
+    if on != ProfileMode::Off && (on != want || refresh) {
+        tmux::set_profile(name, ProfileMode::Off)?;
+    }
+    if want != ProfileMode::Off && (on != want || refresh) {
+        tmux::set_profile(name, want)?;
+    }
+    // The overlord keeps its own bar (keys only never touches it).
     if overlord::is_overlord_role(&s.role) {
-        tmux::set_profile_keys(name, mode(cfg).0 == "imported")?;
         tmux::name_agent_window(name, &s.name)?;
         return Ok(());
     }
-    let want = wanted(db, cfg, s)?;
-    let on = tmux::profile_on(name);
-    if on && (!want || refresh) {
-        tmux::set_profile(name, false)?;
-    }
-    if want && (!on || refresh) {
-        tmux::set_profile(name, true)?;
-    }
     // rlord's keys on the session's bar (after the profile: turning it on or
-    // off resets the bar).
-    tmux::set_hint_bar(name, &hints(cfg), want)?;
+    // off resets the bar). In the user's own bar only with the whole
+    // profile; keys only keeps rlord's.
+    tmux::set_hint_bar(name, &hints(cfg), want == ProfileMode::Full)?;
     // Last: turning the profile off unsets window options, this included.
     tmux::name_agent_window(name, &s.name)?;
     Ok(())
@@ -142,6 +158,7 @@ pub fn sync_ref(d: &Daemon, r: &str) {
 }
 
 pub fn sync_all(d: &Daemon, refresh: bool) {
+    sync_theme(&d.config(), refresh);
     let db = d.db();
     let all = db
         .sessions(&SessionQuery {
@@ -153,6 +170,19 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
         if let Err(e) = sync(&db, &d.config(), &s, refresh) {
             tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
         }
+    }
+}
+
+/// The user's light/dark theme hooks, server-wide: loaded only while agent
+/// sessions get the whole profile (`tmux::set_profile_theme`). Never from
+/// tests: they must not touch rlord's own server.
+fn sync_theme(cfg: &Config, refresh: bool) {
+    if cfg!(test) {
+        return;
+    }
+    let full = mode(cfg).0 == ProfileMode::Full;
+    if let Err(e) = tmux::set_profile_theme(full, refresh) {
+        tracing::debug!(error = %e, "switching the tmux profile's theme hooks");
     }
 }
 
@@ -172,7 +202,7 @@ pub fn profile(d: &Daemon, params: &Value) -> Result<Value> {
             "off" => "off",
             "default" => "",
             "toggle" => {
-                if wanted(&db, &d.config(), &s)? {
+                if wanted(&db, &d.config(), &s)? != ProfileMode::Off {
                     "off"
                 } else {
                     "on"
@@ -183,11 +213,13 @@ pub fn profile(d: &Daemon, params: &Value) -> Result<Value> {
         db.kv_set(&kv_key(&s.id), v)?;
         sync(&db, &d.config(), &s, false)?;
     }
+    let want = wanted(&db, &d.config(), &s)?;
     Ok(json!({
         "name": s.name,
-        "on": wanted(&db, &d.config(), &s)?,
+        "on": want != ProfileMode::Off,
+        "keys_only": want == ProfileMode::Keys,
         "explicit": choice(&db, &s)?.is_some(),
-        "default": d.config().tmux.profile,
+        "default": d.config().tmux.profile != ProfileMode::Off,
         "imported": tmux_profile::exists(),
     }))
 }
@@ -218,6 +250,18 @@ mod tests {
             (Some("default"), Some("RLORD_TMUX_PROFILE"))
         );
         assert!(set(json!("mine")).is_err());
+        // `keys`: the user's keys on rlord's look (without an imported
+        // profile, still rlord's own).
+        let v = set(json!("keys")).unwrap();
+        let want = if tmux_profile::exists() {
+            ("keys", "RLORD_TMUX_PROFILE")
+        } else {
+            ("default", "no profile imported")
+        };
+        assert_eq!(
+            (v["mode"].as_str(), v["why"].as_str()),
+            (Some(want.0), Some(want.1))
+        );
         let v = set(Value::Null).unwrap();
         assert_ne!(v["why"], "RLORD_TMUX_PROFILE");
         // Without `set`: only reports.

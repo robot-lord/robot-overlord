@@ -1286,19 +1286,35 @@ The output files:
 - `tmux.user.conf` (keys and server options) is sourced by the server
   config. Its bindings are only reachable from sessions using `rlord-user`
   or a prefix.
+- `tmux.user.theme.conf` (the light/dark theme hooks and their startup
+  pick) is server-wide, so the server config sources it only with the
+  whole profile (`[tmux] profile = true`, or `RLORD_TMUX_PROFILE=imported`
+  in the `rlord` writing the config). On a running server the daemon
+  switches it (`tmux::set_profile_theme`, marked `@rlord_profile_theme`):
+  off unsets the hooks at index 0 and the pane colours they manage, then
+  re-reads `tmux.local.conf`.
 - `tmux.user.{session,window}.conf` are applied per session with
   `source-file -t`, plus a per-session `after-new-window` hook.
+- Keys only (`[tmux] profile = "keys"`) applies `.keys.conf` copies of
+  those two without the look options (`tmux_profile::is_look`: status bar,
+  styles, formats, colours, borders). They are derived when applied, so an
+  existing import needs no re-run.
 
 Per session, tmux options do the scoping:
 - `key-table` is a session option, so the list page keeps `root`.
 - A custom key table does not fall back to `root`, so rlord binds its keys
   in both tables.
-- Turning the profile off unsets every session- and window-local option
-  except rlord's own.
+- `@rlord_profile` marks a session's profile: `full` or `keys`.
+- Turning the whole profile off unsets every session- and window-local
+  option except rlord's own. Turning keys only off unsets the same minus
+  look and `@` options, which keys only never sets: rlord's bar (and the
+  overlord's) stays.
 
 The on/off choice:
 - A per-session choice is stored in `kv` (`tmux_profile:<id>`); otherwise the
-  `[tmux] profile` default applies. The overlord is always off.
+  `[tmux] profile` default applies. "On" means the whole profile, or keys
+  only when `[tmux] profile = "keys"`. The overlord gets keys only
+  whenever agent sessions get any of the profile, through the same path.
 - The daemon applies it on session new/restart, on startup, on reset, and
   after an import (`tmux.reload`).
 - The agent pane is pinned as `@rlord_pane`, because a user's
