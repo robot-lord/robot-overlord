@@ -435,6 +435,23 @@ pub fn dark_shell_check() -> &'static str {
     }
 }
 
+/// Shell commands for tmux's `if-shell` that succeed only when the system
+/// is surely dark / surely light: (dark, light). When neither can tell
+/// (Linux without GNOME's `color-scheme`, or set to `default`), both fail.
+pub fn appearance_shell_checks() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        (
+            "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark",
+            "! defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark",
+        )
+    } else {
+        (
+            "gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q prefer-dark",
+            "gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q prefer-light",
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

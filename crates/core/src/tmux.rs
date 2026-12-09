@@ -94,7 +94,7 @@ pub fn write_conf() -> Result<()> {
             shell_quote(&theme.to_string_lossy())
         ));
     }
-    conf.push_str(THEME_HOOKS);
+    conf.push_str(&theme_hooks());
     if local.exists() {
         conf.push_str(&format!(
             "source-file {}\n",
@@ -1218,26 +1218,61 @@ pub fn set_hint_bar(name: &str, hints: &str, profile_on: bool) -> Result<()> {
 /// terminal's background, muted text, the session's name in the
 /// terminal's own text colour. tmux (3.6 and later) reports each client's
 /// light or dark background through the `client-light-theme` / `client-dark-theme`
-/// hooks; rlord's server config (`THEME_HOOKS`) has them set
-/// `@rlord-bar-style`, and the bar reads it. Until a terminal reports its
-/// theme (or on an older tmux), the option is unset: the plain bar, no
-/// band.
+/// hooks; rlord's server config (`theme_hooks`) has them set
+/// `@rlord-bar-style`, and the bar reads it. Terminals don't always report
+/// at first, so the config also picks a band from the system's appearance
+/// when it loads. Without either (an appearance it can't tell), the option
+/// is unset: the plain bar, no band.
 const BAR_STYLE: &str = "#{?@rlord-bar-style,#{@rlord-bar-style},bg=default#,fg=colour245}";
 const BAR_LEFT: &str = " #{?@rlord-bar-style,#[fg=terminal],}#S ";
 
-/// The hooks behind `BAR_STYLE`, for a server whose tmux runs them (3.6
-/// and later, as the profile import also assumes: `tmux_profile`). Gated
-/// in the config on the server's own `#{version}`, since the tmux on PATH
-/// may be newer than the running server. Index 90 (as the presence hooks):
-/// the light/dark hooks an imported profile brings keep index 0. Before
-/// `tmux.local.conf`, so the user's own lines win. The option is
+/// The band on a light / dark background (`@rlord-bar-style`).
+pub const BAR_LIGHT: &str = "bg=#e3e5ea,fg=#636875";
+pub const BAR_DARK: &str = "bg=#2a2c33,fg=#9a9eaa";
+
+/// Server option marking `@rlord-bar-style` as the startup pick, not a
+/// terminal's report: a reload picks again only then (or when unset).
+const BAR_PICK: &str = "@rlord-bar-pick";
+
+/// The lines behind `BAR_STYLE`.
+///
+/// The hooks, for a server whose tmux runs them (3.6 and later, as the
+/// profile import also assumes: `tmux_profile`). Gated in the config on
+/// the server's own `#{version}`, since the tmux on PATH may be newer than
+/// the running server. Index 90 (as the presence hooks): the light/dark
+/// hooks an imported profile brings keep index 0. The option is
 /// server-wide: with two terminals attached, the last to report a theme
 /// sets the band for both.
-const THEME_HOOKS: &str = r##"%if "#{m/r:^(next-)?(3[.]([6-9]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}"
-set-hook -g client-light-theme[90] 'set -g @rlord-bar-style "bg=#e3e5ea,fg=#636875"'
-set-hook -g client-dark-theme[90] 'set -g @rlord-bar-style "bg=#2a2c33,fg=#9a9eaa"'
-%endif
-"##;
+///
+/// Then the startup pick, on any tmux: the system's appearance when it can
+/// tell (`themes::appearance_shell_checks`; on Linux without a GNOME
+/// setting it can't, and the bar stays plain). It runs when the config
+/// loads (start, `rlord reset`, a config reload), but never over a value a
+/// terminal's report set.
+///
+/// Before `tmux.local.conf`, so the user's own lines win.
+fn theme_hooks() -> String {
+    let (dark, light) = crate::themes::appearance_shell_checks();
+    let gate =
+        r##"%if "#{m/r:^(next-)?(3[.]([6-9]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}""##;
+    let set = |style: &str, pick: &str| format!(r#"set -g @rlord-bar-style "{style}" ; {pick}"#);
+    let reported = format!("set -gu {BAR_PICK}");
+    let picked = format!("set -g {BAR_PICK} 1");
+    format!(
+        "{gate}\n\
+         set-hook -g client-light-theme[90] '{}'\n\
+         set-hook -g client-dark-theme[90] '{}'\n\
+         %endif\n\
+         %if \"#{{||:#{{==:#{{@rlord-bar-style}},}},#{{{BAR_PICK}}}}}\"\n\
+         if-shell '{dark}' '{}'\n\
+         if-shell '{light}' '{}'\n\
+         %endif\n",
+        set(BAR_LIGHT, &reported),
+        set(BAR_DARK, &reported),
+        set(BAR_DARK, &picked),
+        set(BAR_LIGHT, &picked),
+    )
+}
 
 /// Whether the running rlord server's tmux is 3.8 or later (a regex over
 /// its `#{version}`; one tmux call).
@@ -1956,33 +1991,58 @@ mod tests {
         let ps = run(&["show-options", "-gv", "popup-style"]).unwrap();
         assert_eq!(ps.trim(), plain_popup_style());
         run(&["set-option", "-gu", "popup-style"]).unwrap();
-        // The bar reads the theme hooks' style; none reported yet: plain.
+        // The bar reads the theme hooks' style; none set: plain.
         assert_eq!(opt("status-style").trim(), BAR_STYLE);
         assert_eq!(opt("status-left").trim(), BAR_LEFT.trim());
         let shown =
             |f: &str| run(&["display-message", "-p", "-t", &format!("={name}:"), f]).unwrap();
+        let gopt = |o: &str| run(&["show-options", "-gqv", o]).unwrap();
+        run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+        run(&["set-option", "-gu", BAR_PICK]).unwrap();
         assert_eq!(shown(BAR_STYLE).trim(), "bg=default,fg=colour245");
-        // The generated hook lines load (on this tmux, if it has them),
-        // at index 90, leaving index 0 to the user's.
+        // The generated lines load: the hooks (on this tmux, if it has
+        // them) at index 90, leaving index 0 to the user's; the startup
+        // pick, from the system's appearance where it can tell.
         let conf = std::env::temp_dir().join(format!("rlord-hooks-{}.conf", std::process::id()));
-        std::fs::write(&conf, THEME_HOOKS).unwrap();
-        run(&["source-file", &conf.to_string_lossy()]).unwrap();
-        let _ = std::fs::remove_file(&conf);
+        std::fs::write(&conf, theme_hooks()).unwrap();
+        let source = || run(&["source-file", &conf.to_string_lossy()]).unwrap();
+        source();
+        let picked = gopt("@rlord-bar-style");
+        if cfg!(target_os = "macos") {
+            let want = if crate::themes::system_is_dark() {
+                BAR_DARK
+            } else {
+                BAR_LIGHT
+            };
+            assert_eq!(picked, want);
+            assert_eq!(shown(BAR_STYLE).trim(), want);
+            assert_eq!(gopt(BAR_PICK), "1");
+        } else {
+            assert!(picked.is_empty() || picked == BAR_DARK || picked == BAR_LIGHT);
+        }
         let hooks = run(&["show-hooks", "-g"]).unwrap();
         if server_at_least_3_8() {
             assert!(hooks.contains("client-light-theme[90]"), "{hooks}");
             assert!(hooks.contains("@rlord-bar-style"), "{hooks}");
-            // What the light-theme hook runs, then the band.
-            run(&[
-                "set-option",
-                "-g",
-                "@rlord-bar-style",
-                "bg=#e3e5ea,fg=#636875",
-            ])
-            .unwrap();
-            assert_eq!(shown(BAR_STYLE).trim(), "bg=#e3e5ea,fg=#636875");
-            run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+            // What a terminal's report runs: the band, and no more picks
+            // over it on a reload.
+            run(&["set-hook", "-gR", "client-light-theme"]).unwrap();
+            assert_eq!(shown(BAR_STYLE).trim(), BAR_LIGHT);
+            assert_eq!(gopt(BAR_PICK), "");
+            run(&["set-option", "-g", "@rlord-bar-style", "reported"]).unwrap();
+            source();
+            assert_eq!(gopt("@rlord-bar-style"), "reported");
         }
+        // A pick (not a report) is picked again on a reload.
+        run(&["set-option", "-g", "@rlord-bar-style", "stale"]).unwrap();
+        run(&["set-option", "-g", BAR_PICK, "1"]).unwrap();
+        source();
+        if cfg!(target_os = "macos") {
+            assert_ne!(gopt("@rlord-bar-style"), "stale");
+        }
+        let _ = std::fs::remove_file(&conf);
+        run(&["set-option", "-gu", "@rlord-bar-style"]).unwrap();
+        run(&["set-option", "-gu", BAR_PICK]).unwrap();
         // ...and in front of the profile's own status-right, once.
         run(&[
             "set-option",

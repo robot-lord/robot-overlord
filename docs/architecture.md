@@ -1246,9 +1246,13 @@ generated `<data>/tmux.conf`. That config turns the status bar off, sets no
 prefix, unbinds the prefix table, and turns mouse and extended keys on. On a tmux that reports the terminal's light or dark background (3.6+,
 gated by `%if` on the server's `#{version}`), it adds
 `client-light-theme[90]` / `client-dark-theme[90]` hooks that set the
-server-wide `@rlord-bar-style`, which the agent session bar reads (plain
-until a terminal reports; index 90 leaves index 0 to an imported
-profile's hooks). Last, it sources `tmux.local.conf` if present, so the
+server-wide `@rlord-bar-style`, which the agent session bar reads (index
+90 leaves index 0 to an imported profile's hooks). Terminals don't always
+report at first, so on any tmux the config also picks the band from the
+system appearance when it loads (`themes::appearance_shell_checks`; plain
+when it can't tell, e.g. Linux without GNOME's `color-scheme`). The pick
+marks itself (`@rlord-bar-pick`); a reload picks again only over its own
+value, never over a terminal's report. Last, it sources `tmux.local.conf` if present, so the
 user's lines win. The overlord overlay popup uses the terminal's own
 colours (`tmux::plain_popup_style`), never a painted background: the
 agent inside picked its text colours for those. The only root-table bindings are
