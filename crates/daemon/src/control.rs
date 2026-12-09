@@ -796,7 +796,36 @@ fn bind_held() -> Result<()> {
             ),
         ));
     }
+    // Each `M-` key's Option-character fallback too, as `bind_nav_keys`
+    // binds them in the root table (else `Any` swallows `∂`).
+    if cfg.tmux.option_chars_on() {
+        keys.extend(held_fallbacks(&keys));
+    }
     tmux::bind_held_table(&keys)
+}
+
+/// The Option-character fallbacks of the held table's keys
+/// (`keys::option_fallback`), a nav key's with `--option-char`; none on a
+/// character one of the keys already is.
+fn held_fallbacks(keys: &[(String, String)]) -> Vec<(String, String)> {
+    use rlord_core::keys::{option_fallback, same_key};
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, cmd) in keys {
+        let Some(c) = option_fallback(k).map(String::from) else {
+            continue;
+        };
+        let taken = keys.iter().chain(&out).any(|(o, _)| same_key(o, &c));
+        if taken {
+            continue;
+        }
+        let cmd = if cmd.contains(" nav ") {
+            format!("{cmd} {}", tmux::OPTION_CHAR_FLAG)
+        } else {
+            cmd.clone()
+        };
+        out.push((c, cmd));
+    }
+    out
 }
 
 /// Start the ticker if it isn't running: once a second while any pane is
@@ -1168,6 +1197,30 @@ pub fn test_take(d: &Daemon, id: &str, tmux: &str, surface: &str, cols: u16, row
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The held table gets each `M-` key's Option character: a nav key's
+    /// marked `--option-char`, the take key's as is; none for a non-Alt
+    /// key or a character already bound.
+    #[test]
+    fn held_keys_get_their_option_characters() {
+        let k = |key: &str, cmd: &str| (key.to_string(), cmd.to_string());
+        let keys = [
+            k("M-d", "rlord nav home"),
+            k("M-t", "rlord control take 's'"),
+            k("C-g", "rlord nav next"),
+            k("∂", "mine"),
+        ];
+        let got = held_fallbacks(&keys);
+        assert_eq!(got, [k("†", "rlord control take 's'")]);
+        let got = held_fallbacks(&keys[..3]);
+        assert_eq!(
+            got,
+            [
+                k("∂", &format!("rlord nav home {}", tmux::OPTION_CHAR_FLAG)),
+                k("†", "rlord control take 's'"),
+            ]
+        );
+    }
 
     fn page(id: &str) -> Who {
         Who {

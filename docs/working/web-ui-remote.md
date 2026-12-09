@@ -1546,6 +1546,31 @@ Decided 2026-11-17 (user):
   test-ios` (18 XCTest, the XCUITest), `check-deps`. Deviations and owed
   items: "Slice 5 build" (gates, each step's entry, "Step 9", and "Owed
   after slice 5" at the end).
+- 2026-12-09: merged main 1.26.0 (1.16.0 to 1.26.0: auto-resume, the
+  prompt stash, moves and failed starts, the update check, the keys-only
+  profile and tinted agent bar, the back-key guard and Option-character
+  fallback) into `feat/web-ui-6`, now `1.27.0-dev.1` (pin-project-lite
+  0.2.19 for the yanked 0.2.17). Conflicts kept both sides: core's
+  `statuswords` took main's failed-start sentence and `error` meaning
+  (`statustext` stays a re-export); main's profile rework dropped
+  `RLORD_SESSION_OPTS` and `set_profile_keys` (the held options survive
+  profile-off since it unsets only what it set), so the held line
+  (`HELD_HINT`) now leads both the user's bar's hints and rlord's own
+  bar (`tmux_bar::STATUS_RIGHT`); `set_value_of` became main's
+  `set_item_in`; `[tmux] take` sits beside main's `ProfileMode`; the
+  overlay's take key honours the Option character like its other keys;
+  the held table binds each `M-` key's Option character too
+  (`control::held_fallbacks`, main's rule that every `M-` key gets one);
+  the TUI's duplicate `notice` command is main's (with `clear`);
+  `demo.sh` keeps `RLORD_DEMO_SOCKET` over main's per-dir socket.
+  `proto.ts` gained `mail`, `draft_stash`, `start_error` and
+  `SetupStatus.auto_resume` (remote API grows within its level).
+  Owed: main's new daemon methods aren't on `web::OPS`
+  (`session.move`, `session.stash_dismiss`, `limits.auto_resume`,
+  `update.status`, `overlord.outbox`, `keys.option_char`), and the page
+  draws none of the new row fields; the held line in rlord's own bar
+  shares `status-right-length` 60 with the key chips, so a long holder
+  name may clip them.
 
 ## Slice 1 plan: local web UI, as an opt-in plugin
 
