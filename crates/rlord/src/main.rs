@@ -703,6 +703,9 @@ fn main() -> Result<()> {
             for m in checked.messages() {
                 println!("{m}");
             }
+            if checked.blocked.is_some() {
+                std::process::exit(1);
+            }
             Ok(())
         }
         Command::Tmux(TmuxCmd::Import { dry_run, remove }) => tmux_import(dry_run, remove),

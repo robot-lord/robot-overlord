@@ -101,3 +101,13 @@ Branch `back-key-guard`, PR #106 (1.26.0).
 - `rlord tmux bind` gives no fix hint for a skipped `next`/`prev`.
 - tmux's `display-message -c` succeeds for a client that has gone, so the
   one-time Option hint can be marked shown without being seen.
+
+## Owed after review round 4 (merged with these open)
+- tmux.rs:1768: the kept-home guard fails when a later rlord key takes the old home key itself (back = next = M-d on reload). The ∂ fallback still goes home; the next start refuses.
+- lib.rs:1727: a new back key swallowed by the profile prefix replaces the old binding. The reload error no longer claims the old key is kept.
+- nav_keys.rs:308: a live `back = "alt-d"` suggests M-q instead of the respelled M-d (the rejected spelling counts as busy).
+- lib.rs:349: nav_problems' `said` isn't reset when the list goes away, so a problem that recurs isn't re-sent to a new list.
+- keyscreen.rs:322: save_key shows "saved" even when config.reload refused for a blocked back key.
+- main.rs:1596: tmux_import tells refusals apart by the "daemon error:" prefix. It should read `back_blocked` instead.
+- tmux.rs:1756: per-launch tmux spawns for fallbacks. Batch the bind-key calls with `;`.
+- nav_keys.rs:333: `clip` duplicates `agents::transcript::clip`.

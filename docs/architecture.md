@@ -1950,8 +1950,10 @@ set of problems changes (not parked: a list starting later checks for
 itself), clearing it once fixed. A `config.reload` or `tmux.reload` that
 leaves `back` blocked returns an error to its caller, and while no key
 for `home` gets bound `bind_nav_keys` keeps rlord's earlier `home`
-binding rather than unbinding it as stale: never left without a way
-back. The key screen can't turn `back` off
+binding rather than unbinding it as stale. That doesn't cover every
+case (a later rlord key on the old key, or a new back key the profile's
+prefix swallows), so the error doesn't promise it; the next start
+refuses either way. The key screen can't turn `back` off
 (`keys::SLOTS`). Per-session profile overrides (`rlord tmux profile on`
 with the config off) aren't checked.
 

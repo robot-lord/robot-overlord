@@ -1722,12 +1722,13 @@ fn take_status_filter(params: &mut Value) -> Option<(Vec<Overlay>, Vec<String>)>
 
 /// A reload (`config.reload`, `tmux.reload`) after which the back key
 /// doesn't work (`back_blocked`): an error for the caller, saying why.
-/// The rest of it applied, and rlord's earlier back key stays bound
-/// (`tmux::bind_nav_keys`), so the user is never left without one.
+/// The rest of it applied. rlord's earlier back key usually stays bound
+/// (`tmux::bind_nav_keys`), but not in every case, so the message doesn't
+/// promise it.
 fn refuse_blocked(v: Value) -> Result<Value> {
     match v["back_blocked"].as_str() {
         Some(why) => {
-            anyhow::bail!("{why}. Until it's fixed, rlord keeps the back key it had bound before")
+            anyhow::bail!("{why}. Fix it before opening an agent session: there may be no key back to the list until then")
         }
         None => Ok(v),
     }
@@ -3414,7 +3415,7 @@ mod tests {
         let e = super::refuse_blocked(json!({"back_blocked": "back is off"})).unwrap_err();
         let e = format!("{e:#}");
         assert!(
-            e.starts_with("back is off.") && e.contains("keeps the back key"),
+            e.starts_with("back is off.") && e.contains("no key back to the list"),
             "{e}"
         );
     }
