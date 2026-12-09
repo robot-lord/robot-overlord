@@ -1,32 +1,19 @@
 // The code-folder form (`:setup` in the TUI): the folder the user keeps
 // repos in (the repo finder scans it; new repos go there) and what else
 // the finder scans. It goes to the overlord (an optional description, the
-// rest as hints), which checks the folder and reopens the form with its
-// proposal (`confirm_setup`); the user's confirm is saved by plain code,
-// asking first before creating a folder or using the home folder.
+// rest as hints), which checks the folder, asks the user there if it must,
+// and saves it (`set_code_folder`). The page lands in the overlord.
 
 import { useEffect, useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
-import type { FormSetup, UiCmd } from "../proto";
+import type { FormSetup } from "../proto";
 import { href } from "../route";
 import type { Store } from "../store";
-import {
-  askFor,
-  described,
-  toOverlord,
-  fromSetup,
-  prefill,
-  rootsLabel,
-  rootsOptions,
-  type SetupForm,
-  saveCall,
-  setFolder,
-} from "./setup";
+import { fromSetup, rootsLabel, rootsOptions, type SetupForm, saveCall, setFolder } from "./setup";
 
-export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) {
+export function CodeFolder({ store }: { store: Store }) {
   const [f, setF] = useState<SetupForm | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [ask, setAsk] = useState<"create" | "home" | null>(null);
   const [busy, setBusy] = useState(false);
   const close = () => {
     store.form.value = null;
@@ -37,9 +24,7 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
       try {
         const a = await store.request<FormSetup>("form.setup");
         if (!live) return;
-        let form = fromSetup(a, Boolean(store.snapshot.value?.overlord));
-        if (cmd?.cmd === "setup") form = prefill(form, cmd.prefill);
-        setF(form);
+        setF(fromSetup(a, Boolean(store.snapshot.value?.overlord)));
       } catch (e) {
         if (live) setError(e instanceof Error ? e.message : String(e));
       }
@@ -47,8 +32,8 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
     return () => {
       live = false;
     };
-  }, [cmd]);
-  const title = f?.proposal ? "Code folder, as the overlord would save it" : "Code folder";
+  }, []);
+  const title = "Code folder";
   if (!f) {
     return (
       <Modal title={title} onClose={close}>
@@ -59,12 +44,11 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
   const edit = (next: SetupForm) => {
     setF(next);
     setError(null);
-    setAsk(null);
     const open = store.form.value;
     if (open && !open.touched) store.form.value = { ...open, touched: true };
   };
-  const save = async (form: SetupForm) => {
-    const c = saveCall(form);
+  const send = async () => {
+    const c = saveCall(f);
     if ("error" in c) {
       setError(c.error);
       return;
@@ -74,12 +58,10 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
     try {
       await store.request(c.op, c.args);
       close();
-      if (c.op === "overlord.setup_request") location.hash = href({ kind: "overlord" });
-      else store.toast.value = `code folder saved: ${form.codeDir.trim()}`;
+      location.hash = href({ kind: "overlord" });
     } catch (e) {
-      const m = e instanceof Error ? e.message : String(e);
-      setError(m);
-      setAsk(askFor(m));
+      // The form stays, with what the user typed.
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -91,30 +73,28 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
       <p class="dim small form-lead">
         Sends this to the overlord, which checks the folder and updates your settings.
       </p>
-      {f.note && <p class="note">{f.note}</p>}
       <form
         class="form"
         onSubmit={(e) => {
           e.preventDefault();
-          void save(f);
+          void send();
         }}
       >
         {f.describe !== null && (
           <label class="field wide">
-            <span class="field-name">Where is your code? (optional, for the overlord)</span>
+            <span class="field-name">
+              Where is your code? <span class="optional">optional</span>
+            </span>
             <textarea
               rows={2}
               value={f.describe}
               placeholder="e.g. my repos are in ~/src, also scan ~/work"
-              onInput={(e) => edit(described(f, e.currentTarget.value))}
+              onInput={(e) => edit({ ...f, describe: e.currentTarget.value })}
             />
           </label>
         )}
         <label class="field">
-          <span class="field-name">
-            Code folder
-            {f.changed.includes("code_dir") && <span class="owner owner-overlords">changed</span>}
-          </span>
+          <span class="field-name">Code folder</span>
           <input
             type="text"
             value={f.codeDir}
@@ -140,10 +120,7 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
         )}
         {f.current && <p class="dim small hints-note">now: {f.current}</p>}
         <label class="field">
-          <span class="field-name">
-            The repo finder scans
-            {f.changed.includes("repo_roots") && <span class="owner owner-overlords">changed</span>}
-          </span>
+          <span class="field-name">The repo finder scans</span>
           <select
             value={JSON.stringify(f.roots)}
             onChange={(e) => {
@@ -157,26 +134,9 @@ export function CodeFolder({ store, cmd }: { store: Store; cmd: UiCmd | null }) 
           </select>
         </label>
         {error && <p class="err">{error}</p>}
-        {ask && (
-          <div class="buttons">
-            <button
-              type="button"
-              class="primary"
-              onClick={() => {
-                const next =
-                  ask === "create" ? { ...f, confirmCreate: dir } : { ...f, confirmHome: dir };
-                setF(next);
-                setAsk(null);
-                void save(next);
-              }}
-            >
-              {ask === "create" ? `Create ${dir}` : "Use the home folder anyway"}
-            </button>
-          </div>
-        )}
         <div class="buttons">
           <button type="submit" class="primary" disabled={busy}>
-            {busy ? "sending…" : toOverlord(f) ? "Send to the overlord" : "Save"}
+            {busy ? "sending…" : "Send to the overlord"}
           </button>
           <button type="button" onClick={close} disabled={busy}>
             Cancel

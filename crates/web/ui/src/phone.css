@@ -1356,7 +1356,8 @@
   font: var(--t-cap);
   color: var(--dim);
 }
-.phone .form .owner {
+.phone .form .owner,
+.phone .form .optional {
   display: inline;
   margin-left: 6px;
   font: var(--t-cap);

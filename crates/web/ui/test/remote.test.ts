@@ -16,7 +16,7 @@ const HELLO = {
   build: "b1",
   rev: "r-0",
   page: "ab12cd34ef560789",
-  api: 1,
+  api: 3,
 };
 
 function harness(firstId = 1) {

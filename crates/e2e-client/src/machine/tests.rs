@@ -168,7 +168,7 @@ impl World {
                 handshakes: 0,
                 answer: true,
                 rev: "r1".into(),
-                api: Some(2),
+                api: Some(u64::from(API_MAX)),
                 hello_mailbox: HelloMailbox::Current,
                 hello_extra: json!({}),
                 keyings: 0,
@@ -1685,12 +1685,12 @@ fn the_page_reloading_gets_everything_again() {
 #[test]
 fn an_api_level_out_of_range_stops() {
     let mut w = World::paired();
-    w.host.api = Some(3);
+    w.host.api = Some(u64::from(API_MAX) + 1);
     w.foreground();
     w.link_up(HostState::Online);
     assert_eq!(w.last_conn(), "update_app");
     let mut w = World::paired();
-    w.host.api = Some(0);
+    w.host.api = Some(u64::from(API_MIN) - 1);
     w.foreground();
     w.link_up(HostState::Online);
     assert_eq!(w.last_conn(), "update_host");
@@ -1717,7 +1717,7 @@ fn api_1_host_says_update_host() {
     w.advance(60_000);
     assert_eq!(w.dials.len(), dials);
     // Back in the foreground (the host may be updated): one fresh try.
-    w.host.api = Some(2);
+    w.host.api = Some(u64::from(API_MAX));
     w.input(Input::Lifecycle { foreground: false });
     w.foreground();
     w.link_up(HostState::Online);
@@ -2015,7 +2015,7 @@ fn the_hello_carries_panes_and_input() {
     w.foreground();
     w.link_up(HostState::Online);
     let hello = w.page_events("hello").pop().unwrap();
-    assert_eq!(hello["api"], 2);
+    assert_eq!(hello["api"], API_MAX);
     assert_eq!(
         hello["panes"],
         json!({"max": 2, "window": 65536, "frames": 48})

@@ -117,10 +117,8 @@ export const OPS = [
   "form.defaults",
   "form.repos",
   "form.setup",
-  "form.setup_save",
   "overlord.new_session",
   "overlord.setup_request",
-  "session.new",
   "session.fork",
   "device.list",
   "device.pair",
@@ -408,55 +406,6 @@ export interface ListView {
   group: string | null;
 }
 
-/** The overlord's new-session proposal (`propose_session`). */
-export interface NewPrefill {
-  repo?: string;
-  project?: string;
-  name?: string;
-  branch?: string;
-  agent?: string;
-  model?: string;
-  prompt?: string;
-  /** The overlord's background, shown read-only (sent back by `proposal`). */
-  context?: string;
-  base?: string;
-  prefer?: string;
-  workspace?: boolean;
-  related?: string[];
-  related_names?: string[];
-  /** The id the launch names so the daemon adds the background. */
-  proposal: string;
-}
-
-/** The describe form reopened with the overlord's hints (`confirm_new_session`). */
-export interface ConfirmPrefill {
-  description: string;
-  repo?: string;
-  project?: string;
-  agent?: string;
-  /** "" is the agent's default. */
-  model?: string;
-  base?: string;
-  prefer?: string;
-  workspace?: boolean;
-  tags?: string[];
-  changed?: string[];
-  note?: string;
-  /** Hints that are the user's own picks. */
-  chosen: string[];
-  /** Hints the overlord set. */
-  resolved: string[];
-}
-
-/** The code-folder form as the overlord proposes it (`confirm_setup`). */
-export interface SetupPrefill {
-  code_dir?: string;
-  repo_roots?: string[];
-  description?: string;
-  note?: string;
-  changed?: string[];
-}
-
 /** The code folder as configured now (`setup.status`). */
 export interface SetupStatus {
   code_dir: string;
@@ -473,9 +422,6 @@ export type UiCmd =
   | { cmd: "goto"; id: string; overlord: boolean }
   | { cmd: "show_list" }
   | { cmd: "set_view"; view: ListView; select?: string }
-  | { cmd: "new_session"; prefill: NewPrefill }
-  | { cmd: "confirm_new_session"; prefill: ConfirmPrefill }
-  | { cmd: "setup"; prefill: SetupPrefill; status: SetupStatus }
   | { cmd: "keys"; row: string }
   | { cmd: "notice"; text: string };
 

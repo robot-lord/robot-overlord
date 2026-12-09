@@ -17,7 +17,7 @@ import {
 } from "../src/remotePane";
 import { FakeBridge } from "./fake";
 
-const HELLO = { event: "hello", version: "1", rev: "r-0", page: "dev1", device: "dev1", api: 2 };
+const HELLO = { event: "hello", version: "1", rev: "r-0", page: "dev1", device: "dev1", api: 3 };
 
 /** A screen that parses when told to (xterm.js's write callback). */
 class FakeScreen implements Screen {

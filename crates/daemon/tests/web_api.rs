@@ -820,7 +820,7 @@ fn pages_register_report_and_drop() {
         "page.report",
         json!({"route": {"kind": "session", "id": "alpha"},
                "view": {"query": "tag:web", "sort": "name"},
-               "visible": true, "form": "manual", "input": true,
+               "visible": true, "form": "describe", "input": true,
                // Not the browser's to set: dropped.
                "page": "p2-bbbb", "last_input": 1}),
     );
@@ -832,7 +832,7 @@ fn pages_register_report_and_drop() {
     );
     assert_eq!(
         (&s["web"]["visible"], &s["web"]["form"]),
-        (&json!(true), &json!("manual"))
+        (&json!(true), &json!("describe"))
     );
     assert_eq!(s["current_view"]["query"], "tag:web");
     assert_eq!(s["current_view"]["sort"], "name");
@@ -858,7 +858,7 @@ fn pages_register_report_and_drop() {
     // whole seconds); a look-up doesn't.
     std::thread::sleep(Duration::from_millis(1100));
     op_from(&r.sock, "p2-bbbb", "snapshot", json!({}));
-    assert_eq!(ui_state(&r.sock)["web"]["form"], "manual");
+    assert_eq!(ui_state(&r.sock)["web"]["form"], "describe");
     op_from(
         &r.sock,
         "p2-bbbb",
@@ -872,7 +872,7 @@ fn pages_register_report_and_drop() {
     );
     // p2 closes: p1 again. Then both.
     ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
-    assert_eq!(ui_state(&r.sock)["web"]["form"], "manual");
+    assert_eq!(ui_state(&r.sock)["web"]["form"], "describe");
     ok(&r.sock, "web.pages", json!({"pages": []}));
     assert_eq!(ui_state(&r.sock)["target"], "none");
 }
@@ -1388,7 +1388,7 @@ fn a_device_reaches_only_the_remote_ops() {
         &r.sock,
         "p1-aaaa",
         "page.report",
-        json!({"form": "manual", "input": true}),
+        json!({"form": "describe", "input": true}),
     );
     std::thread::sleep(Duration::from_millis(1100));
     let got = raw(
@@ -1398,7 +1398,7 @@ fn a_device_reaches_only_the_remote_ops() {
                "via": "remote", "device": "ab12cd34", "page": "p2-bbbb"}),
     );
     assert!(got["error"].is_null(), "{got}");
-    assert_eq!(ui_state(&r.sock)["web"]["form"], "manual");
+    assert_eq!(ui_state(&r.sock)["web"]["form"], "describe");
 }
 
 /// The user's relay commands are the socket's alone: no op names them, no

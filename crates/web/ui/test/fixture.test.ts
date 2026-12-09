@@ -73,9 +73,6 @@ const cmdsFit: {
   goto: Cmd<"goto">;
   show_list: Cmd<"show_list">;
   set_view: Cmd<"set_view">;
-  new_session: Cmd<"new_session">;
-  confirm_new_session: Cmd<"confirm_new_session">;
-  setup: Cmd<"setup">;
   keys: Cmd<"keys">;
   notice: Cmd<"notice">;
 } = cmds;

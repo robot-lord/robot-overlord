@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UiCmd } from "../src/proto";
+import { LOCAL_CAPS } from "../src/transport";
 import { decide, formKey, INPUT_EVERY_MS, type OpenForm, Reporter } from "../src/ui";
 import cmds from "./fixtures/ui_cmds.json";
 
@@ -21,7 +22,7 @@ describe("the overlord's commands", () => {
   });
 
   it("show_list routes to the list and closes only an untouched form", () => {
-    const open: OpenForm = { kind: "manual", cmd: null, touched: false };
+    const open: OpenForm = { kind: "describe", cmd: null, touched: false };
     expect(decide(cmd("show_list"), open)).toEqual([
       { do: "route", to: { kind: "list" }, closeForm: true },
     ]);
@@ -38,25 +39,25 @@ describe("the overlord's commands", () => {
 
   it("a notice is a toast", () => {
     expect(decide(cmd("notice"), null)).toEqual([
-      { do: "toast", text: "the overlord opened a new-session form in the terminal" },
+      { do: "toast", text: "code folder: ~/ko · the repo finder scans it" },
     ]);
   });
 
-  it("a form opens, unless the user is typing in one: then it is parked", () => {
-    for (const [name, kind] of [
-      ["new_session", "manual"],
-      ["confirm_new_session", "confirm"],
-      ["setup", "setup"],
-      ["keys", "keys"],
-    ] as const) {
-      const c = cmd(name);
-      expect(decide(c, null)).toEqual([{ do: "open", form: { kind, cmd: c, touched: false } }]);
-      // An untouched form is replaced.
-      expect(decide(c, { kind: "fork", cmd: null, touched: false })[0]?.do).toBe("open");
-      expect(decide(c, { kind: "fork", cmd: null, touched: true })).toEqual([
-        { do: "park", cmd: c },
-      ]);
-    }
+  it("the key screen opens, unless the user is typing in a form: then it is parked", () => {
+    const c = cmd("keys");
+    expect(decide(c, null)).toEqual([
+      { do: "open", form: { kind: "keys", cmd: c, touched: false } },
+    ]);
+    // An untouched form is replaced.
+    expect(decide(c, { kind: "fork", cmd: null, touched: false })[0]?.do).toBe("open");
+    expect(decide(c, { kind: "fork", cmd: null, touched: true })).toEqual([{ do: "park", cmd: c }]);
+  });
+
+  it("a connection without the key screen gets a notice instead", () => {
+    const caps = { ...LOCAL_CAPS, keys: false };
+    expect(decide(cmd("keys"), null, caps)).toEqual([
+      { do: "toast", text: "The overlord opened the key screen: it opens on your computer." },
+    ]);
   });
 });
 
@@ -108,12 +109,12 @@ describe("a form's key", () => {
   it("stays while the user types, and changes for a form opened from another command", () => {
     const own: OpenForm = { kind: "describe", cmd: null, touched: false };
     expect(formKey({ ...own, touched: true })).toBe(formKey(own));
-    const parked = cmd("confirm_new_session");
-    const opened: OpenForm = { kind: "confirm", cmd: parked, touched: false };
+    const parked = cmd("keys");
+    const opened: OpenForm = { kind: "keys", cmd: parked, touched: false };
     expect(formKey(opened)).not.toBe(formKey(own));
     expect(formKey({ ...opened, touched: true })).toBe(formKey(opened));
-    // The same kind from a new command (the overlord proposing again): a new form.
-    const again: OpenForm = { kind: "confirm", cmd: { ...parked }, touched: false };
+    // The same kind from a new command (the overlord opening it again): a new form.
+    const again: OpenForm = { kind: "keys", cmd: { ...parked }, touched: false };
     expect(formKey(again)).not.toBe(formKey(opened));
   });
 });

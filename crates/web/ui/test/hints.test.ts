@@ -1,48 +1,42 @@
 import { describe, expect, it } from "vitest";
 import {
   agentBlocker,
-  described,
   fresh,
-  launch,
   owner,
   picked,
   pickerNote,
-  prefill,
-  prefillConfirm,
   request,
   setAgent,
   setLocation,
 } from "../src/forms/hints";
-import type { ConfirmPrefill, FormDefaults, FormRepos, NewPrefill } from "../src/proto";
+import type { FormDefaults, FormRepos } from "../src/proto";
 import defaultsFx from "./fixtures/form_defaults.json";
 import reposFx from "./fixtures/form_repos.json";
-import cmds from "./fixtures/ui_cmds.json";
 
 const d = defaultsFx as unknown as FormDefaults;
 const repos = reposFx as unknown as FormRepos;
-const confirm = cmds.confirm_new_session.prefill as unknown as ConfirmPrefill;
-const proposal = cmds.new_session.prefill as unknown as NewPrefill;
 
-describe("the describe form", () => {
+describe("the new-session form", () => {
   it("opens on the default repo and agent, every hint a default", () => {
-    const f = fresh("describe", d, repos);
+    const f = fresh(d, repos);
     expect(f.location).toEqual({ kind: "repo", path: "/scratch/home/src/demo" });
     expect([f.agent, f.model, f.defaultBase]).toEqual(["claude", "opus", "latest"]);
     expect(owner(f, "repo")).toBe("default");
     // Opened on a group: the session joins it, the user's choice.
-    expect(fresh("describe", d, repos, "web")).toMatchObject({ tags: "web", chosen: ["tags"] });
+    expect(fresh(d, repos, "web")).toMatchObject({ tags: "web", chosen: ["tags"] });
   });
 
-  it("any pick on a fresh form is the user's, and the request says so", () => {
-    let f = fresh("describe", d, repos);
+  it("any pick is the user's, pinning the default too, and the request says so", () => {
+    let f = fresh(d, repos);
     f = { ...f, prompt: "fix the footer" };
-    f = picked(setAgent(f, "codex", d.agents), "agent", true);
-    f = picked({ ...f, workspace: true }, "worktree", false);
+    f = picked(setAgent(f, "codex", d.agents), "agent");
+    f = picked({ ...f, workspace: true }, "worktree");
+    expect(picked(f, "agent")).toBe(f);
     expect(owner(f, "agent")).toBe("yours");
     const r = request(f);
     if ("error" in r) throw new Error(r.error);
     expect(r.op).toBe("overlord.new_session");
-    expect(r.args).toMatchObject({
+    expect(r.args).toEqual({
       description: "fix the footer",
       repo: "/scratch/home/src/demo",
       agent: "codex",
@@ -51,90 +45,42 @@ describe("the describe form", () => {
       base: "latest",
       tags: [],
       chosen: ["agent", "worktree"],
-      resolved: [],
-      confirmed: false,
     });
     expect(request({ ...f, prompt: " " })).toEqual({
       error: "describe what the session should do first",
     });
   });
 
-  it("reopened by the overlord: its hints, its labels, then confirmed", () => {
-    const f = prefillConfirm(fresh("describe", d, repos), confirm, d.agents);
-    // The fixture's: a plain folder, codex, the agent default model.
-    expect(f.location).toEqual({ kind: "folder", path: "/tmp" });
-    expect([f.agent, f.model, f.workspace, f.base, f.prefer]).toEqual([
-      "codex",
-      "",
-      false,
-      "main",
-      "local",
-    ]);
-    expect(f.tags).toBe("web");
-    expect(owner(f, "agent")).toBe("overlord's");
-    expect(f.changed).toEqual(["agent"]);
-    expect(f.note).toBe("n");
-    expect(f.confirmed).toBe(true);
+  it("another agent resets the model and the user's model pick", () => {
+    const f = picked({ ...fresh(d, repos), model: "sonnet" }, "model");
+    const g = setAgent(f, "codex", d.agents);
+    expect(g.chosen).not.toContain("model");
+    expect(setAgent(f, f.agent, d.agents)).toBe(f);
+  });
+
+  it("a plain folder: no worktree; tags typed with # are words", () => {
+    let f = setLocation({ ...fresh(d, repos), prompt: "p" }, { kind: "folder", path: "/tmp" });
+    expect(f.workspace).toBe(false);
+    f = picked({ ...f, tags: "#web  ops" }, "tags");
     const r = request(f);
     if ("error" in r) throw new Error(r.error);
-    expect(r.args).toMatchObject({
-      project: "/tmp",
-      workspace: false,
-      confirmed: true,
-      resolved: confirm.resolved,
-    });
-    // Re-picking the same value keeps the overlord's label; a change is
-    // the user's and drops the confirmation.
-    expect(owner(picked(f, "agent", false), "agent")).toBe("overlord's");
-    const g = picked(setAgent(f, "claude", d.agents), "agent", true);
-    expect([owner(g, "agent"), g.confirmed, g.note]).toEqual(["yours", false, null]);
-    expect(described({ ...f, prompt: "something else" }).confirmed).toBe(false);
-  });
-
-  it("the configured default base shows as the default", () => {
-    const f = prefillConfirm(fresh("describe", d, repos), { ...confirm, base: "LATEST" }, d.agents);
-    expect(f.base).toBe("");
-  });
-});
-
-describe("the overlord's proposal form (manual)", () => {
-  it("takes the overlord's proposal and launches it by its id", () => {
-    const f = prefill(fresh("manual", d, repos), proposal, d.agents);
-    expect(f.location).toEqual({ kind: "folder", path: "/tmp" });
-    expect([f.name, f.branch, f.model, f.workspace]).toEqual(["n", "b", "opus", false]);
-    expect(f.context).toBe("c");
-    expect(f.relatedNames).toEqual(["alpha"]);
-    const l = launch(f);
-    if ("error" in l) throw new Error(l.error);
-    expect(l.op).toBe("session.new");
-    // The background is the daemon's to add: only the id goes.
-    expect(l.args).toEqual({
-      agent: "claude",
-      model: "opus",
-      workspace: false,
-      name: "n",
-      prompt: "p",
-      branch: "b",
-      // (The daemon's id: `p<n>-<boot id>`.)
-      proposal: proposal.proposal,
-      project: "/tmp",
-    });
-    expect(launch(setLocation(f, { kind: "auto" }))).toEqual({ error: "pick a repo" });
+    expect(r.args).toMatchObject({ project: "/tmp", workspace: false, tags: ["web", "ops"] });
+    expect(r.args.repo).toBeUndefined();
   });
 
   it("a base counts only with a worktree in a repo", () => {
-    let f = setLocation(fresh("manual", d, repos), { kind: "repo", path: "/r" });
+    let f = setLocation({ ...fresh(d, repos), prompt: "p" }, { kind: "repo", path: "/r" });
     f = { ...f, workspace: true, base: "main", prefer: "remote" };
-    const l = launch(f);
-    if ("error" in l) throw new Error(l.error);
-    expect(l.args).toMatchObject({ base: "main", prefer: "remote", repo: "/r" });
-    const off = launch({ ...f, workspace: false });
+    const r = request(f);
+    if ("error" in r) throw new Error(r.error);
+    expect(r.args).toMatchObject({ base: "main", prefer: "remote", repo: "/r" });
+    const off = request({ ...f, workspace: false });
     if ("error" in off) throw new Error(off.error);
-    expect(off.args.base).toBeUndefined();
+    expect([off.args.base, off.args.prefer]).toEqual(["latest", undefined]);
   });
 
   it("leaving a plain folder brings the worktree default back", () => {
-    const f = setLocation(fresh("manual", d, repos), { kind: "folder", path: "/tmp" });
+    const f = setLocation(fresh(d, repos), { kind: "folder", path: "/tmp" });
     expect(f.workspace).toBe(false);
     expect(setLocation(f, { kind: "repo", path: "/r" }).workspace).toBe(true);
   });

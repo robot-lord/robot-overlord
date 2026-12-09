@@ -968,9 +968,7 @@ pub struct Parked {
 }
 
 /// The forms a page may say it has open.
-const FORMS: &[&str] = &[
-    "describe", "confirm", "manual", "fork", "setup", "keys", "devices",
-];
+const FORMS: &[&str] = &["describe", "fork", "setup", "keys", "devices"];
 
 impl WebUi {
     /// `web.pages`: the pages open now. New ones are added, missing ones

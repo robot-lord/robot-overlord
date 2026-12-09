@@ -167,7 +167,7 @@ async fn pair_confirm_then_use_it() {
     // the phone types into the overlord's pane).
     for op in [
         "overlord.ask",
-        "form.setup_save",
+        "overlord.setup_request",
         "keys.list",
         "device.list",
         "device.confirm",

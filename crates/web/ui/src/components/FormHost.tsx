@@ -11,8 +11,6 @@ import { formKey, formOf, type OpenForm } from "../ui";
 
 const NAMES: Record<string, string> = {
   describe: "new session",
-  confirm: "your new session",
-  manual: "a proposed session",
   fork: "fork",
   setup: "code folder",
   keys: "keys",
@@ -51,12 +49,7 @@ export function FormHost({
           </button>
         </div>
       )}
-      {form && (form.kind === "describe" || form.kind === "confirm") && (
-        <NewSession key={formKey(form)} store={store} kind="describe" cmd={form.cmd} />
-      )}
-      {form?.kind === "manual" && (
-        <NewSession key={formKey(form)} store={store} kind="manual" cmd={form.cmd} />
-      )}
+      {form?.kind === "describe" && <NewSession key={formKey(form)} store={store} />}
       {form?.kind === "fork" && form.session && <Fork store={store} s={form.session} />}
       {form && local?.(form)}
     </>

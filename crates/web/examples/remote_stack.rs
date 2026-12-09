@@ -22,8 +22,8 @@
 //!   digits (the app's screenshots); `confirm` confirms it and lets
 //!   `--auto-confirm` go on;
 //! - `notice TEXT`: a notice (a toast) on the most recently used phone;
-//! - `rpc METHOD JSON`: one user command, as the CLI sends it (the
-//!   overlord's forms for the app's screenshots: `ui.confirm_new_session`);
+//! - `rpc METHOD JSON`: one user command, as the CLI sends it (the app's
+//!   screenshots archive and unarchive a row with it);
 //! - `quit` (or the end of stdin).
 //!
 //! With `--auto-confirm` a pending pairing is confirmed as soon as it

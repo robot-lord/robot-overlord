@@ -19,7 +19,7 @@ const cmd = (name: string): UiCmd => {
   return c;
 };
 
-const HELLO = { event: "hello", version: "1", build: "b", rev: "r-0", page: "dev1", api: 1 };
+const HELLO = { event: "hello", version: "1", build: "b", rev: "r-0", page: "dev1", api: 3 };
 
 function harness() {
   const bridge = new FakeBridge();
@@ -85,31 +85,24 @@ describe("the phone entry", () => {
     push(cmd("set_view"));
     expect(h.store.view.value.search).toBe("tag:web");
     expect(h.store.selected.value).toBe("alpha");
-    push(cmd("new_session"));
-    expect(h.store.form.value?.kind).toBe("manual");
-    push(cmd("confirm_new_session"));
-    expect(h.store.form.value?.kind).toBe("confirm");
     push(cmd("notice"));
-    expect(h.store.toast.value).toContain("new-session form");
+    expect(h.store.toast.value).toContain("code folder");
     // Each one is acknowledged ("got it": no other screen gets it).
     await settle();
     const acks = h.bridge
       .all()
       .filter((m) => m.op === "page.report" && JSON.stringify(m.args) === "{}");
-    expect(acks).toHaveLength(7);
+    expect(acks).toHaveLength(5);
   });
 
   it("a command for a screen the phone hasn't opens nothing", () => {
     const h = harness();
     h.bridge.push(HELLO);
-    h.bridge.push({ event: "ui", cmd: cmd("setup") });
-    expect(h.store.form.value).toBeNull();
-    expect(h.store.toast.value).toContain("code-folder form");
     h.bridge.push({ event: "ui", cmd: cmd("keys") });
     expect(h.store.form.value).toBeNull();
     expect(h.store.toast.value).toContain("key screen");
-    // The local page still opens them.
-    expect(decide(cmd("setup"), null)[0]?.do).toBe("open");
+    // The local page still opens it.
+    expect(decide(cmd("keys"), null)[0]?.do).toBe("open");
     expect(decide(cmd("keys"), null, REMOTE_CAPS)[0]?.do).toBe("toast");
   });
 
