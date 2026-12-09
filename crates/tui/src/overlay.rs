@@ -80,7 +80,7 @@ pub fn run(token: Option<u64>, outbox: bool) -> Result<()> {
 fn show(
     terminal: &mut ratatui::DefaultTerminal,
     keys: &OverlayKeys,
-    outbox: Option<&mpsc::Receiver<Option<Line<'static>>>>,
+    outbox: Option<&mpsc::Receiver<Option<Notice>>>,
 ) -> Result<()> {
     // Why the last switch didn't happen (shown in the switcher).
     let mut notice: Option<String> = None;
@@ -277,14 +277,53 @@ impl SwitchBar {
 const OUTBOX_MS: u64 = 500;
 const OUTBOX_TIMEOUT_MS: u64 = 400;
 /// How long it waits for a delivery to start (the form's send and the
-/// overlay are asked for at the same time).
+/// overlay are asked for at the same time), and at most.
 const OUTBOX_GRACE: Duration = Duration::from_secs(5);
+const OUTBOX_CAP: Duration = Duration::from_secs(150);
 
-/// Ask the daemon, on another thread, whether a form's request is on its
-/// way (`overlord.outbox`), and send each answer as the top row's line.
-/// Stops once there is none (after the grace, or once one was seen), or
-/// when the overlay closes.
-fn watch_outbox() -> mpsc::Receiver<Option<Line<'static>>> {
+/// What the top row says about a form's request (`overlord.outbox`).
+#[derive(Clone, Debug, PartialEq)]
+struct Notice {
+    text: String,
+    /// Followed by `HINT` when there is room.
+    hint: bool,
+    failed: bool,
+}
+
+/// Why the user landed here: the form only sent the overlord a message.
+const HINT: &str = "You can type requests like this here.";
+
+fn notice_of(v: &serde_json::Value) -> Option<Notice> {
+    let what = v["what"].as_str()?;
+    let (text, hint, failed) = match v["state"].as_str()? {
+        "sending" => (
+            format!("{what} is on its way to the overlord as a message."),
+            true,
+            false,
+        ),
+        "delivered" => (
+            format!("{what} went to the overlord as a message."),
+            true,
+            false,
+        ),
+        _ => (
+            format!(
+                "{what} wasn't sent: {}",
+                v["error"].as_str().unwrap_or("unknown error")
+            ),
+            false,
+            true,
+        ),
+    };
+    Some(Notice { text, hint, failed })
+}
+
+/// Ask the daemon, on another thread, about a form's request
+/// (`overlord.outbox`), and send each answer as the top row's notice. A
+/// call that fails or times out says nothing. Stops once there is none
+/// (after the grace, or once one was seen), after the cap, or when the
+/// overlay closes.
+fn watch_outbox() -> mpsc::Receiver<Option<Notice>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let start = Instant::now();
@@ -295,12 +334,16 @@ fn watch_outbox() -> mpsc::Receiver<Option<Line<'static>>> {
                 "overlord.outbox",
                 json!({}),
                 Some(Duration::from_millis(OUTBOX_TIMEOUT_MS)),
-            )
-            .unwrap_or_default();
-            let line = outbox_line(&v);
-            seen |= line.is_some();
-            let done = outbox_done(line.is_some(), seen, start.elapsed());
-            if tx.send(line).is_err() || done {
+            );
+            let answer = answer_of(v);
+            let now = answer.as_ref().map(Option::is_some);
+            if let Some(n) = answer {
+                if tx.send(n).is_err() {
+                    return;
+                }
+            }
+            seen |= now == Some(true);
+            if outbox_done(now, seen, start.elapsed()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(OUTBOX_MS));
@@ -309,41 +352,70 @@ fn watch_outbox() -> mpsc::Receiver<Option<Line<'static>>> {
     rx
 }
 
-/// Whether `watch_outbox` can stop: nothing on its way now, and either
-/// something was (delivered, or its failure shown and gone) or nothing
-/// started within the grace.
-fn outbox_done(now: bool, seen: bool, waited: Duration) -> bool {
-    !now && (seen || waited > OUTBOX_GRACE)
+/// The daemon's word on the outbox: None when the call failed or timed
+/// out (unknown: it says nothing), else the notice, if any.
+fn answer_of(r: Result<serde_json::Value>) -> Option<Option<Notice>> {
+    r.ok().map(|v| notice_of(&v))
 }
 
-/// The top row: the switcher (its notices and hints kept, and its
-/// clickable places where they are), then a request on its way.
-fn top_line(switcher: Option<&Line<'static>>, outbox: Option<&Line<'static>>) -> Line<'static> {
+/// Whether `watch_outbox` can stop. `now`: whether a request is in the
+/// outbox (None: the daemon didn't say). Done once it says none, and
+/// either one was seen (delivered and shown, or its failure gone) or none
+/// started within the grace; or past the cap.
+fn outbox_done(now: Option<bool>, seen: bool, waited: Duration) -> bool {
+    waited > OUTBOX_CAP || (now == Some(false) && (seen || waited > OUTBOX_GRACE))
+}
+
+/// The top row, `width` wide: the switcher (its notices and hints kept,
+/// and its clickable places where they are), then a form's notice, which
+/// drops its hint, then is cut, to stay clear of the close button.
+fn top_line(
+    switcher: Option<&Line<'static>>,
+    notice: Option<&Notice>,
+    width: u16,
+) -> Line<'static> {
+    use ratatui::style::Style;
+    use ratatui::text::Span;
+    use unicode_width::UnicodeWidthStr;
     let mut line = switcher.cloned().unwrap_or_default();
-    if let Some(o) = outbox {
-        if !line.spans.is_empty() {
-            line.spans.push(ratatui::text::Span::raw("  "));
+    let Some(n) = notice else {
+        return line;
+    };
+    let used: usize = line.spans.iter().map(|s| s.content.width()).sum();
+    // (Room after the switcher and a gap, before the close button.)
+    let room = (width.saturating_sub(CLOSE_W) as usize).saturating_sub(used + 2);
+    let style = if n.failed {
+        Style::default().fg(crate::theme::red())
+    } else {
+        Style::default().bold().fg(crate::theme::overlord())
+    };
+    let text = format!(" {}", n.text);
+    let with_hint = n.hint && text.width() + 1 + HINT.width() <= room;
+    let text = if text.width() <= room {
+        text
+    } else if room > 1 {
+        let mut cut = String::new();
+        for c in text.chars() {
+            if cut.width() + c.to_string().width() + 1 > room {
+                break;
+            }
+            cut.push(c);
         }
-        line.spans.extend(o.spans.iter().cloned());
+        cut + "…"
+    } else {
+        return line;
+    };
+    if !line.spans.is_empty() {
+        line.spans.push(Span::raw("  "));
+    }
+    line.spans.push(Span::styled(text, style));
+    if with_hint {
+        line.spans.push(Span::styled(
+            format!(" {HINT}"),
+            Style::default().fg(crate::theme::muted_c()),
+        ));
     }
     line
-}
-
-/// The top row while a form's request is on its way to the overlord, or
-/// just failed (`overlord.outbox`): None when there is none.
-fn outbox_line(v: &serde_json::Value) -> Option<Line<'static>> {
-    use ratatui::style::Style;
-    let what = v["what"].as_str()?;
-    Some(match v["error"].as_str() {
-        Some(e) => ratatui::text::Line::from(ratatui::text::Span::styled(
-            format!(" {what} wasn't sent: {e}"),
-            Style::default().fg(crate::theme::red()),
-        )),
-        None => ratatui::text::Line::from(ratatui::text::Span::styled(
-            format!(" ◆ {what} is on its way: it shows up here once the overlord is ready"),
-            Style::default().bold().fg(crate::theme::overlord()),
-        )),
-    })
 }
 
 /// Shown for `HINT_FOR` when the switch key is pressed with only one
@@ -372,7 +444,7 @@ fn run_loop(
     pane: &str,
     keys: &OverlayKeys,
     prefix: Option<(bool, bool, char)>,
-    outbox_rx: Option<&mpsc::Receiver<Option<Line<'static>>>>,
+    outbox_rx: Option<&mpsc::Receiver<Option<Notice>>>,
 ) -> Result<Exit> {
     let target = view.tmux.as_str();
     // The switcher takes the top row; the overlord's pane gets the rest.
@@ -457,7 +529,7 @@ fn run_loop(
     let mut error: Option<String> = None;
     let mut last = Instant::now() - Duration::from_secs(1);
     // A form's request on its way here, shown after the switcher.
-    let mut outbox: Option<Line<'static>> = None;
+    let mut outbox: Option<Notice> = None;
     // When a passing hint on the switcher goes.
     let mut hint_until: Option<Instant> = None;
     loop {
@@ -540,7 +612,11 @@ fn run_loop(
             // room for it.
             let top = u16::from(has_top(full.height));
             if top == 1 {
-                let line = top_line(switcher.as_ref().map(|(l, _)| l), outbox.as_ref());
+                let line = top_line(
+                    switcher.as_ref().map(|(l, _)| l),
+                    outbox.as_ref(),
+                    full.width,
+                );
                 f.render_widget(
                     Paragraph::new(line).style(
                         ratatui::style::Style::default()
@@ -1306,53 +1382,89 @@ fn tmux_key(k: &KeyEvent) -> Option<TmuxKey> {
 #[cfg(test)]
 mod tests {
 
-    /// A form's request on its way takes the top row; a failure says why;
-    /// nothing pending leaves the switcher.
+    /// The top row says what the form did, after the switcher (whose
+    /// notice or hint stays), and fits: the hint goes first, then the
+    /// text is cut, before the close button.
     #[test]
-    fn the_top_row_says_a_request_is_on_its_way() {
-        let text = |v: serde_json::Value| {
-            super::outbox_line(&v).map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.content.to_string())
-                    .collect::<String>()
-            })
-        };
-        assert_eq!(text(serde_json::Value::Null), None);
-        let on = text(serde_json::json!({"what": "your new-session request"})).unwrap();
-        assert!(
-            on.contains("your new-session request is on its way"),
-            "{on}"
-        );
-        let failed = text(serde_json::json!({"what": "your new-session request",
-                                             "error": "no overlord yet"}))
-        .unwrap();
-        assert!(failed.contains("wasn't sent: no overlord yet"), "{failed}");
-    }
-
-    /// The request's line goes after the switcher, whose notice or hint
-    /// stays; the watch stops once nothing is on its way.
-    #[test]
-    fn the_request_line_keeps_the_switchers_notice() {
+    fn the_top_row_says_what_the_form_did() {
         use ratatui::text::Line;
+        use serde_json::json;
+        use unicode_width::UnicodeWidthStr;
         let text = |l: Line| {
             l.spans
                 .iter()
                 .map(|s| s.content.to_string())
                 .collect::<String>()
         };
+        assert_eq!(super::notice_of(&serde_json::Value::Null), None);
+        let what = "Your new-session form";
+        let on = super::notice_of(&json!({"what": what, "state": "sending"})).unwrap();
+        assert_eq!(
+            on.text,
+            "Your new-session form is on its way to the overlord as a message."
+        );
+        let went = super::notice_of(&json!({"what": what, "state": "delivered"})).unwrap();
+        assert_eq!(
+            went.text,
+            "Your new-session form went to the overlord as a message."
+        );
+        assert!(went.hint);
+        let failed = super::notice_of(&json!({"what": what, "state": "failed",
+                                              "error": "no overlord yet"}))
+        .unwrap();
+        assert!(failed.text.ends_with("wasn't sent: no overlord yet") && !failed.hint);
         let sw = Line::from(format!(" claude  {}", super::ONLY_ONE));
-        let o = super::outbox_line(&serde_json::json!({"what": "your request"})).unwrap();
-        let both = text(super::top_line(Some(&sw), Some(&o)));
-        assert!(both.starts_with(" claude  only one overlord"), "{both}");
-        assert!(both.contains("your request is on its way"), "{both}");
-        assert_eq!(text(super::top_line(Some(&sw), None)), text(sw.clone()));
-        assert!(text(super::top_line(None, Some(&o))).starts_with(" ◆ your request"));
+        let wide = text(super::top_line(Some(&sw), Some(&went), 300));
+        assert!(wide.starts_with(" claude  only one overlord"), "{wide}");
+        assert!(
+            wide.contains("went to the overlord as a message."),
+            "{wide}"
+        );
+        assert!(wide.ends_with(super::HINT), "{wide}");
+        assert_eq!(
+            text(super::top_line(Some(&sw), None, 300)),
+            text(sw.clone())
+        );
+        // Narrower: the hint goes, then the text is cut; never under ✕.
+        let w = (" Your new-session form went to the overlord as a message.".width()
+            + super::CLOSE_W as usize
+            + 2) as u16;
+        let mid = text(super::top_line(None, Some(&went), w));
+        assert!(
+            !mid.contains(super::HINT) && mid.ends_with("message."),
+            "{mid}"
+        );
+        for width in [10u16, 30, 60, 100] {
+            let t = text(super::top_line(None, Some(&went), width));
+            assert!(
+                t.width() + super::CLOSE_W as usize <= width as usize,
+                "{width}: {t}"
+            );
+        }
+        assert!(text(super::top_line(None, Some(&went), 30)).ends_with('…'));
+    }
+
+    /// The watch keeps on through a failed or slow call; it stops once
+    /// the daemon says nothing is on its way (after one was, or the
+    /// grace), or at the cap.
+    #[test]
+    fn the_watch_stops_only_on_a_real_answer() {
+        assert_eq!(super::answer_of(Err(anyhow::anyhow!("timed out"))), None);
+        assert_eq!(super::answer_of(Ok(serde_json::Value::Null)), Some(None));
         let s = std::time::Duration::from_secs;
-        assert!(!super::outbox_done(true, true, s(1)), "on its way");
-        assert!(!super::outbox_done(false, false, s(1)), "not started yet");
-        assert!(super::outbox_done(false, true, s(1)), "delivered");
-        assert!(super::outbox_done(false, false, s(6)), "never started");
+        assert!(!super::outbox_done(Some(true), true, s(1)), "on its way");
+        assert!(
+            !super::outbox_done(Some(false), false, s(1)),
+            "not started yet"
+        );
+        assert!(!super::outbox_done(None, true, s(1)), "a failed call");
+        assert!(!super::outbox_done(None, true, s(60)), "failed calls");
+        assert!(super::outbox_done(Some(false), true, s(1)), "delivered");
+        assert!(
+            super::outbox_done(Some(false), false, s(6)),
+            "never started"
+        );
+        assert!(super::outbox_done(None, true, s(151)), "the cap");
     }
 
     /// The switcher: every agent on the row, clickable where it is drawn;

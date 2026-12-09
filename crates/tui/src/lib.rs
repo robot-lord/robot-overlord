@@ -348,8 +348,8 @@ struct App {
     /// `n` forms whose request wasn't delivered, oldest first, each to
     /// reopen with its error once nothing else is open.
     request_retry: std::collections::VecDeque<Box<newform::NewForm>>,
-    /// The overlay a form opened after sending the overlord a request
-    /// (`land_in_overlord`): only its error is said.
+    /// The overlay asked for (`show_overlord`, `land_in_overlord`): only
+    /// its error is said.
     landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
     /// Tests: the daemon calls made, and canned answers (no socket).
     #[cfg(test)]

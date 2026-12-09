@@ -1693,14 +1693,15 @@ including when the active one hits a usage limit.
   and its confirm round, the code-folder form's description, the import
   offer's `y`) lands the user in the overlord: `App::land_in_overlord`
   asks `ui.overlord` with `show: true` (reopened, never toggled shut) on
-  another thread, so the list never waits on the overlord starting. The
-  message opens with a `(From rlord's …)` line for the user
-  (`ask::preface`), which `overlord.md` tells the overlord to ignore.
-  While it is on its way (`ask::deliver`), the overlay's top row says so
-  after the switcher: an overlay opened this way (`rlord overlay
-  --outbox`) asks `overlord.outbox` on another thread, with a short
-  timeout, until nothing is on its way. A failure stays there 30s, and
-  the form comes back with it.
+  another thread (as `show_overlord` does for every other opening), so
+  the list never waits on the overlord starting. While the message is on
+  its way and for 10s after (`ask::deliver`), the overlay's top row says
+  after the switcher that the form only sent the overlord a message. It
+  isn't said in the message: the agents fold a multi-line paste into a
+  placeholder. An overlay opened this way (`rlord overlay --outbox`) asks
+  `overlord.outbox` on another thread, with a short timeout, until the
+  daemon says nothing is there. A failure stays 30s, and the form comes
+  back with it.
   The overlord launches with the description as `prompt` and its own
   findings as `context` and `related`, never inside the prompt ("Session
   background"); `overlord.md` says so, and a test checks it no longer

@@ -223,15 +223,17 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         .expect("ui mutex")
         .as_ref()
         .is_some_and(|(c, _)| *c == client);
-    if open_here {
+    if open_here && show != Some(true) {
         hide_overlord(d);
-        if show != Some(true) {
-            return Ok(json!({"overlord": "hidden"}));
-        }
-        // Forced open (a form just sent the overlord a request): opened
-        // again, never toggled shut. The record may be stale (a terminal
-        // closed with the overlay up leaves it behind), and tmux opens no
-        // second popup over one still up.
+        return Ok(json!({"overlord": "hidden"}));
+    }
+    // Forced open (a form just sent the overlord a request): opened again
+    // on this terminal, never toggled shut. A record of one open here may
+    // be stale (a terminal closed with the overlay up leaves it behind),
+    // and tmux opens no second popup over one still up: this terminal's
+    // is closed first (others' are left alone).
+    if show == Some(true) {
+        let _ = tmux::close_popup(&client);
     }
     let token = d
         .overlay_seq

@@ -342,10 +342,10 @@ overlord pick"; model; worktree; tags, prefilled with the group you're
 viewing). `Enter` adds a new line in the
 request; `shift-enter` (or `ctrl-s`) sends it. The overlord names the session and launches it.
 Sending it takes you straight to the overlord's overlay: the form only
-sends it a message, which opens with a line saying so, and you can type
-the same request there yourself. If the overlord is still starting, the
-overlay's top row says the request is on its way; if it can't be sent,
-the form comes back with why. It may ask a quick question or do a little
+sends it a message, and you can type the same request there yourself.
+The overlay's top row says so while the request is on its way (the
+overlord may still be starting) and for a moment after; if it can't be
+sent, the form comes back with why. It may ask a quick question or do a little
 groundwork first; say "launch as is" in the request to skip that. The
 session's first prompt is your request word for word. What the overlord
 found (file paths, your answers to its questions, related sessions) goes

@@ -25,12 +25,6 @@ pub(crate) const REQUEST: &str = "[rlord import request] I'm new to rlord. \
     Import my existing agent sessions: check which agents have conversations \
     rlord doesn't track yet, then propose the list for me to approve.";
 
-/// `REQUEST` as sent: after the line that tells the user watching where
-/// it came from (`ask::preface`).
-pub(crate) fn message() -> String {
-    ask::preface("import offer", "your yes") + REQUEST
-}
-
 /// `setup.import_offer`: `{"offer": true}` while it hasn't been answered,
 /// rlord has no sessions besides its overlords (archived ones count), and
 /// there are Claude Code or Codex conversations to import (OpenCode
@@ -78,7 +72,7 @@ pub(crate) fn answer(d: &Daemon, params: &Value) -> Result<Value> {
     // Sent first: if it can't be, nothing is recorded and it's offered
     // again next start.
     if a == "yes" {
-        ask::deliver(d, "your import request", &message())?;
+        ask::deliver(d, "Your yes to the import offer", REQUEST)?;
     }
     d.db().kv_set(KV, &format!("{a}:{}", now_ms()))?;
     Ok(json!({"ok": true}))
@@ -141,11 +135,6 @@ mod tests {
     #[test]
     fn the_request_names_the_overlords_flow() {
         assert!(REQUEST.starts_with("[rlord import request]"));
-        // The user's line first, then the header the overlord goes by.
-        let m = message();
-        let (first, rest) = m.split_once('\n').unwrap();
-        assert!(first.starts_with("(From rlord's import offer: "), "{m}");
-        assert_eq!(rest, REQUEST);
         assert!(include_str!("overlord.md").contains("[rlord import request]"));
     }
 }
