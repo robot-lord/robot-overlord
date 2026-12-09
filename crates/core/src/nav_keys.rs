@@ -111,22 +111,9 @@ pub fn issues(
             out.push(issue(Problem::Invalid(why)));
             continue;
         }
-        // rlord's own keys bind in order (`TmuxKeys::bindings`): a later
-        // one on the same key takes it.
-        if field == "back" {
-            let later = [
-                ("next", &keys.next),
-                ("prev", &keys.prev),
-                ("overlord", &keys.overlord),
-            ];
-            if let Some((other, _)) = later.iter().find(|(_, k)| same_key(k, key)) {
-                out.push(issue(Problem::Taken(format!(
-                    "it's also [tmux] {other}, which wins"
-                ))));
-                continue;
-            }
-        }
-        if let Some(c) = conflicts.iter().find(|c| same_key(&c.key, key)) {
+        // What tmux said about this key as spelled here (another key's
+        // spelling of it, e.g. a rejected `alt-d`, is that key's).
+        if let Some(c) = conflicts.iter().find(|c| c.key.trim() == key) {
             let problem = if c.rejected {
                 Problem::Invalid(format!("tmux says: {}", clip(&c.bound_to)))
             } else if c.bound_to == "your tmux prefix" {
@@ -139,6 +126,28 @@ pub fn issues(
             };
             out.push(issue(problem));
             continue;
+        }
+        // rlord's own keys bind in order (`TmuxKeys::bindings`): a later
+        // one on the same key takes it, if tmux bound it (not skipped,
+        // not rejected, not spelled the way tmux rejects).
+        if field == "back" {
+            let later = [
+                ("next", &keys.next),
+                ("prev", &keys.prev),
+                ("overlord", &keys.overlord),
+            ];
+            let wins = |k: &str| {
+                let k = k.trim();
+                same_key(k, key)
+                    && misspelled(k).is_none()
+                    && !conflicts.iter().any(|c| c.key.trim() == k)
+            };
+            if let Some((other, _)) = later.iter().find(|(_, k)| wins(k)) {
+                out.push(issue(Problem::Taken(format!(
+                    "it's also [tmux] {other}, which wins"
+                ))));
+                continue;
+            }
         }
         if profile_prefixes.iter().any(|p| same_key(p, key)) {
             out.push(issue(Problem::Taken(
@@ -440,6 +449,27 @@ mod tests {
             Problem::Taken("it's also [tmux] overlord, which wins".into())
         );
         assert!(issues(&keys("ø", "M-o"), &[], &[]).is_empty());
+        // A later key tmux rejected or skipped doesn't win, and its
+        // rejection isn't back's.
+        let k = TmuxKeys {
+            next: "alt-d".into(),
+            prev: "m-d".into(),
+            ..TmuxKeys::default()
+        };
+        let rejected = KeyConflict {
+            key: "alt-d".into(),
+            bound_to: "unknown key: alt-d".into(),
+            rejected: true,
+        };
+        let held = conflict("m-d", "copy-mode");
+        assert!(issues(&k, &[rejected.clone(), held], &[]).is_empty());
+        // (Offline, the spelling alone says tmux would reject it.)
+        let k = TmuxKeys {
+            next: "alt-d".into(),
+            ..TmuxKeys::default()
+        };
+        assert!(issues(&k, &[], &[]).is_empty());
+        assert!(issues(&k, &[rejected], &[]).is_empty());
     }
 
     /// The suggestion is never the bad key, never busy (rlord's keys, the

@@ -1653,8 +1653,8 @@ pub struct KeyConflict {
 pub struct NavBind {
     /// The keys it didn't bind, and why.
     pub conflicts: Vec<KeyConflict>,
-    /// Every key in the root table before it bound (for suggesting a
-    /// free one: `nav_keys`).
+    /// Every key in the root table before it bound, except rlord's own
+    /// nav bindings (for suggesting a free one: `nav_keys`).
     pub root: Vec<String>,
 }
 
@@ -1763,7 +1763,11 @@ pub fn bind_nav_keys(
     // rlord bindings left over from a previous config: a key or fallback
     // no longer wanted. Kept while no key for `home` is bound: an earlier
     // way back beats none (`nav_keys` reports why).
-    let home_bound = bound.iter().any(|(_, c)| c.ends_with(" nav home"));
+    // (A home key is bound only if no later rlord key took the same key:
+    // tmux keeps the last binding.)
+    let home_bound = bound.iter().enumerate().any(|(i, (k, c))| {
+        c.ends_with(" nav home") && !bound[i + 1..].iter().any(|(l, _)| same_key(l, k))
+    });
     for key in installed_keys(&root) {
         let wanted = bound.iter().any(|(k, _)| same_key(k, &key))
             || fallbacks.iter().any(|f| same_key(f, &key));
@@ -1802,7 +1806,12 @@ pub fn bind_nav_keys(
     }
     Ok(NavBind {
         conflicts,
-        root: root.into_keys().collect(),
+        // (Not rlord's own: those are free for rlord's keys.)
+        root: root
+            .into_iter()
+            .filter(|(_, c)| !c.contains("rlord nav "))
+            .map(|(k, _)| k)
+            .collect(),
     })
 }
 
@@ -1973,11 +1982,15 @@ pub fn set_server_flag(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A message on the pressing client's status line (as `display_message`),
-/// held `ms` milliseconds.
-pub fn display_message_for(msg: &str, ms: u32) -> Result<()> {
-    run(&["display-message", "-d", &ms.to_string(), msg])?;
+/// A message on `client`'s status line, held `ms` milliseconds.
+pub fn display_message_for(client: &str, msg: &str, ms: u32) -> Result<()> {
+    run(&["display-message", "-c", client, "-d", &ms.to_string(), msg])?;
     Ok(())
+}
+
+/// `client`'s terminal (`client_termtype`; may be empty).
+pub fn client_termtype_of(client: &str) -> String {
+    run(&["display-message", "-p", "-c", client, "#{client_termtype}"]).unwrap_or_default()
 }
 
 /// `key → command` for every binding in one key table.
@@ -2545,6 +2558,17 @@ mod tests {
         assert!(!fallback("root", "∂"));
         // ...and with no key for home bound, the earlier one stays.
         assert!(nav_key_bound("M-d"));
+        // So too when a later rlord key takes the home key (back =
+        // overlord = M-o, as a reload may bring): M-d stays home.
+        let c = bind_nav_keys(bin, &[("M-o", "home"), ("M-o", "overlord")], false, true)
+            .unwrap()
+            .conflicts;
+        assert!(c.is_empty(), "{c:?}");
+        let home = run(&["list-keys", "-T", "root", "M-d"]).unwrap();
+        assert!(home.contains("nav home"), "{home}");
+        assert!(run(&["list-keys", "-T", "root", "M-o"])
+            .unwrap()
+            .contains("nav overlord"));
         unbind_nav_keys(&[("M-d", "home"), ("M-o", "overlord"), ("∂", "next")]).unwrap();
         assert!(!fallback("root", "∂") && !fallback(PROFILE_TABLE, "∂"));
         run(&["unbind-key", "-n", "ø"]).unwrap();

@@ -497,8 +497,13 @@ impl App {
         }
         Config::set_overlord(agent, model, effort)?;
         self.config = Config::load()?;
-        // The daemon reads it too: the effort is a launch flag.
-        client_call(&paths::socket_path(), "config.reload", json!({}))?;
+        // The daemon reads it too: the effort is a launch flag. (A back-key
+        // problem is the daemon's to report, not a reason to stop here.)
+        client_call(
+            &paths::socket_path(),
+            "config.reload",
+            json!({"allow_blocked": true}),
+        )?;
         Ok(())
     }
 

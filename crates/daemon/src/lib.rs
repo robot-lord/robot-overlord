@@ -1162,6 +1162,10 @@ impl Daemon {
             "overlord.outbox" => Ok(self.outbox.view()),
             "keys.list" => ui::keys_list(self),
             "keys.option_char" => self.option_char_seen(params),
+            // `allow_blocked`: a caller reloading for something else (the
+            // overlord setup dialog) gets the back-key problem reported
+            // in `back_blocked`, not as an error.
+            "config.reload" if params["allow_blocked"] == true => self.reload_config(),
             "config.reload" => self.reload_config().and_then(refuse_blocked),
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),

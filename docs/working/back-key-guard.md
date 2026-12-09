@@ -90,3 +90,14 @@ Branch `back-key-guard`, PR #106 (1.26.0).
   with a live terminal.
 - `cargo xtask ui-shots` not run for the start-up error: it's plain text on
   stderr before the TUI starts, not a TUI screen.
+- The start-up overlord warning (main.rs, `rlord_tui::run`'s notice) isn't
+  cleared once fixed.
+- A partial `bind_nav` failure (root bound, profile table not) leaves a
+  stale root binding.
+- `TmuxKeys::switch_overlap` still compares with `key_norm`; it should use
+  `keys::same_key`.
+- `nav_keys` repeats the key lists of `TmuxKeys::bindings()` (`issues`,
+  `busy`).
+- `rlord tmux bind` gives no fix hint for a skipped `next`/`prev`.
+- tmux's `display-message -c` succeeds for a client that has gone, so the
+  one-time Option hint can be marked shown without being seen.

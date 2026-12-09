@@ -714,6 +714,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Nav(nav) => {
+            // The terminal the key was pressed on, before the nav moves it.
+            let client = nav.option_char.then(tmux::current_client).flatten();
             let r = match nav.cmd {
                 NavCmd::Home => nav_home(),
                 NavCmd::Next => nav_step(1),
@@ -725,8 +727,8 @@ fn main() -> Result<()> {
                     Ok(())
                 }
             };
-            if nav.option_char {
-                option_char_notice();
+            if let Some(client) = client {
+                option_char_notice(&client);
             }
             r
         }
@@ -2640,9 +2642,10 @@ fn nav_home() -> Result<()> {
 /// A nav key arrived as its Option character (`∂`): the first time ever,
 /// say on the pressing terminal how to make Option send Meta. Cheap once
 /// said: a flag on rlord's tmux server, then the daemon's record (kv
-/// `option_char_notice`), marked only once the message was shown. No
-/// daemon: said next time.
-fn option_char_notice() {
+/// `option_char_notice`), marked only once the message was shown on
+/// `client` (taken before the nav moved it; none: nothing said or
+/// marked). No daemon: said next time.
+fn option_char_notice(client: &str) {
     const SAID: &str = "@rlord-option-notice";
     if tmux::server_flag(SAID) {
         return;
@@ -2651,12 +2654,12 @@ fn option_char_notice() {
         return;
     };
     if v["shown"] != true {
-        let fix = rlord_core::keys::option_as_meta_fix(&tmux::client_termtype());
+        let fix = rlord_core::keys::option_as_meta_fix(&tmux::client_termtype_of(client));
         let text = format!(
             "rlord: your terminal sends ⌥ as characters. rlord's keys still work; \
              for every ⌥ shortcut: {fix}"
         );
-        if tmux::display_message_for(&text, 15_000).is_err() {
+        if tmux::display_message_for(client, &text, 15_000).is_err() {
             return;
         }
         let _ = call_running("keys.option_char", json!({"mark": true}));
