@@ -307,6 +307,8 @@ struct App {
     import_offer_checked: bool,
     /// The offer applies, waiting for nothing else to be open.
     import_offer_ready: bool,
+    /// The session manager the offer names (Agent Deck), when installed.
+    import_offer_from: Option<String>,
     /// A `y` on its way to the overlord (`poll_import_offer`).
     import_send: Option<mpsc::Receiver<Result<Value, String>>>,
     /// `setup.import_offer` on its way (None inside: not reached).
@@ -448,6 +450,7 @@ impl App {
             auto_resume_error: None,
             import_offer_checked: false,
             import_offer_ready: false,
+            import_offer_from: None,
             import_send: None,
             import_offer_rx: None,
             import_offer_error: None,

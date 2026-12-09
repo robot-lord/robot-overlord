@@ -1763,19 +1763,27 @@ including when the active one hits a usage limit.
   proposes what to import and imports what the user approves.
 - **Import from other session managers** (`core/src/import_sources.rs`):
   a `Source` per manager the user may be moving from (Agent Deck so far).
-  The scan runs its read-only listing (`agent-deck list --json -all`, 8s
-  limit, reused for 20s so a batch import runs it once; absent, failing or
-  unreadable is quietly no source) and matches each row to a scanned
-  conversation by the agent's id (`claude_session_id`,
-  `codex_session_id`), else by transcript path. A match rides on the
-  candidate as `source`: title, group (the path's levels joined into one
-  tag; the catch-all `my-sessions` gives none), archived, `running`
-  (a live status, or an attached terminal; with no status, a tmux
-  session) and the stop command. Live rows that match nothing come back
-  as `unmatched` with a reason. `session.import` fills in the name and
-  group from it when none are given, and for a running one adds a
-  warning with the stop command. rlord never runs anything in the manager
-  but its listing.
+  Plain code hands the overlord raw facts; nothing from a manager is
+  applied to rlord's sessions by itself (the overlord plans the move with
+  the user: `import.md` "Migration workflow"). The scan runs the read-only
+  listing (`agent-deck list --json -all`; when it leaves the status out,
+  as v1.16.x does, each profile's `agent-deck -p <p> status --json
+  -verbose`), 8s limit each, answers reused for 20s so a batch import
+  runs them once; absent, failing or unreadable is quietly no source. The
+  JSON is the first value that starts a line, so notices around it don't
+  hide it. Rows match a scanned conversation by the agent's id
+  (`claude_session_id`, `codex_session_id`, else the id in the
+  transcript's file name), else by transcript path (resolved only on a
+  miss). A match rides on the candidate as `source`: title, group path,
+  `tag_hint` (one tag per level, a hint only), archived, `running`
+  (true/false from a live status or an attached terminal; null when
+  nothing says, treated as maybe running) and the stop command. `setup`
+  summarises each manager (counts, group tree with depth, stale, ungrouped,
+  near-duplicate titles); live rows that match nothing come back as
+  `unmatched` with a reason, narrowed like the scan. `session.import`
+  takes only the params given; for a row running or maybe running it adds
+  a warning with the stop command. rlord never runs anything in the
+  manager but those two read-only commands.
 - **MCP**: `rlord mcp` is a hand-rolled stdio JSON-RPC shim that speaks the
   protocol and forwards `tools/list` / `tools/call` to the daemon methods
   `mcp.tools` / `mcp.call`, one request at a time, in order (calls that

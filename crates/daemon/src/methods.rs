@@ -1279,10 +1279,7 @@ pub(crate) fn import_candidate(
     if let Some(v) = p_opt("notes") {
         db.set_notes(&id, v)?;
     }
-    // `group`: one more tag (rlord's groups are tags), as the scan
-    // suggests it from another session manager.
-    let group = p_opt("group").map(str::to_string);
-    for t in str_list(params, "tags").into_iter().chain(group) {
+    for t in str_list(params, "tags") {
         let t = t.trim().trim_start_matches('#');
         if !t.is_empty() {
             db.add_tag(&id, t)?;
@@ -3390,17 +3387,6 @@ mod tests {
                 .map(|s| s.id),
             Some(s.id)
         );
-    }
-
-    #[test]
-    fn import_takes_a_group_as_one_more_tag() {
-        let db = Db::open_in_memory().unwrap();
-        let c = candidate("/", true);
-        let p = json!({"name": "g", "tags": ["web"], "group": "work-api"});
-        import_candidate(&db, &c, &p, false).unwrap();
-        let mut tags = db.resolve_ref("g").unwrap().tags;
-        tags.sort();
-        assert_eq!(tags, ["web", "work-api"]);
     }
 
     #[test]

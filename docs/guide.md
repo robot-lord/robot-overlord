@@ -683,25 +683,31 @@ aren't listed.
 
 ### Coming from Agent Deck
 
-If `agent-deck` is installed, the import reads its sessions (`agent-deck
-list --json -all`, every profile) and matches them to the conversations it
-found, so each one keeps the name, group and archive state you gave it in
-Agent Deck. rlord only reads Agent Deck; it never stops or changes
-anything there.
+Moving over from Agent Deck (or another session manager) is a plan you
+make with the overlord, not a copy of your old setup. Tell it "I'm moving
+over from Agent Deck"; the first-run offer says so too when `agent-deck`
+is installed.
 
-- `rlord import` shows each conversation's Agent Deck name and group, and
-  lists the Agent Deck sessions it couldn't match, with why (a tool rlord
-  can't import, such as Gemini or a shell, or a conversation older than
-  `--since`). `rlord import <id>` takes the Agent Deck name and group
-  unless you give `--name`.
-- An Agent Deck group path becomes one rlord group with its levels joined
-  (`work/api` becomes `work-api`). Agent Deck's catch-all `my-sessions`
-  gives no group.
-- A conversation still running in Agent Deck is imported stopped, like any
-  other. Stop it there first (`agent-deck session stop <id>`; the import
-  gives you the exact command), then open it in rlord. Running it in both
-  forks the conversation.
-- Only Claude Code and Codex sessions can be imported from Agent Deck.
+- rlord reads Agent Deck (`agent-deck list --json -all`, and each
+  profile's `agent-deck status --json` when the listing leaves the status
+  out) and matches its sessions to the conversations it found. It never
+  stops or changes anything there.
+- The overlord summarises your setup there (sessions, groups and how deep
+  they nest, stale ones, near-duplicates, what still runs) and proposes a
+  layout for rlord with reasons: fewer, flatter groups, clearer names,
+  stale work archived or skipped. Change it as much as you like, or keep
+  your old layout. Nothing is imported until you approve.
+- `rlord import` shows each conversation's Agent Deck title and group, and
+  lists the Agent Deck sessions it couldn't match, with why (Gemini or
+  shell sessions, another machine, or older than `--since`).
+  `rlord import <id>` applies none of it: the name is what `--name` gives
+  (else the folder's), with no group.
+- A conversation still running in Agent Deck (or one whose state Agent
+  Deck didn't report) is imported stopped, like any other. Stop it there
+  first (`agent-deck session stop <id>`; the listing and the import give
+  the exact command), then open it in rlord. Running it in both forks the
+  conversation.
+- Only Claude Code and Codex sessions can come over from Agent Deck.
 
 ## Archived sessions and past work
 

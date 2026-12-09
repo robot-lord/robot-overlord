@@ -556,7 +556,7 @@ pub fn tools() -> Value {
                 "all": b("Mark every live session reviewed"),
             }), &[]),
         tool("scan_agent_sessions",
-            "Find agent conversations on this machine that rlord doesn't track yet (Claude Code's and Codex's, each with its agent; OpenCode's aren't importable; read from the agents' own transcript files; no AI), most recently active first, for importing existing work. Each has its folder (and whether it still exists or can be recreated), repo/branch, title, first/latest prompt, latest reply, PR link, when it started and was last active, and whether it may be open elsewhere right now. When the user used another session manager (Agent Deck so far; read-only, rlord never changes it), `from` gives the conversation's session there: its name, group (as an rlord group; `group_there` as written there), archived, and `running` with `stop_first`, the command the user runs to stop it there before resuming it here. `sources` names the managers found; `unmatched` lists their live sessions that match no conversation listed, with why (a tool rlord can't import, or outside the window: scan its `conversation` id).",
+            "Find agent conversations on this machine that rlord doesn't track yet (Claude Code's and Codex's, each with its agent; OpenCode's aren't importable; read from the agents' own transcript files; no AI), most recently active first, for importing existing work. Each has its folder (and whether it still exists or can be recreated), repo/branch, title, first/latest prompt, latest reply, PR link, when it started and was last active, and whether it may be open elsewhere right now. When another session manager is installed (Agent Deck so far; read-only, rlord never changes it): `from` gives the conversation's session there as raw facts (title, group_path, tag_hint: one tag per level, a hint only; archived; running true/false/unknown; last_active_there; stop_first: the command the user runs to stop it there before resuming it here); `setup` summarises each manager's whole setup (sessions, archived, running, stale, group tree with depth and counts, ungrouped, near-duplicate titles); `unmatched` lists its live sessions that match no conversation listed, with why (a tool rlord can't import, another machine, or outside the window: scan its `conversation` id). Nothing from it is applied: pass what the user approved to import_sessions.",
             json!({
                 "since_days": {"type": "integer", "description": "Only conversations with an exchange in the last N days (default 30)"},
                 "limit": {"type": "integer", "description": "Max conversations (default 30)"},
@@ -564,14 +564,13 @@ pub fn tools() -> Value {
                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Only these conversation ids (any age)"},
             }), &[]),
         tool("import_sessions",
-            "Import conversations found by scan_agent_sessions as stopped rlord sessions that resume them, with name, description, notes, tags/group and archive state. Per-conversation results; `stop_first` on one still running in another session manager: the user stops it there with that command before resuming it here (rlord never does).",
+            "Import conversations found by scan_agent_sessions as stopped rlord sessions that resume them, with exactly the name, description, notes, tags and archive state given (nothing is taken from another session manager by itself). Per-conversation results; `stop_first` on one running, or maybe running, in another session manager: the user stops it there with that command before resuming it here (rlord never does).",
             json!({"sessions": {"type": "array", "items": {"type": "object", "properties": {
                 "id": s("Conversation id from scan_agent_sessions"),
                 "name": s("Short display name"),
                 "description": s("One-line description"),
                 "notes": s("Durable context (PR link, what's left)"),
                 "tags": {"type": "array", "items": {"type": "string"}},
-                "group": s("One more tag: the group the scan's `from` suggests"),
                 "archive": b("Import as archived (history only; required when its folder is gone and can't be recreated)"),
                 "recreate_worktree": b("Its folder is gone but recreatable: recreate the worktree there"),
             }, "required": ["id"]}}}), &["sessions"]),
@@ -794,17 +793,22 @@ fn summarize_candidate(c: &Value) -> Value {
     if c["maybe_held_by_codex_server"] == true {
         row["maybe_held_by_codex_app"] = json!(true);
     }
-    // Its session in another session manager: the name, group and archive
-    // state the user gave it there, and whether it runs there now.
+    // Its session in another session manager: raw facts for the overlord
+    // to judge with the user (nothing is applied from it by itself).
     let e = &c["source"];
     if e.is_object() {
-        let mut src = json!({"source": e["source"], "id": e["id"], "name": e["title"],
-                             "group": e["group"], "group_there": e["source_group"]});
-        if e["archived"] == true {
-            src["archived"] = json!(true);
+        let mut src = json!({"source": e["source"], "id": e["id"], "title": e["title"],
+                             "group_path": e["source_group"], "tag_hint": e["tag_hint"],
+                             "archived": e["archived"]});
+        match e["running"].as_bool() {
+            Some(r) => src["running"] = json!(r),
+            None => src["running"] = json!("unknown"),
         }
-        if e["running"] == true {
-            src["running"] = json!(true);
+        if let Some(t) = e["last_activity_ms"].as_i64() {
+            src["last_active_there"] = json!(rel_age(Some(t)));
+        }
+        let maybe = e["running"] == true || (e["running"].is_null() && e["archived"] != true);
+        if maybe {
             src["stop_first"] = e["stop_command"].clone();
         }
         row["from"] = src;
@@ -1350,7 +1354,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             if r["rejected"].as_array().is_some_and(|a| !a.is_empty()) {
                 out["not_importable"] = r["rejected"].clone();
             }
-            for k in ["sources", "unmatched", "unmatched_more", "already_in_rlord"] {
+            for k in ["setup", "unmatched", "unmatched_more", "already_in_rlord"] {
                 if !r[k].is_null() {
                     out[k] = r[k].clone();
                 }
@@ -1372,7 +1376,6 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                     "description",
                     "notes",
                     "tags",
-                    "group",
                     "archive",
                     "recreate_worktree",
                 ] {
@@ -1462,29 +1465,36 @@ mod tests {
     use super::*;
 
     /// A scanned conversation with a session in another manager hands the
-    /// subagent its name, group and archive state there, and the command
-    /// to stop it there while it runs.
+    /// subagent its raw facts there, and the command to stop it there
+    /// while it runs or may.
     #[test]
     fn a_candidate_carries_its_session_in_another_manager() {
         let c = json!({"agent_session": "a1", "agent": "claude", "cwd": "/w",
                        "dir_exists": true, "last_active_at": 1,
                        "source": {"source": "agent-deck", "id": "ad-1", "title": "auth-fix",
-                                  "group": "work-api", "source_group": "work/api",
-                                  "archived": true, "running": true,
+                                  "tag_hint": ["work", "api"], "source_group": "work/api",
+                                  "archived": false, "running": true,
                                   "stop_command": "agent-deck session stop ad-1"}});
         let row = summarize_candidate(&c);
         let f = &row["from"];
         assert_eq!(f["source"], "agent-deck");
-        assert_eq!(f["name"], "auth-fix");
-        assert_eq!(f["group"], "work-api");
-        assert_eq!(f["group_there"], "work/api");
-        assert_eq!(f["archived"], true);
+        assert_eq!(f["title"], "auth-fix");
+        assert_eq!(f["tag_hint"], json!(["work", "api"]));
+        assert_eq!(f["group_path"], "work/api");
+        assert_eq!(f["running"], true);
         assert_eq!(f["stop_first"], "agent-deck session stop ad-1");
+        // Not known whether it runs: it may, so stop_first still.
         let mut c = c;
+        c["source"]["running"] = Value::Null;
+        let f = summarize_candidate(&c)["from"].clone();
+        assert_eq!(f["running"], "unknown");
+        assert_eq!(f["stop_first"], "agent-deck session stop ad-1");
+        // Stopped there, or archived and unknown: no stop_first.
+        c["source"]["archived"] = json!(true);
+        assert!(summarize_candidate(&c)["from"]["stop_first"].is_null());
         c["source"]["running"] = json!(false);
         c["source"]["archived"] = json!(false);
-        let f = summarize_candidate(&c)["from"].clone();
-        assert!(f["stop_first"].is_null() && f["running"].is_null() && f["archived"].is_null());
+        assert!(summarize_candidate(&c)["from"]["stop_first"].is_null());
         c["source"] = Value::Null;
         assert!(summarize_candidate(&c)["from"].is_null());
     }

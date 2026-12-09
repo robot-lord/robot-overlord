@@ -94,7 +94,17 @@ pub fn scan(d: &Daemon, params: &Value) -> Result<Value> {
     found.iter_mut().for_each(add_git_info);
     // Other session managers' listings: run without the DB lock.
     let listings = sources::list(&sources::run_listing);
-    let mut out = with_sources(&found, &listings, &|id| tracked.contains(id), &only, &words);
+    let narrow = Narrow {
+        only: &only,
+        words: &words,
+    };
+    let mut out = with_sources(
+        &found,
+        &listings,
+        &|id| tracked.contains(id),
+        &narrow,
+        now_ms(),
+    );
     out["rejected"] = json!(rejected);
     Ok(out)
 }
@@ -103,73 +113,89 @@ pub fn scan(d: &Daemon, params: &Value) -> Result<Value> {
 /// listed at most (`unmatched_more` counts the rest).
 const UNMATCHED_MAX: usize = 20;
 
+/// A live session with no activity in this many days counts as stale in
+/// the setup summary.
+const STALE_DAYS: i64 = 30;
+
+/// The scan's own narrowing (`ids`, `query`), applied to the managers'
+/// sessions that match no conversation.
+struct Narrow<'a> {
+    only: &'a [String],
+    words: &'a [String],
+}
+
+impl Narrow<'_> {
+    fn keeps(&self, e: &sources::External) -> bool {
+        let id_ok = self.only.is_empty()
+            || e.conversation
+                .as_deref()
+                .is_some_and(|c| self.only.iter().any(|o| c.starts_with(o.as_str())));
+        let hay = [&e.title, &e.path, &e.source_group]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        id_ok && self.words.iter().all(|w| hay.contains(w.as_str()))
+    }
+}
+
 /// The scan's answer: each candidate with its session in another manager
-/// (`source`), which managers were found, and their live sessions that
-/// match no candidate, with why. `only` / `words` narrow those as they
-/// narrowed the scan.
+/// (`source`: raw facts, nothing applied), each manager's setup summary
+/// (`setup`), and its live sessions that match no candidate, with why.
 fn with_sources(
     found: &[Candidate],
     listings: &[Listing],
     tracked: &dyn Fn(&str) -> bool,
-    only: &[String],
-    words: &[String],
+    narrow: &Narrow,
+    now: i64,
 ) -> Value {
-    let m = sources::match_rows(found, listings, tracked);
-    let candidates: Vec<Value> = found
+    let mut out = json!({"count": found.len(), "candidates": found});
+    if listings.is_empty() {
+        return out;
+    }
+    let m = sources::match_rows(found, listings, tracked, &|e| narrow.keeps(e));
+    // A session's activity: its conversation's, when the scan found it.
+    let found_at: std::collections::HashMap<(&str, &str), i64> = m
+        .by_candidate
         .iter()
-        .zip(&m.by_candidate)
-        .map(|(c, e)| {
-            let mut v = json!(c);
-            if let Some(e) = e {
-                v["source"] = json!(e);
-            }
-            v
+        .zip(found)
+        .filter_map(|(e, c)| {
+            e.as_ref()
+                .map(|e| ((e.source, e.id.as_str()), c.last_active_at))
         })
         .collect();
-    let mut unmatched: Vec<_> = m
-        .unmatched
+    let activity = |e: &sources::External| {
+        found_at
+            .get(&(e.source, e.id.as_str()))
+            .copied()
+            .or(e.last_activity_ms)
+    };
+    for (v, e) in out["candidates"]
+        .as_array_mut()
         .into_iter()
-        .filter(|u| {
-            only.is_empty()
-                || u.conversation
-                    .as_deref()
-                    .is_some_and(|c| only.iter().any(|o| c.starts_with(o.as_str())))
-        })
-        .filter(|u| {
-            let row = listings
-                .iter()
-                .flat_map(|l| &l.rows)
-                .find(|r| r.source == u.source && r.id == u.id);
-            let hay = row
-                .map(|r| {
-                    [&r.title, &r.path, &r.source_group]
-                        .into_iter()
-                        .flatten()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .to_lowercase()
-                })
-                .unwrap_or_default();
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
+        .flatten()
+        .zip(&m.by_candidate)
+    {
+        if let Some(e) = e {
+            v["source"] = json!(e);
+        }
+    }
+    let setup: Vec<_> = listings
+        .iter()
+        .map(|l| sources::setup_summary(l, &activity, now, STALE_DAYS))
         .collect();
+    let mut unmatched = m.unmatched;
     let more = unmatched.len().saturating_sub(UNMATCHED_MAX);
     unmatched.truncate(UNMATCHED_MAX);
-    let found_sources: Vec<Value> = listings
-        .iter()
-        .map(|l| json!({"source": l.source.key(), "label": l.source.label(), "sessions": l.rows.len()}))
-        .collect();
-    let mut out = json!({"count": candidates.len(), "candidates": candidates});
-    if !found_sources.is_empty() {
-        out["sources"] = json!(found_sources);
-        out["unmatched"] = json!(unmatched);
-        if more > 0 {
-            out["unmatched_more"] = json!(more);
-        }
-        if m.already_in_rlord > 0 {
-            out["already_in_rlord"] = json!(m.already_in_rlord);
-        }
+    out["setup"] = json!(setup);
+    out["unmatched"] = json!(unmatched);
+    if more > 0 {
+        out["unmatched_more"] = json!(more);
+    }
+    if m.already_in_rlord > 0 {
+        out["already_in_rlord"] = json!(m.already_in_rlord);
     }
     out
 }
@@ -223,43 +249,36 @@ pub fn import(d: &Daemon, params: &Value) -> Result<Value> {
             recreated = true;
         }
     }
-    let params = with_source_defaults(params, ext.as_ref());
-    let mut out = methods::import_candidate(&d.db(), &c, &params, recreated)?;
-    if let Some(e) = ext.filter(|e| e.running) {
-        // Imported stopped, as always: rlord never stops it there.
-        out["warning"] = json!(sources::running_warning(&e));
-        out["running_in"] = json!({"source": e.source, "id": e.id, "stop_command": e.stop_command});
-    }
-    Ok(out)
+    finish(&d.db(), &c, params, recreated, ext.as_ref())
 }
 
-/// The import's params with the other manager's name and group filled in
-/// where none were given (`rlord import <id>` by hand). The overlord's
-/// subagent passes its own.
-fn with_source_defaults(params: &Value, ext: Option<&sources::External>) -> Value {
-    let mut p = params.clone();
-    let Some(e) = ext else { return p };
-    let given = |k: &str| match &params[k] {
-        Value::String(s) => !s.trim().is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        _ => false,
-    };
-    if !given("name") {
-        if let Some(t) = &e.title {
-            p["name"] = json!(t);
+/// Add the conversation with exactly the given params: its session in
+/// another manager (`ext`) only decides the warning, never its name, tags
+/// or archive state (the overlord plans those with the user). One running
+/// there, or that may be, is imported stopped as always, with the command
+/// to stop it there; rlord never runs it.
+fn finish(
+    db: &rlord_core::db::Db,
+    c: &Candidate,
+    params: &Value,
+    recreated: bool,
+    ext: Option<&sources::External>,
+) -> Result<Value> {
+    let mut out = methods::import_candidate(db, c, params, recreated)?;
+    if let Some(e) = ext {
+        if let Some(w) = sources::running_warning(e) {
+            out["warning"] = json!(w);
+            out["running_in"] = json!({"source": e.source, "id": e.id,
+                                       "running": e.running, "stop_command": e.stop_command});
         }
     }
-    if !given("tags") && !given("group") {
-        if let Some(g) = &e.group {
-            p["group"] = json!(g);
-        }
-    }
-    p
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rlord_core::db::Db;
     use rlord_core::import_sources::{parse_agent_deck, Source};
 
     const A: &str = "11111111-1111-4111-8111-111111111111";
@@ -287,7 +306,7 @@ mod tests {
             agent: "claude".into(),
             agent_session: id.into(),
             transcript: format!("/t/{id}.jsonl"),
-            cwd: "/work/app".into(),
+            cwd: "/".into(),
             dir_exists: true,
             repo: None,
             branch: None,
@@ -309,15 +328,23 @@ mod tests {
         }
     }
 
+    const ALL: Narrow = Narrow {
+        only: &[],
+        words: &[],
+    };
+
     #[test]
     fn the_scan_carries_each_conversations_session_in_another_manager() {
-        let out = with_sources(&[cand(A)], &listings(), &|_| false, &[], &[]);
+        let out = with_sources(&[cand(A)], &listings(), &|_| false, &ALL, 10);
         let src = &out["candidates"][0]["source"];
         assert_eq!(src["source"], "agent-deck");
         assert_eq!(src["title"], "auth-fix");
-        assert_eq!(src["group"], "work-api");
+        assert_eq!(src["tag_hint"], json!(["work", "api"]));
         assert_eq!(src["running"], true);
-        assert_eq!(out["sources"][0]["source"], "agent-deck");
+        let setup = &out["setup"][0];
+        assert_eq!(setup["source"], "agent-deck");
+        assert_eq!(setup["sessions"], 3);
+        assert_eq!(setup["max_depth"], 2);
         let un: Vec<&str> = out["unmatched"]
             .as_array()
             .unwrap()
@@ -326,29 +353,54 @@ mod tests {
             .collect();
         assert_eq!(un, ["ad-2", "ad-3"]);
         // Narrowed like the scan: by query words, by ids.
-        let q = with_sources(&[], &listings(), &|_| false, &[], &["billing".into()]);
+        let words = ["billing".to_string()];
+        let q = Narrow {
+            only: &[],
+            words: &words,
+        };
+        let q = with_sources(&[], &listings(), &|_| false, &q, 10);
         assert_eq!(q["unmatched"].as_array().unwrap().len(), 1);
         assert_eq!(q["unmatched"][0]["id"], "ad-3");
-        let i = with_sources(&[], &listings(), &|_| false, &["9999".into()], &[]);
+        let ids = ["9999".to_string()];
+        let i = Narrow {
+            only: &ids,
+            words: &[],
+        };
+        let i = with_sources(&[], &listings(), &|_| false, &i, 10);
         assert_eq!(i["unmatched"].as_array().unwrap().len(), 1);
         // No manager found: no source keys at all.
-        let none = with_sources(&[cand(A)], &[], &|_| false, &[], &[]);
+        let none = with_sources(&[cand(A)], &[], &|_| false, &ALL, 10);
         assert!(none["candidates"][0]["source"].is_null());
-        assert!(none["sources"].is_null() && none["unmatched"].is_null());
+        assert!(none["setup"].is_null() && none["unmatched"].is_null());
     }
 
     #[test]
-    fn a_hand_import_takes_the_managers_name_and_group_unless_given() {
+    fn nothing_from_another_manager_is_applied_by_itself() {
+        let db = Db::open_in_memory().unwrap();
         let e = sources::find(&listings(), &cand(A)).unwrap();
-        let p = with_source_defaults(&json!({"agent_session": A}), Some(&e));
+        let out = finish(&db, &cand(A), &json!({}), false, Some(&e)).unwrap();
+        let s = db.resolve_ref(out["id"].as_str().unwrap()).unwrap();
+        // Not Agent Deck's title, group or archive state: only what's given.
+        assert_ne!(s.name, "auth-fix");
+        assert!(s.tags.is_empty() && s.archived_at.is_none());
+        // Running there: imported stopped, with the command to stop it.
+        assert!(out["warning"]
+            .as_str()
+            .unwrap()
+            .contains("still running in Agent Deck"));
         assert_eq!(
-            (&p["name"], &p["group"]),
-            (&json!("auth-fix"), &json!("work-api"))
+            out["running_in"]["stop_command"],
+            "agent-deck session stop ad-1"
         );
-        let p = with_source_defaults(&json!({"name": "mine", "tags": ["web"]}), Some(&e));
-        assert_eq!(p["name"], "mine");
-        assert!(p["group"].is_null());
-        let p = with_source_defaults(&json!({}), None);
-        assert!(p["name"].is_null() && p["group"].is_null());
+        // What the overlord passes is applied as given.
+        let b = cand("22222222-2222-4222-8222-222222222222");
+        let p = json!({"name": "api-auth", "tags": ["work"], "archive": true});
+        let out = finish(&db, &b, &p, false, None).unwrap();
+        let s = db.resolve_ref(out["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (s.name.as_str(), s.tags.as_slice()),
+            ("api-auth", &["work".to_string()][..])
+        );
+        assert!(s.archived_at.is_some() && out["running_in"].is_null());
     }
 }
