@@ -59,5 +59,22 @@ their imported tmux keys but rlord's default look.
 
 - Agent bar band startup pick (`@rlord-bar-style` from the system
   appearance at server load), since the theme hooks don't fire on the
-  terminal's first report.
-- `cargo xtask ui-shots` and a unique tmux socket per demo dir.
+  terminal's first report. Linux: picks only when GNOME's `color-scheme`
+  says `prefer-dark`/`prefer-light`; otherwise the bar stays plain (a dark
+  band on a light terminal would be worse than none).
+- `cargo xtask ui-shots`: vhs shots of the demo (list, attached session,
+  overlord overlay) in Tango Dark and Tango Light, on one page with the
+  images inline. Per theme: `theme = "rlord-dark|light"` in the demo's
+  config + `rlord reset`, and the band via rlord's own hook
+  (`set-hook -gR client-<kind>-theme` on the demo server), so the band
+  colours stay in one place without xtask depending on rlord-core.
+- Demo: a tmux socket per demo dir (`rlord-demo-<dir name>`, in env.sh);
+  demo.sh stops an earlier demo set up in the same dir. The stand-in
+  `claude` answers `auth status` at once (it used to run as a session and
+  outlive the demo's daemon).
+- CLAUDE.md: run `cargo xtask ui-shots` and publish the page after a
+  visible change.
+
+## Owed
+
+- `ui-shots` on Linux is untested (vhs, fonts).

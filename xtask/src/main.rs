@@ -20,6 +20,7 @@ mod screenshots;
 mod smoke;
 mod tap;
 mod tools;
+mod ui_shots;
 mod version;
 
 use std::io::Write;
@@ -49,6 +50,8 @@ usage: cargo xtask <task>
       install rlord on fresh Linux containers and run it end to end (Docker)
   screenshots --website DIR [--out DIR]
       phone-sized screenshots of the demo into the website's public/img
+  ui-shots [--out DIR] [--keep]
+      this checkout's UI in dark and light terminals, on one review page
   demo-wrap COLS
       wrap the demo's stand-in screens (stdin) to COLS columns
   dev-daemon
@@ -95,6 +98,7 @@ fn main() -> ExitCode {
         "publish-crates" => publish::main(rest),
         "release-preflight" => preflight::main(rest),
         "screenshots" => screenshots::main(rest, &invoked_from),
+        "ui-shots" => ui_shots::main(rest, &invoked_from),
         "fresh-install" => fresh_install::main(rest, &invoked_from),
         "demo-wrap" => demo_wrap::main(rest),
         "help" | "--help" | "-h" => {
