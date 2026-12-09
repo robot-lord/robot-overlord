@@ -78,6 +78,9 @@ pub struct Daemon {
     /// Last UI command sent while no TUI was subscribed, replayed to the
     /// next TUI that starts (if fresh).
     pending_ui: Mutex<Option<(std::time::Instant, Value)>>,
+    /// What `nav_problems` last said about rlord's keys: said again in
+    /// the list only when it changes.
+    nav_said: Mutex<Vec<String>>,
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -130,6 +133,7 @@ impl Daemon {
             notify,
             ui_view: Mutex::new(Value::Null),
             pending_ui: Mutex::new(None),
+            nav_said: Mutex::new(Vec::new()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -228,10 +232,10 @@ impl Daemon {
             cfg.tmux.profile_env = c.tmux.profile_env.take();
             *c = cfg;
         });
-        self.bind_nav_keys();
+        let problems = self.bind_nav_keys();
         profile::sync_all(self, false);
         overlord::style(&self.db(), &self.config());
-        Ok(json!({"reloaded": true}))
+        Ok(json!({"reloaded": true, "nav_problems": problems}))
     }
 
     /// Push a UI command to TUIs; park it for the next TUI if none is up.
@@ -277,7 +281,7 @@ impl Daemon {
     /// Install the navigation bindings on the tmux server. Best-effort: no
     /// server yet (nothing running) is normal at daemon start; we retry on
     /// every session launch.
-    pub fn bind_nav_keys(&self) {
+    pub fn bind_nav_keys(&self) -> Vec<String> {
         let cfg = self.config();
         let bindings = cfg.tmux.bindings();
         if let Some(verb) = cfg.tmux.switch_overlap() {
@@ -294,15 +298,85 @@ impl Daemon {
         if let Err(e) = hooks {
             tracing::debug!(error = %e, "presence hooks not set (no tmux server yet?)");
         }
-        match tmux::bind_nav_keys(&methods::rlord_bin(), &bindings, cfg.tmux.mouse) {
+        // (Never from tests either.)
+        let bound = if cfg!(test) {
+            Ok(vec![])
+        } else {
+            tmux::bind_nav_keys(
+                &methods::rlord_bin(),
+                &bindings,
+                cfg.tmux.mouse,
+                cfg.tmux.option_chars_on(),
+            )
+        };
+        match bound {
             Ok(conflicts) => {
-                for c in conflicts {
+                for c in &conflicts {
                     tracing::warn!(key = %c.key, bound_to = %c.bound_to,
                         "nav key skipped: already taken — change [tmux] in config.toml");
                 }
+                self.nav_problems(&cfg, &conflicts)
             }
-            Err(e) => tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)"),
+            Err(e) => {
+                tracing::debug!(error = %e, "nav keys not bound (no tmux server yet?)");
+                vec![]
+            }
         }
+    }
+
+    /// What stops rlord's back and overlord keys (`nav_keys`), each a
+    /// message: logged, and said in the list when they change. rlord
+    /// refuses to start on a back key that doesn't work; this covers what
+    /// changes while it runs (config.toml edited and reloaded, a profile
+    /// re-imported with that key as its prefix).
+    fn nav_problems(&self, cfg: &Config, conflicts: &[tmux::KeyConflict]) -> Vec<String> {
+        use rlord_core::nav_keys;
+        let prefixes = if cfg!(test) {
+            vec![] // (never the user's imported profile)
+        } else {
+            nav_keys::profile_prefixes(cfg, cfg.tmux.profile_env.as_deref())
+        };
+        let issues = nav_keys::issues(&cfg.tmux, conflicts, &prefixes);
+        let busy = nav_keys::busy(&cfg.tmux, conflicts, &prefixes);
+        let path = paths::config_path().display().to_string();
+        let msgs = nav_keys::messages(&issues, &path, &busy);
+        for (blocks, m) in &msgs {
+            if *blocks {
+                tracing::error!("{m}");
+            } else {
+                tracing::warn!("{m}");
+            }
+        }
+        let msgs: Vec<String> = msgs.into_iter().map(|(_, m)| m).collect();
+        let mut last = self.nav_said.lock().expect("nav mutex");
+        if *last != msgs {
+            if let Some(first) = msgs.first() {
+                self.ui_cmd(json!({"cmd": "notice", "text": first}));
+            }
+            last.clone_from(&msgs);
+        }
+        msgs
+    }
+
+    /// A nav key was pressed as its Option character (`rlord nav …
+    /// --option-char`): the first time ever, say in the list how to make
+    /// the terminal send Option as Meta (`term`: its `client_termtype`).
+    fn option_char_seen(&self, params: &Value) -> Result<Value> {
+        const SHOWN: &str = "option_char_notice";
+        {
+            let db = self.db();
+            if db.kv_get(SHOWN)?.is_some() {
+                return Ok(json!({"shown": false}));
+            }
+            db.kv_set(SHOWN, &rlord_core::types::now_ms().to_string())?;
+        }
+        let fix = rlord_core::keys::option_as_meta_fix(params["term"].as_str().unwrap_or(""));
+        let text = format!(
+            "Your terminal sends ⌥ as characters. rlord's keys still work; for every ⌥ \
+             shortcut, make Option send Meta · {fix}"
+        );
+        self.ui_cmd(json!({"cmd": "notice", "text": text}));
+        Ok(json!({"shown": true}))
     }
 
     /// Startup housekeeping: drain spooled hook events, then reconcile
@@ -1094,6 +1168,7 @@ impl Daemon {
             // a `ui.` call wakes the attention watcher.)
             "overlord.outbox" => Ok(self.outbox.view()),
             "keys.list" => ui::keys_list(self),
+            "keys.option_char" => self.option_char_seen(params),
             "config.reload" => self.reload_config(),
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),

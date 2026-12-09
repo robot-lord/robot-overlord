@@ -1240,6 +1240,9 @@ struct OverlayKeys {
     close: Option<rlord_core::keys::Key>,
     /// The next agent's overlord (`[tmux] overlord_switch`; empty: off).
     switch: Option<rlord_core::keys::Key>,
+    /// An Option character (`∂`) counts as its Alt key (`⌥d`), as tmux's
+    /// fallback bindings do outside the popup (`[tmux] option_chars`).
+    option_chars: bool,
 }
 
 /// Whether a key event is the tmux key `spec` (`M-a`, `a`, `[`, `C-Space`,
@@ -1311,20 +1314,33 @@ impl OverlayKeys {
             // Off is off (the overlord's key still closes it).
             close: Key::parse(&cfg.tmux.back),
             switch: Key::parse(cfg.tmux.switch_key()),
+            option_chars: cfg.tmux.option_chars_on(),
         }
+    }
+
+    /// The key pressed, and the Alt key an Option character stands for.
+    fn got(&self, k: &KeyEvent) -> [Option<rlord_core::keys::Key>; 2] {
+        let got = crate::keyscreen::key_of(k);
+        let alt = got
+            .as_ref()
+            .filter(|_| self.option_chars)
+            .and_then(rlord_core::keys::from_option_char);
+        [got, alt]
     }
 
     /// Whether this key switches to the next agent's overlord. (Never a
     /// key that closes the overlay: that wins.)
     fn switches(&self, k: &KeyEvent) -> bool {
-        let got = crate::keyscreen::key_of(k);
-        got.is_some() && self.switch == got
+        self.got(k)
+            .into_iter()
+            .any(|g| g.is_some() && self.switch == g)
     }
 
     /// Whether this key closes the overlay.
     fn closes(&self, k: &KeyEvent) -> bool {
-        let got = crate::keyscreen::key_of(k);
-        got.is_some() && (self.overlord == got || self.close == got)
+        self.got(k)
+            .into_iter()
+            .any(|g| g.is_some() && (self.overlord == g || self.close == g))
     }
 }
 

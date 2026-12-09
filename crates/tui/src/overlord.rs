@@ -680,6 +680,13 @@ impl App {
 
     fn ui_cmd(&mut self, cmd: Value) {
         match cmd["cmd"].as_str() {
+            // Something the daemon has to tell the user (a key of rlord's
+            // stopped working, a terminal hint): the status line.
+            Some("notice") => {
+                if let Some(t) = cmd["text"].as_str() {
+                    self.status_line = t.to_string();
+                }
+            }
             Some("set_view") => {
                 self.mode = Mode::Normal;
                 self.apply_view(&cmd["view"]);

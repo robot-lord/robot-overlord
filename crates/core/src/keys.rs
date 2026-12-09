@@ -110,7 +110,8 @@ const fn l(field: &'static str, does: &'static str) -> Slot {
 
 /// Every key rlord binds, in the order the key screen lists them.
 pub const SLOTS: &[Slot] = &[
-    g("back", "go home to the list (closes the overlay)", true),
+    // (Never off: rlord won't start without a way back, `nav_keys`.)
+    g("back", "go home to the list (closes the overlay)", false),
     g("overlord", "open the overlord", true),
     g("next", "next session", true),
     g("prev", "previous session", true),
@@ -657,35 +658,80 @@ fn findings(cfg: &Config, env: &Env, slot: &Slot, key: &Key) -> Vec<Finding> {
     out
 }
 
-/// macOS types these for Option+letter when the terminal doesn't send
-/// Option as Meta (US layout): the key arrived as a character. Only
+/// What macOS types for Option+letter on the US layout, when the
+/// terminal doesn't send Option as Meta: (character, letter). `e`, `i`,
+/// `n`, `u` (and the backtick) are dead keys there: they type nothing on
+/// their own, so they have no entry. Other layouts type other characters.
+const OPTION_CHARS: &[(char, char)] = &[
+    ('å', 'a'),
+    ('∫', 'b'),
+    ('ç', 'c'),
+    ('∂', 'd'),
+    ('ƒ', 'f'),
+    ('©', 'g'),
+    ('˙', 'h'),
+    ('∆', 'j'),
+    ('˚', 'k'),
+    ('¬', 'l'),
+    ('µ', 'm'),
+    ('ø', 'o'),
+    ('π', 'p'),
+    ('œ', 'q'),
+    ('®', 'r'),
+    ('ß', 's'),
+    ('†', 't'),
+    ('√', 'v'),
+    ('∑', 'w'),
+    ('≈', 'x'),
+    ('¥', 'y'),
+    ('Ω', 'z'),
+];
+
+/// The letter whose Option key types `c` (US layout), if any. Only
 /// consulted on macOS (the key screen's hint).
 pub fn option_char(c: char) -> Option<char> {
-    const MAP: &[(char, char)] = &[
-        ('å', 'a'),
-        ('∫', 'b'),
-        ('ç', 'c'),
-        ('∂', 'd'),
-        ('ƒ', 'f'),
-        ('©', 'g'),
-        ('˙', 'h'),
-        ('∆', 'j'),
-        ('˚', 'k'),
-        ('¬', 'l'),
-        ('µ', 'm'),
-        ('ø', 'o'),
-        ('π', 'p'),
-        ('œ', 'q'),
-        ('®', 'r'),
-        ('ß', 's'),
-        ('†', 't'),
-        ('√', 'v'),
-        ('∑', 'w'),
-        ('≈', 'x'),
-        ('¥', 'y'),
-        ('Ω', 'z'),
-    ];
-    MAP.iter().find(|(o, _)| *o == c).map(|(_, l)| *l)
+    OPTION_CHARS.iter().find(|(o, _)| *o == c).map(|(_, l)| *l)
+}
+
+/// The character Option+`letter` types (US layout), if it types one.
+pub fn option_typed(letter: char) -> Option<char> {
+    OPTION_CHARS
+        .iter()
+        .find(|(_, l)| *l == letter)
+        .map(|(o, _)| *o)
+}
+
+/// The Option-character fallback of a tmux key: `M-d` → `∂`, what ⌥d
+/// types in a macOS terminal that doesn't send Option as Meta. None for
+/// any other key (Ctrl, Shift, named keys, dead keys). rlord binds it
+/// beside every `M-` nav key it binds (`tmux::bind_nav_keys`), so a new
+/// `M-` key gets one without code of its own.
+pub fn option_fallback(tmux_key: &str) -> Option<char> {
+    let k = Key::parse(tmux_key)?;
+    if !k.alt || k.ctrl {
+        return None;
+    }
+    let mut cs = k.name.chars();
+    let letter = cs.next()?;
+    if cs.next().is_some() {
+        return None;
+    }
+    option_typed(letter)
+}
+
+/// A plain Option character (`∂`) read as the Alt key it stands for
+/// (`⌥d`): how the overlay, where tmux's bindings don't reach, honours
+/// the fallback. None for any other key.
+pub fn from_option_char(k: &Key) -> Option<Key> {
+    if k.ctrl || k.alt {
+        return None;
+    }
+    let mut cs = k.name.chars();
+    let c = cs.next()?;
+    if cs.next().is_some() {
+        return None;
+    }
+    option_char(c).map(|l| Key::char(l, false, true))
 }
 
 /// How to make Option send Meta in the user's terminal (`term` is tmux's
@@ -807,6 +853,44 @@ mod tests {
                 "{}",
                 s.id()
             );
+        }
+    }
+
+    /// `M-d` → `∂` and back; nothing for other keys or dead keys.
+    #[test]
+    fn option_fallbacks_of_alt_letters() {
+        assert_eq!(option_fallback("M-d"), Some('∂'));
+        assert_eq!(option_fallback("alt-o"), Some('ø'));
+        assert_eq!(option_fallback("M-e"), None); // a dead key
+        assert_eq!(option_fallback("C-M-d"), None);
+        assert_eq!(option_fallback("M-D"), None); // Shift: another char
+        assert_eq!(option_fallback("C-d"), None);
+        assert_eq!(option_fallback("F5"), None);
+        assert_eq!(option_fallback(""), None);
+        for (c, l) in OPTION_CHARS {
+            assert_eq!(option_typed(*l), Some(*c));
+            assert_eq!(option_char(*c), Some(*l));
+        }
+        let typed = Key::char('∂', false, false);
+        assert_eq!(from_option_char(&typed), Key::parse("M-d"));
+        assert_eq!(from_option_char(&Key::char('d', false, false)), None);
+        assert_eq!(from_option_char(&Key::char('∂', false, true)), None);
+    }
+
+    /// Every `M-` key rlord binds in tmux by default has an Option
+    /// character fallback: a default on a dead key (e, i, n, u) would
+    /// silently not work in a terminal that doesn't send Option as Meta.
+    #[test]
+    fn every_default_alt_nav_key_has_a_fallback() {
+        let d = crate::config::TmuxKeys::default();
+        for (key, verb) in d.bindings() {
+            let k = Key::parse(key).unwrap();
+            if k.alt && !k.ctrl {
+                assert!(
+                    option_fallback(key).is_some(),
+                    "{key} ({verb}) has no Option-character fallback"
+                );
+            }
         }
     }
 }

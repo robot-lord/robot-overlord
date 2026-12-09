@@ -139,6 +139,11 @@ pub struct TmuxKeys {
     /// `profile = "keys"`): `"mix"` gives each session one of the tints,
     /// the same one every time; or one tint for all.
     pub bar_tint: BarTint,
+    /// macOS: each `M-<letter>` key above is also bound to the character
+    /// Option+letter types when the terminal doesn't send Option as Meta
+    /// (`∂` for `M-d`, US layout; `keys::option_fallback`). Off for users
+    /// who type those characters (ø, å, ß, ç) in agent sessions.
+    pub option_chars: bool,
     /// `RLORD_TMUX_PROFILE` (`default`, `keys` or `imported`) as the `rlord` that
     /// opened the list had it: a testing override that wins over the
     /// config and each session's own choice. Never read from or written
@@ -226,6 +231,7 @@ impl Default for TmuxKeys {
             profile: ProfileMode::Full,
             mouse: true,
             bar_tint: BarTint::Mix,
+            option_chars: true,
             profile_env: None,
         }
     }
@@ -269,6 +275,12 @@ impl TmuxKeys {
         } else {
             &self.overlord_switch
         }
+    }
+
+    /// Whether rlord's `M-` keys also answer to their Option characters
+    /// (`option_chars`, macOS only).
+    pub fn option_chars_on(&self) -> bool {
+        cfg!(target_os = "macos") && self.option_chars
     }
 }
 
@@ -1204,7 +1216,8 @@ command = ":"           # command launcher (keys, sort, log, archived, …)
 # Keys bound in rlord's own tmux server (tmux key syntax), so they work from
 # inside any agent pane. rlord runs a private tmux (`tmux -L rlord`, no status
 # bar, no prefix): these are the only keys it binds, and your own tmux is
-# never touched. Set a key to "" to disable it.
+# never touched. Set a key to "" to disable it, except `back`: rlord won't
+# start without a way back to the list.
 # (On macOS make Option send Alt — kitty: `macos_option_as_alt both`.)
 [tmux]
 back = "M-d"    # back to the rlord TUI (or detach if you attached from outside tmux)
@@ -1221,6 +1234,9 @@ mouse = true     # click and scroll in the list, the overlay and agent panes
                  # agent sessions.
 bar_tint = "mix" # agent sessions' bar: "iris", "teal", "slate", or "mix"
                  # (each session one of them, the same one every time)
+option_chars = true # macOS: an Alt key (M-d) also works as the character
+                    # Option types without Option as Meta (∂; US layout).
+                    # Off if you type those characters (ø, å, ß, ç).
 
 # Archiving a session writes a short summary of what it did (once, in the
 # background, on a cheap model), shown and searched with archived sessions.
