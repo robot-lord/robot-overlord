@@ -1679,17 +1679,18 @@ pub struct AgentBar<'a> {
 /// own bar.
 pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool> {
     let t = format!("{}:", exact(name));
-    // No rlord keys bound (rlord doesn't start without its back key, so
-    // only for a moment, e.g. a config changed while running): the
-    // user's bar gets none, rlord's own keeps its left side.
-    if bar.hints.is_empty() && profile_on {
-        run(&["set-option", "-t", &t, HINTS_OPT, ""])?;
-        return Ok(false);
-    }
     if profile_on {
-        // In the user's own bar: muted grey, whatever their colours.
+        // In the user's own bar: muted grey, whatever their colours. No
+        // rlord keys bound (rlord doesn't start without its back key, so
+        // only for a moment, e.g. a config changed while running): no
+        // keys, but still the held line. (rlord's own bar keeps its left
+        // side.)
         let hints = crate::tmux_bar::inline_hints(bar.hints);
-        let styled = format!("{HELD_HINT}#[fg=colour245] {hints} #[default]");
+        let styled = if bar.hints.is_empty() {
+            HELD_HINT.to_string()
+        } else {
+            format!("{HELD_HINT}#[fg=colour245] {hints} #[default]")
+        };
         run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
         if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
             return Ok(false); // their profile hides the bar: respect it
@@ -2965,6 +2966,12 @@ mod tests {
         set_hint_bar(name, &one, true).unwrap();
         assert_eq!(opt("status-right").trim(), format!("{HINTS_REF}%H:%M"));
         assert!(opt(HINTS_OPT).contains("⌥d list"));
+        // No rlord keys bound: none shown, but the held line stays.
+        let none = AgentBar { hints: &[], ..bar };
+        set_hint_bar(name, &none, true).unwrap();
+        assert_eq!(opt(HINTS_OPT), HELD_HINT);
+        assert_eq!(opt("status-right").trim(), format!("{HINTS_REF}%H:%M"));
+        set_hint_bar(name, &one, true).unwrap();
         if cfg!(target_os = "macos") {
             assert_eq!(key_label("M-d"), "⌥d");
         } else {
