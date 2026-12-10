@@ -872,7 +872,7 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
     blocker). Tested (`LinkTests`, `LivePageTests`).
 13. Automation Mode for the UI tests: the user enables it
     (`sudo automationmodetool enable-automationmode-without-authentication`)
-    themselves.
+    themselves. Done; the UI tests run (Progress, round A).
 
 ## Progress
 
@@ -951,19 +951,19 @@ Where the build departs from the plan:
   `LocalPage.swift` in the iOS project's file list (its folders are
   synchronized): it fails if the project names `LocalPage` or `macos`, or
   if `LocalPage.swift` exists anywhere but `apps/macos/rlord/`.
-- UI tests: XCUITest on macOS needs Automation Mode, and on this Mac
-  enabling it asks for the user's password, so the runner times out.
-  `rlordUITests/LocalModeUITests.swift` is written (it drives the demo
-  through a control folder, as `test-ios` does) but hasn't run;
-  `test-mac` skips it unless Automation Mode needs no password or `--ui`
-  is given. The same flows run as live XCTests hosted in the app
+- UI tests: XCUITest on macOS needs Automation Mode without a password
+  (call 13, done on this Mac); `test-mac` skips `rlordUITests` when
+  `automationmodetool` says it would ask, unless `--ui` is given. Xcode
+  signs the macOS UI test runner into the App Sandbox (it may write only
+  its own container), so it couldn't drive the demo through the control
+  folder: `test-mac` builds first (`build-for-testing`), re-signs
+  `rlordUITests-Runner.app` ad hoc without the sandbox, then runs
+  (`test-without-building`). All six `LocalModeUITests` pass. The same
+  flows also run as live XCTests hosted in the app
   (`rlordTests/LiveLocalModeTests.swift`, `LivePageTests.swift`).
 
 Owed:
 
-- Run `rlordUITests` once (`sudo automationmodetool
-  enable-automationmode-without-authentication`, or `test-mac --ui` with
-  the user there to authenticate).
 - The app icon (macOS sizes); it shows the generic one.
 - A daemon autostarted by `rlord web url` from a Finder-launched app
   inherits the app's environment (a short `PATH`). Check by hand that

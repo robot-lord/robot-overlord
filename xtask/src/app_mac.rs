@@ -139,12 +139,17 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
             }
         }
     }
-    let mut c = xcodebuild(root, &["test"])?;
     if unit {
         // The Swift unit tests alone; the live page test skips (no demo).
+        let mut c = xcodebuild(root, &["test"])?;
         c.arg("-only-testing:rlordTests");
         return run(&mut c);
     }
+    // Built first, then run: the UI tests' runner is re-signed in between
+    // (`unsandbox_runner`).
+    run(&mut xcodebuild(root, &["build-for-testing"])?)?;
+    unsandbox_runner(root)?;
+    let mut c = xcodebuild(root, &["test-without-building"])?;
     if let Some(o) = &only {
         c.arg(format!("-only-testing:{o}"));
     } else if !ui {
@@ -196,9 +201,45 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
 }
 
 /// Whether XCUITest can drive the app without the user typing a password:
-/// `automationmodetool` says Automation Mode is on, or needs no password.
+/// `automationmodetool` says Automation Mode is on, or needs no password
+/// (it says so in capitals: "DOES NOT REQUIRE").
 fn automation_ready(said: &str) -> bool {
-    said.contains("Automation Mode is enabled") || said.contains("does not require")
+    let said = said.to_lowercase();
+    said.contains("automation mode is enabled") || said.contains("does not require")
+}
+
+/// The UI tests' runner (`rlordUITests-Runner.app`), as Xcode builds it.
+fn runner_path(root: &Path) -> PathBuf {
+    mac_dir(root).join("build/Build/Products/Debug/rlordUITests-Runner.app")
+}
+
+/// What the runner is re-signed with: debuggable, and no App Sandbox.
+const RUNNER_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.get-task-allow</key>
+  <true/>
+</dict>
+</plist>
+"#;
+
+/// Xcode signs the macOS UI test runner into the App Sandbox: it may read
+/// anywhere but write only its own container, so it couldn't ask the demo
+/// for anything through the control folder. Re-signed ad hoc without it
+/// (the app is signed ad hoc too); the runner stays this Mac's, local only.
+fn unsandbox_runner(root: &Path) -> Result<()> {
+    let runner = runner_path(root);
+    if !runner.exists() {
+        return Ok(());
+    }
+    let ent = mac_dir(root).join("build/runner.entitlements");
+    std::fs::write(&ent, RUNNER_ENTITLEMENTS)?;
+    run(Command::new("codesign")
+        .args(["--force", "--sign", "-", "--entitlements"])
+        .arg(&ent)
+        .arg(&runner))
+    .context("re-signing the UI tests' runner without the App Sandbox")
 }
 
 /// A `rlord` whose plugin isn't installed: what the app's "Install the
@@ -332,7 +373,17 @@ mod tests {
         assert!(automation_ready(
             "Automation Mode is disabled.\nThis device does not require user authentication to enable Automation Mode."
         ));
+        assert!(automation_ready(
+            "Automation Mode is disabled.\nThis device DOES NOT REQUIRE user authentication to enable Automation Mode."
+        ));
         assert!(!automation_ready(""));
+    }
+
+    #[test]
+    fn the_runner_loses_the_sandbox_only() {
+        assert!(!RUNNER_ENTITLEMENTS.contains("app-sandbox"));
+        assert!(!RUNNER_ENTITLEMENTS.contains("temporary-exception"));
+        assert!(RUNNER_ENTITLEMENTS.contains("com.apple.security.get-task-allow"));
     }
 
     #[test]

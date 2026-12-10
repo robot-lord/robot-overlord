@@ -145,6 +145,9 @@ XCUITest on macOS needs Automation Mode, which asks for your password
 unless `sudo automationmodetool enable-automationmode-without-authentication`
 was run once; until then `test-mac` skips `rlordUITests` (the live
 XCTests in `rlordTests` cover the same flows) unless given `--ui`.
+The UI tests take over the mouse and keyboard while they run. `test-mac`
+re-signs Xcode's UI test runner without the App Sandbox (ad hoc, local
+only) so it can drive the demo through its control folder.
 
 `cargo xtask check-deps` holds its loopback carve-out: a URL to load only
 in `apps/macos/rlord/LocalPage.swift`, and loopback only there; App
