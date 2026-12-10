@@ -231,10 +231,12 @@ export function osc52Text(data: string): string | null {
 /**
  * Whether an agent's copy may write the clipboard: only while this page
  * holds the pane (a viewer, or a page behind another window, must not
- * have its clipboard changed under it) and has the focus.
+ * have its clipboard changed under it), has the focus, and the pane is
+ * the focused one (the session under the overlord's modal must not copy
+ * while the user works in the overlord).
  */
-export function mayCopy(holding: boolean, focused: boolean): boolean {
-  return holding && focused;
+export function mayCopy(holding: boolean, pageFocused: boolean, paneFocused: boolean): boolean {
+  return holding && pageFocused && paneFocused;
 }
 
 // --- links ---

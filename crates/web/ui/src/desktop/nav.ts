@@ -277,7 +277,14 @@ export class Nav {
   /** The desktop's terminal for the pane in `slot` (term.ts `extend`, by views/panes.tsx). */
   extendFor(slot: Slot): (term: Terminal, ctx: TermCtx) => TermExt {
     return (term, ctx) => {
-      const t = new DesktopTerm(term, ctx, this.look, this.colors, this.dragging);
+      const t = new DesktopTerm(
+        term,
+        ctx,
+        this.look,
+        this.colors,
+        this.dragging,
+        () => this.focusedSlot() === slot,
+      );
       this.terms[slot] = t;
       return {
         history: (text) => t.history(text),

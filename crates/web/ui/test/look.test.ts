@@ -159,10 +159,12 @@ describe("the agent's copy (OSC 52)", () => {
     expect(osc52Text("c;/w==")).toBeNull(); // not UTF-8
     expect(osc52Text(`c;${"A".repeat(2_000_000)}`)).toBeNull();
   });
-  it("writes only for the holder with the focus", () => {
-    expect(mayCopy(true, true)).toBe(true);
-    expect(mayCopy(false, true)).toBe(false);
-    expect(mayCopy(true, false)).toBe(false);
+  it("writes only for the holder with the focus, from the focused pane", () => {
+    expect(mayCopy(true, true, true)).toBe(true);
+    expect(mayCopy(false, true, true)).toBe(false);
+    expect(mayCopy(true, false, true)).toBe(false);
+    // The session under the overlord's modal, while the overlord has the keys.
+    expect(mayCopy(true, true, false)).toBe(false);
   });
 });
 

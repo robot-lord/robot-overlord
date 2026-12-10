@@ -56,6 +56,8 @@ export class DesktopTerm implements TermExt {
   private readonly term: Terminal;
   private readonly ctx: TermCtx;
   private readonly pausedBy: ReadonlySignal<boolean>;
+  /** This pane is the page's focused one (nav.ts's slot). */
+  private readonly focusedPane: () => boolean;
 
   constructor(
     term: Terminal,
@@ -63,8 +65,10 @@ export class DesktopTerm implements TermExt {
     look: ReadonlySignal<Look>,
     theme: ReadonlySignal<TermVariant | null>,
     paused: ReadonlySignal<boolean>,
+    focusedPane: () => boolean,
   ) {
     this.term = term;
+    this.focusedPane = focusedPane;
     this.ctx = ctx;
     this.pausedBy = paused;
     term.options.allowProposedApi = true;
@@ -83,7 +87,7 @@ export class DesktopTerm implements TermExt {
     const altOff = p.registerCsiHandler({ prefix: "?", final: "l" }, onlyAltScreen);
     const copy = p.registerOscHandler(52, (data) => {
       const text = osc52Text(data);
-      if (text !== null && mayCopy(this.ctx.holding(), document.hasFocus())) {
+      if (text !== null && mayCopy(this.ctx.holding(), document.hasFocus(), this.focusedPane())) {
         void navigator.clipboard?.writeText(text).catch(() => {});
       }
       // Handled either way: nothing else answers or acts on it.
