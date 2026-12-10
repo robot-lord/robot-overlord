@@ -31,6 +31,7 @@ import { Menu } from "./desktop/Menu";
 import { Nav } from "./desktop/nav";
 import { OverlordModal } from "./desktop/OverlordModal";
 import { RenameGroup } from "./desktop/RenameGroup";
+import { findShell, Reauth } from "./desktop/shell";
 import { Grip, HideSide } from "./desktop/Side";
 import { Switcher } from "./desktop/Switcher";
 import "./app.css";
@@ -67,6 +68,10 @@ let build: string | null = null;
 let version = "";
 
 const token = takeToken(location, storage, (u) => history.replaceState(null, "", u));
+// In the Mac app: a refused token or a plugin gone a while asks the shell
+// for a fresh link (desktop/shell.ts).
+const shell = findShell();
+const reauth = shell ? new Reauth(shell) : null;
 // (After the token: the fragment was `#t=…` until then.)
 route.value = parse(location.hash);
 followHash();
@@ -87,6 +92,7 @@ const control = token
   ? new LocalTransport(wsUrl("/ws"), token, {
       state: (s) => {
         store.conn.value = s;
+        reauth?.state(s);
       },
       hello: (h) => {
         // A page from another build reloads (the plugin was updated).
@@ -114,7 +120,10 @@ const control = token
       },
     })
   : null;
-if (!token) store.conn.value = "no_token";
+if (!token) {
+  store.conn.value = "no_token";
+  reauth?.state("no_token");
+}
 
 /** What this page shows, to the daemon (only what changed). */
 function report(): void {
