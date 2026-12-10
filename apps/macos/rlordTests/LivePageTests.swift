@@ -10,9 +10,31 @@ import XCTest
 
 @testable import rlord
 
+/// The native side the bridge drives, recorded (a test never sets this
+/// Mac's Dock, posts a notification or writes its clipboard).
+@MainActor
+final class FakeNative: Native {
+    var badges: [Int] = []
+    var notices: [PageNotice] = []
+    var copies: [String] = []
+    var asked = 0
+    var state = NotifyState.notAsked
+
+    func badge(_ count: Int) { badges.append(count) }
+    func notify(_ n: PageNotice) { notices.append(n) }
+    func notifyState() async -> NotifyState { state }
+    func askToNotify() async -> NotifyState {
+        asked += 1
+        state = .granted
+        return state
+    }
+    func copy(_ text: String) { copies.append(text) }
+}
+
 @MainActor
 final class LivePageTests: XCTestCase {
     var page: LocalPage!
+    let native = FakeNative()
     var window: NSWindow!
     var reauths = 0
     /// Links the page handed to the browser (never opened in a test).
@@ -26,7 +48,7 @@ final class LivePageTests: XCTestCase {
         guard case .page(let url, _) = await Rlord.webURL(bin, env: env) else {
             return XCTFail("the demo's `rlord web url --json` gave no page")
         }
-        page = LocalPage(url: url)
+        page = LocalPage(url: url, native: native)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled],
             backing: .buffered, defer: false)
@@ -207,6 +229,50 @@ final class LivePageTests: XCTestCase {
         _ = try await js(
             #"window.webkit.messageHandlers.rlordShell.postMessage('{"type":"reauth","why":"closed"}'); return 1"#)
         try await until("the shell hears reauth") { self.reauths == 1 }
+    }
+
+    /// The bridge's answers and what the page drives (round B): settings,
+    /// the notification permission, the Dock's badge, the agent's copies.
+    func testTheShellAnswersAndDoesWhatThePageAsks() async throws {
+        try await until("the page sends its badge") { !self.native.badges.isEmpty }
+        let post = { (m: String) in
+            try await self.js("return await window.webkit.messageHandlers.rlordShell.postMessage(\(self.quoted(m)))")
+        }
+        let settings = try await post(#"{"type":"settings"}"#) as? [String: Any]
+        XCTAssertEqual(settings?["platform"] as? String, "macos")
+        XCTAssertEqual(settings?["keys"] as? String, "all")
+        XCTAssertEqual(settings?["notify"] as? String, "default")
+        let asked = try await post(#"{"type":"notify.ask"}"#) as? [String: Any]
+        XCTAssertEqual(asked?["notify"] as? String, "granted")
+        XCTAssertEqual(native.asked, 1)
+        _ = try await post(#"{"type":"badge","count":4}"#)
+        XCTAssertEqual(native.badges.last, 4)
+        _ = try await post(#"{"type":"copy","text":"from the agent"}"#)
+        XCTAssertEqual(native.copies, ["from the agent"])
+        _ = try await post(##"{"type":"notify","id":"s1","title":"t","body":"b","route":"#/s/s1"}"##)
+        XCTAssertEqual(native.notices, [PageNotice(id: "s1", title: "t", body: "b", route: "#/s/s1")])
+        // Anything else: no answer, nothing done.
+        let other = try await post(#"{"type":"hello"}"#)
+        XCTAssertNil(other as? [String: Any])
+        // The page offers notifications (the shell has them).
+        // (The list: the page may open on the last session an earlier test left.)
+        _ = try await js("location.hash = '#/'; return 1")
+        try await until("the notifications button") {
+            try await self.js("return document.querySelector('.calls .notify') !== null") as? Bool == true
+        }
+    }
+
+    /// A notification's click comes back to the page, which goes there.
+    func testANotificationsClickOpensItsRoute() async throws {
+        page.open(route: "#/overlord")
+        try await until("the page opens the route") {
+            try await self.js("return location.hash") as? String == "#/overlord"
+        }
+        // Only a page route is handed over.
+        page.open(route: "javascript:alert(1)")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let still = try await js("return location.hash") as? String
+        XCTAssertEqual(still, "#/overlord")
     }
 
     private func quoted(_ s: String) -> String {

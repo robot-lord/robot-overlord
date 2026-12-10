@@ -44,4 +44,6 @@ protocol TargetMode: AnyObject {
     func stop()
     /// The screens' buttons.
     func retry()
+    /// A notification's click: the page opens `route` (its own, `#/s/<id>`).
+    func open(route: String)
 }

@@ -2,8 +2,9 @@
 
 **Status:** in progress
 
-A macOS app around the desktop web page. Round A (local mode) is built;
-see "Progress" at the end, which also records where the build departs
+A macOS app around the desktop web page. Rounds A (local mode) and B
+(native integration, trimmed to the user's calls) are built; see
+"Progress" at the end, which also records where the build departs
 from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
 phone app) and "Web UI", "Remote access" and "The phone app" in
@@ -962,14 +963,92 @@ Where the build departs from the plan:
   flows also run as live XCTests hosted in the app
   (`rlordTests/LiveLocalModeTests.swift`, `LivePageTests.swift`).
 
-Owed:
+Owed (round A's, carried into round B below):
 
 - The app icon (macOS sizes); it shows the generic one.
-- A daemon autostarted by `rlord web url` from a Finder-launched app
-  inherits the app's environment (a short `PATH`). Check by hand that
-  sessions it starts still find their agents (rlord's login-shell
-  environment should cover it).
-- A settings window (the rlord path beyond "Choose…") and "Reload page",
-  if wanted, are round B's, within call 7.
-- The by-hand checks of section 6 for local mode (a real rlord, keys,
-  Option characters) are round B's list.
+- The daemon's `PATH` from a Finder-launched app: done in round B
+  (`LoginEnv`).
+- A settings window and "Reload page": dropped in round B (call 7).
+
+### Round B: native integration (branch `feat/mac-app`)
+
+Built:
+
+- The bridge, page side (`desktop/shell.ts`): `settings` and `notify.ask`
+  answered through the handler's promise (`WKScriptMessageHandlerWithReply`;
+  the shell answers `{platform: "macos", keys: "all", notify}`), `badge`,
+  `notify {id, title, body, route}`, `copy {text}`, and `reauth` as
+  before. Shell to page: a `rlordshell` event on window, `{type: "open",
+  route}`. Shell side: `apps/macos/rlord/Bridge.swift` (the message table
+  with bounds, `Native`, `AppNative`), wired in `LocalPage.swift`.
+- Dock badge: `Alerts.waiting`'s count, sent when it changes while
+  connected (`Badge`); after 5 s without a connection the page sends 0
+  (no number rather than a stale one); the shell clears it when the page
+  goes (a screen, quit).
+- Notifications: with a shell, `NotifyRule` posts to the shell, which uses
+  `UNUserNotificationCenter` (one per session id, a newer one replaces;
+  shown even with the app in front). Permission is asked on the user's
+  click on the page's existing switch (`notify.ask`), and the page shows
+  "macOS blocks them" when denied. A click brings the window forward and
+  the page opens the route.
+- Keys: with a shell the page hides "keys to the agent" (button and
+  switcher command) and says which keys the app keeps (`APP_KEPT_LINE` in
+  `calls.ts`, kept in step with `MainMenu.swift` by hand: both comment the
+  other).
+- The agent's copy (OSC 52) goes through the shell's `copy`: WebKit's
+  clipboard wants a gesture, which pane output never is.
+- Window state: the frame was already autosaved (round A). The page in the
+  app keeps its last session (`rlord.app.place` in its own storage) and
+  opens there when loaded on the list, so a relaunch or a fresh link (a
+  rotated token) comes back to it. Page side, not the shell's: the shell
+  never learns routes.
+- `LoginEnv` (`Rlord.swift`): the app runs `rlord` with the user's login
+  shell's environment (`$SHELL -l -c`, `env -0` after a marker, once per
+  launch) over its own, minus `PWD`, `OLDPWD`, `SHLVL`, `_`. A daemon
+  that `rlord web url` starts from a Finder-launched app then has the
+  user's `PATH` (and the rest), as from a terminal. Off under
+  `RLORD_NO_LOGIN_SHELL=1`; a failing shell leaves the app's environment.
+  `-l` only, not `-i`, as rlord's own login-shell look-ups.
+
+Skipped, with why (the user's call 7: no app-specific UI):
+
+- The global hotkey: it needs a place to set it (none by default), which
+  is a settings window. A fixed hotkey would take a key from every other
+  app. Needs the user's call if wanted.
+- The app's settings window, "Reload page", the View, Session and Help
+  menus, and the menu bar item (`NSStatusItem`).
+- The engine's own `notify` being dropped while the page runs: remote mode
+  only (round D).
+
+Acceptance:
+
+- Kept keys: `MainMenuTests` (unchanged list). Given keys: a live XCTest
+  sends Cmd-K, Cmd-T, Cmd-N, Cmd-1, Cmd-[, Ctrl-W, Ctrl-Tab, Option-D,
+  Option-O and Shift-Cmd-K through `NSApp.sendEvent` (the menu first, as a
+  typed key) and the page receives each with its code and modifiers.
+- `web e2e` with a fake shell (`shell.spec.ts`): the badge follows what
+  needs you, notifications go to the shell when away with the route,
+  the shell's click opens the session, denied says where to allow, no
+  Keyboard Lock, the window opens where it was (a browser tab doesn't).
+- Swift: the message table and bounds, the badge label, the permission
+  mapping, routes; live: the bridge's answers and what it drives (a fake
+  `Native`), a click's route reaching the page; `LoginEnv` against a
+  stand-in login shell.
+
+By hand (not done by an agent; they need a real rlord and the OS's
+prompts):
+
+- A real notification while another app is in front, and its click;
+  the first-time permission prompt; "denied" after turning it off in
+  System Settings.
+- The Dock badge counting up and down with real sessions.
+- Typing Cmd-T, Cmd-K, Ctrl-W, Option-D in a real pane; Option characters.
+- Quit and relaunch: the window's place and the session.
+- A Finder-launched app with no daemon running: sessions it starts find
+  their agents (`LoginEnv`).
+
+Owed:
+
+- The app icon (macOS sizes).
+- `APP_KEPT_LINE` and `MainMenu`'s keys are two lists in two languages; a
+  test across them would need the page's bundle in the Swift tests.

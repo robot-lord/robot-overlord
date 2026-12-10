@@ -59,6 +59,7 @@ enum Demo {
 final class LiveLocalModeTests: XCTestCase {
     var window: MainWindow!
     var mode: LocalMode!
+    let native = FakeNative()
 
     override func tearDown() async throws {
         mode?.stop()
@@ -71,7 +72,7 @@ final class LiveLocalModeTests: XCTestCase {
         var env = try Demo.require()
         if let rlord { env["RLORD_BIN"] = rlord }
         window = MainWindow()
-        mode = LocalMode(env: env)
+        mode = LocalMode(env: env, native: native)
         window.show(mode)
         window.bringForward()
         mode.start()
@@ -195,6 +196,61 @@ final class LiveLocalModeTests: XCTestCase {
             return false
         }
         XCTAssertEqual(mode.screen, .noPlugin("the web plugin is not installed (a test stand-in)"))
+    }
+
+    /// Every key but the app menu's reaches the page (and from there the
+    /// terminal or the page's own keys): sent through the app as AppKit
+    /// sends a typed key, the menu first. The page says what the app keeps
+    /// and offers no Keyboard Lock.
+    func testTheTerminalsKeysReachThePage() async throws {
+        try start()
+        try await until("the page connects") { try await self.connected() }
+        // (The list: the page may open on the last session an earlier test left.)
+        _ = try await js("location.hash = '#/'; return 1")
+        try await until("the page says what the app keeps") {
+            let kept = try await self.js("return document.querySelector('.calls .kept')?.textContent") as? String
+            return kept?.contains("This app keeps Cmd-Q, Cmd-W") ?? false
+        }
+        let lock = try await js("return document.querySelector('.calls .lock-keys') === null") as? Bool
+        XCTAssertEqual(lock, true)
+        _ = try await js("""
+            window.__keys = []
+            window.addEventListener('keydown', (e) => {
+              window.__keys.push([e.code, e.metaKey, e.ctrlKey, e.altKey, e.shiftKey].join(' '))
+              e.preventDefault()
+              e.stopImmediatePropagation()
+            }, true)
+            document.activeElement?.blur?.()
+            return 1
+            """)
+        let web = try XCTUnwrap(mode.webView)
+        window.window.makeFirstResponder(web)
+        // (key code, characters, without modifiers, modifiers, what the page sees)
+        let keys: [(UInt16, String, String, NSEvent.ModifierFlags, String)] = [
+            (40, "k", "k", .command, "KeyK true false false false"),
+            (17, "t", "t", .command, "KeyT true false false false"),
+            (45, "n", "n", .command, "KeyN true false false false"),
+            (18, "1", "1", .command, "Digit1 true false false false"),
+            (33, "[", "[", .command, "BracketLeft true false false false"),
+            (13, "\u{17}", "w", .control, "KeyW false true false false"),
+            (48, "\t", "\t", .control, "Tab false true false false"),
+            (2, "∂", "d", .option, "KeyD false false true false"),
+            (31, "ø", "o", .option, "KeyO false false true false"),
+            (40, "k", "K", [.command, .shift], "KeyK true false false true"),
+        ]
+        for (code, chars, plain, mods, _) in keys {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let e = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: mods, timestamp: 0,
+                    windowNumber: window.window.windowNumber, context: nil, characters: chars,
+                    charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code)!
+                NSApp.sendEvent(e)
+            }
+        }
+        let want = keys.map(\.4)
+        try await until("every key reaches the page", 10) {
+            try await self.js("return window.__keys") as? [String] == want
+        }
     }
 
     /// The user's call 4: Cmd-W is the standard close; the window hides,

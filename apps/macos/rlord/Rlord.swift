@@ -162,3 +162,56 @@ enum Rlord {
         return WebURLAnswer.parse(status: r.status, stdout: r.stdout, stderr: r.stderr)
     }
 }
+
+/// The environment the app runs rlord with. An app opened from Finder or
+/// the Dock gets launchd's short environment (`PATH` is
+/// `/usr/bin:/bin:/usr/sbin:/sbin`), and a daemon that `rlord web url`
+/// starts would keep it, and so would every agent and tool it runs. So the
+/// app runs rlord with the user's login shell's environment over its own,
+/// as a daemon started from a terminal has. Asked once per launch; not
+/// under `RLORD_NO_LOGIN_SHELL=1` (tests, the demo), nor when the shell
+/// fails (then the app's own).
+enum LoginEnv {
+    /// The shell's own bookkeeping, never taken from it.
+    static let skipped: Set<String> = ["PWD", "OLDPWD", "SHLVL", "_"]
+    /// Printed before the environment, so whatever the shell's startup
+    /// files print is passed over.
+    static let marker = "rlord-login-env"
+
+    /// The script: the marker, then `env -0` (NUL-separated, so a value
+    /// may hold a newline).
+    static var script: String { "printf '\\0\(marker)\\0'; /usr/bin/env -0" }
+
+    /// What the script printed, as variables (empty if the marker is missing).
+    static func parse(_ out: String) -> [String: String] {
+        let parts = out.split(separator: "\0", omittingEmptySubsequences: false)
+        guard let at = parts.lastIndex(of: Substring(marker)) else { return [:] }
+        var env: [String: String] = [:]
+        for entry in parts[(at + 1)...] {
+            guard let eq = entry.firstIndex(of: "="), eq != entry.startIndex else { continue }
+            env[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
+        }
+        return env
+    }
+
+    /// The app's environment with the login shell's over it.
+    static func merge(app: [String: String], login: [String: String]) -> [String: String] {
+        var env = app
+        for (k, v) in login where !skipped.contains(k) { env[k] = v }
+        return env
+    }
+
+    /// Whether to ask the login shell at all.
+    static func mayAsk(_ app: [String: String]) -> Bool {
+        app["RLORD_NO_LOGIN_SHELL"] != "1"
+    }
+
+    static func forRlord(_ app: [String: String]) async -> [String: String] {
+        guard mayAsk(app) else { return app }
+        let shell = app["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        let r = await Rlord.run(shell, ["-l", "-c", script], timeout: 10)
+        let login = parse(r.stdout)
+        guard r.status == 0, login["PATH"] != nil else { return app }
+        return merge(app: app, login: login)
+    }
+}

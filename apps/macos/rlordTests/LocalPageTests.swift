@@ -170,9 +170,40 @@ extension WebURLAnswer {
 }
 
 final class ShellMessageTests: XCTestCase {
-    func testOnlyReauthIsTaken() {
+    func testTheShellsMessages() {
         XCTAssertEqual(ShellMessage.parse(#"{"type":"reauth","why":"unauthorized"}"#), .reauth)
         XCTAssertEqual(ShellMessage.parse(#"{"type":"reauth"}"#), .reauth)
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"settings"}"#), .settings)
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"notify.ask"}"#), .askNotify)
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"badge","count":3}"#), .badge(3))
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"badge","count":0}"#), .badge(0))
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"badge","count":123456789}"#), .badge(99_999))
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"copy","text":"hi\nthere"}"#), .copy("hi\nthere"))
+        XCTAssertEqual(
+            ShellMessage.parse(
+                ##"{"type":"notify","id":"s1","title":"api needs you","body":"api has a question","route":"#/s/s1"}"##),
+            .notify(PageNotice(id: "s1", title: "api needs you", body: "api has a question", route: "#/s/s1")))
+    }
+
+    func testBadOnesAreDropped() {
+        let long = String(repeating: "x", count: ShellMessage.maxCopy + 1)
+        for m in [
+            #"{"type":"badge","count":-1}"#, #"{"type":"badge","count":"3"}"#, #"{"type":"badge"}"#,
+            #"{"type":"copy"}"#, #"{"type":"copy","text":1}"#, #"{"type":"copy","text":"\#(long)"}"#,
+            #"{"type":"notify","id":"s1","title":"t","body":"b"}"#,
+            ##"{"type":"notify","id":"","title":"t","body":"b","route":"#/s/s1"}"##,
+            #"{"type":"notify","id":"s1","title":"t","body":"b","route":"https://example.com/"}"#,
+            ##"{"type":"notify","id":"s1","title":"t","body":"b","route":"#/s/a\nb"}"##,
+        ] {
+            XCTAssertNil(ShellMessage.parse(m), String(m.prefix(80)))
+        }
+        // Long words are clipped, not refused.
+        let t = String(repeating: "t", count: 500)
+        guard case .notify(let n) = ShellMessage.parse(
+            ##"{"type":"notify","id":"s1","title":"\##(t)","body":"b","route":"#/overlord"}"##)
+        else { return XCTFail("a long title is clipped") }
+        XCTAssertEqual(n.title.count, ShellMessage.maxTitle)
+        XCTAssertEqual(n.identifier, "rlord-s1")
     }
 
     /// The engine's messages (the phone page's bridge) mean nothing here:
@@ -181,10 +212,37 @@ final class ShellMessageTests: XCTestCase {
         for m in [
             #"{"type":"hello"}"#, #"{"type":"request","id":1,"op":"snapshot"}"#,
             #"{"type":"scanned","text":"RLORD1:x"}"#, #"{"type":"pair"}"#, #"{"type":"unpair"}"#,
-            #"{"type":"pane.open","session":"x"}"#, #"{"type":"settings"}"#, #"{"type":"copy","text":"x"}"#,
+            #"{"type":"pane.open","session":"x"}"#, #"{"type":"paste"}"#, #"{"type":"haptic"}"#,
             "not json", "[]", #"{"type":1}"#, "",
         ] {
             XCTAssertNil(ShellMessage.parse(m), m)
+        }
+    }
+}
+
+final class NativeTests: XCTestCase {
+    func testTheDocksLabel() {
+        XCTAssertNil(badgeLabel(0))
+        XCTAssertEqual(badgeLabel(1), "1")
+        XCTAssertEqual(badgeLabel(42), "42")
+    }
+
+    func testPermissionAsABrowserNamesIt() {
+        XCTAssertEqual(NotifyState(.authorized), .granted)
+        XCTAssertEqual(NotifyState(.provisional), .granted)
+        XCTAssertEqual(NotifyState(.denied), .denied)
+        XCTAssertEqual(NotifyState(.notDetermined), .notAsked)
+        XCTAssertEqual(settingsAnswer(.notAsked)["notify"] as? String, "default")
+        XCTAssertEqual(settingsAnswer(.granted)["keys"] as? String, "all")
+        XCTAssertEqual(settingsAnswer(.granted)["platform"] as? String, "macos")
+    }
+
+    func testOnlyAPageRouteGoesBack() {
+        for good in ["#/", "#/overlord", "#/s/abc", "#/s/a%20b"] {
+            XCTAssertTrue(PageNotice.isRoute(good), good)
+        }
+        for bad in ["", "/s/a", "https://example.com/#/s/a", "#/s/a\nb", "javascript:1", String(repeating: "#/", count: 200)] {
+            XCTAssertFalse(PageNotice.isRoute(bad), bad)
         }
     }
 }

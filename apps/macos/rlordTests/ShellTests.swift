@@ -49,6 +49,46 @@ final class RlordLocatorTests: XCTestCase {
     }
 }
 
+/// rlord runs with the login shell's environment over the app's, so a
+/// daemon it starts from a Finder-launched app finds the user's agents.
+final class LoginEnvTests: XCTestCase {
+    func testTheShellsOutputAfterTheMarker() {
+        let out = "noise from .zprofile\n\0\(LoginEnv.marker)\0PATH=/a:/b\0MULTI=one\ntwo\0EMPTY=\0=bad\0junk\0"
+        XCTAssertEqual(LoginEnv.parse(out), ["PATH": "/a:/b", "MULTI": "one\ntwo", "EMPTY": ""])
+        XCTAssertEqual(LoginEnv.parse("PATH=/a\0"), [:])
+    }
+
+    func testTheLoginShellWinsButNotItsBookkeeping() {
+        let env = LoginEnv.merge(
+            app: ["PATH": "/usr/bin:/bin", "HOME": "/h", "PWD": "/"],
+            login: ["PATH": "/opt/homebrew/bin:/usr/bin", "PWD": "/elsewhere", "SHLVL": "2", "_": "/usr/bin/env", "NVM_DIR": "/n"])
+        XCTAssertEqual(env, ["PATH": "/opt/homebrew/bin:/usr/bin", "HOME": "/h", "PWD": "/", "NVM_DIR": "/n"])
+    }
+
+    func testAskedOfTheUsersShell() async throws {
+        // A stand-in login shell that prints before the environment, as
+        // startup files may.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rlord-login-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shell = dir.appendingPathComponent("shell")
+        try "#!/bin/sh\necho hello from the profile\nexport FROM_LOGIN=yes PATH=/from/login:$PATH\nshift\nexec /bin/sh \"$@\"\n"
+            .write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+        let app = ["SHELL": shell.path, "PATH": "/usr/bin:/bin", "KEPT": "1"]
+        let env = await LoginEnv.forRlord(app)
+        XCTAssertEqual(env["FROM_LOGIN"], "yes")
+        XCTAssertTrue(env["PATH"]?.hasPrefix("/from/login:") ?? false, env["PATH"] ?? "nil")
+        XCTAssertEqual(env["KEPT"], "1")
+        // Off for tests and the demo; a shell that fails leaves the app's.
+        let off = app.merging(["RLORD_NO_LOGIN_SHELL": "1"]) { $1 }
+        let offEnv = await LoginEnv.forRlord(off)
+        XCTAssertEqual(offEnv, off)
+        let failed = await LoginEnv.forRlord(["SHELL": "/nonexistent/shell"])
+        XCTAssertEqual(failed, ["SHELL": "/nonexistent/shell"])
+    }
+}
+
 final class ReloadLimitTests: XCTestCase {
     func testAPageThatKeepsAskingGetsAScreen() {
         var r: [Date] = []

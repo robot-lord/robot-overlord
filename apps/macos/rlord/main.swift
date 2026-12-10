@@ -1,6 +1,7 @@
 // The Mac app (docs/working/mac-app.md): the desktop web page in a window
-// of its own, for this Mac's rlord (local mode, round A). AppKit's own
-// life cycle, so the app owns its main menu and which keys it keeps.
+// of its own, for this Mac's rlord (local mode), with the Dock's badge and
+// native notifications (Bridge.swift). AppKit's own life cycle, so the app
+// owns its main menu and which keys it keeps.
 
 import AppKit
 
@@ -20,6 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let w = MainWindow()
         window = w
         if !Self.hostingUnitTests {
+            // A notification's click: the window, then the page goes there.
+            AppNative.shared.onOpen = { [weak self] route in
+                self?.window?.bringForward()
+                NSApp.activate()
+                self?.mode?.open(route: route)
+            }
+            AppNative.shared.install()
             let m = LocalMode()
             mode = m
             w.show(m)
@@ -39,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ note: Notification) {
+        // (Also clears the Dock's badge.)
         mode?.stop()
     }
 

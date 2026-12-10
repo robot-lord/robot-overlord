@@ -135,22 +135,6 @@ enum WebURLAnswer: Equatable {
     }
 }
 
-/// Page to shell. Only `reauth` in round A; anything else (an engine
-/// message, a later round's) is dropped.
-enum ShellMessage: Equatable {
-    case reauth
-
-    static func parse(_ text: String) -> ShellMessage? {
-        guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
-        switch obj["type"] as? String {
-        case "reauth": return .reauth
-        default: return nil
-        }
-    }
-}
-
 /// The web views' persistent data store for local mode (the page's
 /// localStorage: its token, the sidebar's width, the list's view). Its own:
 /// remote mode's (round D) is another.
@@ -174,9 +158,12 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Opens a web link the user followed (the default browser; tests
     /// replace it).
     var openLink: (URL) -> Void = { Links.openInBrowser($0) }
+    /// The badge, notifications and clipboard the page drives (Bridge.swift).
+    let native: Native
 
-    init(url: LocalURL) {
+    init(url: LocalURL, native: Native? = nil) {
         self.url = url
+        self.native = native ?? AppNative.shared
     }
 
     /// Compile the content rules, then load the page in a new web view.
@@ -216,8 +203,8 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isFraudulentWebsiteWarningEnabled = false
         config.preferences.isElementFullscreenEnabled = false
-        // The page keeps running behind other windows (its notify rule and
-        // badge count, round B).
+        // The page keeps running behind other windows and with the window
+        // closed (its notify rule, the Dock's badge).
         config.preferences.inactiveSchedulingPolicy = .none
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -226,7 +213,7 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let h = ShellHandler()
         h.page = self
         handler = h
-        config.userContentController.add(h, contentWorld: .page, name: shellHandlerName)
+        config.userContentController.addScriptMessageHandler(h, contentWorld: .page, name: shellHandlerName)
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -240,15 +227,30 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         web.load(URLRequest(url: url.page))
     }
 
-    /// A message from the page: only its own main frame's.
-    fileprivate func received(_ text: String, frame: WKFrameInfo) {
+    /// A message from the page: only its own main frame's. The answer (to
+    /// `settings` and `notify.ask`; nil for the rest).
+    fileprivate func received(_ text: String, frame: WKFrameInfo) async -> Any? {
         let o = frame.securityOrigin
         guard frame.isMainFrame, url.isOrigin(protocol: o.protocol, host: o.host, port: o.port)
-        else { return }
+        else { return nil }
         switch ShellMessage.parse(text) {
         case .reauth: onReauth?()
+        case .settings: return settingsAnswer(await native.notifyState())
+        case .askNotify: return settingsAnswer(await native.askToNotify())
+        case .badge(let n): native.badge(n)
+        case .notify(let n): native.notify(n)
+        case .copy(let t): native.copy(t)
         case nil: break
         }
+        return nil
+    }
+
+    /// A notification's click: the page opens its route.
+    func open(route: String) {
+        guard PageNotice.isRoute(route), let webView else { return }
+        webView.callAsyncJavaScript(
+            "window.dispatchEvent(new CustomEvent('rlordshell', { detail: { type: 'open', route } }))",
+            arguments: ["route": route], in: nil, in: .page, completionHandler: nil)
     }
 
     // MARK: WKNavigationDelegate
@@ -307,14 +309,16 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 /// The handler's name: the phone engine's is `rlord`, never registered here.
 let shellHandlerName = "rlordShell"
 
-/// Weak, so the content controller doesn't keep the page alive.
-private final class ShellHandler: NSObject, WKScriptMessageHandler {
+/// Weak, so the content controller doesn't keep the page alive. It
+/// answers: the page's `postMessage` returns a promise of the reply.
+@MainActor
+private final class ShellHandler: NSObject, WKScriptMessageHandlerWithReply {
     weak var page: LocalPage?
 
-    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-        MainActor.assumeIsolated {
-            guard let text = message.body as? String else { return }
-            page?.received(text, frame: message.frameInfo)
-        }
+    func userContentController(
+        _ c: WKUserContentController, didReceive message: WKScriptMessage
+    ) async -> (Any?, String?) {
+        guard let text = message.body as? String, let page else { return (nil, nil) }
+        return (await page.received(text, frame: message.frameInfo), nil)
     }
 }
