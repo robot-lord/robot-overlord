@@ -302,8 +302,10 @@ pub async fn run(
         if reattach && go.is_some() && term.is_none() {
             let (t, view) = (target.tmux_session.clone(), view_name());
             let ro = target.read_only;
-            let b = tokio::task::spawn_blocking(move || Bridge::attach(&t, &view, cols, rows, ro))
-                .await;
+            let b = tokio::task::spawn_blocking(move || {
+                Bridge::attach(&t, &view, cols, rows, ro, false)
+            })
+            .await;
             match b {
                 Ok(Ok(b)) => {
                     term = Some(b);
@@ -615,8 +617,10 @@ impl Actor {
                     // The daemon counts this device as showing it now: a
                     // client that can't attach must be closed there.
                     let opened = v["id"].as_str().map(str::to_string);
-                    match tokio::task::spawn_blocking(move || Bridge::attach(&tt, &view, c, r, ro))
-                        .await
+                    match tokio::task::spawn_blocking(move || {
+                        Bridge::attach(&tt, &view, c, r, ro, false)
+                    })
+                    .await
                     {
                         Ok(Ok(b)) => Ok((b, v, t, c, r)),
                         Ok(Err(e)) => {

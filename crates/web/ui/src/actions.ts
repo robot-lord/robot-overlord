@@ -18,6 +18,15 @@ export interface Edit {
   notes: string;
 }
 
+/**
+ * Open the edit form on one field (the desktop page's rename, describe,
+ * notes and tags keys); `n` tells one request from the next.
+ */
+export interface EditRequest {
+  field: keyof Edit;
+  n: number;
+}
+
 /** The form's starting values for a session. */
 export function editOf(s: SessionBase): Edit {
   return {

@@ -15,11 +15,11 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
-use crate::{cmd, web_app};
+use crate::{cmd, web_app, web_e2e};
 
 const UI: &str = "crates/web/ui";
 
-const USAGE: &str = "usage: cargo xtask web install|check|build [--app]|check-app|watch
+const USAGE: &str = "usage: cargo xtask web install|check|build [--app]|check-app|watch|e2e
 
   install       npm ci --ignore-scripts in crates/web/ui (checks Node against .node-version)
   check         types (tsc), lint (oxlint, type-aware), format (biome, check only), tests
@@ -30,12 +30,19 @@ const USAGE: &str = "usage: cargo xtask web install|check|build [--app]|check-ap
   check-app     the built phone page: every file local, no network, its CSP, xterm.js
                 (its terminal) and no LocalTransport
   watch         rebuild dist/ on every change; run a debug rlord-web with
-                RLORD_WEB_ASSETS=crates/web/ui/dist to serve it from disk";
+                RLORD_WEB_ASSETS=crates/web/ui/dist to serve it from disk
+  e2e [--shots DIR] [--grep PATTERN] [--headed]
+                the desktop page in headless Chromium (Playwright) against a demo rlord
+                with stand-in agents; screenshots into target/web-e2e/shots";
 
-pub fn main(args: &[String]) -> Result<()> {
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+pub fn main(all: &[String], invoked_from: &Path) -> Result<()> {
+    let args: Vec<&str> = all.iter().map(String::as_str).collect();
     let ui = PathBuf::from(UI);
     match args.as_slice() {
+        ["e2e", ..] => {
+            let root = std::env::current_dir()?;
+            web_e2e::main(&root, &root.join(UI), &all[1..], invoked_from)
+        }
         ["install"] => install(&ui),
         ["check"] => {
             ensure_installed(&ui)?;
@@ -71,6 +78,8 @@ pub fn main(args: &[String]) -> Result<()> {
 /// Types, lint, format and unit tests, in that order.
 fn check(ui: &Path) -> Result<()> {
     run(ui, "tsc", &["--noEmit", "-p", "."])?;
+    // The browser tests (`web e2e`): Node's types, kept out of the page's.
+    run(ui, "tsc", &["--noEmit", "-p", "test/web-e2e"])?;
     run(ui, "oxlint", &["--type-aware", "--deny-warnings"])?;
     // Without --write: fails on any file biome would change.
     run(ui, "biome", &["format", "."])?;

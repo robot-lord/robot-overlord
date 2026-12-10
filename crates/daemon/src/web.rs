@@ -113,8 +113,11 @@ impl std::error::Error for BadRequest {}
 /// takes it from `web.hello`'s answer); the phone app supports a range
 /// and asks for an update outside it. Within a level, changes are
 /// additive only: `tests/web_api.rs` pins the remote ops and the remote
-/// snapshot's keys against `tests/fixtures/remote_api.json`.
-pub const API: u32 = 2;
+/// snapshot's keys against `tests/fixtures/remote_api.json`. Level 3
+/// dropped `session.new`, `overlord.new_session`'s `resolved` and
+/// `confirmed`, and the `new_session` and `confirm_new_session` commands
+/// (forms hand off to the overlord; none is reopened).
+pub const API: u32 = 3;
 
 /// One browser op: the daemon method it calls ("" when it is answered
 /// here), the only arguments passed on (any others are dropped, so a
@@ -196,6 +199,16 @@ pub const OPS: &[Op] = &[
     op("session.notes", "session.notes", &["ref", "notes"]),
     op("session.tag", "session.tag", &["ref", "add", "remove"]),
     op("session.pin", "session.pin", &["ref", "pinned"]),
+    // The desktop page's details panel: a session's card in rlord's words
+    // (`session_details`), its sub-agents, its event log and the tags in
+    // use. Local: the phone has no details panel.
+    local("session.details", "", &["ref"]).idempotent(),
+    // The Groups tab's group edits (the TUI's `p`, `J`/`K`, `R` on the
+    // group column): the favourite groups in order (the whole list), and
+    // a group renamed on every session. Local: the phone doesn't edit
+    // groups.
+    local("tag.order", "tag.order", &["order"]),
+    local("tag.rename", "tag.rename", &["from", "to"]),
     // Make another agent's overlord the active one.
     op("overlord.switch", "overlord.switch", &["agent"]),
     // What the page (or the device) shows (answered here; see `WebUi`).
@@ -213,17 +226,14 @@ pub const OPS: &[Op] = &[
     op("view.default", "", &[]).idempotent(),
     // The key screen, read-only (keys change only in a terminal).
     local("keys.list", "keys.list", &[]).idempotent(),
+    // The terminal's colours in rlord's `theme` (the desktop page's
+    // xterm.js), both variants of a theme that follows the system.
+    local("term.theme", "", &[]).idempotent(),
     // The forms' look-ups: agents, models and defaults; the repo finder;
     // the code folder as set now and rlord's suggestion.
     op("form.defaults", "session.defaults", &[]).idempotent(),
     op("form.repos", "repo.find", &[]).idempotent(),
     local("form.setup", "", &[]).idempotent(),
-    // The code-folder form's save: what the user confirmed there.
-    local(
-        "form.setup_save",
-        "",
-        &["code_dir", "roots", "create", "allow_home"],
-    ),
     // The describe-a-session form: a request to the overlord.
     op(
         "overlord.new_session",
@@ -239,11 +249,10 @@ pub const OPS: &[Op] = &[
             "prefer",
             "tags",
             "chosen",
-            "resolved",
-            "confirmed",
         ],
     ),
-    // The code-folder form with a description: a request to the overlord.
+    // The code-folder form: a request to the overlord, which saves with
+    // `set_code_folder` (no op saves the folder from a page).
     local(
         "overlord.setup_request",
         "overlord.setup_request",
@@ -253,25 +262,6 @@ pub const OPS: &[Op] = &[
             "code_dir_source",
             "roots",
             "roots_source",
-        ],
-    ),
-    // The manual form's launch. The overlord's background for a session it
-    // proposed comes from the daemon (`proposal`), never from the page.
-    op(
-        "session.new",
-        "",
-        &[
-            "repo",
-            "project",
-            "name",
-            "branch",
-            "agent",
-            "model",
-            "workspace",
-            "prompt",
-            "base",
-            "prefer",
-            "proposal",
         ],
     ),
     op(
@@ -320,10 +310,12 @@ const PASSIVE: &[&str] = &[
     "page.pending",
     "view.default",
     "keys.list",
+    "term.theme",
     "form.defaults",
     "form.repos",
     "form.setup",
     "session.messages",
+    "session.details",
     // (Opened when a view shows: on a reconnect too.)
     "pane.open",
     "device.list",
@@ -466,6 +458,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
     match found.op {
         "snapshot" => snapshot(d, &args, via),
         "session.messages" => session_messages(d, &args),
+        "session.details" => session_details(d, &args),
         "device.list" => crate::relay::status(d),
         "device.pair" => crate::relay::pair(d),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
@@ -477,13 +470,12 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "page.report" => d.web_ui().report(page, &args),
         "page.pending" => Ok(pending(d)),
         "view.default" => crate::ui::default_view(d),
+        "term.theme" => Ok(term_theme(&d.config().theme)),
         "form.setup" => Ok(json!({
             "status": crate::setup::status(d)?,
             "suggest": crate::setup::suggest(d, &json!({}))?,
         })),
-        "form.setup_save" => crate::setup::apply(d, &args),
         "overlord.new_session" => d.rpc(found.method, folder_request(args)),
-        "session.new" => launch(d, args),
         // A session the list doesn't show: labelled as rows are.
         "session.get" => d.rpc(found.method, args).map(|mut s| {
             label(&mut s);
@@ -491,6 +483,35 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         }),
         _ => d.rpc(found.method, args),
     }
+}
+
+/// Op `term.theme`: config `theme` as a terminal's colours
+/// (`Palette::terminal`) and the desktop page's around it
+/// (`Palette::page`), for a dark and a light system: the same palette
+/// twice unless `theme` is a family that follows the system's appearance
+/// (`follows`), which the page reads from the browser's.
+fn term_theme(theme: &str) -> Value {
+    use rlord_core::themes;
+    let variant = |dark: bool| {
+        let p = themes::resolve(theme, dark);
+        let colors: serde_json::Map<String, Value> = p
+            .terminal()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        let page: serde_json::Map<String, Value> = p
+            .page()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        json!({"name": p.name, "dark": p.dark, "colors": colors, "page": page})
+    };
+    json!({
+        "theme": theme,
+        "follows": themes::follows_system(theme),
+        "dark": variant(true),
+        "light": variant(false),
+    })
 }
 
 /// Op `session.resume {ref}`: make sure the session runs (a stopped one is
@@ -537,30 +558,6 @@ fn folder_request(mut args: Value) -> Value {
         args["workspace"] = json!(false);
     }
     args
-}
-
-/// Op `session.new`: the manual form's launch. With `proposal` (a session
-/// the overlord proposed), the overlord's background and related sessions
-/// come from the daemon's copy, and the session is told the overlord
-/// launched it.
-fn launch(d: &Daemon, args: Value) -> Result<Value> {
-    d.rpc("session.new", launch_params(d, args)?)
-}
-
-/// `launch`'s parameters for `session.new`.
-fn launch_params(d: &Daemon, mut args: Value) -> Result<Value> {
-    let id = args
-        .as_object_mut()
-        .and_then(|o| o.remove("proposal"))
-        .and_then(|p| p.as_str().map(str::to_string))
-        .filter(|p| !p.is_empty());
-    if let Some(id) = id {
-        let kept = crate::ui::proposal(d, &id)?;
-        args["context"] = kept["context"].clone();
-        args["related"] = kept["related"].clone();
-        args["by_overlord"] = json!(true);
-    }
-    Ok(args)
 }
 
 /// Op `snapshot {view, rev}`: everything the list draws, in one answer.
@@ -682,6 +679,132 @@ pub fn session_messages(d: &Daemon, args: &Value) -> Result<Value> {
                       "conversation": s.agent_session});
     let (messages, more) = messages_of(path, before, limit, "the session's")?;
     Ok(json!({"session": head, "messages": messages, "more": more}))
+}
+
+/// At most this many sub-agents and events in `session.details`.
+const DETAILS_AGENTS: usize = 8;
+const DETAILS_EVENTS: i64 = 50;
+/// A sub-agent's result and an event's payload, clipped to this many
+/// characters (one line each).
+const DETAILS_TEXT: usize = 160;
+
+/// Op `session.details {ref}`: what the desktop page's details panel
+/// shows beyond a list row, built here so the page doesn't word it: the
+/// session (labelled, as `session.get`), `card` (rows of `{key, text}`
+/// in the TUI card's and `rlord show`'s words: the status, shells,
+/// Remote Control, Codex's shared server, lineage, sub-agents),
+/// `subagents` (the latest first), `events` (the event log, the latest
+/// first, each payload as one clipped line) and `tags` (every tag in use,
+/// archived sessions included, with its count: the tags editor's
+/// suggestions, as the TUI's).
+fn session_details(d: &Daemon, args: &Value) -> Result<Value> {
+    let r = methods::p_str(args, "ref")?;
+    let mut s = d.rpc("session.get", json!({"ref": r}))?;
+    label(&mut s);
+    let id = s["id"].as_str().unwrap_or_default().to_string();
+    let agents = d.rpc("session.subagents", json!({"ref": id}))?;
+    let agents: Vec<Value> = agents.as_array().cloned().unwrap_or_default();
+    let events = d.rpc("session.log", json!({"ref": id, "limit": DETAILS_EVENTS}))?;
+    let tags = d.rpc("tag.list", json!({"archived": true}))?["groups"].clone();
+    let card = card(&s, &agents, rlord_core::types::now_ms());
+    let subagents: Vec<Value> = agents
+        .iter()
+        .rev()
+        .take(DETAILS_AGENTS)
+        .map(|a| {
+            json!({
+                "agent_type": a["agent_type"],
+                "description": a["description"],
+                "started_at": a["started_at"],
+                "finished_at": a["finished_at"],
+                "result": one_line(a["result"].as_str().unwrap_or_default()),
+            })
+        })
+        .collect();
+    let events: Vec<Value> = events
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|e| {
+            let text = match &e["payload"] {
+                Value::Null => String::new(),
+                Value::Object(o) if o.is_empty() => String::new(),
+                Value::Object(o) => one_line(
+                    &o.iter()
+                        .map(|(k, v)| match v {
+                            Value::String(t) => format!("{k}: {t}"),
+                            v => format!("{k}: {v}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+                p => one_line(&p.to_string()),
+            };
+            json!({"ts": e["ts"], "kind": e["kind"], "text": text})
+        })
+        .collect();
+    Ok(json!({
+        "session": s,
+        "card": card,
+        "subagents": subagents,
+        "events": events,
+        "tags": if tags.is_array() { tags } else { json!([]) },
+    }))
+}
+
+/// The details card's rows in words, from an annotated session row and
+/// its sub-agents (`session.subagents`, oldest first).
+fn card(s: &Value, agents: &[Value], now: i64) -> Vec<Value> {
+    use rlord_core::statuswords;
+    let mut v: Vec<Value> = statuswords::describe_status(s, now)
+        .into_iter()
+        .map(|(key, text)| json!({"key": key, "text": text}))
+        .collect();
+    if let Some((_, mut text)) = statuswords::remote_words(&s["remote"]) {
+        if let Some(url) = s["remote"]["url"]
+            .as_str()
+            .filter(|_| s["remote"]["state"] == "on")
+        {
+            text = format!("{text} {url}");
+        }
+        v.push(json!({"key": "remote", "text": text}));
+    }
+    if s["codex_daemon"] == true {
+        v.push(json!({"key": "codex",
+            "text": "on Codex's shared server: its turn goes on when the pane closes."}));
+    }
+    if s["forked_from"].is_string() {
+        let from = s["forked_from_name"]
+            .as_str()
+            .unwrap_or("a session that's gone");
+        v.push(json!({"key": "forked", "text": format!("from {from}")}));
+    }
+    let forks: Vec<&str> = s["forks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["name"].as_str())
+        .collect();
+    if !forks.is_empty() {
+        v.push(json!({"key": "forks", "text": forks.join(", ")}));
+    }
+    if !agents.is_empty() {
+        let running = agents.iter().filter(|a| a["finished_at"].is_null()).count();
+        v.push(json!({"key": "agents",
+            "text": format!("{} total · {running} running", agents.len())}));
+    }
+    v
+}
+
+/// The first line of `s`, at most `DETAILS_TEXT` characters.
+fn one_line(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= DETAILS_TEXT {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(DETAILS_TEXT - 1).collect();
+    format!("{cut}…")
 }
 
 /// The last `limit` messages of the transcript at `path` (those before
@@ -845,9 +968,7 @@ pub struct Parked {
 }
 
 /// The forms a page may say it has open.
-const FORMS: &[&str] = &[
-    "describe", "confirm", "manual", "fork", "setup", "keys", "devices",
-];
+const FORMS: &[&str] = &["describe", "fork", "setup", "keys", "devices"];
 
 impl WebUi {
     /// `web.pages`: the pages open now. New ones are added, missing ones
@@ -1569,9 +1690,11 @@ mod tests {
                 "snapshot",
                 "session.get",
                 "overlord.ensure",
+                "session.details",
                 "page.report",
                 "view.default",
                 "keys.list",
+                "term.theme",
                 "form.defaults",
                 "form.repos",
                 "form.setup",
@@ -1584,7 +1707,6 @@ mod tests {
         for o in [
             "overlord.ask",
             "overlord.new_session",
-            "session.new",
             "session.stop",
             "page.pending",
             "device.leave",
@@ -1613,50 +1735,26 @@ mod tests {
         );
     }
 
-    /// A browser can't set what only trusted callers set: the overlord's
-    /// background, its role, extra agent arguments; those come from the
-    /// daemon's copy of the proposal.
+    /// A browser can't set what only trusted callers set: a fork's
+    /// background, or a form request's old reopened-form fields.
     #[test]
-    fn a_launch_takes_only_the_forms_fields() {
-        let d = Daemon::new(
-            rlord_core::db::Db::open_in_memory().unwrap(),
-            Default::default(),
-        );
-        let got = filtered(
-            op_named("session.new"),
-            &json!({"repo": "/r", "name": "n", "extra_args": ["--danger"], "role": "overlord",
-                    "by_overlord": true, "context": "mine", "related": ["x"],
-                    "tmux_name": "t", "hooks_work": true, "remote_control": true}),
-        );
-        assert_eq!(got, json!({"repo": "/r", "name": "n"}));
-        assert_eq!(launch_params(&d, got.clone()).unwrap(), got);
-        // A proposal's background is the daemon's.
-        d.proposals.lock().unwrap().push_back((
-            "p1".into(),
-            json!({"context": "the overlord's", "related": ["a1"]}),
-        ));
-        let p = launch_params(&d, json!({"repo": "/r", "proposal": "p1"})).unwrap();
-        assert_eq!(
-            p,
-            json!({"repo": "/r", "context": "the overlord's", "related": ["a1"], "by_overlord": true})
-        );
-        assert!(launch_params(&d, json!({"proposal": "p9"})).is_err());
+    fn ops_take_only_the_forms_fields() {
         let f = filtered(
             op_named("session.fork"),
             &json!({"ref": "a", "prompt": "p", "context": "c", "related": ["b"], "model": "m",
                     "branch": "b", "description": "d", "workspace": true}),
         );
         assert_eq!(f, json!({"ref": "a", "prompt": "p", "workspace": true}));
-        let s = filtered(
-            op_named("form.setup_save"),
-            &json!({"code_dir": "/c", "skip": true, "roots": "follow"}),
-        );
-        assert_eq!(s, json!({"code_dir": "/c", "roots": "follow"}));
         let r = filtered(
             op_named("overlord.new_session"),
-            &json!({"description": "d", "request_id": "r1"}),
+            &json!({"description": "d", "request_id": "r1", "resolved": ["repo"],
+                    "confirmed": true}),
         );
         assert_eq!(r, json!({"description": "d"}));
+        // No op saves the code folder or launches a session from a page.
+        for gone in ["form.setup_save", "session.new"] {
+            assert!(OPS.iter().all(|o| o.op != gone), "{gone}");
+        }
     }
 
     /// A plain folder goes to the overlord as the TUI's form sends one.

@@ -15,6 +15,7 @@ mod build;
 mod bump;
 mod check_deps;
 mod cmd;
+mod demo;
 mod demo_claude;
 mod demo_wrap;
 mod dev_daemon;
@@ -29,9 +30,12 @@ mod screenshots;
 mod smoke;
 mod tap;
 mod tools;
+mod ui_shots;
+mod ui_shots_page;
 mod version;
 mod web;
 mod web_app;
+mod web_e2e;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -52,9 +56,9 @@ usage: cargo xtask <task>
       the relay's container image (amd64, arm64) from a release's relay tarballs
   check-deps
       fail if the rlord binary depends on network code (the web plugin's)
-  web install|check|build [--app]|check-app|watch
+  web install|check|build [--app]|check-app|watch|e2e
       the web plugin's page (crates/web/ui) and the phone app's (--app): install its
-      pinned tools, check, build
+      pinned tools, check, build; e2e: the desktop page in a browser against a demo
   e2e vectors [--check] | wasm | test-wasm
       the end-to-end crypto core's test vectors and WASM build (crates/e2e)
   app bindings | core-ios | ios [--sim [NAME] | --device ID] | test-ios [--unit]
@@ -73,6 +77,9 @@ usage: cargo xtask <task>
       install rlord on fresh Linux containers and run it end to end (Docker)
   screenshots --website DIR [--out DIR]
       phone-sized screenshots of the demo into the website's public/img
+  ui-shots [--tui] [--web] [--base REF] [--notes FILE] [--no-clips] [--out DIR] [--keep]
+      the terminal UI and the desktop web page, dark and light (and REF's beside them),
+      on one review page
   demo-wrap COLS
       wrap the demo's stand-in screens (stdin) to COLS columns
   fake-model [--port N] [--delay-ms MS] [--dump DIR]
@@ -121,13 +128,14 @@ fn main() -> ExitCode {
         "dev-daemon" => dev_daemon::main(rest),
         "check-version-bump" => bump::main(rest),
         "check-deps" => check_deps::main(rest),
-        "web" => web::main(rest),
+        "web" => web::main(rest, &invoked_from),
         "e2e" => e2e::main(rest),
         "app" => app::main(rest),
         "update-tap" => tap::main(rest, &invoked_from),
         "publish-crates" => publish::main(rest),
         "release-preflight" => preflight::main(rest),
         "screenshots" => screenshots::main(rest, &invoked_from),
+        "ui-shots" => ui_shots::main(rest, &invoked_from),
         "fresh-install" => fresh_install::main(rest, &invoked_from),
         "demo-wrap" => demo_wrap::main(rest),
         "fake-model" => fake_model::main(rest),

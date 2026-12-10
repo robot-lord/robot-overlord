@@ -591,7 +591,6 @@ textarea {
 }
 .form .wide .field-name,
 .form .hints-note,
-.form .background,
 .form .blocker,
 .form .err,
 .form .buttons {
@@ -620,17 +619,16 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.owner {
+.owner,
+.optional {
   display: block;
   font-size: 11px;
 }
 .owner-yours {
   color: var(--ok);
 }
-.owner-overlords {
-  color: var(--accent);
-}
-.owner-default {
+.owner-default,
+.optional {
   color: var(--dim);
 }
 .note {
@@ -647,16 +645,6 @@ textarea {
   border: 0;
   text-decoration: underline;
   cursor: pointer;
-}
-.readonly {
-  white-space: pre-wrap;
-  margin: 4px 0;
-  padding: 6px 8px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  max-height: 160px;
-  overflow: auto;
 }
 .blocker {
   color: var(--warn);
@@ -756,4 +744,8 @@ textarea {
   height: auto;
   display: block;
   margin: 0 auto 6px;
+}
+/* One muted line under a form's title: where the form goes. */
+.form-lead {
+  margin: 2px 0 10px;
 }

@@ -5,6 +5,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import type { EditRequest } from "../actions";
 import { type Runner, SessionActions, useRunner } from "../components/Actions";
 import { Icon, ICON } from "../components/icons";
 import { Status, Work } from "../components/Status";
@@ -57,9 +58,18 @@ export function Session({
   body,
   compact = false,
   trail,
+  edit,
+  line,
 }: {
   store: Store;
   id: string;
+  /**
+   * One slim line in place of the header and the buttons (the desktop
+   * page: they go in its menu); the edit form still opens under it.
+   */
+  line?: (s: SessionBase, act: Runner) => ComponentChildren;
+  /** Open the edit form on a field (the desktop page's keys). */
+  edit?: EditRequest | null | undefined;
   /**
    * Below the buttons: the pane. `details` is the session's facts and
    * buttons, for a compact view to place (else they are above).
@@ -123,7 +133,16 @@ export function Session({
       <Work s={s} />
     </>
   );
-  const actions = <SessionActions s={s} r={act} onFork={() => openFork(store, s)} />;
+  if (line) {
+    return (
+      <section class="view">
+        {line(s, act)}
+        <SessionActions s={s} r={act} edit={edit} bare />
+        {body(s, act, null)}
+      </section>
+    );
+  }
+  const actions = <SessionActions s={s} r={act} onFork={() => openFork(store, s)} edit={edit} />;
   if (compact) {
     const details = (
       <div class="details">

@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Cell, ListState, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
+mod autoresume;
 mod forkform;
 mod groups;
 mod importoffer;
@@ -31,6 +32,7 @@ mod setupform;
 pub mod statustext;
 mod tagsform;
 mod theme;
+mod timed;
 use groups::Tab;
 use newform::NewForm;
 pub use overlay::run as run_overlay;
@@ -44,14 +46,20 @@ use rlord_core::tmux;
 use rlord_core::usage::{Usage, UsageMetric};
 use rlord_daemon::client_call;
 
-pub fn run(config: Config) -> Result<()> {
+/// `notice`: said in the status line at the start (a warning from the
+/// start-up checks, e.g. the overlord key is taken).
+pub fn run(config: Config, notice: Option<String>) -> Result<()> {
     // Start (or upgrade) the daemon, failing with a readable error before
     // touching the terminal.
     rlord_daemon::autostart::ensure_daemon(&paths::socket_path())?;
     let keys = KeyMap::from_config(&config.keys)?;
     let rx = spawn_subscriber();
     let mut terminal = init_terminal();
-    let result = App::new(rx, config, keys).run(&mut terminal);
+    let mut app = App::new(rx, config, keys);
+    if let Some(n) = notice {
+        app.status_line = n;
+    }
+    let result = app.run(&mut terminal);
     restore_terminal();
     result
 }
@@ -136,6 +144,8 @@ fn restore_terminal() {
 enum Push {
     Changed,
     Ui(Value),
+    /// The daemon's update check found a new newest release.
+    Update,
 }
 
 /// A line of the daemon's push stream as the TUI takes it: a UI command
@@ -146,6 +156,7 @@ fn push_of(line: &str) -> Option<Push> {
     match v["notify"].as_str() {
         Some("ui") if v["to"] == "web" || v["to"] == "device" => None,
         Some("ui") => Some(Push::Ui(v["cmd"].clone())),
+        Some("update") => Some(Push::Update),
         _ => Some(Push::Changed),
     }
 }
@@ -194,8 +205,7 @@ enum Mode {
     RenameGroup(String),
     NewSession(Box<NewForm>),
     OverlordSetup(Box<overlord::Setup>),
-    /// The code-folder form (first run, `:setup`, the overlord's
-    /// `confirm_setup`).
+    /// The code-folder form (first run, `:setup`).
     Setup(Box<setupform::SetupForm>),
     /// The fork form (`f`).
     Fork(Box<forkform::ForkForm>),
@@ -203,9 +213,12 @@ enum Mode {
     RemoteOffer(Box<overlord::RemoteOffer>),
     /// The active overlord is out of usage: switch to another agent's?
     LimitSwitch(Box<overlord::LimitSwitch>),
+    /// The one-time `[limits] auto_resume` question (`autoresume`).
+    /// (When first drawn: keys right after are dropped.)
+    AutoResume(timed::Shown),
     /// Initial setup: import existing sessions? (`importoffer`).
-    /// (When it opened: keys right after are dropped.)
-    ImportOffer(std::time::Instant),
+    /// (When first drawn: keys right after are dropped.)
+    ImportOffer(timed::Shown),
     /// "Quit rlord?" — quitting is deliberate (y/enter), anything else stays.
     ConfirmQuit,
     /// The cheat sheet (`?`).
@@ -291,21 +304,26 @@ struct App {
     conv_text: Option<(String, String)>,
     /// Session to select once the next refresh lands (set by the overlord).
     pending_select: Option<String>,
-    /// The overlord asked to open the code-folder form while the user was
-    /// busy in another one: `:setup` opens it then.
-    pending_setup: Option<Value>,
     /// The code-folder form's suggestion, being worked out on another
     /// thread (`App::open_setup`).
     setup_rx: Option<mpsc::Receiver<Value>>,
     /// The first-run code-folder form was put off (Esc) this run: closing
     /// another dialog doesn't reopen it (`check_setup`).
     setup_put_off: bool,
+    /// The auto-resume question was asked (or put off) this run.
+    auto_resume_asked: bool,
+    /// The question is due: it opens once nothing else is (`poll_auto_resume`).
+    auto_resume_pending: bool,
+    /// Why the last auto-resume answer wasn't saved.
+    auto_resume_error: Option<String>,
     /// The import offer was looked for this run (`start_import_offer`).
     import_offer_checked: bool,
     /// The offer applies, waiting for nothing else to be open.
     import_offer_ready: bool,
+    /// The session manager the offer names (Agent Deck), when installed.
+    import_offer_from: Option<String>,
     /// A `y` on its way to the overlord (`poll_import_offer`).
-    import_send: Option<mpsc::Receiver<Result<(), String>>>,
+    import_send: Option<mpsc::Receiver<Result<Value, String>>>,
     /// `setup.import_offer` on its way (None inside: not reached).
     import_offer_rx: Option<mpsc::Receiver<Option<Value>>>,
     /// Why the last `y` wasn't sent, shown when the offer reopens.
@@ -332,15 +350,19 @@ struct App {
     fork_send: Option<forkform::ForkSend>,
     /// That form with its error, to reopen once nothing else is open.
     fork_retry: Option<Box<forkform::ForkForm>>,
-    /// A manual-form launch on its way (`session.new` may fetch for a few
-    /// seconds: never on this thread), and the form it came from
-    /// (`poll_launch`).
-    launch_send: Option<newform::LaunchSend>,
-    /// That form, to reopen with its error once nothing else is open.
-    launch_retry: Option<Box<newform::NewForm>>,
-    /// The sent form's (first run, overlay after), for the overlord's
-    /// answer (`open_setup_from`).
-    setup_reply_flags: Option<(bool, bool)>,
+    /// An `n` form's request on its way to the overlord (a stopped one
+    /// takes a while to start), and the form it came from
+    /// (`poll_request`).
+    request_send: Option<newform::RequestSend>,
+    /// `n` forms whose request wasn't delivered, oldest first, each to
+    /// reopen with its error once nothing else is open.
+    request_retry: std::collections::VecDeque<Box<newform::NewForm>>,
+    /// The overlay asked for (`show_overlord`, `land_in_overlord`): only
+    /// its error is said.
+    landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
+    /// Tests: the daemon calls made, and canned answers (no socket).
+    #[cfg(test)]
+    rpc: TestRpc,
     /// The selection as last saved with the daemon (kept across restarts).
     saved_sel: Option<String>,
     /// Last view reported to the daemon (so the overlord sees what we show).
@@ -367,6 +389,13 @@ struct App {
     preview_scroll: usize,
     preview_scroll_max: std::cell::Cell<usize>,
     preview_len: usize,
+    /// The newest rlord release the daemon's daily check found
+    /// (`update.status`), and when it was last asked: the header says
+    /// when it's newer than this TUI.
+    update_latest: Option<String>,
+    update_asked: Option<Instant>,
+    /// How this copy of rlord is updated (by how it was installed).
+    update_command: &'static str,
 }
 
 impl App {
@@ -410,13 +439,19 @@ impl App {
             conv_sel: 0,
             conv_text: None,
             pending_select: None,
-            pending_setup: None,
             setup_rx: None,
-            launch_send: None,
-            launch_retry: None,
+            request_send: None,
+            request_retry: Default::default(),
+            landing: None,
+            #[cfg(test)]
+            rpc: TestRpc::default(),
             setup_put_off: false,
+            auto_resume_asked: false,
+            auto_resume_pending: false,
+            auto_resume_error: None,
             import_offer_checked: false,
             import_offer_ready: false,
+            import_offer_from: None,
             import_send: None,
             import_offer_rx: None,
             import_offer_error: None,
@@ -428,7 +463,6 @@ impl App {
             setup_retry: None,
             fork_send: None,
             fork_retry: None,
-            setup_reply_flags: None,
             saved_sel: None,
             reported_view: Value::Null,
             hits: Default::default(),
@@ -439,17 +473,49 @@ impl App {
             preview_scroll: 0,
             preview_scroll_max: Default::default(),
             preview_len: 0,
+            update_latest: None,
+            update_asked: None,
+            update_command: rlord_core::releases::Install::own().command(),
         }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Option<Value> {
-        match client_call(&paths::socket_path(), method, params) {
+        #[cfg(not(test))]
+        let r = client_call(&paths::socket_path(), method, params);
+        // (Tests never reach a daemon: recorded, and answered from
+        // `rpc.answers` or as if no daemon ran.)
+        #[cfg(test)]
+        let r = self.rpc.call(method, params);
+        match r {
             Ok(v) => Some(v),
             Err(e) => {
                 self.status_line = format!("error: {e:#}");
                 None
             }
         }
+    }
+
+    /// `method` on another thread, so the list never waits on it (the
+    /// overlord may be starting): its answer comes on the receiver.
+    fn spawn_call(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> mpsc::Receiver<std::result::Result<Value, String>> {
+        let (tx, rx) = mpsc::channel();
+        // (Tests: recorded with its sender, for the test to answer.)
+        #[cfg(test)]
+        self.rpc.spawned.push((method.to_string(), params, tx));
+        #[cfg(not(test))]
+        {
+            let method = method.to_string();
+            std::thread::spawn(move || {
+                let r = client_call(&paths::socket_path(), &method, params)
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+            });
+        }
+        rx
     }
 
     /// Make `agent`'s overlord the active one (the row's menu,
@@ -601,6 +667,9 @@ impl App {
                     self.overlord_rows = 1;
                 }
             }
+            // A session is limited and auto-resume isn't chosen: ask once.
+            self.offer_auto_resume();
+            self.close_answered_auto_resume();
             let n = self.sessions.len();
             let sel = self.table.selected().unwrap_or(0);
             let at = keep
@@ -618,8 +687,31 @@ impl App {
             }
         }
         self.report_view();
+        self.ask_update_status();
         self.dirty = false;
         self.refresh_preview();
+    }
+
+    /// The daemon's newest known release (`update.status`): at the first
+    /// refresh, then at most every `UPDATE_ASK`, and right after the daemon
+    /// says it found a new one (`Push::Update`). Quiet on failure (an
+    /// older daemon has no such method).
+    fn ask_update_status(&mut self) {
+        if self.update_asked.is_some_and(|t| t.elapsed() < UPDATE_ASK) {
+            return;
+        }
+        let r = client_call(&paths::socket_path(), "update.status", json!({}));
+        self.took_update_status(r);
+    }
+
+    /// `update.status`'s answer: kept, and the next ask waits
+    /// `UPDATE_ASK`. A failed call waits for nothing (the next refresh
+    /// asks again).
+    fn took_update_status(&mut self, r: Result<Value>) {
+        if let Ok(v) = r {
+            self.update_asked = Some(Instant::now());
+            self.update_latest = v["latest"].as_str().map(str::to_string);
+        }
     }
 
     /// Tell the daemon what the list shows (and whether the overlord is up),
@@ -937,8 +1029,11 @@ impl App {
             let mut pushed = false;
             while let Ok(p) = self.rx.try_recv() {
                 pushed = true;
-                if let Push::Ui(cmd) = p {
-                    self.handle_ui_cmd(cmd);
+                match p {
+                    Push::Ui(cmd) => self.handle_ui_cmd(cmd),
+                    // Asked for at the refresh this push brings.
+                    Push::Update => self.update_asked = None,
+                    Push::Changed => {}
                 }
             }
             if pushed {
@@ -948,8 +1043,10 @@ impl App {
             if self.poll_setup()
                 || self.poll_setup_send()
                 || self.poll_fork()
-                || self.poll_launch()
+                || self.poll_request()
+                || self.poll_landing()
                 || self.poll_import_offer()
+                || self.poll_auto_resume()
             {
                 self.dirty = true;
             }
@@ -988,6 +1085,7 @@ impl App {
             Mode::OverlordUpgrade(u) => self.handle_upgrade(k, u),
             Mode::RemoteOffer(o) => self.handle_remote_offer(k, o),
             Mode::LimitSwitch(l) => self.handle_limit_switch(k, l),
+            Mode::AutoResume(t) => self.handle_auto_resume(k, t),
             Mode::ImportOffer(t) => self.handle_import_offer(k, t),
             Mode::Help => {}
             Mode::Command(l) => self.handle_launcher(k, l, terminal)?,
@@ -1175,8 +1273,7 @@ impl App {
                 Tab::Groups => Tab::Sessions,
             }),
             Action::Tags => self.open_tags_form(),
-            Action::New => self.open_new_form(newform::FormKind::Overlord),
-            Action::NewManual => self.open_new_form(newform::FormKind::Manual),
+            Action::New => self.open_new_form(),
             Action::Fork => self.open_fork_form(),
             // Esc peels one layer (`esc_target`).
             Action::Cancel => match self.esc_target() {
@@ -1589,7 +1686,8 @@ impl App {
             Mode::OverlordUpgrade(u) => self.draw_upgrade(f, u),
             Mode::RemoteOffer(o) => self.draw_remote_offer(f, o),
             Mode::LimitSwitch(l) => self.draw_limit_switch(f, l),
-            Mode::ImportOffer(_) => self.draw_import_offer(f),
+            Mode::AutoResume(t) => self.draw_auto_resume(f, t),
+            Mode::ImportOffer(t) => self.draw_import_offer(f, t),
             Mode::ConfirmQuit => self.draw_confirm_quit(f),
             Mode::Help => self.draw_help(f),
             Mode::Command(l) => self.draw_launcher(f, l),
@@ -2478,7 +2576,7 @@ impl App {
         let prompt = match &self.mode {
             Mode::Normal => None,
             Mode::Filter(b) => Some(format!(
-                "search: {b}▏   (enter: jump · tab: keep filter · esc: clear · status:needs|turn|bg|working|limited · tag: · proj:)"
+                "search: {b}▏   (enter: jump · tab: keep filter · esc: clear · status:needs|turn|bg|working|limited|error · tag: · proj:)"
             )),
             Mode::Rename(b) => Some(format!("rename: {b}▏")),
             Mode::Describe(b) => Some(format!("description: {b}▏   (enter: save · esc: cancel)")),
@@ -2497,6 +2595,7 @@ impl App {
             | Mode::ImportOffer(_) => {
                 Some("overlord — see dialog".to_string())
             }
+            Mode::AutoResume(_) => Some("auto-resume — see dialog".to_string()),
             Mode::Setup(_) => Some("code folder — see form".to_string()),
             Mode::Fork(_) => Some("fork — see form".to_string()),
             Mode::Help => Some("help: any key closes".to_string()),
@@ -2813,10 +2912,7 @@ fn usage_details(u: &Value) -> String {
 /// The status a row shows (the daemon's `shown_status`; the stored one for
 /// a row without it).
 fn shown(s: &Value) -> &str {
-    s["shown_status"]
-        .as_str()
-        .or(s["status"].as_str())
-        .unwrap_or("-")
+    rlord_core::statuswords::shown(s)
 }
 
 /// Whether the hovered session `id` is still the list row `hit` (what is
@@ -2986,6 +3082,63 @@ fn edit_in_editor(
     };
     let _ = std::fs::remove_file(&path);
     r
+}
+
+/// A background call's answer (`App::spawn_call`), once it has come:
+/// None while it hasn't; a sender gone without one reads as `lost`.
+fn try_reply<T>(
+    rx: &mpsc::Receiver<std::result::Result<T, String>>,
+    lost: &str,
+) -> Option<std::result::Result<T, String>> {
+    match rx.try_recv() {
+        Ok(r) => Some(r),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(lost.into())),
+    }
+}
+
+/// Tests' stand-in for the daemon socket (`App::call`, `App::spawn_call`).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestRpc {
+    /// Calls made on the UI thread.
+    pub calls: Vec<(String, Value)>,
+    /// What those calls answer, by method (missing: an error).
+    pub answers: std::collections::HashMap<String, Value>,
+    /// Calls made on another thread, with the sender to answer each.
+    #[allow(clippy::type_complexity)]
+    pub spawned: Vec<(
+        String,
+        Value,
+        mpsc::Sender<std::result::Result<Value, String>>,
+    )>,
+}
+
+#[cfg(test)]
+impl TestRpc {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.calls.push((method.to_string(), params));
+        self.answers
+            .get(method)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no daemon in tests"))
+    }
+
+    /// The methods called on another thread, in order.
+    pub fn spawned_methods(&self) -> Vec<&str> {
+        self.spawned.iter().map(|(m, ..)| m.as_str()).collect()
+    }
+
+    /// The overlay was asked for the way a form's request lands the user
+    /// in the overlord: forced open (never the toggle), off the UI thread.
+    pub fn landed(&self) -> bool {
+        let forced = self
+            .spawned
+            .iter()
+            .any(|(m, p, _)| m == "ui.overlord" && p["show"] == true && p["landing"] == true);
+        let waited = self.calls.iter().any(|(m, _)| m == "ui.overlord");
+        forced && !waited
+    }
 }
 
 /// The session list's column widths, shared by the list (what to draw) and
@@ -3177,6 +3330,9 @@ fn is_overlord_role(s: &Value) -> bool {
     rlord_daemon::overlord::is_overlord_role(s["role"].as_str().unwrap_or(""))
 }
 
+/// Between two asks for the newest release (the daemon checks daily).
+const UPDATE_ASK: Duration = Duration::from_secs(10 * 60);
+
 /// How long the highlight must rest before its preview loads.
 const PREVIEW_SETTLE: Duration = Duration::from_millis(80);
 
@@ -3212,7 +3368,6 @@ enum Action {
     Bottom,
     Attach,
     New,
-    NewManual,
     Fork,
     Restart,
     Stop,
@@ -3357,7 +3512,6 @@ impl KeyMap {
             (Action::Bottom, &k.bottom),
             (Action::Attach, &k.attach),
             (Action::New, &k.new),
-            (Action::NewManual, &k.new_manual),
             (Action::Fork, &k.fork),
             (Action::Restart, &k.restart),
             (Action::Stop, &k.stop),

@@ -33,7 +33,9 @@ const SESSION_COLS: &str = "id, name, name_locked, agent, agent_session, agent_s
      repo_path, workspace_path, branch, description, notes, launch_spec, role, summary, summary_at, \
      last_rlord_msg_at, forked_from, \
      (SELECT p.name FROM sessions p WHERE p.id = sessions.forked_from), \
-     last_viewed_at, attention_reason";
+     last_viewed_at, attention_reason, \
+     (SELECT l.name FROM sessions l WHERE json_valid(sessions.launch_spec) \
+        AND l.id = json_extract(sessions.launch_spec, '$.launched_by'))";
 
 /// The first string after every one that starts with `prefix` (its last
 /// character bumped). None: no such string (empty, or ends in the last
@@ -53,6 +55,15 @@ fn prefix_end(prefix: &str) -> Option<String> {
 /// conversation), is archived, deleted, or found dead at a reconcile.
 pub fn overlay_end_key(id: &str) -> String {
     format!("overlay_end:{id}")
+}
+
+/// kv key: session `id`'s last start failed (its pane died while it was
+/// still `starting`): `{at, exit, text}`, set by
+/// `rlord_daemon::discover::stop_from_pane`. It is shown as `error`
+/// while stored `stopped`. Dropped when it takes any live status again,
+/// is archived, or is deleted.
+pub fn start_failed_key(id: &str) -> String {
+    format!("start_failed:{id}")
 }
 
 /// An attention entry the log leaves open (`Db::open_attention_entries`).
@@ -1093,6 +1104,24 @@ impl Db {
         Ok(())
     }
 
+    /// Repoint session `id` at another folder (it moved: its agent files
+    /// the conversation there now). `rlord_daemon::moves`.
+    pub fn set_place(
+        &self,
+        id: &str,
+        project_path: &str,
+        repo_path: Option<&str>,
+        workspace_path: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET project_path = ?2, repo_path = ?3, workspace_path = ?4, \
+               branch = ?5 WHERE id = ?1",
+            params![id, project_path, repo_path, workspace_path, branch],
+        )?;
+        Ok(())
+    }
+
     pub fn set_launch_spec(&self, id: &str, spec: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE sessions SET launch_spec = ?2 WHERE id = ?1",
@@ -1117,11 +1146,26 @@ impl Db {
         if n > 0 && status == Status::Starting {
             self.kv_delete(&overlay_end_key(id))?;
         }
+        // A failed start is over once it runs again (any live status).
+        if n > 0 && status != Status::Stopped {
+            self.kv_delete(&start_failed_key(id))?;
+        }
         if n > 0 && status == Status::Stopped {
             // A sub-agent can't outlive its session's agent process.
             self.close_open_subagents(Some(id), ts)?;
         }
         Ok(n > 0)
+    }
+
+    /// A (re)start of session `id`, already `starting`: its state time is
+    /// now (`set_status` stamps it only on a change), so a failed start is
+    /// told by this start's time.
+    pub fn restamp_start(&self, id: &str, ts: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET last_state_change_at = ?2 WHERE id = ?1 AND status = 'starting'",
+            params![id, ts],
+        )?;
+        Ok(())
     }
 
     /// Mark sub-agents still open as finished, for one stopped session or
@@ -1181,6 +1225,7 @@ impl Db {
         )?;
         if ts.is_some() {
             self.kv_delete(&overlay_end_key(id))?;
+            self.kv_delete(&start_failed_key(id))?;
         }
         Ok(())
     }
@@ -1381,6 +1426,19 @@ impl Db {
         let sql = format!(
             "SELECT {SESSION_COLS} FROM sessions WHERE archived_at IS NULL \
              AND status != 'stopped' AND tmux_session IS NOT NULL"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_session)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Non-archived sessions with a tmux session recorded, stopped ones
+    /// included (an exited agent's tmux session may still be up): the
+    /// agent bars' (`daemon::bar`).
+    pub fn sessions_with_tmux(&self) -> Result<Vec<Session>> {
+        let sql = format!(
+            "SELECT {SESSION_COLS} FROM sessions WHERE archived_at IS NULL \
+             AND tmux_session IS NOT NULL"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_session)?;
@@ -1965,6 +2023,11 @@ fn row_to_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         forks: Vec::new(),
         fork_count: 0,
         live_fork_count: 0,
+        launched_by: spec
+            .as_ref()
+            .and_then(|v| v.get("launched_by").and_then(|m| m.as_str()))
+            .map(str::to_string),
+        launched_by_name: r.get(30)?,
     })
 }
 
@@ -2273,6 +2336,51 @@ mod tests {
             .map(|(k, _)| k)
             .collect();
         assert_eq!(found, ["overlay_end:a"]);
+    }
+
+    /// A failed start is forgotten when the session runs again (any live
+    /// status) or is archived; kept while it stays stopped.
+    #[test]
+    fn a_start_clears_the_failed_start() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&NewSession {
+            id: "s",
+            name: "s",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/tmp",
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        let failed = || db.kv_get(&start_failed_key("s")).unwrap();
+        db.set_status("s", Status::Stopped, 2).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_status("s", Status::Stopped, 3).unwrap();
+        assert!(failed().is_some(), "still stopped");
+        db.set_status("s", Status::Starting, 4).unwrap();
+        assert_eq!(failed(), None);
+        // Came up without passing through `starting` (a hook first).
+        db.set_status("s", Status::Stopped, 5).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_status("s", Status::Idle, 6).unwrap();
+        assert_eq!(failed(), None);
+        // A restart of one already starting: its state time is the
+        // restart's.
+        db.set_status("s", Status::Starting, 10).unwrap();
+        db.set_status("s", Status::Starting, 20).unwrap();
+        db.restamp_start("s", 20).unwrap();
+        assert_eq!(db.resolve_ref("s").unwrap().last_state_change_at, Some(20));
+        // Archived.
+        db.set_status("s", Status::Stopped, 7).unwrap();
+        db.kv_set(&start_failed_key("s"), "{}").unwrap();
+        db.set_archived("s", Some(8)).unwrap();
+        assert_eq!(failed(), None);
     }
 
     #[test]

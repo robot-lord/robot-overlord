@@ -1,54 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { canWorktree, forkArgs } from "../src/forms/Fork";
-import {
-  askFor,
-  described,
-  fromSetup,
-  prefill,
-  rootsOptions,
-  saveCall,
-  setFolder,
-} from "../src/forms/setup";
-import type { FormSetup, SetupPrefill } from "../src/proto";
+import { fromSetup, rootsOptions, saveCall, setFolder } from "../src/forms/setup";
+import type { FormSetup } from "../src/proto";
 import setupFx from "./fixtures/form_setup.json";
-import cmds from "./fixtures/ui_cmds.json";
 
 const answer = setupFx as unknown as FormSetup;
-const proposal = cmds.setup.prefill as unknown as SetupPrefill;
 
 describe("the code-folder form", () => {
-  it("with nothing set and nothing to suggest: asks for a folder", () => {
+  it("goes to the overlord, with or without a description; never saved without it", () => {
     const f = fromSetup(answer, true);
     expect(f.codeDir).toBe("");
     expect(f.describe).toBe("");
-    expect(saveCall(f)).toEqual({ error: "type the folder you keep your repos in" });
-    expect(saveCall(f, true)).toMatchObject({ error: expect.stringContaining("still finding") });
-    expect(fromSetup(answer, false).describe).toBeNull();
-  });
-
-  it("saves a folder by plain code, asking before creating it or using home", () => {
-    const f = setFolder(fromSetup(answer, false), "/h/code");
-    expect(saveCall(f)).toEqual({
-      op: "form.setup_save",
-      args: { code_dir: "/h/code", roots: "follow" },
+    expect(saveCall(setFolder(f, "/h/code"))).toEqual({
+      op: "overlord.setup_request",
+      args: {
+        description: "",
+        code_dir: "/h/code",
+        code_dir_source: "picked by the user",
+        roots: "follow",
+        roots_source: "user",
+      },
     });
-    expect(askFor("/h/code doesn't exist (create it?)")).toBe("create");
-    expect(saveCall({ ...f, confirmCreate: "/h/code" })).toMatchObject({
-      args: { create: true },
+    expect(saveCall(f)).toMatchObject({
+      op: "overlord.setup_request",
+      args: { code_dir: "", code_dir_source: "not set" },
     });
-    expect(askFor("~ is your whole home folder: the repo finder would scan all of it.")).toBe(
-      "home",
-    );
-    expect(saveCall({ ...f, confirmHome: "/h/code" })).toMatchObject({
-      args: { allow_home: true },
-    });
-    // A new folder drops what was agreed for the old one.
-    expect(setFolder({ ...f, confirmCreate: "/h/code" }, "/h/src").confirmCreate).toBeNull();
-    expect(askFor("anything else")).toBeNull();
+    // No overlord: nothing to send it to, and no save either.
+    const none = setFolder(fromSetup(answer, false), "/h/code");
+    expect(none.describe).toBeNull();
+    expect(saveCall(none)).toMatchObject({ error: expect.stringContaining("no overlord yet") });
   });
 
   it("with a description: asks the overlord, saying whose each hint is", () => {
-    const f = described(setFolder(fromSetup(answer, true), "/h/src"), "my code is in ~/src");
+    const f = {
+      ...setFolder(fromSetup(answer, true), "/h/src"),
+      describe: " my code is in ~/src ",
+    };
     expect(saveCall(f)).toEqual({
       op: "overlord.setup_request",
       args: {
@@ -61,20 +48,19 @@ describe("the code-folder form", () => {
     });
   });
 
-  it("reopened by the overlord: its proposal, saved as shown", () => {
-    const f = prefill(fromSetup(answer, true), proposal);
-    expect([f.codeDir, f.note, f.confirmed]).toEqual(["/tmp", "n", true]);
-    expect(f.changed).toEqual(["code_dir"]);
-    expect(f.roots).toEqual({ kind: "set", list: ["/tmp"] });
-    expect(rootsOptions(f)[0]).toEqual({ kind: "set", list: ["/tmp"] });
-    // The description is still there, but confirmed: saved by plain code.
-    expect(saveCall(f)).toEqual({
-      op: "form.setup_save",
-      args: { code_dir: "/tmp", roots: ["/tmp"] },
+  it("names where the folder came from, and the finder's roots as configured", () => {
+    const f = { ...fromSetup(answer, true), current: "/h/ko", codeDir: "/h/ko" };
+    expect(saveCall(f)).toMatchObject({ args: { code_dir_source: "current setting" } });
+    expect(saveCall({ ...f, codeDir: "/h/other" })).toMatchObject({
+      args: { code_dir_source: "suggested by rlord" },
     });
-    // Editing the description asks the overlord again.
-    expect(saveCall(described(f, "something else"))).toMatchObject({
-      op: "overlord.setup_request",
+    const kept = { ...f, configured: ["/h/work"], roots: { kind: "keep", list: ["/h/work"] } };
+    expect(rootsOptions(kept as typeof f)).toEqual([
+      { kind: "follow" },
+      { kind: "keep", list: ["/h/work"] },
+    ]);
+    expect(saveCall(kept as typeof f)).toMatchObject({
+      args: { roots: ["/h/work"], roots_source: "config" },
     });
   });
 });

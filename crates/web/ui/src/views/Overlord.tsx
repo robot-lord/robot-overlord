@@ -1,14 +1,14 @@
-// The overlord (`#/overlord`): its status, its agents and its buttons,
-// then what the entry puts below them: the local page's pane
-// (views/panes.tsx on the local page, views/phonePanes.tsx on the phone).
+// The phone's overlord (`#/overlord`): its bar, then what the entry puts
+// below it (views/phonePanes.tsx). The desktop page shows the overlord as
+// a modal instead (desktop/OverlordModal.tsx).
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { OverlordActions, OverlordDetails, useRunner } from "../components/Actions";
+import { OverlordDetails, useRunner } from "../components/Actions";
 import { Status, Work } from "../components/Status";
 import type { Overlord as OverlordRow } from "../proto";
 import type { Store } from "../store";
-import { Back, NavBar } from "./Session";
+import { NavBar } from "./Session";
 
 /** Start the overlord (`overlord.ensure`), saying how it went. */
 export function StartOverlord({ store }: { store: Store }) {
@@ -33,21 +33,18 @@ export function StartOverlord({ store }: { store: Store }) {
 export function Overlord({
   store,
   body,
-  compact = false,
   trail,
   none,
 }: {
   store: Store;
   /**
-   * Below the buttons: the pane (and on the phone the transcript).
-   * `details`: a compact view's buttons and agents, for it to place.
+   * Below the bar: the pane and the transcript. `details`: the buttons
+   * and agents, for it to place.
    */
   body: (o: OverlordRow, details: ComponentChildren) => ComponentChildren;
-  /** Only the bar on top; the buttons and agents go to `details` (the phone). */
-  compact?: boolean;
-  /** A compact view's bar ends with this. */
+  /** The bar ends with this. */
   trail?: ComponentChildren;
-  /** A compact view's body when there is no overlord yet. */
+  /** The body when there is no overlord yet. */
   none?: ComponentChildren;
 }) {
   const o = store.snapshot.value?.overlord ?? null;
@@ -56,56 +53,29 @@ export function Overlord({
   if (!o) {
     return (
       <section class="view">
-        {compact ? (
-          <NavBar title="overlord" trail={trail} />
-        ) : (
-          <header class="view-head">
-            <Back />
-            <h1>overlord</h1>
-          </header>
-        )}
-        {compact && none ? (
-          none
-        ) : (
-          <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>
-        )}
+        <NavBar title="overlord" trail={trail} />
+        {none ?? <p class="hint">No overlord yet: run rlord in a terminal to set one up.</p>}
       </section>
     );
   }
   const active = o.overlords.find((a) => a.active);
-  if (compact) {
-    const sub = (
-      <>
-        <Status s={o} full />
-        <span class="dim">{active?.label ?? o.agent}</span>
-        {o.model && <span class="dim">{o.model}</span>}
-      </>
-    );
-    const details = (
-      <div class="details">
-        <Work s={o} />
-        <OverlordDetails o={o} r={r} />
-      </div>
-    );
-    return (
-      <section class="view">
-        <NavBar title="overlord" sub={sub} trail={trail} />
-        {body(o, details)}
-      </section>
-    );
-  }
+  const sub = (
+    <>
+      <Status s={o} full />
+      <span class="dim">{active?.label ?? o.agent}</span>
+      {o.model && <span class="dim">{o.model}</span>}
+    </>
+  );
+  const details = (
+    <div class="details">
+      <Work s={o} />
+      <OverlordDetails o={o} r={r} />
+    </div>
+  );
   return (
     <section class="view">
-      <header class="view-head">
-        <Back />
-        <h1>overlord</h1>
-        <Status s={o} full />
-        <span class="dim">{active?.label ?? o.agent}</span>
-        {o.model && <span class="dim">{o.model}</span>}
-        <Work s={o} />
-      </header>
-      <OverlordActions o={o} r={r} />
-      {body(o, null)}
+      <NavBar title="overlord" sub={sub} trail={trail} />
+      {body(o, details)}
     </section>
   );
 }

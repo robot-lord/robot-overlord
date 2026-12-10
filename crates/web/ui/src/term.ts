@@ -18,6 +18,9 @@
 // - On the phone a tap on the terminal brings the keyboard up only in
 //   terminal typing (`setTapToType`, term/inputMode.ts); in the dock it
 //   does nothing (no focus, no mouse report).
+// - The desktop page extends it (`extend`, desktop/termx.ts): its own
+//   scrollback filled with the pane's history, the agent's copy, links,
+//   find, rlord's theme and the page's font. The phone has none of these.
 
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -82,6 +85,37 @@ export interface TermOpts {
   mirror?: ((text: string) => void) | undefined;
   /** The terminal took or lost the keyboard's focus (the phone's keyboard is up or down). */
   onFocus?: ((focused: boolean) => void) | undefined;
+  /**
+   * The desktop page's own keys (desktop/keymap.ts): a keydown it takes
+   * (true) never reaches xterm.js or the agent, as tmux takes rlord's
+   * keys before an agent sees them. The phone has none.
+   */
+  pageKey?: ((e: KeyboardEvent) => boolean | "native") | undefined;
+  /**
+   * The desktop page's own terminal (desktop/termx.ts), set up once the
+   * terminal is, before the link connects. The phone has none.
+   */
+  extend?: ((term: Terminal, ctx: TermCtx) => TermExt) | undefined;
+}
+
+/** What the desktop's extension (`extend`) may ask of the terminal it extends. */
+export interface TermCtx {
+  /** This screen holds the pane now (its keys reach it). */
+  holding(): boolean;
+  /** Lay it out again (a new font or size). */
+  relayout(): void;
+}
+
+/** The desktop's extension of a terminal. */
+export interface TermExt {
+  /** The pane's history, sent ahead of its live screen. */
+  history(text: string): void;
+  /**
+   * While true the terminal doesn't follow its box (the sidebar's grip is
+   * being dragged); the extension lays it out again when it turns false.
+   */
+  paused(): boolean;
+  dispose(): void;
 }
 
 /** A mouse event (a tap's) at the left edge: the back swipe's, not the terminal's. */
@@ -143,7 +177,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     fontFamily: phone ? PHONE_FONT : DESKTOP_FONT,
     fontSize: phone ? phone.fontSize : 13,
     // tmux keeps the history (copy mode, by the wheel); the page draws
-    // only the screen.
+    // only the screen. (The desktop keeps its own: `extend`.)
     scrollback: 0,
     // Option is Meta (Option-D and friends reach the agent); Option-click
     // selects text past tmux's mouse mode.
@@ -176,6 +210,21 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     el.addEventListener("input", onInput, true);
   }
 
+  if (!phone && opts.pageKey) {
+    const pageKey = opts.pageKey;
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      const taken = pageKey(ev);
+      if (!taken) return true;
+      // "native": not xterm.js's, but the browser's own (its paste).
+      if (taken === true) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      return false;
+    });
+  }
+
   // The Voice mode: a tap reaches neither xterm.js's focus on mousedown
   // nor the textarea, so the keyboard stays down.
   let tapToType = true;
@@ -198,6 +247,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     el.addEventListener("focusout", onFocusOut);
   }
 
+  let ext: TermExt | null = null;
   let disposed = false;
   let glFails = 0;
   const loadGl = (): void => {
@@ -297,6 +347,12 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     link.input(d);
   };
 
+  // (Desktop) the keyboard went somewhere else after this pane was mounted.
+  let moved = false;
+  const onPageFocus = (e: FocusEvent): void => {
+    if (!(e.target instanceof Node && el.contains(e.target))) moved = true;
+  };
+  if (!phone) document.addEventListener("focusin", onPageFocus);
   const link = opts.makeLink(
     {
       get cols() {
@@ -306,6 +362,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
         return term.rows;
       },
       reset: () => term.reset(),
+      history: (t) => ext?.history(t),
       write: (b, parsed) => {
         term.write(b, parsed);
         if (keyAt && opts.onEcho) opts.onEcho(Math.round(performance.now() - keyAt));
@@ -313,7 +370,14 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       },
     },
     (s) => {
-      if (s.kind === "open" && !phone) term.focus();
+      // The desktop's pane takes the keyboard when it opens, unless the
+      // user moved it elsewhere since (a field, the list, the details
+      // panel): a slow open or a reconnect doesn't take it from them.
+      if (s.kind === "open" && !phone) {
+        const a = document.activeElement;
+        if (!moved || !a || a === document.body || el.contains(a)) term.focus();
+        moved = true;
+      }
       opts.onState(s);
     },
   );
@@ -383,7 +447,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       if (!holding) viewLayout();
       else if (phone && !laidOut) holdLayout();
       else if (phone) slide();
-      else fit.fit();
+      else if (!ext?.paused()) fit.fit();
     });
   });
   ro.observe(box);
@@ -451,6 +515,16 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
   const onVisibility = (): void => link.visible(document.visibilityState === "visible");
   document.addEventListener("visibilitychange", onVisibility);
 
+  if (!phone && opts.extend) {
+    ext = opts.extend(term, {
+      holding: () => holding,
+      relayout: () => {
+        if (holding) holdLayout();
+        else viewLayout();
+      },
+    });
+  }
+
   // Sized before the link opens: the open carries the size.
   holdLayout();
   link.connect();
@@ -493,7 +567,14 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
         const was = holding;
         holding = true;
         viewing = null;
-        if (!was) holdLayout();
+        if (!was) {
+          holdLayout();
+          // The size it holds at now. A take measured its box with the
+          // control bar (the phone's control dock) still in it; the fit
+          // after it went came while still a viewer, and a viewer's sizes
+          // are never sent. (The same size again changes nothing.)
+          link.resize(term.cols, term.rows);
+        }
         return;
       }
       holding = false;
@@ -534,6 +615,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       disposed = true;
       link.stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("focusin", onPageFocus);
       if (phone) window.removeEventListener("resize", onWindow);
       ro.disconnect();
       cancelAnimationFrame(frame);
@@ -553,6 +635,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       el.removeEventListener("focusin", onFocusIn);
       el.removeEventListener("focusout", onFocusOut);
       for (const d of subs) d.dispose();
+      ext?.dispose();
       term.dispose();
     },
   };

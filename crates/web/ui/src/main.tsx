@@ -1,5 +1,7 @@
 // The page: the token, the control socket, the store, and the routes.
-// Wide screens show the list beside the pane; narrow ones one at a time.
+// Wide screens show the list as a sidebar (resizable, hideable) beside the
+// pane, which takes the rest under one slim line; narrow ones one at a
+// time. The overlord (`#/overlord`) is a modal over whatever is shown.
 
 import { effect } from "@preact/signals";
 import { render } from "preact";
@@ -16,10 +18,23 @@ import { surfaceOf } from "./control";
 import { LOCAL_CAPS, menu } from "./transport";
 import { Reporter } from "./ui";
 import { List, open as openForm } from "./views/List";
-import { Overlord } from "./views/Overlord";
-import { OverlordPane, SessionPane } from "./views/panes";
-import { openFork, Session } from "./views/Session";
+import { SessionPane } from "./views/panes";
+import { Session } from "./views/Session";
+import { Ask } from "./desktop/Ask";
+import { Details } from "./desktop/Details";
+import { FindBar } from "./desktop/Find";
+import { Help } from "./desktop/Help";
+import { pageTokens } from "./desktop/look";
+import { Home } from "./desktop/Home";
+import { SessionLine } from "./desktop/Line";
+import { Menu } from "./desktop/Menu";
+import { Nav } from "./desktop/nav";
+import { OverlordModal } from "./desktop/OverlordModal";
+import { RenameGroup } from "./desktop/RenameGroup";
+import { Grip, HideSide } from "./desktop/Side";
+import { Switcher } from "./desktop/Switcher";
 import "./app.css";
+import "./desktop/desktop.css";
 
 function safeStorage(): Storage | null {
   try {
@@ -31,6 +46,23 @@ function safeStorage(): Storage | null {
 
 const storage = safeStorage();
 const store = new Store(storage, { defaultView: true });
+const nav = new Nav(store, storage);
+nav.install();
+// The sidebar's width, as a CSS variable (a CSSOM write: no inline style).
+effect(() => {
+  document.documentElement.style.setProperty("--side-w", `${nav.side.value.width}px`);
+});
+// The whole page in rlord's theme (look.ts `pageTokens`): its colour
+// tokens on :root, CSSOM writes as --side-w's; the app window's title bar
+// takes the page's background (`theme-color`).
+effect(() => {
+  const v = nav.colors.value;
+  if (!v) return;
+  const root = document.documentElement.style;
+  for (const [k, val] of pageTokens(v)) root.setProperty(k, val);
+  const bg = v.page?.bg;
+  if (bg) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bg);
+});
 let build: string | null = null;
 let version = "";
 
@@ -64,6 +96,7 @@ const control = token
         store.surface.value = surfaceOf(h);
         if (!control) return;
         store.connected(control);
+        void nav.load();
         // A new page id: tell the daemon everything again, and take any
         // command that was meant for this page before it reconnected.
         reporter.reset();
@@ -97,23 +130,7 @@ function report(): void {
 }
 effect(report);
 document.addEventListener("visibilitychange", report);
-// The list's keys: n (describe a new session), N (manual), f (fork the
-// session shown). Never while
-// typing in a field or a pane, or with a form open.
-document.addEventListener("keydown", (e) => {
-  const t = e.target instanceof HTMLElement ? e.target : null;
-  if (e.metaKey || e.ctrlKey || e.altKey || store.form.value) return;
-  if (t?.closest("input, textarea, select, [contenteditable], .pane")) return;
-  const r = route.value;
-  if (e.key === "n") openForm(store, "describe");
-  else if (e.key === "N") openForm(store, "manual");
-  else if (e.key === "f" && r.kind === "session") {
-    const s = store.row(r.id);
-    if (!s) return;
-    openFork(store, s);
-  } else return;
-  e.preventDefault();
-});
+// The keys (rlord's own, from the daemon's config) are desktop/nav.ts's.
 for (const ev of ["pointerdown", "keydown", "wheel"] as const) {
   document.addEventListener(ev, () => reporter.input(), { capture: true, passive: true });
 }
@@ -130,52 +147,87 @@ const caps = control?.caps ?? LOCAL_CAPS;
 
 function App() {
   const r = route.value;
+  // Under the overlord's modal: what it opened over (nav.ts `place`).
+  const at = nav.place.value;
   const conn = store.conn.value;
+  const side = nav.side.value;
+  const cls = [
+    "app",
+    `at-${at.kind}`,
+    r.kind === "overlord" ? "overlord-open" : "",
+    side.hidden ? "side-hidden" : "",
+    side.hidden && nav.peek.value ? "side-peek" : "",
+    side.dense ? "dense" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div class={`app at-${r.kind}`}>
-      <header class="bar">
-        <a class="brand" href="#/">
-          rlord
-        </a>
-        <span class={`conn conn-${conn}`} title={version ? `rlord-web ${version}` : undefined}>
-          {words[conn]}
-        </span>
-        {store.error.value && conn === "open" && <span class="err">{store.error.value}</span>}
-        {conn === "open" && (
-          <span class="menu">
-            {menu(caps).map((m) =>
-              m === "devices" ? (
-                <DevicesButton />
-              ) : (
-                <button type="button" class="dim" onClick={() => openForm(store, m)}>
-                  {m === "setup" ? "Code folder" : "Keys"}
-                </button>
-              ),
-            )}
-          </span>
-        )}
-      </header>
+    <div class={cls}>
       <FormHost store={store} local={(f) => <LocalForms store={store} form={f} />} />
+      {nav.help.value && (
+        <Help
+          keys={nav.keys.value}
+          kept={nav.alerts.keptLine.value}
+          close={() => nav.closeHelp()}
+        />
+      )}
+      {nav.ask.value && (
+        <Ask q={nav.ask.value} yes={() => nav.confirmAsk()} no={() => nav.cancelAsk()} />
+      )}
+      {nav.switcher.value && <Switcher nav={nav} store={store} />}
+      {nav.menu.value && <Menu at={nav.menu.value} nav={nav} store={store} />}
+      {nav.renaming.value !== null && (
+        <RenameGroup key={nav.renaming.value} nav={nav} store={store} from={nav.renaming.value} />
+      )}
       <Toast store={store} />
+      {token && r.kind === "overlord" && <OverlordModal store={store} nav={nav} token={token} />}
       <div class="body">
         <aside class="side">
-          <List store={store} route={r} caps={caps} />
+          <header class="bar">
+            <a class="brand" href="#/">
+              rlord
+            </a>
+            <span class={`conn conn-${conn}`} title={version ? `rlord-web ${version}` : undefined}>
+              {words[conn]}
+            </span>
+            {store.error.value && conn === "open" && <span class="err">{store.error.value}</span>}
+            {conn === "open" && (
+              <span class="menu">
+                {menu(caps).map((m) =>
+                  m === "devices" ? (
+                    <DevicesButton />
+                  ) : (
+                    <button type="button" class="dim" onClick={() => openForm(store, m)}>
+                      {m === "setup" ? "Code folder" : "Keys"}
+                    </button>
+                  ),
+                )}
+              </span>
+            )}
+            <HideSide nav={nav} />
+          </header>
+          <List store={store} route={r} caps={caps} usageSwitch />
         </aside>
+        <Grip nav={nav} />
         <main class="main">
-          {r.kind === "list" || !token ? (
-            <p class="hint">Pick the overlord or a session.</p>
-          ) : r.kind === "overlord" ? (
-            <Overlord
-              store={store}
-              body={(o) => <OverlordPane store={store} o={o} token={token} />}
-            />
+          {!token ? (
+            <p class="hint">{words.no_token}</p>
+          ) : at.kind !== "session" ? (
+            <Home store={store} nav={nav} />
           ) : (
             <Session
-              key={r.id}
+              key={at.id}
               store={store}
-              id={r.id}
-              body={(s, act) => <SessionPane store={store} s={s} act={act} token={token} />}
+              id={at.id}
+              line={(s, act) => <SessionLine s={s} act={act} nav={nav} store={store} />}
+              body={(s, act) => (
+                <SessionPane store={store} s={s} act={act} token={token} nav={nav} />
+              )}
             />
+          )}
+          {nav.find.value === "main" && <FindBar key="main" nav={nav} slot="main" />}
+          {at.kind === "session" && nav.details.value?.id === at.id && (
+            <Details store={store} nav={nav} at={nav.details.value} />
           )}
         </main>
       </div>

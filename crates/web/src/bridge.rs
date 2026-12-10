@@ -52,15 +52,18 @@ impl Bridge {
     /// Make the web key table (root's mouse bindings now), start the
     /// view's tmux client on a PTY, and confirm the view shows `target`.
     /// Blocking (tmux).
+    /// `page_scrolls`: the desktop page, which keeps the pane's history
+    /// itself (`tmux::view_command_for`).
     pub(crate) fn attach(
         target: &str,
         view: &str,
         cols: u16,
         rows: u16,
         read_only: bool,
+        page_scrolls: bool,
     ) -> Result<Bridge> {
         tmux::bind_web_table().context("making the web key table")?;
-        let cmd = tmux::view_command(target, view, read_only)?;
+        let cmd = tmux::view_command_for(target, view, read_only, page_scrolls)?;
         let (pty, child) = Pty::spawn(cmd, cols, rows)?;
         let mut b = Bridge {
             pty,
@@ -317,7 +320,7 @@ mod tests {
             }
         };
 
-        let mut b = Bridge::attach("bridge_target", &view_name(), 80, 24, false).unwrap();
+        let mut b = Bridge::attach("bridge_target", &view_name(), 80, 24, false, false).unwrap();
         assert_eq!(views(), 1);
         let pid = b.child.as_ref().unwrap().id();
         b.end();
@@ -325,7 +328,7 @@ mod tests {
         wait_gone("ended");
         drop(b);
 
-        let b = Bridge::attach("bridge_target", &view_name(), 80, 24, false).unwrap();
+        let b = Bridge::attach("bridge_target", &view_name(), 80, 24, false, false).unwrap();
         assert_eq!(views(), 1);
         let pid2 = b.child.as_ref().unwrap().id();
         assert_ne!(pid, pid2);

@@ -1,0 +1,366 @@
+{
+  "keys": [
+    {
+      "default": "M-d",
+      "does": "go home to the list (closes the overlay)",
+      "findings": [
+        {
+          "level": "shadows",
+          "text": "your shell's line editing uses ⌥d (delete a word); it won't reach the shell"
+        }
+      ],
+      "id": "tmux.back",
+      "key": "⌥d",
+      "spec": "alt-d",
+      "where": "anywhere"
+    },
+    {
+      "default": "M-o",
+      "does": "open the overlord",
+      "findings": [],
+      "id": "tmux.overlord",
+      "key": "⌥o",
+      "spec": "alt-o",
+      "where": "anywhere"
+    },
+    {
+      "default": "",
+      "does": "next session",
+      "findings": [],
+      "id": "tmux.next",
+      "key": "off",
+      "spec": "",
+      "where": "anywhere"
+    },
+    {
+      "default": "",
+      "does": "previous session",
+      "findings": [],
+      "id": "tmux.prev",
+      "key": "off",
+      "spec": "",
+      "where": "anywhere"
+    },
+    {
+      "default": "M-s",
+      "does": "switch to the next agent's overlord",
+      "findings": [],
+      "id": "tmux.overlord_switch",
+      "key": "⌥s",
+      "spec": "alt-s",
+      "where": "overlay"
+    },
+    {
+      "default": "M-t",
+      "does": "take over a session a browser or phone controls",
+      "findings": [],
+      "id": "tmux.take",
+      "key": "⌥t",
+      "spec": "alt-t",
+      "where": "overlay"
+    },
+    {
+      "default": "alt-k",
+      "does": "the switcher: a session or a command by typing",
+      "findings": [],
+      "id": "web.switcher",
+      "key": "⌥k",
+      "spec": "alt-k",
+      "where": "web page"
+    },
+    {
+      "default": "alt-l",
+      "does": "the session you were in before",
+      "findings": [
+        {
+          "level": "shadows",
+          "text": "your shell's line editing uses ⌥l (lowercase a word); on the web page it won't reach the shell"
+        }
+      ],
+      "id": "web.previous_session",
+      "key": "⌥l",
+      "spec": "alt-l",
+      "where": "web page"
+    },
+    {
+      "default": "alt-j",
+      "does": "the next session waiting on you",
+      "findings": [],
+      "id": "web.next_waiting",
+      "key": "⌥j",
+      "spec": "alt-j",
+      "where": "web page"
+    },
+    {
+      "default": "M-o",
+      "does": "show/hide the overlord",
+      "findings": [],
+      "id": "keys.overlord",
+      "key": "⌥o",
+      "spec": "alt-o",
+      "where": "list"
+    },
+    {
+      "default": "n",
+      "does": "new session (ask the overlord)",
+      "findings": [],
+      "id": "keys.new",
+      "key": "n",
+      "spec": "n",
+      "where": "list"
+    },
+    {
+      "default": "f",
+      "does": "fork the session",
+      "findings": [],
+      "id": "keys.fork",
+      "key": "f",
+      "spec": "f",
+      "where": "list"
+    },
+    {
+      "default": "enter",
+      "does": "attach / resume",
+      "findings": [],
+      "id": "keys.attach",
+      "key": "enter",
+      "spec": "enter",
+      "where": "list"
+    },
+    {
+      "default": "k",
+      "does": "up",
+      "findings": [],
+      "id": "keys.up",
+      "key": "k",
+      "spec": "k",
+      "where": "list"
+    },
+    {
+      "default": "j",
+      "does": "down",
+      "findings": [],
+      "id": "keys.down",
+      "key": "j",
+      "spec": "j",
+      "where": "list"
+    },
+    {
+      "default": "g",
+      "does": "top",
+      "findings": [],
+      "id": "keys.top",
+      "key": "g",
+      "spec": "g",
+      "where": "list"
+    },
+    {
+      "default": "G",
+      "does": "bottom",
+      "findings": [],
+      "id": "keys.bottom",
+      "key": "G",
+      "spec": "G",
+      "where": "list"
+    },
+    {
+      "default": "/",
+      "does": "search",
+      "findings": [],
+      "id": "keys.filter",
+      "key": "/",
+      "spec": "/",
+      "where": "list"
+    },
+    {
+      "default": "tab",
+      "does": "sessions ⇄ groups",
+      "findings": [],
+      "id": "keys.switch_tab",
+      "key": "tab",
+      "spec": "tab",
+      "where": "list"
+    },
+    {
+      "default": "H",
+      "does": "step left (tabs)",
+      "findings": [],
+      "id": "keys.sessions_tab",
+      "key": "H",
+      "spec": "H",
+      "where": "list"
+    },
+    {
+      "default": "L",
+      "does": "step right (tabs)",
+      "findings": [],
+      "id": "keys.groups_tab",
+      "key": "L",
+      "spec": "L",
+      "where": "list"
+    },
+    {
+      "default": "r",
+      "does": "restart",
+      "findings": [],
+      "id": "keys.restart",
+      "key": "r",
+      "spec": "r",
+      "where": "list"
+    },
+    {
+      "default": "S",
+      "does": "stop",
+      "findings": [],
+      "id": "keys.stop",
+      "key": "S",
+      "spec": "S",
+      "where": "list"
+    },
+    {
+      "default": "x",
+      "does": "archive",
+      "findings": [],
+      "id": "keys.archive",
+      "key": "x",
+      "spec": "x",
+      "where": "list"
+    },
+    {
+      "default": "u",
+      "does": "unarchive",
+      "findings": [],
+      "id": "keys.unarchive",
+      "key": "u",
+      "spec": "u",
+      "where": "list"
+    },
+    {
+      "default": "R",
+      "does": "rename",
+      "findings": [],
+      "id": "keys.rename",
+      "key": "R",
+      "spec": "R",
+      "where": "list"
+    },
+    {
+      "default": "p",
+      "does": "pin",
+      "findings": [],
+      "id": "keys.pin",
+      "key": "p",
+      "spec": "p",
+      "where": "list"
+    },
+    {
+      "default": "#",
+      "does": "tags",
+      "findings": [],
+      "id": "keys.tags",
+      "key": "#",
+      "spec": "#",
+      "where": "list"
+    },
+    {
+      "default": "D",
+      "does": "describe",
+      "findings": [],
+      "id": "keys.describe",
+      "key": "D",
+      "spec": "D",
+      "where": "list"
+    },
+    {
+      "default": "E",
+      "does": "notes",
+      "findings": [],
+      "id": "keys.notes",
+      "key": "E",
+      "spec": "E",
+      "where": "list"
+    },
+    {
+      "default": "a",
+      "does": "show archived",
+      "findings": [],
+      "id": "keys.toggle_archived",
+      "key": "a",
+      "spec": "a",
+      "where": "list"
+    },
+    {
+      "default": "o",
+      "does": "sort",
+      "findings": [],
+      "id": "keys.sort",
+      "key": "o",
+      "spec": "o",
+      "where": "list"
+    },
+    {
+      "default": "O",
+      "does": "reverse sort",
+      "findings": [],
+      "id": "keys.reverse_sort",
+      "key": "O",
+      "spec": "O",
+      "where": "list"
+    },
+    {
+      "default": "U",
+      "does": "Usage column: turns/tokens/context",
+      "findings": [],
+      "id": "keys.usage",
+      "key": "U",
+      "spec": "U",
+      "where": "list"
+    },
+    {
+      "default": "l",
+      "does": "log preview",
+      "findings": [],
+      "id": "keys.toggle_log",
+      "key": "l",
+      "spec": "l",
+      "where": "list"
+    },
+    {
+      "default": "?",
+      "does": "cheat sheet",
+      "findings": [],
+      "id": "keys.help",
+      "key": "?",
+      "spec": "?",
+      "where": "list"
+    },
+    {
+      "default": ":",
+      "does": "command launcher",
+      "findings": [],
+      "id": "keys.command",
+      "key": ":",
+      "spec": ":",
+      "where": "list"
+    },
+    {
+      "default": "esc",
+      "does": "cancel / back",
+      "findings": [],
+      "id": "keys.cancel",
+      "key": "esc",
+      "spec": "esc",
+      "where": "list"
+    },
+    {
+      "default": "Q",
+      "does": "quit",
+      "findings": [],
+      "id": "keys.quit",
+      "key": "Q",
+      "spec": "Q",
+      "where": "list"
+    }
+  ],
+  "note": "taken = doesn't work as set; shadows = rlord takes it from something else. Keys change only on the user's key screen (open_keys): only they can test a key reaches rlord."
+}

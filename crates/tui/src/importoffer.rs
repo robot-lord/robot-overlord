@@ -5,14 +5,10 @@
 //! its import flow (the user approves the list there); `d` is remembered.
 
 use super::*;
-use ratatui::widgets::Clear;
-use std::time::Instant;
+use timed::Shown;
 
 /// The dialog's width, borders included.
 const WIDTH: u16 = 74;
-
-/// Keys pressed this soon after it opens are dropped.
-const GRACE: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// Where you can do it later, said on `d`/Esc and in the dialog.
 pub(crate) const LATER: &str = "ask the overlord \"import my sessions\" any time";
@@ -50,7 +46,10 @@ impl App {
                 r => {
                     self.import_offer_rx = None;
                     match r.ok().flatten() {
-                        Some(v) => self.import_offer_ready = v["offer"] == true,
+                        Some(v) => {
+                            self.import_offer_ready = v["offer"] == true;
+                            self.import_offer_from = v["from"].as_str().map(str::to_string);
+                        }
                         // Not reached: not checked, so the next trigger asks.
                         None => self.import_offer_checked = false,
                     }
@@ -68,16 +67,12 @@ impl App {
             self.overlay_after_offer();
         }
         if let Some(rx) = &self.import_send {
-            let r = match rx.try_recv() {
-                Ok(r) => Some(r),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the request was lost".into())),
-            };
+            let r = try_reply(rx, "the request was lost");
             if let Some(r) = r {
                 self.import_send = None;
                 changed = true;
                 match r {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.status_line =
                             "sent to the overlord: it proposes a list for you to approve".into();
                     }
@@ -93,15 +88,15 @@ impl App {
             return changed;
         }
         self.import_offer_ready = false;
-        self.mode = Mode::ImportOffer(Instant::now());
+        self.mode = Mode::ImportOffer(Shown::default());
         true
     }
 
-    pub(crate) fn handle_import_offer(&mut self, k: KeyEvent, opened: Instant) {
+    pub(crate) fn handle_import_offer(&mut self, k: KeyEvent, shown: Shown) {
         // It can open while the user is typing in the list: keys pressed
         // before they could have seen it are dropped.
-        if opened.elapsed() < GRACE {
-            self.mode = Mode::ImportOffer(opened);
+        if !shown.ready() {
+            self.mode = Mode::ImportOffer(shown);
             return;
         }
         // Quitting is never trapped; staying brings the offer back.
@@ -115,21 +110,15 @@ impl App {
                 // Sent in the background; `poll_import_offer` says how it
                 // went. The daemon records the answer only once it's sent.
                 self.import_offer_error = None;
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = client_call(
-                        &paths::socket_path(),
-                        "setup.import_answer",
-                        json!({"answer": "yes"}),
-                    )
-                    .map(drop)
-                    .map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(r);
-                });
+                // The manager the offer named, so the request matches it.
+                let rx = self.spawn_call(
+                    "setup.import_answer",
+                    json!({"answer": "yes", "from": self.import_offer_from}),
+                );
                 self.import_send = Some(rx);
                 self.status_line = "sending to the overlord…".into();
                 self.import_then_overlord = false;
-                self.show_overlord();
+                self.land_in_overlord();
             }
             KeyCode::Char('d') => {
                 match client_call(
@@ -154,7 +143,7 @@ impl App {
                 self.status_line = format!("asks again next start · or {LATER}");
                 self.overlay_after_offer();
             }
-            _ => self.mode = Mode::ImportOffer(opened),
+            _ => self.mode = Mode::ImportOffer(shown),
         }
     }
 
@@ -176,60 +165,92 @@ impl App {
         }
     }
 
-    pub(crate) fn draw_import_offer(&self, f: &mut Frame) {
+    pub(crate) fn draw_import_offer(&self, f: &mut Frame, shown: &Shown) {
         let mut lines = vec![
             Line::from(""),
             Line::from(Span::styled(
                 "  Bring in the work you already have?",
                 Style::default().bold(),
             )),
-            Line::from(Span::styled(
-                "  rlord can import conversations you started outside it (a terminal,",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  the desktop app, another session manager). Each becomes a session",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  here that resumes it. The overlord finds them and proposes which to",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  import, archive or skip; nothing is imported until you approve.",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(
-                "  Claude Code and Codex conversations can be imported (not OpenCode).",
-                theme::muted(),
-            )),
-            Line::from(Span::styled(format!("  Later: {LATER}."), theme::faint())),
+        ];
+        lines.extend(
+            offer_text(self.import_offer_from.as_deref())
+                .into_iter()
+                .map(|t| Line::from(Span::styled(format!("  {t}"), theme::muted()))),
+        );
+        lines.push(Line::from(Span::styled(
+            format!("  Later: {LATER}."),
+            theme::faint(),
+        )));
+        lines.extend([
             Line::from(""),
             keys_line(&[
                 ("y", "import my sessions", Cap::Context),
                 ("d", "don't ask again", Cap::Context),
             ]),
             keys_line(&[("esc", "later (asks next start)", Cap::Global)]),
-        ];
+        ]);
         if let Some(e) = &self.import_offer_error {
             lines.push(Line::from(Span::styled(
                 format!("  {e}"),
                 Style::default().fg(theme::red()),
             )));
         }
-        // Tall enough for every line as wrapped, so the keys never clip.
-        let rows: usize = lines
-            .iter()
-            .map(|l| l.width().div_ceil(usize::from(WIDTH - 2)).max(1))
-            .sum();
-        let area = newform::centered(f.area(), WIDTH, u16::try_from(rows + 2).unwrap_or(u16::MAX));
-        f.render_widget(Clear, area);
-        self.modal_hits(f.area(), area, &lines);
-        f.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .block(theme::modal("Import your sessions")),
-            area,
+        self.draw_timed(f, shown, WIDTH, "Import your sessions", lines);
+    }
+}
+
+/// The offer's explanation, a line each; `from`: an installed session
+/// manager (Agent Deck) the overlord plans the move from.
+fn offer_text(from: Option<&str>) -> Vec<String> {
+    let mut t: Vec<String> = [
+        "rlord can import conversations you started outside it (a terminal,",
+        "the desktop app, another session manager). Each becomes a session",
+        "here that resumes it. The overlord finds them and proposes which to",
+        "import, archive or skip; nothing is imported until you approve.",
+        "Claude Code and Codex conversations can be imported (not OpenCode).",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Some(from) = from {
+        t.push(format!(
+            "{from} found: the overlord looks at your setup there and plans"
+        ));
+        t.push("the move with you (rlord never changes anything in it).".into());
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_offer_names_an_installed_session_manager() {
+        assert!(!offer_text(None).join(" ").contains("found"));
+        let t = offer_text(Some("Agent Deck")).join(" ");
+        assert!(
+            t.contains("Agent Deck found: the overlord looks at your setup"),
+            "{t}"
         );
+    }
+
+    /// `y` sends the overlord the import request and lands the user in
+    /// it at once (its overlay forced open, nothing waited on).
+    #[test]
+    fn yes_lands_in_the_overlord() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.handle_import_offer(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            Shown::seen_long_ago(),
+        );
+        assert_eq!(
+            app.rpc.spawned_methods(),
+            ["setup.import_answer", "ui.overlord"]
+        );
+        assert!(app.rpc.landed(), "{:?}", app.rpc.calls);
+        assert!(app.import_send.is_some());
     }
 }

@@ -1,0 +1,873 @@
+/* The desktop page's own styles (main.tsx imports this; the phone app's
+   page never does). */
+
+/* The page's palette, as tokens. rlord's `theme` sets every one of them
+   (op `term.theme`, `Palette::page`; main.tsx writes them on :root, the
+   names in look.ts `PAGE_TOKENS`), so the whole page follows the theme,
+   not only its terminal. These are rlord's own theme's two variants:
+   what the page shows before the daemon first answers. The phone's page
+   keeps its own tokens (phone.css). */
+:root {
+  --bg: #121214;
+  --panel: #1a1a1c;
+  --fg: #d0d0d0;
+  --dim: #8a8a8a;
+  --faint: #585858;
+  --line: #2b2b2c;
+  --accent: #af87ff;
+  --info: #5fafff;
+  --ok: #87d787;
+  --warn: #ffd75f;
+  --bad: #ff5f5f;
+  --banner: #2a2437;
+  --st-working: #87d787;
+  --st-waiting: #ffd75f;
+  --st-idle: #5fd7d7;
+  --st-error: #ff5f5f;
+  --st-starting: #af87ff;
+  --st-stopped: #585858;
+  --st-limited: #ffd75f;
+  --st-background: #5fafff;
+  --term-bg: #0d0d10;
+  /* Shadows and the dimming behind a dialog (lighter on a light page). */
+  --shadow-c: rgb(0 0 0 / 50%);
+  --scrim: rgb(0 0 0 / 45%);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eeeeee;
+    --panel: #e6e6e6;
+    --fg: #303030;
+    --dim: #6c6c6c;
+    --faint: #949494;
+    --line: #d5d5d5;
+    --accent: #8700af;
+    --info: #005fd7;
+    --ok: #008700;
+    --warn: #af8700;
+    --bad: #d70000;
+    --banner: #dfcae5;
+    --st-working: #008700;
+    --st-waiting: #af8700;
+    --st-idle: #008787;
+    --st-error: #d70000;
+    --st-starting: #8700af;
+    --st-stopped: #949494;
+    --st-limited: #af8700;
+    --st-background: #005fd7;
+    --term-bg: #eeeeee;
+    --shadow-c: rgb(0 0 0 / 18%);
+    --scrim: rgb(0 0 0 / 22%);
+    color-scheme: light;
+  }
+}
+/* Statuses in the TUI's colours (decision 2 of 2026-12-04), from the
+   theme's `st-*` tokens; app.css's (the phone's) stay as they were. The
+   mark's colour is the status's; the words keep the text's colour except
+   where the TUI colours them too (needs you, error, limited, background). */
+.app .st-working .dot {
+  background: var(--st-working);
+}
+.app .st-waiting_input,
+.app .st-limited {
+  color: var(--st-waiting);
+}
+.app .st-waiting_input .dot {
+  background: var(--st-waiting);
+}
+.app .st-idle .dot {
+  background: var(--st-idle);
+}
+.app .st-error {
+  color: var(--st-error);
+}
+.app .st-error .dot {
+  background: var(--st-error);
+}
+.app .st-starting .dot {
+  background: var(--st-starting);
+}
+.app .st-limited .dot {
+  border-color: var(--st-limited);
+}
+.app .st-background {
+  color: var(--st-background);
+}
+.app .st-background .dot {
+  background: linear-gradient(90deg, var(--st-background) 50%, transparent 50%);
+  border-color: var(--st-background);
+}
+.app .st-stopped .dot,
+.app .st-none .dot {
+  border-color: var(--st-stopped);
+}
+
+/* app.css's fixed colours, as tokens here (the phone keeps app.css's). */
+.modal-back {
+  background: var(--scrim);
+}
+.modal {
+  box-shadow: 0 12px 40px var(--shadow-c);
+}
+.banner {
+  background: var(--banner);
+}
+.app .pane-note {
+  background: color-mix(in srgb, var(--term-bg) 85%, transparent);
+}
+
+/* Focus is always visible: the list's cursor is a ring on its row. */
+.side a.row:focus,
+.side .groups .group:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.side a.row:focus:not(:focus-visible) {
+  outline-color: var(--line);
+}
+
+.help section + section {
+  margin-top: 12px;
+}
+.help h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--dim);
+  font-weight: 600;
+}
+
+.modal.ask {
+  padding: 16px 20px;
+  min-width: 280px;
+}
+.modal.ask p {
+  margin: 0 0 12px;
+}
+.ask-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.ask-buttons kbd {
+  margin-left: 4px;
+  opacity: 0.7;
+}
+
+/* Round 2: the terminal first. The list is a sidebar (its width kept by
+   the page as --side-w; hideable) with the header in it; the pane takes
+   the rest under one slim line. (Here, not in app.css: the phone's page
+   loads app.css too.) */
+.bar {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 8px 6px 12px;
+}
+.bar .menu button {
+  font-size: 12px;
+  padding: 2px 6px;
+}
+.body {
+  position: relative;
+}
+.side {
+  width: var(--side-w, 420px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-right: none;
+  background: var(--bg);
+}
+.side .list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.main {
+  position: relative;
+}
+@media (max-width: 899px) {
+  .side {
+    width: 100%;
+  }
+  .grip,
+  .side-hide,
+  .side-show {
+    display: none;
+  }
+}
+@media (min-width: 900px) {
+  .side-hidden .side,
+  .side-hidden .grip {
+    display: none;
+  }
+  /* The back key over a hidden list: it shows over the pane, which keeps its size. */
+  .side-hidden.side-peek .side {
+    display: flex;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 15;
+    border-right: 1px solid var(--accent);
+    box-shadow: 8px 0 32px var(--shadow-c);
+  }
+}
+
+/* The grip between the list and the pane (it is also the list's border). */
+.grip {
+  flex: none;
+  width: 5px;
+  margin-left: -2px;
+  margin-right: -2px;
+  z-index: 5;
+  cursor: col-resize;
+  background: linear-gradient(
+    90deg,
+    transparent 2px,
+    var(--line) 2px,
+    var(--line) 3px,
+    transparent 3px
+  );
+}
+.grip:hover,
+.grip:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+html.dragging,
+html.dragging * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+  padding: 3px;
+  color: var(--dim);
+  border-radius: 4px;
+}
+.icon-button:hover,
+.icon-button:focus-visible {
+  color: var(--fg);
+  background: var(--line);
+}
+.bar .side-hide {
+  margin-left: auto;
+}
+.bar .menu + .side-hide {
+  margin-left: 0;
+}
+
+/* One slim line over a pane: name, status, a few facts, then details, overlord and ⋯. */
+.line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 13px;
+}
+.line h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 40px;
+}
+.line .overlord-name {
+  color: var(--accent);
+}
+.line .facts {
+  display: flex;
+  gap: 10px;
+  overflow: hidden;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.line .line-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  font-size: 12px;
+}
+.line .line-end {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: none;
+}
+.line .back {
+  padding: 0;
+}
+.line .side-show {
+  margin-left: -4px;
+}
+.drawer-toggle {
+  font-size: 12px;
+  padding: 1px 8px;
+  color: var(--dim);
+}
+.drawer-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.line + .edit {
+  flex: none;
+}
+
+/* The overlord's modal (OverlordModal.tsx), centred over a dimmed page as
+   the TUI's overlay (90% by 85% of the screen); a narrow window it fills.
+   Fixed over everything, so the session under it keeps its pane's size.
+   Under dialogs, the switcher and menus (20+): they may open over it. */
+.overlord-back {
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 55%);
+}
+.overlord-modal {
+  position: relative;
+  width: 90vw;
+  height: 85vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px var(--shadow-c);
+  overflow: hidden;
+}
+.overlord-modal .hint {
+  margin: auto;
+}
+.overlord-modal .roster {
+  margin-left: 0;
+}
+@media (max-width: 899px) {
+  .overlord-modal {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+}
+
+/* The actions menu (⋯, a row's right-click). */
+.menu-back {
+  position: fixed;
+  inset: 0;
+  z-index: 22;
+}
+.menu-pop {
+  position: fixed;
+  min-width: 200px;
+  padding: 4px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 12px 32px var(--shadow-c);
+}
+.menu-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  padding: 4px 12px;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+.menu-item:focus {
+  background: var(--line);
+  outline: none;
+}
+.menu-item.danger span {
+  color: var(--bad);
+}
+.menu-item kbd,
+.switch-key {
+  font-family: ui-monospace, monospace;
+  color: var(--dim);
+  font-size: 12px;
+}
+.menu-empty {
+  margin: 0;
+  padding: 4px 12px;
+}
+
+/* The switcher. */
+.switch-back {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+  background: var(--scrim);
+}
+.switcher {
+  width: min(680px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 16px 48px var(--shadow-c);
+}
+.switch-input {
+  font-size: 16px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  outline: none;
+}
+.switch-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  min-height: 0;
+}
+.switch-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.switch-item.on {
+  background: var(--line);
+}
+.switch-name,
+.switch-cmd {
+  font-weight: 500;
+  flex: none;
+}
+.switch-item.cmd .switch-cmd {
+  color: var(--accent);
+}
+.switch-more {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.switch-key {
+  flex: none;
+}
+.switch-none {
+  padding: 8px 14px;
+}
+.switch-foot {
+  margin: 0;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+/* Nothing open: what is waiting on you, and the keys. */
+.home {
+  padding: 20px 28px;
+  overflow-y: auto;
+  max-width: 720px;
+}
+.home h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.home section + h2,
+.home section h2 {
+  margin-top: 20px;
+}
+.home h3 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+}
+.home-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.home-rows a {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.home-rows a:hover,
+.home-rows a:focus-visible {
+  background: var(--panel);
+}
+.home-rows .when {
+  margin-left: auto;
+  font-size: 12px;
+}
+.home .keys {
+  width: auto;
+}
+.calls p {
+  margin: 4px 0 8px;
+}
+.calls .kept {
+  font-size: 12px;
+}
+
+/* The terminal's background in rlord's theme (--term-bg, set with the
+   page's tokens), around the terminal too. The phone keeps app.css's. */
+.app .pane {
+  background: var(--term-bg);
+}
+
+/* Find in a pane's history (Find.tsx), over its top right. */
+.find-bar {
+  position: absolute;
+  top: 36px;
+  right: 18px;
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px var(--shadow-c);
+}
+.find-bar input {
+  width: 220px;
+}
+.find-bar input.missed {
+  border-color: var(--bad);
+}
+.find-count {
+  min-width: 56px;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: right;
+}
+.find-bar button {
+  padding: 1px 7px;
+}
+
+/* A row in the sidebar: its name first; the agent and its usage give way
+   (cut short) before the name does. */
+.side .row:not(.overlord) {
+  grid-template-columns: 96px minmax(0, auto) minmax(0, 1fr) 40px;
+}
+.side .row .agent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+/* Denser rows (round 5): one line per session; tags and the description
+   are in the details panel. */
+.app.dense .side .rows .row {
+  padding: 3px 12px;
+}
+.app.dense .side .rows .row .more {
+  display: none;
+}
+.side .usage-measure {
+  font-size: 12px;
+}
+
+/* The details panel (round 5), over the session's right side: the
+   session's pane keeps its size. It starts under
+   the session's line, whose buttons (details, overlord, ⋯) stay usable. */
+.details-panel {
+  position: absolute;
+  top: 31px;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+  width: min(46%, 560px);
+  min-width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 40px var(--shadow-c);
+}
+.details-head .tabs button {
+  font-size: 12px;
+  padding: 1px 10px;
+}
+.details-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px 16px;
+  font-size: 13px;
+}
+.details-body .hint {
+  margin: 24px auto;
+  text-align: center;
+}
+.details-status {
+  margin: 2px 0 8px;
+}
+.field {
+  margin-bottom: 6px;
+}
+.field-show {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+.field-show:hover:not(:disabled),
+.field-show:focus-visible {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.field-show:disabled {
+  cursor: default;
+}
+.field-name .field-show {
+  font-size: 16px;
+  font-weight: 600;
+}
+.field-description .field-show:not(.faint) {
+  color: var(--warn);
+}
+.field-notes {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.field-notes .field-show {
+  color: var(--dim);
+}
+.field.editing input,
+.field.editing textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+.field.editing textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+.field-label {
+  display: block;
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 2px;
+}
+.field-note {
+  margin-top: 3px;
+  font-size: 11px;
+}
+.field-note.warn {
+  color: var(--warn);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.field-note button {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+.bad {
+  color: var(--bad);
+}
+.details-body .card {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 4px 10px;
+  margin: 8px 0;
+}
+.details-body .card dt {
+  color: var(--faint);
+}
+.details-body .card dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.details-body .card .branch {
+  color: var(--st-idle);
+}
+.details-body .card .activity span {
+  white-space: nowrap;
+}
+.details-body .card-agents {
+  color: var(--accent);
+}
+.subagents h3 {
+  font-size: 12px;
+  color: var(--faint);
+  font-weight: 400;
+  margin: 10px 0 4px;
+}
+.subagents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.subagents li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.subagents .agent-type {
+  color: var(--accent);
+  font-weight: 600;
+}
+.subagents .running {
+  color: var(--st-working);
+}
+
+/* The tags editor, in place. */
+.tags-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.tags-edit .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.tag.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.chip-x {
+  background: none;
+  border: 0;
+  padding: 0 3px;
+  color: var(--faint);
+  line-height: 1;
+}
+.chip-x:hover,
+.chip-x:focus-visible {
+  color: var(--bad);
+}
+.tags-input {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 140px;
+}
+.tag-input {
+  font-size: 12px;
+  padding: 1px 6px;
+  width: 140px;
+}
+.tag-choices {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 2;
+  min-width: 160px;
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 3px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px var(--shadow-c);
+  font-size: 12px;
+}
+.tag-choices li {
+  padding: 2px 10px;
+  color: var(--accent);
+  cursor: pointer;
+}
+.tag-choices li.on {
+  background: var(--line);
+}
+.tag-new {
+  font-size: 12px;
+  color: var(--warn);
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tag-new button {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+
+/* The event log, the latest first. */
+.events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.events li {
+  display: grid;
+  grid-template-columns: 36px auto 1fr;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+.events .when {
+  color: var(--faint);
+  text-align: right;
+}
+.events .kind {
+  font-family: ui-monospace, monospace;
+}
+.events .dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.rename-group label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rename-group input {
+  font: inherit;
+}
+.app .faint {
+  color: var(--faint);
+}

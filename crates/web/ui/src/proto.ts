@@ -105,18 +105,20 @@ export const OPS = [
   "session.notes",
   "session.tag",
   "session.pin",
+  "session.details",
+  "tag.order",
+  "tag.rename",
   "overlord.switch",
   "page.report",
   "page.pending",
   "view.default",
   "keys.list",
+  "term.theme",
   "form.defaults",
   "form.repos",
   "form.setup",
-  "form.setup_save",
   "overlord.new_session",
   "overlord.setup_request",
-  "session.new",
   "session.fork",
   "device.list",
   "device.pair",
@@ -198,6 +200,25 @@ export interface SessionBase {
   shown_status: Status | "limited" | "background";
   /** Which screen holds its pane: null when none does. */
   control: Control | null;
+  /** The overlord's messages waiting for it, else null. */
+  mail: Mail | null;
+  /** A draft rlord set aside in Claude Code's prompt stash: "pending"
+   * (messages hold), "stale" (it may still be stashed), else null. */
+  draft_stash: "pending" | "stale" | null;
+  /** A failed start (stored stopped, shown as error): what its pane
+   * showed when it died. Only on such rows. */
+  start_error?: { at: number; exit: number | null; text: string };
+}
+
+/** Messages from the overlord waiting for a session (`send::annotate`). */
+export interface Mail {
+  /** Why they're held, else null (they wait for its turn to end). */
+  held: string | null;
+  kind: string | null;
+  /** Its first prompt waits to go in. */
+  first: boolean;
+  /** A draft in its input holds them. */
+  draft: boolean;
 }
 
 /** The screen that holds a pane (decision 3 of slice 5): only its keys reach it. */
@@ -250,6 +271,37 @@ export interface Row extends SessionBase {
   usage: Usage | null;
   usage_metric: string;
   usage_loading?: boolean;
+}
+
+/**
+ * Op `session.details` (crates/daemon/src/web.rs `session_details`;
+ * test/fixtures/session_details.json): what the desktop page's details
+ * panel shows beyond a list row, worded by the daemon.
+ */
+export interface SessionDetails {
+  /** The session as `session.get` gives it (labelled; no `control`). */
+  session: Omit<SessionBase, "control"> & {
+    status_label: string;
+    remote: unknown;
+    limit: Limit | null;
+    usage: Usage | null;
+    /** Its forks, oldest first (left out when none). */
+    forks?: { id: string; name: string; archived: boolean }[];
+  };
+  /** The card's rows in rlord's words (`status`, `shells`, `remote`, `codex`, `forked`, `forks`, `agents`). */
+  card: { key: string; text: string }[];
+  /** Its sub-agents, the latest first (at most 8); `result` is its first line. */
+  subagents: {
+    agent_type: string;
+    description: string;
+    started_at: number | null;
+    finished_at: number | null;
+    result: string;
+  }[];
+  /** Its event log, the latest first (at most 50); `text` is the payload in one line. */
+  events: { ts: number; kind: string; text: string }[];
+  /** Every tag in use, archived sessions' too, with how many sessions have it. */
+  tags: { tag: string; count: number }[];
 }
 
 /** One of the overlord's agents (Claude Code, Codex, OpenCode). */
@@ -354,55 +406,6 @@ export interface ListView {
   group: string | null;
 }
 
-/** The overlord's new-session proposal (`propose_session`). */
-export interface NewPrefill {
-  repo?: string;
-  project?: string;
-  name?: string;
-  branch?: string;
-  agent?: string;
-  model?: string;
-  prompt?: string;
-  /** The overlord's background, shown read-only (sent back by `proposal`). */
-  context?: string;
-  base?: string;
-  prefer?: string;
-  workspace?: boolean;
-  related?: string[];
-  related_names?: string[];
-  /** The id the launch names so the daemon adds the background. */
-  proposal: string;
-}
-
-/** The describe form reopened with the overlord's hints (`confirm_new_session`). */
-export interface ConfirmPrefill {
-  description: string;
-  repo?: string;
-  project?: string;
-  agent?: string;
-  /** "" is the agent's default. */
-  model?: string;
-  base?: string;
-  prefer?: string;
-  workspace?: boolean;
-  tags?: string[];
-  changed?: string[];
-  note?: string;
-  /** Hints that are the user's own picks. */
-  chosen: string[];
-  /** Hints the overlord set. */
-  resolved: string[];
-}
-
-/** The code-folder form as the overlord proposes it (`confirm_setup`). */
-export interface SetupPrefill {
-  code_dir?: string;
-  repo_roots?: string[];
-  description?: string;
-  note?: string;
-  changed?: string[];
-}
-
 /** The code folder as configured now (`setup.status`). */
 export interface SetupStatus {
   code_dir: string;
@@ -411,15 +414,14 @@ export interface SetupStatus {
   repo_roots: string[];
   roots_default: string;
   skipped: boolean;
+  /** `[limits] auto_resume`; null: not chosen yet (the form asks). */
+  auto_resume: boolean | null;
 }
 
 export type UiCmd =
   | { cmd: "goto"; id: string; overlord: boolean }
   | { cmd: "show_list" }
   | { cmd: "set_view"; view: ListView; select?: string }
-  | { cmd: "new_session"; prefill: NewPrefill }
-  | { cmd: "confirm_new_session"; prefill: ConfirmPrefill }
-  | { cmd: "setup"; prefill: SetupPrefill; status: SetupStatus }
   | { cmd: "keys"; row: string }
   | { cmd: "notice"; text: string };
 
@@ -494,9 +496,32 @@ export interface KeyRow {
   id: string;
   does: string;
   where: string;
+  /** How it reads on this system (`⌥d`, `Alt-d`; "off"). */
   key: string;
+  /** The key in the list's spelling (`alt-d`, `R`, `enter`; "" when off). */
+  spec: string;
   default: string;
   findings: { level: string; text: string }[];
+}
+
+/** One variant of the terminal's colours (`term.theme`): xterm.js's names, each `#rrggbb`. */
+export interface TermVariant {
+  /** The palette's name (`rlord-dark`, `catppuccin-latte`). */
+  name: string;
+  dark: boolean;
+  colors: Record<string, string>;
+  /** The desktop page around the terminal (`Palette::page`): its CSS tokens, without `--`. */
+  page: Record<string, string>;
+}
+
+/** Op `term.theme`: rlord's `theme` as the terminal's and the desktop page's colours (test/fixtures/term_theme.json). */
+export interface TermTheme {
+  /** As set in config.toml. */
+  theme: string;
+  /** A family: the page follows the browser's light or dark appearance. */
+  follows: boolean;
+  dark: TermVariant;
+  light: TermVariant;
 }
 
 // Remote access (crates/daemon/src/relay.rs; test/fixtures/device_*.json,

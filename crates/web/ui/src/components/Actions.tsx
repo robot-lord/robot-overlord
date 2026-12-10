@@ -4,8 +4,15 @@
 // `changed` that follows.
 
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
-import { type Edit, editOf, editRequests, isRunning, type Request } from "../actions";
+import { useEffect, useRef, useState } from "preact/hooks";
+import {
+  type Edit,
+  type EditRequest,
+  editOf,
+  editRequests,
+  isRunning,
+  type Request,
+} from "../actions";
 import type { Overlord, SessionBase } from "../proto";
 import { Icon, ICON } from "./icons";
 import type { Store } from "../store";
@@ -128,12 +135,27 @@ export function SessionActions({
   s,
   r,
   onFork,
+  edit,
+  bare = false,
 }: {
   s: SessionBase;
   r: Runner;
   onFork?: () => void;
+  /** No buttons: only the edit form, opened by `edit` (the desktop page's menu has the actions). */
+  bare?: boolean;
+  /**
+   * Open the edit form on this field (the desktop page's keys; given at
+   * all, Escape in the form cancels it).
+   */
+  edit?: EditRequest | null | undefined;
 }) {
   const [editing, setEditing] = useState(false);
+  const [focusField, setFocusField] = useState<EditRequest | null>(null);
+  useEffect(() => {
+    if (!edit || s.archived_at) return;
+    setEditing(true);
+    setFocusField(edit);
+  }, [edit?.n]);
   const ref = s.id;
   const busy = r.busy !== null;
   const one = (label: string, op: Request["op"], args: Record<string, unknown> = {}) =>
@@ -197,15 +219,19 @@ export function SessionActions({
   }
   return (
     <>
-      <div class="actions">
-        {buttons}
-        <RunnerNote r={r} />
-      </div>
+      {!bare && (
+        <div class="actions">
+          {buttons}
+          <RunnerNote r={r} />
+        </div>
+      )}
       {editing && !s.archived_at && (
         <EditForm
           key={s.id}
           s={s}
           busy={busy}
+          focus={focusField}
+          escapeCancels={edit !== undefined}
           onCancel={() => setEditing(false)}
           onSave={(e) => {
             const reqs = editRequests(s, e);
@@ -227,17 +253,32 @@ export function SessionActions({
 function EditForm({
   s,
   busy,
+  focus,
+  escapeCancels,
   onSave,
   onCancel,
 }: {
   s: SessionBase;
   busy: boolean;
+  escapeCancels: boolean;
+  /** The field to put the cursor in (a key opened the form for it). */
+  focus: EditRequest | null;
   onSave: (e: Edit) => void;
   onCancel: () => void;
 }) {
   // (From the session as it was when the form opened.)
   const [e, setE] = useState<Edit>(() => editOf(s));
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    const el = form.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[name="${focus.field}"]`,
+    );
+    el?.focus();
+    el?.select();
+  }, [focus?.n]);
   const field = (k: keyof Edit) => ({
+    name: k,
     value: e[k],
     onInput: (ev: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) =>
       setE({ ...e, [k]: ev.currentTarget.value }),
@@ -245,6 +286,15 @@ function EditForm({
   return (
     <form
       class="edit"
+      ref={form}
+      onKeyDown={(ev) => {
+        // Escape cancels (the desktop page returns focus where it was).
+        if (escapeCancels && ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onCancel();
+        }
+      }}
       onSubmit={(ev) => {
         ev.preventDefault();
         onSave(e);
@@ -278,61 +328,10 @@ function EditForm({
   );
 }
 
-/** The overlord's buttons: restart, stop, and its agents to switch to. */
-export function OverlordActions({ o, r }: { o: Overlord; r: Runner }) {
-  const busy = r.busy !== null;
-  const ref = o.id;
-  return (
-    <div class="actions">
-      {isRunning(o) && (
-        <>
-          <ConfirmButton
-            label="Restart"
-            ask="Restart the overlord?"
-            disabled={busy}
-            onConfirm={() => void r.run("restarting…", [{ op: "session.restart", args: { ref } }])}
-          />
-          <ConfirmButton
-            label="Stop"
-            ask="Stop the overlord?"
-            disabled={busy}
-            onConfirm={() => void r.run("stopping…", [{ op: "session.stop", args: { ref } }])}
-          />
-        </>
-      )}
-      <span class="roster" title="the overlord's agents: pick one to make it the overlord">
-        {o.overlords.map((a) =>
-          a.active ? (
-            <span class="agent-chip on">{a.label}</span>
-          ) : (
-            <button
-              type="button"
-              class="agent-chip"
-              disabled={busy || !a.installed}
-              title={
-                a.installed ? `switch the overlord to ${a.label}` : `${a.label} isn't installed`
-              }
-              onClick={() =>
-                void r.run(`switching to ${a.label}…`, [
-                  { op: "overlord.switch", args: { agent: a.agent } },
-                ])
-              }
-            >
-              {a.label}
-              {a.exists && a.status_label && <span class="dim"> · {a.status_label}</span>}
-            </button>
-          ),
-        )}
-      </span>
-      <RunnerNote r={r} />
-    </div>
-  );
-}
-
 /**
  * The overlord's agents and buttons on the phone (its Details tab): a
  * card of agents (the active one checked, the others to switch to, as
- * OverlordActions' chips), then Restart and Stop.
+ * the desktop modal's chips), then Restart and Stop.
  */
 export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
   const busy = r.busy !== null;

@@ -13,7 +13,7 @@
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
-use rlord_core::config::{expand_tilde, UiTarget};
+use rlord_core::config::UiTarget;
 use rlord_core::db::{ArchivedMode, SessionQuery, SortMode};
 use rlord_core::tmux;
 use rlord_core::types::Status;
@@ -553,12 +553,35 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         hide_overlord(d);
         return Ok(json!({"overlord": "hidden"}));
     }
+    // Forced open (a form just sent the overlord a request): opened again
+    // on this terminal, never toggled shut. A record of one open here may
+    // be stale (a terminal closed with the overlay up leaves it behind),
+    // and tmux opens no second popup over one still up: this terminal's
+    // is closed first (others' are left alone).
+    if show == Some(true) {
+        let _ = tmux::close_popup(&client);
+    }
     let token = d
         .overlay_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // `landing`: a form just sent the overlord a request; the overlay
+    // shows it on its way (`overlord.outbox`).
+    // `--option-chars`: the overlay honours the Option-character fallback
+    // as the tmux bindings do (worked out here, once per daemon, so the
+    // overlay never asks the keyboard layout itself).
     let cmd = format!(
-        "exec {} overlay --token {token}",
+        "exec {} overlay --token {token}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if params["landing"] == true {
+            " --outbox"
+        } else {
+            ""
+        },
+        if !cfg!(test) && d.config().tmux.option_chars_on() {
+            " --option-chars"
+        } else {
+            ""
+        },
     );
     // When this conversation started and how many came before: the
     // overlord restarts on a fresh one after sitting idle. (With several
@@ -588,7 +611,10 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         &d.config().overlord.height,
         &title,
         &format!("fg={}", crate::overlord::color(&d.config())),
-        &crate::overlord::overlay_style(&d.config()),
+        // The terminal's own colours: the agent inside picked its text
+        // colours for those (a painted background clashed with them). The
+        // overlord's colour is on the border and title.
+        tmux::plain_popup_style(),
         &cmd,
     )?;
     *d.overlay.lock().expect("ui mutex") = Some((client, token));
@@ -723,6 +749,10 @@ pub fn ensure_running(d: &Daemon, r: &str) -> Result<rlord_core::types::Session>
     let hooks = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
         .then(|| d.restart_hooks(&id))
         .flatten();
+    // (Where its conversation is: looked at before the locks too.)
+    let look = (!overlord::is_overlord_role(&found.role) && needs_start(&found))
+        .then(|| d.restart_look(&id))
+        .flatten();
     let s = {
         // (Its lock before the DB: a start or restart may follow.)
         let _session = d.sessions.lock(&id);
@@ -731,7 +761,11 @@ pub fn ensure_running(d: &Daemon, r: &str) -> Result<rlord_core::types::Session>
         if overlord::is_overlord_role(&s.role) {
             overlord::ensure(&db, &d.config(), &json!({}))?;
         } else if needs_start(&s) {
-            methods::session_restart(&db, &json!({"ref": s.id, "hooks_work": hooks}))?;
+            methods::session_restart_with(
+                &db,
+                &json!({"ref": s.id, "hooks_work": hooks}),
+                look.as_ref(),
+            )?;
         }
         db.resolve_ref(&s.id)?
     };
@@ -825,44 +859,6 @@ pub fn set_view(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(json!({"view": view, "shown": shown, "on": to.name()}))
 }
 
-/// The proposals `propose_session` made, newest last (at most this many):
-/// the overlord's background for each, which a page's launch refers to by
-/// id and never sends itself.
-const PROPOSALS: usize = 8;
-
-/// Keep a proposal's background; its id.
-fn keep_proposal(d: &Daemon, background: Value) -> String {
-    let mut p = d.proposals.lock().expect("ui mutex");
-    // `p<n>-<boot id>`: a form left open across a daemon restart can't
-    // name a newer proposal (the counter starts again after a restart).
-    let n = p.back().map_or(0, |(id, _)| {
-        id.trim_start_matches('p')
-            .split('-')
-            .next()
-            .and_then(|n| n.parse::<u64>().ok())
-            .unwrap_or(0)
-    });
-    let id = format!("p{}-{}", n + 1, d.boot_id);
-    p.push_back((id.clone(), background));
-    while p.len() > PROPOSALS {
-        p.pop_front();
-    }
-    id
-}
-
-/// The background (`context`, `related`) kept for proposal `id`.
-pub(crate) fn proposal(d: &Daemon, id: &str) -> Result<Value> {
-    d.proposals
-        .lock()
-        .expect("ui mutex")
-        .iter()
-        .find(|(i, _)| i == id)
-        .map(|(_, v)| v.clone())
-        .with_context(|| {
-            format!("unknown proposal '{id}': it is too old (ask the overlord to propose it again)")
-        })
-}
-
 /// Send form command `cmd` to the user's screen: on the terminal the list
 /// is shown too (the TUI opens it there); on a page the command opens it.
 /// The other screen gets a notice naming the form.
@@ -884,289 +880,6 @@ pub(crate) fn show_form(d: &Daemon, to: &Target, form: &str) -> Result<()> {
     }
     d.notice_others(to, &format!("the overlord opened {form} {}", where_(to)));
     Ok(())
-}
-
-/// Open the new-session form pre-filled, on the list, for the user to confirm.
-pub fn propose_session(d: &Daemon, params: &Value) -> Result<Value> {
-    let mut prefill = Map::new();
-    for k in [
-        "repo", "project", "name", "branch", "agent", "model", "prompt", "context", "base",
-        "prefer",
-    ] {
-        if let Some(v) = params
-            .get(k)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            let v = if matches!(k, "repo" | "project") {
-                expand_tilde(v)
-            } else {
-                v.to_string()
-            };
-            prefill.insert(k.into(), json!(v));
-        }
-    }
-    if let Some(r) = prefill.get("repo").and_then(Value::as_str) {
-        if rlord_core::git::main_repo_root(r).is_none() {
-            bail!("{r} is not a git repository (use find_repos)");
-        }
-    }
-    if let Some(a) = prefill.get("agent").and_then(Value::as_str) {
-        rlord_core::agents::Agent::named(a)?;
-    }
-    if let Some(w) = params.get("workspace").and_then(Value::as_bool) {
-        prefill.insert("workspace".into(), json!(w));
-    }
-    // The overlord's background and related sessions, checked now (not
-    // when the user launches): the form shows them, read-only.
-    let related = crate::methods::ref_list(params, "related");
-    {
-        let db = d.db();
-        let (_, ids) = crate::context::check(
-            &db,
-            prefill.get("context").and_then(Value::as_str),
-            &related,
-            None,
-        )?;
-        // The sessions as resolved now (ids), and their names to show.
-        if !ids.is_empty() {
-            let names: Vec<String> = ids
-                .iter()
-                .filter_map(|i| db.resolve_ref(i).ok())
-                .map(|s| crate::context::clean(&s.name))
-                .collect();
-            prefill.insert("related".into(), json!(ids));
-            prefill.insert("related_names".into(), json!(names));
-        }
-    }
-    // What the TUI shows of the overlord's text: no control characters.
-    if let Some(c) = prefill.get("context").and_then(Value::as_str) {
-        let c = crate::context::clean(c);
-        prefill.insert("context".into(), json!(c));
-    }
-    let to = target(d);
-    if to == Target::None {
-        return Err(no_screen());
-    }
-    // A page sends back only this id: the background stays here.
-    let id = keep_proposal(
-        d,
-        json!({"context": prefill.get("context"), "related": prefill.get("related")}),
-    );
-    prefill.insert("proposal".into(), json!(id));
-    open_form(
-        d,
-        &to,
-        json!({"cmd": "new_session", "prefill": prefill}),
-        "a new-session form",
-    )?;
-    Ok(json!({"proposed": prefill, "on": to.name(),
-              "note": "the form is open on the user's screen for review"}))
-}
-
-/// A `base` the overlord leaves out is unchanged: the one the request
-/// sent (with its side), if any. `""` is the configured default.
-fn keep_base(prefill: &mut Map<String, Value>, params: &Value, prev: &Value) {
-    if !params["base"].is_null() {
-        return;
-    }
-    let sent = |k: &str| {
-        prev[k]
-            .as_str()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
-    let Some(b) = sent("base") else {
-        return;
-    };
-    prefill.insert("base".into(), json!(b));
-    if !prefill.contains_key("prefer") {
-        if let Some(p) = sent("prefer") {
-            prefill.insert("prefer".into(), json!(p));
-        }
-    }
-}
-
-/// Which hints on a reopened form are the user's own picks and which the
-/// overlord's, worked out by rlord from the request the form answers (its
-/// hint values and labels), never relayed by the model. A hint the overlord
-/// leaves out is a default again. The TUI shows the result as is: `chosen` (the user's), `resolved` (the
-/// overlord's), anything else is a default.
-/// `default_base`: the configured `[session] base` ("latest" or "head"),
-/// what a missing base means.
-fn apply_provenance(prefill: &mut Map<String, Value>, prev: &Value, default_base: &str) {
-    use crate::ask::in_list;
-    const FOLDER: &str = " (plain folder, not a repo)";
-    let folder = prefill.contains_key("project") && !prefill.contains_key("repo");
-    let value = |k: &str| -> Option<Value> {
-        match k {
-            "repo" => prefill.get("repo").cloned().or_else(|| {
-                prefill
-                    .get("project")
-                    .map(|f| json!(format!("{}{FOLDER}", f.as_str().unwrap_or(""))))
-            }),
-            "agent" => prefill.get("agent").cloned(),
-            "model" => prefill.get("model").cloned(),
-            "base" => prefill.get("base").cloned(),
-            // A plain folder has no worktree to pick.
-            "worktree" => prefill.get("workspace").cloned().filter(|_| !folder),
-            _ => prefill.get("tags").cloned(),
-        }
-    };
-    // Compared loosely: a trailing slash, tag order or a '#' is no change.
-    let norm = |k: &str, v: Option<&Value>| -> Option<Value> {
-        let v = v?.clone();
-        Some(match (k, &v) {
-            // The same place however it's spelled: a repo by its main root
-            // (a worktree or symlink of it is the same repo), a folder by
-            // its real path.
-            ("repo", Value::String(r)) => match r.strip_suffix(FOLDER) {
-                Some(f) => {
-                    let f = f.trim_end_matches('/');
-                    let real = std::fs::canonicalize(f)
-                        .ok()
-                        .and_then(|p| p.to_str().map(str::to_string))
-                        .unwrap_or_else(|| f.to_string());
-                    json!(format!("{real}{FOLDER}"))
-                }
-                None => {
-                    let r = r.trim_end_matches('/');
-                    json!(rlord_core::git::main_repo_root(r).unwrap_or_else(|| r.to_string()))
-                }
-            },
-            // (Missing or "" is the configured default; "latest" and
-            // "head" in any case.)
-            ("base", Value::String(b)) if b.trim().is_empty() => json!(default_base),
-            ("base", Value::String(b))
-                if b.trim().eq_ignore_ascii_case("latest")
-                    || b.trim().eq_ignore_ascii_case("head") =>
-            {
-                json!(b.trim().to_ascii_lowercase())
-            }
-            ("base", Value::Null) => json!(default_base),
-            ("tags", Value::Array(a)) => {
-                let mut t: Vec<String> = a
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|t| t.trim_start_matches('#').to_string())
-                    .collect();
-                t.sort();
-                json!(t)
-            }
-            _ => v,
-        })
-    };
-    // A plain folder forced the worktree off: that value was nobody's
-    // choice, so it can't make a later one look like a default.
-    let prev_folder = prev["repo"].as_str().is_some_and(|r| r.ends_with(FOLDER));
-    let prev_value = |k: &str| match k {
-        "worktree" if prev_folder => None,
-        "worktree" => norm(k, prev.get("workspace")),
-        "base" => norm(k, Some(prev.get("base").unwrap_or(&Value::Null))),
-        _ => norm(k, prev.get(k)),
-    };
-    let mut chosen = Vec::new();
-    let mut resolved = Vec::new();
-    for k in ["repo", "agent", "model", "worktree", "base", "tags"] {
-        let Some(v) = value(k) else { continue };
-        let changed = prefill
-            .get("changed")
-            .is_some_and(|c| c.as_array().is_some_and(|a| a.iter().any(|x| x == k)));
-        // The user's pick only while it still holds the value they sent.
-        let same = prev_value(k) == norm(k, Some(&v));
-        if in_list(prev, "chosen", k) && !changed && same {
-            chosen.push(k);
-        } else if changed || in_list(prev, "resolved", k) || !same {
-            resolved.push(k);
-        }
-    }
-    prefill.insert("chosen".into(), json!(chosen));
-    prefill.insert("resolved".into(), json!(resolved));
-}
-
-/// Reopen the list's describe-a-session form (`n`) with the overlord's
-/// corrections, for the user to confirm: their description, the hints as the
-/// overlord would launch them, which hints it changed and a one-line note.
-/// Submitting sends a `confirmed: yes` request back to the overlord.
-pub fn confirm_new_session(d: &Daemon, params: &Value) -> Result<Value> {
-    let description = params["description"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .context("missing 'description' (the user's, verbatim)")?;
-    let mut prefill = Map::new();
-    prefill.insert("description".into(), json!(description));
-    for k in [
-        "repo", "project", "agent", "model", "base", "prefer", "note",
-    ] {
-        if let Some(v) = params[k].as_str().map(str::trim).filter(|v| !v.is_empty()) {
-            let v = if matches!(k, "repo" | "project") {
-                expand_tilde(v)
-            } else {
-                v.to_string()
-            };
-            prefill.insert(k.into(), json!(v));
-        }
-    }
-    if let Some(r) = prefill.get("repo").and_then(Value::as_str) {
-        if rlord_core::git::main_repo_root(r).is_none() {
-            bail!("{r} is not a git repository (use find_repos)");
-        }
-    }
-    if let Some(a) = prefill.get("agent").and_then(Value::as_str) {
-        rlord_core::agents::Agent::named(a)?;
-    }
-    // "" is the agent default: a model the overlord reset, not one it left out.
-    if params["model"]
-        .as_str()
-        .is_some_and(|m| m.trim().is_empty())
-    {
-        prefill.insert("model".into(), json!(""));
-    }
-    for k in ["workspace", "tags", "changed"] {
-        if !params[k].is_null() {
-            prefill.insert(k.into(), params[k].clone());
-        }
-    }
-    // The request this form answers (none for one the overlord starts
-    // itself): its hints' labels come from it.
-    let provenance = match params["request_id"]
-        .as_str()
-        .filter(|r| !r.trim().is_empty())
-    {
-        Some(r) => {
-            let v = crate::ask::provenance_of(d, r)?;
-            if v.is_null() {
-                bail!("unknown request id '{r}': pass the `request_id:` from the new-session request you're answering, or omit it");
-            }
-            v
-        }
-        None => Value::Null,
-    };
-    keep_base(&mut prefill, params, &provenance);
-    let default_base = if d.config().session.base_is_head() {
-        "head"
-    } else {
-        "latest"
-    };
-    apply_provenance(&mut prefill, &provenance, default_base);
-    let to = target(d);
-    if to == Target::None {
-        return Err(no_screen());
-    }
-    // The overlord is now waiting on the user (its fresh start waits too).
-    d.db()
-        .kv_set("confirm_pending", &rlord_core::types::now_ms().to_string())?;
-    open_form(
-        d,
-        &to,
-        json!({"cmd": "confirm_new_session", "prefill": prefill}),
-        "your new-session form",
-    )?;
-    Ok(json!({"shown": prefill, "on": to.name(),
-              "note": "the form is open on the user's screen; nothing is launched until they send it back (confirmed: yes)"}))
 }
 
 /// Every key rlord binds, as set now, with what stands in each one's way
@@ -1192,6 +905,9 @@ pub fn keys_list(d: &Daemon) -> Result<Value> {
                 "does": s.does,
                 "where": s.scope.name(),
                 "key": key.as_ref().map(Key::label).unwrap_or_else(|| "off".into()),
+                // The key in the list's spelling (`alt-d`, `R`, `enter`;
+                // "" when off): the web page binds its keys from this.
+                "spec": key.as_ref().map(Key::list).unwrap_or_default(),
                 "default": s.default_spec(),
                 "findings": findings,
             })
@@ -1249,30 +965,6 @@ pub fn test_notice(d: &Daemon, text: &str) -> bool {
 #[cfg(test)]
 mod target_tests {
     use super::*;
-
-    /// Proposals are kept, the newest 8, and an unknown id is refused.
-    #[test]
-    fn the_proposal_store() {
-        let d = Daemon::new(
-            rlord_core::db::Db::open_in_memory().unwrap(),
-            Default::default(),
-        );
-        let ids: Vec<String> = (0..10)
-            .map(|i| keep_proposal(&d, json!({"context": format!("c{i}")})))
-            .collect();
-        assert_eq!(ids[0], format!("p1-{}", d.boot_id));
-        assert_eq!(ids[9], format!("p10-{}", d.boot_id));
-        // After a restart (another boot id) an old id names nothing.
-        assert!(proposal(&d, &ids[9].replace(&d.boot_id, "other")).is_err());
-        assert_eq!(proposal(&d, &ids[9]).unwrap()["context"], "c9");
-        assert_eq!(proposal(&d, &ids[2]).unwrap()["context"], "c2");
-        assert!(proposal(&d, &ids[1]).is_err());
-        assert!(proposal(&d, "nope")
-            .unwrap_err()
-            .to_string()
-            .contains("too old"));
-        assert_eq!(d.proposals.lock().unwrap().len(), PROPOSALS);
-    }
 
     fn pages(p: &[(&str, Option<i64>, u64)]) -> Vec<(String, Option<i64>, u64)> {
         p.iter().map(|(i, a, s)| (i.to_string(), *a, *s)).collect()
@@ -1338,110 +1030,6 @@ mod target_tests {
             Device("ab12")
         );
         assert_eq!(pick(Some(1), no, &phone, UiTarget::Terminal), Terminal);
-    }
-}
-
-#[cfg(test)]
-mod provenance_tests {
-    use super::*;
-
-    fn run(prefill: Value, prev: Value) -> Value {
-        let mut m = prefill.as_object().unwrap().clone();
-        apply_provenance(&mut m, &prev, "latest");
-        Value::Object(m)
-    }
-
-    #[test]
-    fn labels_come_from_the_request_answered() {
-        let prev = json!({"chosen": ["model"], "resolved": ["repo"],
-                          "repo": "/r/web", "model": "opus", "workspace": true, "tags": []});
-        // Round two: it changes only the worktree and omits the rest: those
-        // are defaults again (it was told to send every hint).
-        let p = run(
-            json!({"workspace": false, "changed": ["worktree"]}),
-            prev.clone(),
-        );
-        assert!(p["model"].is_null());
-        assert_eq!(p["chosen"], json!([]));
-        assert_eq!(p["resolved"], json!(["worktree"]));
-        // A user's pick it sends back with another value, unlisted, is its.
-        let p = run(json!({"model": "sonnet", "changed": []}), prev.clone());
-        assert_eq!(p["chosen"], json!([]));
-        assert_eq!(p["resolved"], json!(["model"]));
-        // A value it fills in for a default, without saying so, is its pick.
-        let p = run(
-            json!({"model": "opus", "tags": ["web"], "changed": []}),
-            prev,
-        );
-        assert_eq!(p["chosen"], json!(["model"]));
-        assert_eq!(p["resolved"], json!(["tags"]));
-        // No request in play (asked in conversation): whatever it sends is its pick.
-        let p = run(json!({"model": "sonnet", "changed": []}), Value::Null);
-        assert_eq!(p["chosen"], json!([]));
-        assert_eq!(p["resolved"], json!(["model"]));
-        // A plain folder carries no worktree pick.
-        let p = run(
-            json!({"project": "/tmp", "workspace": true, "changed": ["repo"]}),
-            json!({"chosen": ["worktree"], "workspace": true}),
-        );
-        assert_eq!(p["chosen"], json!([]));
-        assert_eq!(p["resolved"], json!(["repo"]));
-    }
-
-    /// The base hint: the user's pick stays theirs while it holds; "" and
-    /// "latest" are the same default.
-    #[test]
-    fn base_labels() {
-        let prev = json!({"chosen": ["base"], "base": "feat"});
-        let p = run(json!({"base": "feat", "changed": []}), prev.clone());
-        assert_eq!(p["chosen"], json!(["base"]));
-        let p = run(json!({"base": "main", "changed": ["base"]}), prev.clone());
-        assert_eq!(p["resolved"], json!(["base"]));
-        // Sent as "" (none here): back to the default, no one's pick.
-        let p = run(json!({"changed": []}), prev);
-        assert!(p.get("base").is_none());
-        assert_eq!((&p["chosen"], &p["resolved"]), (&json!([]), &json!([])));
-        let p = run(
-            json!({"base": "latest", "changed": []}),
-            json!({"base": ""}),
-        );
-        assert_eq!((&p["chosen"], &p["resolved"]), (&json!([]), &json!([])));
-    }
-
-    /// A missing base is the configured default: with `[session] base =
-    /// "head"`, "latest" is a change and "head" is not.
-    #[test]
-    fn a_missing_base_is_the_configured_default() {
-        let mut m = json!({"base": "latest", "changed": []})
-            .as_object()
-            .unwrap()
-            .clone();
-        apply_provenance(&mut m, &json!({}), "head");
-        assert_eq!(m["resolved"], json!(["base"]));
-        let mut m = json!({"base": "HEAD", "changed": []})
-            .as_object()
-            .unwrap()
-            .clone();
-        apply_provenance(&mut m, &json!({}), "head");
-        assert_eq!((&m["chosen"], &m["resolved"]), (&json!([]), &json!([])));
-    }
-
-    /// A base the overlord leaves out stays as the user sent it (with its
-    /// side), and stays theirs; "" is the default.
-    #[test]
-    fn a_base_left_out_is_kept() {
-        let prev = json!({"chosen": ["base"], "base": "feat", "prefer": "local"});
-        let mut m = Map::new();
-        keep_base(&mut m, &json!({"description": "d"}), &prev);
-        assert_eq!(
-            (&m["base"], &m["prefer"]),
-            (&json!("feat"), &json!("local"))
-        );
-        apply_provenance(&mut m, &prev, "latest");
-        assert_eq!(m["chosen"], json!(["base"]));
-        let mut m = Map::new();
-        keep_base(&mut m, &json!({"base": ""}), &prev);
-        assert!(m.get("base").is_none());
     }
 }
 

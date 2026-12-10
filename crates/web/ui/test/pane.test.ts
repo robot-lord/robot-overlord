@@ -16,9 +16,13 @@ class FakeScreen implements Screen {
   write(bytes: Uint8Array): void {
     this.out.push(...bytes);
   }
+  histories: string[] = [];
+  history(text: string): void {
+    this.histories.push(text);
+  }
 }
 
-function harness(target = "overlord", page: string | null = null) {
+function harness(target = "overlord", page: string | null = null, history = 0) {
   const socks: FakeSock[] = [];
   const states: PaneState["kind"][] = [];
   const screen = new FakeScreen();
@@ -29,6 +33,7 @@ function harness(target = "overlord", page: string | null = null) {
     page: () => page,
     screen,
     onState: (s) => states.push(s.kind),
+    history,
     open: (url) => {
       const s = new FakeSock(url);
       socks.push(s);
@@ -75,6 +80,23 @@ describe("pane socket", () => {
     n.p.connect();
     n.last().accept();
     expect(n.last().json(1)).toEqual({ type: "open", target: "01SESSION", cols: 100, rows: 30 });
+  });
+
+  it("asks for the pane's history, and hands it to the screen before the live bytes", () => {
+    const h = harness("01SESSION", "pg1", 3000);
+    h.p.connect();
+    h.last().accept();
+    expect(h.last().json(1)).toMatchObject({ type: "open", history: 3000 });
+    h.opened("01SESSION");
+    h.last().push({ type: "history", text: "one\ntwo\n" });
+    h.last().push(bytes("live"));
+    expect(h.screen.histories).toEqual(["one\ntwo\n"]);
+    expect(new TextDecoder().decode(Uint8Array.from(h.screen.out))).toBe("live");
+    // None asked: none in the open (the phone, an older page).
+    const n = harness("01SESSION");
+    n.p.connect();
+    n.last().accept();
+    expect(n.last().json(1)).not.toHaveProperty("history");
   });
 
   it("takes control, the attached size and the window's from opened", () => {

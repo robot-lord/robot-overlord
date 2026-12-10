@@ -641,12 +641,6 @@ pub fn roster_rows(db: &Db) -> Result<(Vec<Session>, Option<String>)> {
     Ok((all(db)?, session(db)?.map(|s| s.id)))
 }
 
-/// The overlay popup's style: a wash of the overlord's colour.
-pub fn overlay_style(cfg: &Config) -> String {
-    let p = themes::resolve(&cfg.theme, themes::system_is_dark());
-    format!("bg={}", p.overlay_bg().tmux())
-}
-
 /// The overlord's color in the current theme (tmux spelling).
 pub fn color(cfg: &Config) -> String {
     themes::resolve(&cfg.theme, themes::system_is_dark())
@@ -781,6 +775,22 @@ fn ensure_running(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -
     }
 }
 
+/// Before a plain restart of session `id` (the list, the CLI, MCP, a
+/// Remote Control toggle): if it is a live overlord, rewrite its folder
+/// and launch flags (`refresh_launch`), as `ensure` does, so it starts
+/// with the current MCP server, instructions and effort. Best effort: a
+/// folder that can't be written is logged and never stops the restart.
+/// Other sessions: nothing.
+pub fn refresh_if_overlord(db: &Db, cfg: &Config, id: &str) {
+    let Ok(s) = db.resolve_ref(id) else { return };
+    if !is_overlord_role(&s.role) || s.archived_at.is_some() {
+        return;
+    }
+    if let Err(e) = refresh_launch(db, cfg, &s) {
+        tracing::warn!(error = %e, id = %s.id, "refreshing the overlord's folder before a restart");
+    }
+}
+
 /// Rewrite the overlord's folder and put the current adapter flags in its
 /// launch spec: its next start (a restart, a fresh conversation) has them.
 fn refresh_launch(db: &Db, cfg: &Config, s: &Session) -> Result<()> {
@@ -870,9 +880,9 @@ fn fresh_one_if_idle(d: &crate::Daemon, s: Session, active: bool, mins: u64) -> 
     if !ended {
         return Ok(());
     }
-    // ...and that reply didn't ask the user something (a question, or a form
-    // to confirm): then it's waiting on them, whatever the status says.
-    if waiting_on_user(d, &s, active)? {
+    // ...and that reply didn't ask the user something: then it's waiting
+    // on them, whatever the status says.
+    if waiting_on_user(d, &s)? {
         return Ok(());
     }
     // Someone is looking at it: its overlay is open (the active one's), or
@@ -912,22 +922,8 @@ fn fresh_one_if_idle(d: &crate::Daemon, s: Session, active: bool, mins: u64) -> 
 }
 
 /// Whether the overlord's last turn waits on the user: its reply ends in a
-/// question, or a new-session form it reopened is still out for confirming.
-fn waiting_on_user(
-    d: &crate::Daemon,
-    s: &rlord_core::types::Session,
-    active: bool,
-) -> Result<bool> {
-    // A reopened form counts for an hour (it may have been dismissed). It
-    // was the active overlord that reopened it.
-    let pending: i64 = d
-        .db()
-        .kv_get("confirm_pending")?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if active && rlord_core::types::now_ms() - pending < 60 * 60_000 {
-        return Ok(true);
-    }
+/// question (a form request it asks about included).
+fn waiting_on_user(d: &crate::Daemon, s: &rlord_core::types::Session) -> Result<bool> {
     let Some(src) = d.db().transcript_source(&s.id)? else {
         return Ok(false);
     };
@@ -1352,6 +1348,23 @@ mod tests {
         }
     }
 
+    /// Both form requests' headers are explained, with the rule their
+    /// hints line points at: ask before overriding a picked hint.
+    #[test]
+    fn form_requests_are_explained() {
+        let section = INSTRUCTIONS
+            .split("## Requests from a form")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("a section for form requests");
+        for header in ["[rlord new-session request]", "[rlord setup request]"] {
+            assert!(section.contains(header), "{header}");
+        }
+        assert!(section.contains("Never silently override what the user picked"));
+        assert!(crate::ask::HINTS_LINE.contains("ask before overriding one the user picked"));
+        assert!(INSTRUCTIONS.contains("`create` or `allow_home` only after their yes"));
+    }
+
     /// The instructions name no tool that doesn't exist (a removed tool
     /// left behind makes the overlord call it), and nothing of the old
     /// two-session overlord.
@@ -1372,6 +1385,11 @@ mod tests {
             // Claude's peer tools: `send_to_session` on every agent instead.
             "ListAgents",
             "SendMessage",
+            // Forms hand off to the overlord; none is reopened.
+            "confirm_setup",
+            "confirm_new_session",
+            "propose_session",
+            "confirmed: yes",
         ] {
             assert!(
                 !INSTRUCTIONS.contains(gone),
@@ -1456,6 +1474,7 @@ mod tests {
         let tools: Vec<&str> = on.split(',').collect();
         assert!(!tools.contains(&"mcp__rlord") && !on.contains("send_to_session"));
         assert!(!on.contains("resume_after_limit"));
+        assert!(!on.contains("set_auto_resume"));
         assert!(tools.contains(&"mcp__rlord__list_sessions") && tools.contains(&"Read"));
         assert_eq!(
             tools.len(),
@@ -1473,7 +1492,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(d.join("opencode.json")).unwrap())
                 .unwrap();
         let rules = cfg["permissions"].as_array().unwrap();
-        assert_eq!(rules.last().unwrap()["action"], "rlord_resume_after_limit");
+        assert_eq!(rules.last().unwrap()["action"], "rlord_set_auto_resume");
     }
 
     /// Each agent gets rlord's MCP server with its tools pre-allowed, in
@@ -1618,6 +1637,33 @@ mod tests {
             role: ROLE,
         })
         .unwrap();
+    }
+
+    /// A restart from outside `ensure` (the list, the CLI, a Remote Control
+    /// toggle) still starts an overlord with its folder rewritten: a stale
+    /// `mcp.json` without `--overlord` would leave it read-only.
+    #[test]
+    fn a_restart_refreshes_an_overlords_folder_only() {
+        let db = Db::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let od = tmp.path().join("o");
+        let wd = tmp.path().join("w");
+        std::fs::create_dir_all(&od).unwrap();
+        std::fs::create_dir_all(&wd).unwrap();
+        let stale = r#"{"mcpServers":{"rlord":{"command":"rlord","args":["mcp"]}}}"#;
+        std::fs::write(od.join("mcp.json"), stale).unwrap();
+        std::fs::write(wd.join("mcp.json"), stale).unwrap();
+        overlord_row(&db, "01o", "claude", TMUX_NAME, &od.to_string_lossy(), 10);
+        row(&db, "01w", "worker", "w", &wd.to_string_lossy());
+        let cfg = Config::default();
+        refresh_if_overlord(&db, &cfg, "01o");
+        refresh_if_overlord(&db, &cfg, "01w");
+        let mcp: Value =
+            serde_json::from_str(&std::fs::read_to_string(od.join("mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["rlord"]["args"][1], "--overlord");
+        let spec: Value = serde_json::from_str(&db.launch_spec("01o").unwrap()).unwrap();
+        assert!(spec["extra_args"].is_array());
+        assert_eq!(std::fs::read_to_string(wd.join("mcp.json")).unwrap(), stale);
     }
 
     /// One overlord per agent, exactly one active: the one row of an older

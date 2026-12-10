@@ -35,6 +35,13 @@
 //! 8. The app's own sources (`apps/`) name no network API: the engine's
 //!    relay link is the app's only network path. Observing the network
 //!    (`NWPathMonitor`, `ConnectivityManager`) is allowed.
+//!
+//! Every TLS link (relay, host, device) is TLS 1.3 only (docs/architecture.md,
+//! "Remote access"), which adds:
+//!
+//! 9. No package that opens or serves one compiles rustls's TLS 1.2 (its
+//!    `tls12` feature), so neither our configs nor one a websocket or HTTP
+//!    crate builds by default can negotiate it.
 
 use std::path::Path;
 
@@ -149,6 +156,17 @@ pub const CLIENT_DENIED: &[&str] = &[
     "robot-overlord-web",
 ];
 
+/// The packages that open or serve rlord's TLS links: the relay, the host
+/// plugin, the device engine, the phone app's FFI library and the test
+/// device. None may compile rustls's TLS 1.2.
+const TLS_PACKAGES: &[&str] = &[
+    "robot-overlord-relay",
+    "robot-overlord-web",
+    "robot-overlord-e2e-client",
+    "robot-overlord-e2e-ffi",
+    "robot-overlord-e2e-device",
+];
+
 /// The one file of the web plugin that may name a TCP listener.
 const WEB_SRC: &str = "crates/web/src";
 const WEB_LISTENER: &str = "main.rs";
@@ -234,6 +252,19 @@ pub fn check() -> Result<()> {
             client.join(", ")
         );
     }
+    let mut tls12 = Vec::new();
+    for package in TLS_PACKAGES {
+        if tls12_in_tree(&feature_tree(package)?) {
+            tls12.push(*package);
+        }
+    }
+    if !tls12.is_empty() {
+        bail!(
+            "TLS 1.2 is compiled into {} (rustls's `tls12` feature): rlord's TLS \
+             links are TLS 1.3 only, so drop the feature or the dependency that turns it on",
+            tls12.join(", ")
+        );
+    }
     let mut found = listeners_in_web(Path::new(WEB_SRC))?;
     for dir in LOOPBACK_CRATES {
         found.extend(any_address_binds(Path::new(dir))?);
@@ -255,10 +286,35 @@ pub fn check() -> Result<()> {
     }
     println!(
         "check-deps: rlord has no network dependency; rlord-relay no content crypto; \
-         rlord_e2e no IO; the device engine no rlord and no relay; the phone app no \
-         network API"
+         rlord_e2e no IO; the device engine no rlord and no relay; no TLS 1.2; the \
+         phone app no network API"
     );
     Ok(())
+}
+
+/// A package's normal and build dependencies with the features each has
+/// on, every target, one `name vX.Y.Z` or `name feature "f"` per line.
+fn feature_tree(package: &str) -> Result<String> {
+    cmd::output(cargo().args([
+        "tree",
+        "--locked",
+        "-p",
+        package,
+        "-e",
+        "normal,build,features",
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ]))
+}
+
+/// Whether a [`feature_tree`] turns on rustls's `tls12` feature.
+pub fn tls12_in_tree(tree: &str) -> bool {
+    tree.lines()
+        .any(|l| l.trim().trim_end_matches(" (*)") == "rustls feature \"tls12\"")
 }
 
 /// A package's normal and build dependencies, every target, one
@@ -521,6 +577,16 @@ mod tests {
         assert!(denied_in_tree(clean, E2E_DENIED).is_empty());
         let planted = format!("{clean}tokio v1.48.0\nmio v1.0.0\n");
         assert_eq!(denied_in_tree(&planted, E2E_DENIED), ["mio", "tokio"]);
+    }
+
+    #[test]
+    fn tls12_turned_on_is_caught() {
+        let clean = "rustls v0.23.46\nrustls feature \"ring\"\nrustls feature \"std\" (*)\n\
+                     tokio-rustls feature \"ring\"\n";
+        assert!(!tls12_in_tree(clean));
+        assert!(tls12_in_tree(&format!(
+            "{clean}rustls feature \"tls12\" (*)\n"
+        )));
     }
 
     #[test]

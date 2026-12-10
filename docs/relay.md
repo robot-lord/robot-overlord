@@ -114,14 +114,17 @@ attestation verify`), then:
   (not released yet) trusts public CAs only, so it can't reach such a
   relay.
 - **Files mode** (`[tls] mode = "files"`): the relay terminates TLS
-  (TLS 1.3 and 1.2). It re-reads `cert` and `key` on SIGHUP (`systemctl
+  (TLS 1.3 only). It re-reads `cert` and `key` on SIGHUP (`systemctl
   reload rlord-relay`; in proxy mode SIGHUP does nothing) and every 12 hours, so a renewal needs no restart.
   A broken file keeps the old certificate in use and logs a warning.
 - **Proxy mode** (`[tls] mode = "proxy"`): plain HTTP for a reverse proxy
   that terminates TLS. It listens on `127.0.0.1:8080` unless `listen` says
   otherwise. The proxy must pass websocket upgrades on `/v1` and set
   `X-Forwarded-For` (the per-address limit uses its last entry). The proxy
-  must not compress the websocket.
+  must not compress the websocket. Set it to TLS 1.3 only (the
+  `Caddyfile` in `deploy/relay/` does). Hosts and devices offer nothing
+  older, so a proxy you can't configure (Tailscale Serve, say) still ends
+  up on TLS 1.3 with them; it only answers other clients with 1.2.
 - The relay's key proves the relay, not the certificate. Someone who can
   get a valid certificate for your name and sit in front of the relay
   could see its metadata. They could not read content or pose as the

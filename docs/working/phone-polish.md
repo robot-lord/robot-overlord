@@ -852,7 +852,8 @@ and the desktop before/after pair is part of "done" again.
    - `new-session-manual` ("Fill in every field yourself"), scrolled to
      the top and to the bottom; `new-session-proposal` if the stack can
      raise a `confirm_new_session` (the `.note`, the `owner` badges, a
-     `.blocker`); `fork` (the fork form from Details).
+     `.blocker`; gone since 2026-12-09: no form is reopened,
+     `overlord-forms.md`); `fork` (the fork form from Details).
    - `picker` (the repo picker inside the form: `.picker`, `.choices`).
    - `list-waiting` (a described session waiting in the outbox under
      the overlord's card: `.waiting`), and a failed one if it can be

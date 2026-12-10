@@ -128,7 +128,8 @@ rlord                        # open the list
 ```
 
 On first start rlord asks where you keep your code, with a folder it
-suggests from the projects it has seen; `rlord setup` changes it later.
+suggests from the projects it has seen; ask the overlord (or run
+`rlord setup PATH`, which sends it the request) to change it later.
 
 Then:
 
@@ -212,7 +213,8 @@ rlord update
 ```
 
 Homebrew updates the usual way; for a `.deb` or `.rpm`, install the newer
-release's package.
+release's package. The list's header says when a new release is out
+(checked once a day; `[update] check = false` turns it off).
 
 ## Status
 

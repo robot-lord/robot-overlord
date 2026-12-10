@@ -1043,3 +1043,79 @@ fn the_take_key_takes() {
     term.close();
     tx(&["kill-server"]);
 }
+
+/// The desktop page keeps its pane's history itself (web-desktop.md round
+/// 3): `web.pane_history` hands it the inline history, its view leaves the
+/// mouse to the agent (asked for only when the agent asks), and an agent's
+/// own copy (OSC 52) reaches it; no pane may read the clipboard back.
+#[test]
+fn a_page_that_scrolls_its_own_history() {
+    use serde_json::json;
+    let Some(_g) = setup() else { return };
+    // 300 numbered lines: most of them scroll off a 24-row screen.
+    tmux::new_session("rlord_s1", "/tmp", "sh -c 'seq 1 300; exec cat'").unwrap();
+    tx(&["resize-window", "-t", "=rlord_s1:", "-x", "80", "-y", "24"]);
+    wait_for("the history", || {
+        tmux::capture_pane("rlord_s1").unwrap().contains("300")
+    });
+    let (_d, dir) = daemon(Default::default());
+    let h = ok_call(
+        &dir,
+        "web.pane_history",
+        json!({"target": "s1", "lines": 50}),
+    );
+    let text = h["history"].as_str().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 50, "{text}");
+    // The newest 50 above the screen, oldest first, ending just above it.
+    let last: u32 = lines[49].trim().parse().unwrap();
+    assert!(last > 250 && last < 300, "{text}");
+    assert_eq!(lines[0].trim().parse::<u32>().unwrap(), last - 49);
+    // None asked, none sent.
+    let h = ok_call(
+        &dir,
+        "web.pane_history",
+        json!({"target": "s1", "lines": 0}),
+    );
+    assert_eq!(h["history"], "");
+
+    // The page's view: mouse off, so tmux turns the mouse on in the
+    // browser's terminal only when the agent asks (cat doesn't).
+    let page = PtyClient::run(
+        tmux::view_command_for("rlord_s1", "webview-7", false, true).unwrap(),
+        80,
+        24,
+    );
+    wait_for("the page's view", || {
+        tx(&["show-options", "-v", "-t", "=webview-7:", "mouse"]) == "off"
+    });
+    wait_for("the screen", || page.drawn().contains("300"));
+    assert!(!page.drawn().contains("\x1b[?1000h"), "{:?}", page.drawn());
+    // A phone's view (not the page's) keeps tmux's mouse: the wheel there
+    // is copy mode's.
+    let phone = PtyClient::run(
+        tmux::view_command("rlord_s1", "webview-8", false).unwrap(),
+        80,
+        24,
+    );
+    wait_for("the phone's mouse", || {
+        phone.drawn().contains("\x1b[?1000h")
+    });
+
+    // An agent's own copy (OSC 52, written to its pane) reaches the views.
+    let tty = tx(&["display-message", "-p", "-t", "=rlord_s1:", "#{pane_tty}"]);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tty)
+        .unwrap()
+        .write_all(b"\x1b]52;c;aGVsbG8=\x07")
+        .unwrap();
+    wait_for("the copy at the page", || page.drawn().contains("aGVsbG8="));
+    assert_eq!(tx(&["show-options", "-sv", "set-clipboard"]), "on");
+    // tmux 3.5 on: no pane reads the clipboard (older: no such option).
+    let get = tx(&["show-options", "-sv", "get-clipboard"]);
+    assert!(get.is_empty() || get == "off", "{get}");
+    page.close();
+    phone.close();
+    tx(&["kill-server"]);
+}

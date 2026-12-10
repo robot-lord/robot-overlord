@@ -11,8 +11,6 @@ import { formKey, formOf, type OpenForm } from "../ui";
 
 const NAMES: Record<string, string> = {
   describe: "new session",
-  confirm: "your new session",
-  manual: "a proposed session",
   fork: "fork",
   setup: "code folder",
   keys: "keys",
@@ -22,13 +20,10 @@ const NAMES: Record<string, string> = {
 export function FormHost({
   store,
   local,
-  manualInside = false,
 }: {
   store: Store;
   /** The local page's own forms. */
   local?: (form: OpenForm) => ComponentChildren;
-  /** The describe form offers the manual one (a page with one New button). */
-  manualInside?: boolean;
 }) {
   const form = store.form.value;
   const parked = store.parked.value;
@@ -54,18 +49,7 @@ export function FormHost({
           </button>
         </div>
       )}
-      {form && (form.kind === "describe" || form.kind === "confirm") && (
-        <NewSession
-          key={formKey(form)}
-          store={store}
-          kind="describe"
-          cmd={form.cmd}
-          manualInside={manualInside}
-        />
-      )}
-      {form?.kind === "manual" && (
-        <NewSession key={formKey(form)} store={store} kind="manual" cmd={form.cmd} />
-      )}
+      {form?.kind === "describe" && <NewSession key={formKey(form)} store={store} />}
       {form?.kind === "fork" && form.session && <Fork store={store} s={form.session} />}
       {form && local?.(form)}
     </>

@@ -163,7 +163,7 @@ async fn a_phone_leaves_by_itself() {
     let id = device_id(&mut phone).await;
     keyed(&id, 1).await;
     let hello = last(&mut phone, "hello");
-    assert_eq!(hello["api"], 2, "{hello}");
+    assert_eq!(hello["api"], 3, "{hello}");
     assert_eq!(hello["page"], id.as_str(), "{hello}");
     assert_eq!(hello["device"], id.as_str(), "{hello}");
     // Its folder (keys and host record), copied before it leaves.
@@ -268,11 +268,11 @@ async fn a_parked_command_is_pulled_at_the_next_hello() {
     // Nothing owed it yet.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(seen.lock().unwrap().asked, 0);
-    // The overlord opens a form: it is the phone's, parked.
+    // The overlord sets the list's view: it is the phone's, parked.
     target_until("phone").await;
     let t = tool(
-        "confirm_new_session",
-        json!({"description": "from the phone", "changed": [], "note": "n"}),
+        "set_list_view",
+        json!({"query": "tag:phone", "show": false}),
     )
     .await;
     assert_eq!(t["on"], "phone", "{t}");
@@ -283,8 +283,8 @@ async fn a_parked_command_is_pulled_at_the_next_hello() {
         .request("page.pending", json!({}), WAIT)
         .await
         .unwrap();
-    assert_eq!(a["ok"]["cmd"], "confirm_new_session", "{a}");
-    assert_eq!(a["ok"]["prefill"]["description"], "from the phone", "{a}");
+    assert_eq!(a["ok"]["cmd"], "set_view", "{a}");
+    assert_eq!(a["ok"]["view"]["query"], "tag:phone", "{a}");
     let a = phone
         .request("page.pending", json!({}), WAIT)
         .await
@@ -298,8 +298,8 @@ async fn a_parked_command_is_pulled_at_the_next_hello() {
 }
 
 /// A local page the user used is the target, until the phone sends a
-/// form: then the overlord's answer opens on the phone (a `ui` event to
-/// its page), and the local page gets a notice saying so.
+/// form: then the overlord's next command lands on the phone (a `ui`
+/// event to its page), not on the page.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_is_the_target_after_it_sent_a_form() {
     let _g = LOCK.lock().await;
@@ -329,28 +329,14 @@ async fn the_phone_is_the_target_after_it_sent_a_form() {
     assert_ne!(a["error"]["code"], "not_allowed", "{a}");
     target_until("phone").await;
     phone.mark();
-    let t = tool(
-        "confirm_new_session",
-        json!({"description": "a thing, from the phone", "changed": [], "note": "n"}),
-    )
-    .await;
+    let t = tool("set_list_view", json!({"query": "tag:hand", "show": false})).await;
     assert_eq!(t["on"], "phone", "{t}");
     let ev = phone
-        .wait("the form", WAIT, |v| v["event"] == "ui")
+        .wait("the view", WAIT, |v| v["event"] == "ui")
         .await
         .unwrap();
-    assert_eq!(ev["cmd"]["cmd"], "confirm_new_session", "{ev}");
-    // The page hears where it went.
-    let t0 = Instant::now();
-    loop {
-        let m = next_json(&mut page).await;
-        if m["event"] == "ui" {
-            assert_eq!(m["cmd"]["cmd"], "notice", "{m}");
-            assert!(m["cmd"]["text"].as_str().unwrap().contains("phone"), "{m}");
-            break;
-        }
-        assert!(t0.elapsed() < WAIT, "no notice");
-    }
+    assert_eq!(ev["cmd"]["cmd"], "set_view", "{ev}");
+    assert_eq!(ev["cmd"]["view"]["query"], "tag:hand", "{ev}");
     let s = rpc("ui.state", json!({})).await.unwrap();
     assert_eq!(s["phone"]["open"], true, "{s}");
 }

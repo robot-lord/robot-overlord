@@ -57,11 +57,6 @@ const COMMANDS: &[(&str, &str, Cmd)] = &[
         Cmd::Act(Action::New),
     ),
     (
-        "new manual",
-        "new session: the form",
-        Cmd::Act(Action::NewManual),
-    ),
-    (
         "fork",
         "fork the selected session: a copy of its conversation",
         Cmd::Act(Action::Fork),
@@ -259,12 +254,9 @@ impl App {
                 self.do_action(a, terminal)?;
             }
             Cmd::Keys => self.open_keys(None),
-            Cmd::Setup => match self.pending_setup.take() {
-                Some(cmd) => self.open_parked(cmd, None),
-                None => {
-                    self.open_setup(false);
-                }
-            },
+            Cmd::Setup => {
+                self.open_setup(false);
+            }
             Cmd::Sort(s) => {
                 // As a header click: a new sort starts in its natural direction.
                 if self.sort != s {
@@ -420,7 +412,6 @@ impl App {
             sub("Sessions"),
             row(k(Action::Attach), "attach (resumes a stopped one)"),
             row(k(Action::New), "new session (ask the overlord)"),
-            row(k(Action::NewManual), "new session (form)"),
             row(k(Action::Fork), "fork (a copy of its conversation)"),
             row(k(Action::Restart), "restart"),
             row(k(Action::Stop), "stop"),
@@ -566,7 +557,7 @@ mod tests {
         assert_eq!(names("keys")[0], "keys");
         assert_eq!(names("so cr"), ["sort created"]);
         assert_eq!(names("web")[0], "web");
-        assert_eq!(names("new")[..2], ["new", "new manual"]);
+        assert_eq!(names("new")[0], "new");
         assert!(names("zzz").is_empty());
         assert_eq!(names("").len(), COMMANDS.len());
     }

@@ -55,6 +55,42 @@ pub fn transcript_path(project_path: &str, session_uuid: &str) -> PathBuf {
         .join(format!("{session_uuid}.jsonl"))
 }
 
+/// `<config>/projects`: one directory per project folder, named by its slug.
+pub fn projects_dir() -> PathBuf {
+    config_dir().join("projects")
+}
+
+/// Every transcript of conversation `id` under `projects` (one per project
+/// folder Claude filed it under), with when each was last written. One
+/// `read_dir` and one stat per project directory; no file is read.
+pub fn transcripts_of_id_in(projects: &Path, id: &str) -> Vec<(std::time::SystemTime, PathBuf)> {
+    let Ok(dirs) = std::fs::read_dir(projects) else {
+        return Vec::new();
+    };
+    let name = format!("{id}.jsonl");
+    dirs.flatten()
+        .filter_map(|d| {
+            let p = d.path().join(&name);
+            let m = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+            Some((m.modified().unwrap_or(std::time::UNIX_EPOCH), p))
+        })
+        .collect()
+}
+
+/// The folder Claude files a conversation under, given where its shell is
+/// (`cwd`) and the transcript directory's name (`slug`): the nearest
+/// ancestor of `cwd` (itself included) whose slug is `slug`. The slug is
+/// lossy, so it can't be turned back into a path; `cwd` gives the
+/// candidates. None when the shell is outside that folder right now.
+pub fn folder_for(cwd: &str, slug: &str) -> Option<String> {
+    Path::new(cwd)
+        .ancestors()
+        .filter_map(|a| a.to_str())
+        .filter(|a| !a.is_empty())
+        .find(|a| project_slug(a) == slug)
+        .map(str::to_string)
+}
+
 /// `extra` are adapter flags the session was created with (e.g. the
 /// overlord's `--mcp-config`); they ride in launch_spec so resume reuses them.
 pub fn launch_argv(
@@ -436,26 +472,69 @@ pub(crate) fn usage_limit(v: &Value) -> Option<(i64, String)> {
 /// allowed for.
 pub fn dialog_shown(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let Some((i, rest)) = lowest_mark(&lines) else {
+        return false;
+    };
+    !ruled_above(&lines, i) && super::numbered_choice(rest.trim_start())
+}
+
+/// The lowest `❯` line among the bottom 25 non-blank ones (`│` borders
+/// allowed for), and what follows its `❯`.
+fn lowest_mark(lines: &[&str]) -> Option<(usize, String)> {
     let mark = |l: &str| {
         l.trim_start_matches(|c: char| c.is_whitespace() || c == '│')
             .strip_prefix('❯')
             .map(str::to_string)
     };
-    // The lowest `❯` line among the bottom 25 non-blank ones.
-    let Some((i, rest)) = lines
+    lines
         .iter()
         .enumerate()
         .rev()
         .filter(|(_, l)| !l.trim().is_empty())
         .take(25)
         .find_map(|(i, l)| mark(l).map(|r| (i, r)))
-    else {
-        return false;
-    };
-    let input_box = i
-        .checked_sub(1)
-        .is_some_and(|j| lines[j].trim_start().starts_with('─'));
-    !input_box && super::numbered_choice(rest.trim_start())
+}
+
+/// A `─` rule directly above line `i`.
+fn ruled_above(lines: &[&str], i: usize) -> bool {
+    i.checked_sub(1)
+        .is_some_and(|j| lines[j].trim_start().starts_with('─'))
+}
+
+/// Claude Code's input box on a plain screen, as line indexes: the top
+/// `─` rule, the `❯` line, and the bottom rule. Found as `dialog_shown`
+/// finds it (the lowest `❯` line with a rule right above it), so every
+/// reader agrees on where it is. None: no input box (a dialog, or a
+/// screen not recognised).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputBox {
+    pub top: usize,
+    pub input: usize,
+    pub bottom: usize,
+}
+
+impl InputBox {
+    /// The box's text lines (from the `❯` line to above the bottom rule).
+    pub fn lines<'a>(&self, lines: &[&'a str]) -> Vec<&'a str> {
+        lines[self.input..self.bottom].to_vec()
+    }
+}
+
+pub fn input_box(screen: &str) -> Option<InputBox> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let (input, _) = lowest_mark(&lines)?;
+    if !ruled_above(&lines, input) {
+        return None;
+    }
+    let bottom = input
+        + lines[input..]
+            .iter()
+            .position(|l| l.trim_start().starts_with('─'))?;
+    Some(InputBox {
+        top: input - 1,
+        input,
+        bottom,
+    })
 }
 
 // ---- archive summaries ----
@@ -802,6 +881,54 @@ mod fork_tests {
         assert!(transcript_path("/nonexistent/rlord-x", "c-1")
             .to_string_lossy()
             .contains("-nonexistent-rlord-x"));
+    }
+
+    /// The same conversation filed under two project folders: both are
+    /// found, with when each was written; another id's file is not.
+    #[test]
+    fn a_transcript_is_found_under_any_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path();
+        for slug in ["-r-a", "-r-b"] {
+            std::fs::create_dir_all(projects.join(slug)).unwrap();
+            std::fs::write(projects.join(slug).join("c-1.jsonl"), "{}\n").unwrap();
+        }
+        std::fs::write(projects.join("-r-a").join("c-2.jsonl"), "{}\n").unwrap();
+        std::fs::write(projects.join("stray.txt"), "x").unwrap();
+        let mut found: Vec<PathBuf> = transcripts_of_id_in(projects, "c-1")
+            .into_iter()
+            .map(|(t, p)| {
+                assert!(t > std::time::UNIX_EPOCH);
+                p
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                projects.join("-r-a").join("c-1.jsonl"),
+                projects.join("-r-b").join("c-1.jsonl")
+            ]
+        );
+        assert!(transcripts_of_id_in(projects, "c-3").is_empty());
+        assert!(transcripts_of_id_in(&projects.join("none"), "c-1").is_empty());
+    }
+
+    /// The folder is the nearest ancestor of the shell's folder whose slug
+    /// is the transcript directory's name.
+    #[test]
+    fn the_folder_is_the_ancestor_whose_slug_matches() {
+        let slug = project_slug("/r/.worktrees/b");
+        assert_eq!(
+            folder_for("/r/.worktrees/b/src", &slug).as_deref(),
+            Some("/r/.worktrees/b")
+        );
+        assert_eq!(
+            folder_for("/r/.worktrees/b", &slug).as_deref(),
+            Some("/r/.worktrees/b")
+        );
+        assert_eq!(folder_for("/elsewhere/src", &slug), None);
+        assert_eq!(folder_for("/r", &slug), None);
     }
 
     #[test]

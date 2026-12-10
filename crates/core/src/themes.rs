@@ -22,22 +22,156 @@ impl Rgb {
     }
 }
 
+impl Rgb {
+    /// `#rrggbb`: a hex colour as is; an index as xterm's 256-colour
+    /// palette draws it (its 16 base colours as xterm's defaults).
+    pub fn hex(self) -> String {
+        let (r, g, b) = match self {
+            Rgb::Hex(r, g, b) => (r, g, b),
+            Rgb::Indexed(n) => xterm_rgb(n),
+        };
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
+/// xterm's 256-colour palette.
+fn xterm_rgb(n: u8) -> (u8, u8, u8) {
+    const BASE: [(u8, u8, u8); 16] = [
+        (0, 0, 0),
+        (205, 0, 0),
+        (0, 205, 0),
+        (205, 205, 0),
+        (0, 0, 238),
+        (205, 0, 205),
+        (0, 205, 205),
+        (229, 229, 229),
+        (127, 127, 127),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (92, 92, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    match n {
+        0..=15 => BASE[n as usize],
+        16..=231 => {
+            let lvl = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+            let n = n - 16;
+            (lvl(n / 36), lvl(n / 6 % 6), lvl(n % 6))
+        }
+        _ => {
+            let v = 8 + 10 * (n - 232);
+            (v, v, v)
+        }
+    }
+}
+
+/// The background of a terminal drawn in a theme with none of its own
+/// (rlord-dark keeps the terminal's): the web page's dark terminal.
+const TERM_BG_DARK: Rgb = h(0x0d0d10);
+
 impl Palette {
-    /// The overlord overlay's background: a faint wash of the overlord's
-    /// colour over the theme's background, so the overlay reads as its own
-    /// place without a heavy block of grey.
-    pub fn overlay_bg(&self) -> Rgb {
-        let base = match self.bg {
-            Some(Rgb::Hex(r, g, b)) => (r, g, b),
-            _ if self.dark => (20, 18, 26),
-            _ => (250, 249, 252),
+    /// The theme as a terminal's colours (the web page's xterm.js), in
+    /// xterm.js's names: background, foreground, cursor, selection and the
+    /// 16 ANSI colours, each `#rrggbb`. The ANSI hues are the theme's own
+    /// (blue is its accent, magenta its pink, bright magenta the
+    /// overlord's colour); black and white swap ends on a light theme.
+    pub fn terminal(&self) -> Vec<(&'static str, String)> {
+        let bg = self
+            .bg
+            .unwrap_or(if self.dark { TERM_BG_DARK } else { h(0xffffff) });
+        let (black, bright_black, white, bright_white) = if self.dark {
+            (self.border, self.faint, self.muted, self.text)
+        } else {
+            (self.text, self.muted, self.border, self.chip)
         };
-        let Rgb::Hex(r, g, b) = self.overlord else {
-            return if self.dark { h(0x1d1828) } else { h(0xf4effb) };
+        [
+            ("background", bg),
+            ("foreground", self.text),
+            ("cursor", self.accent),
+            ("cursorAccent", bg),
+            ("selectionBackground", self.surface),
+            ("black", black),
+            ("red", self.red),
+            ("green", self.green),
+            ("yellow", self.yellow),
+            ("blue", self.accent),
+            ("magenta", self.pink),
+            ("cyan", self.cyan),
+            ("white", white),
+            ("brightBlack", bright_black),
+            ("brightRed", self.red),
+            ("brightGreen", self.green),
+            ("brightYellow", self.yellow),
+            ("brightBlue", self.accent),
+            ("brightMagenta", self.overlord),
+            ("brightCyan", self.cyan),
+            ("brightWhite", bright_white),
+        ]
+        .into_iter()
+        .map(|(k, c)| (k, c.hex()))
+        .collect()
+    }
+}
+
+/// The desktop web page's background in a dark theme with none of its own
+/// (rlord-dark): a shade off its terminal's, as the page has always been.
+const PAGE_BG_DARK: Rgb = h(0x121214);
+
+impl Palette {
+    /// The theme as the desktop web page's own colours, in the page's
+    /// token names (its CSS custom properties without `--`), each
+    /// `#rrggbb`: the page around the terminal follows the same theme as
+    /// the terminal and the TUI. The names keep the meaning they have in
+    /// the page's CSS: `accent` is what can be acted on (the overlord's
+    /// colour, as the page has always drawn it), `info` the theme's own
+    /// accent, `ok`/`warn`/`bad` its green, yellow and red. `st-*` are
+    /// the statuses in the TUI's colours.
+    pub fn page(&self) -> Vec<(&'static str, String)> {
+        let bg = self
+            .bg
+            .unwrap_or(if self.dark { PAGE_BG_DARK } else { h(0xffffff) });
+        let mix = |a: Rgb, b: Rgb, pct: u16| -> Rgb {
+            let rgb = |c: Rgb| match c {
+                Rgb::Hex(r, g, b) => (r, g, b),
+                Rgb::Indexed(n) => xterm_rgb(n),
+            };
+            let (a, b) = (rgb(a), rgb(b));
+            let m = |x: u8, y: u8| ((x as u16 * (100 - pct) + y as u16 * pct + 50) / 100) as u8;
+            Rgb::Hex(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
         };
-        // About a tenth of the overlord colour.
-        let mix = |a: u8, o: u8| ((a as u16 * 9 + o as u16) / 10) as u8;
-        Rgb::Hex(mix(base.0, r), mix(base.1, g), mix(base.2, b))
+        [
+            ("bg", bg),
+            // A bar or card on the page: a step towards the text.
+            ("panel", mix(bg, self.text, 4)),
+            ("fg", self.text),
+            ("dim", self.muted),
+            ("faint", self.faint),
+            // Rules between things: the theme's border, half-way to the page.
+            ("line", mix(bg, self.border, 50)),
+            ("accent", self.overlord),
+            ("info", self.accent),
+            ("ok", self.green),
+            ("warn", self.yellow),
+            ("bad", self.red),
+            // A banner over the page: a wash of the overlord's colour.
+            ("banner", mix(bg, self.overlord, 15)),
+            // Each status in the TUI's colour (`theme::status_parts`,
+            // `state_chip`), so a status reads the same on both screens.
+            ("st-working", self.green),
+            ("st-waiting", self.yellow),
+            ("st-idle", self.cyan),
+            ("st-error", self.red),
+            ("st-starting", self.overlord),
+            ("st-stopped", self.faint),
+            ("st-limited", self.yellow),
+            ("st-background", self.accent),
+        ]
+        .into_iter()
+        .map(|(k, c)| (k, c.hex()))
+        .collect()
     }
 }
 
@@ -444,35 +578,149 @@ pub fn system_is_dark() -> bool {
     }
 }
 
+/// A small hash that is the same in every build and on every machine
+/// (djb2, xor): for colours picked per name or id (the list's tag
+/// colours, the agent bar's tint), so they never change between runs.
+pub fn stable_hash(s: &str) -> u32 {
+    s.bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b))
+}
+
+/// macOS: succeeds in dark mode.
+const MACOS_DARK: &str = "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark";
+/// GNOME's `color-scheme`, piped on to a `grep`.
+const GNOME_SCHEME: &str = "gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null";
+
 /// A shell command that succeeds when the system is in dark mode, for
 /// tmux's `if-shell` (the same checks as [`system_is_dark`]).
-pub fn dark_shell_check() -> &'static str {
+pub fn dark_shell_check() -> String {
     if cfg!(target_os = "macos") {
-        "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q Dark"
+        MACOS_DARK.to_string()
     } else {
-        "! gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | grep -q prefer-light"
+        format!("! {GNOME_SCHEME} | grep -q prefer-light")
+    }
+}
+
+/// Shell commands for tmux's `if-shell` that succeed only when the system
+/// is surely dark / surely light: (dark, light). When neither can tell
+/// (Linux without GNOME's `color-scheme`, or set to `default`), both fail.
+/// `RLORD_APPEARANCE=light|dark` (as [`system_is_dark`]) fixes the pick.
+pub fn appearance_shell_checks() -> (String, String) {
+    let fixed = |dark: bool| {
+        let (yes, no) = ("true".to_string(), "false".to_string());
+        if dark {
+            (yes, no)
+        } else {
+            (no, yes)
+        }
+    };
+    match std::env::var("RLORD_APPEARANCE").ok().as_deref() {
+        Some("dark") => return fixed(true),
+        Some("light") => return fixed(false),
+        _ => {}
+    }
+    if cfg!(target_os = "macos") {
+        (MACOS_DARK.to_string(), format!("! {MACOS_DARK}"))
+    } else {
+        (
+            format!("{GNOME_SCHEME} | grep -q prefer-dark"),
+            format!("{GNOME_SCHEME} | grep -q prefer-light"),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
 
+    use super::*;
+
+    /// Pinned: a change would recolour every tag and agent bar.
     #[test]
-    fn overlay_background_is_a_faint_overlord_wash() {
-        for name in ["rlord", "rlord-light"] {
-            for dark in [true, false] {
-                let p = resolve(name, dark);
-                let Rgb::Hex(r, g, b) = p.overlay_bg() else {
-                    panic!("hex expected");
-                };
-                // Near the background, not a loud colour.
-                let lum = (r as u32 + g as u32 + b as u32) / 3;
-                assert!(if p.dark { lum < 70 } else { lum > 190 }, "{name}: {lum}");
-            }
-        }
+    fn the_stable_hash_is_pinned() {
+        assert_eq!(stable_hash("api"), 193_410_269);
+        assert_eq!(stable_hash(""), 5381);
     }
 
-    use super::*;
+    #[test]
+    fn terminal_colours() {
+        let t = |name: &str, dark: bool| {
+            resolve(name, dark)
+                .terminal()
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // rlord-dark keeps the page's dark terminal; its text is 252.
+        let d = t("rlord", true);
+        assert_eq!(d["background"], "#0d0d10");
+        assert_eq!(d["foreground"], "#d0d0d0");
+        assert_eq!(d["blue"], Rgb::Indexed(75).hex());
+        // A painted theme's own background and accent.
+        let m = t("catppuccin", true);
+        assert_eq!(m["background"], "#1e1e2e");
+        assert_eq!(m["cursor"], "#89b4fa");
+        assert_eq!(t("catppuccin", false)["background"], "#eff1f5");
+        // Every theme: 21 colours, all `#rrggbb`.
+        for p in THEMES {
+            let c = p.terminal();
+            assert_eq!(c.len(), 21, "{}", p.name);
+            for (k, v) in c {
+                assert!(v.len() == 7 && v.starts_with('#'), "{} {k} {v}", p.name);
+            }
+        }
+        assert_eq!(Rgb::Indexed(255).hex(), "#eeeeee");
+        assert_eq!(Rgb::Indexed(16).hex(), "#000000");
+        assert_eq!(Rgb::Indexed(231).hex(), "#ffffff");
+    }
+
+    #[test]
+    fn page_colours() {
+        let t = |name: &str, dark: bool| {
+            resolve(name, dark)
+                .page()
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        // rlord-dark: the page as it was before it followed the theme.
+        let d = t("rlord", true);
+        assert_eq!(d["bg"], "#121214");
+        assert_eq!(d["fg"], "#d0d0d0");
+        assert_eq!(d["accent"], Rgb::Indexed(141).hex());
+        // A painted theme: its own background, under the terminal too.
+        let l = t("catppuccin", false);
+        assert_eq!(l["bg"], "#eff1f5");
+        assert_eq!(l["bg"], resolve("catppuccin", false).terminal()[0].1);
+        assert_eq!(l["fg"], "#4c4f69");
+        // Statuses in the TUI's colours: working green, your turn cyan.
+        let dark = resolve("rlord", true);
+        assert_eq!(d["st-working"], dark.green.hex());
+        assert_eq!(d["st-idle"], dark.cyan.hex());
+        assert_eq!(d["st-waiting"], dark.yellow.hex());
+        // Every theme: the same names, all `#rrggbb`; text far from the page.
+        let lum = |hex: &str| {
+            let n = u32::from_str_radix(&hex[1..], 16).unwrap();
+            ((n >> 16) & 255) + ((n >> 8) & 255) + (n & 255)
+        };
+        for p in THEMES {
+            let c = p.page();
+            assert_eq!(c.len(), 20, "{}", p.name);
+            for (k, v) in &c {
+                assert!(v.len() == 7 && v.starts_with('#'), "{} {k} {v}", p.name);
+            }
+            let get = |k: &str| c.iter().find(|x| x.0 == k).unwrap().1.clone();
+            let (bg, fg) = (lum(&get("bg")), lum(&get("fg")));
+            assert!(
+                bg.abs_diff(fg) > 250,
+                "{}: text too close to the page",
+                p.name
+            );
+            assert_eq!(
+                p.dark,
+                bg < fg,
+                "{}: dark is light text on a dark page",
+                p.name
+            );
+        }
+    }
 
     /// Approximate RGB of a colour (xterm's 256-colour palette for an
     /// index; the 16 base colours vary by terminal and aren't used here).

@@ -13,6 +13,13 @@
 //! out. Opening never starts anything: a target that isn't running is
 //! closed with reason `not_running`, and the page offers Resume.
 //!
+//! History (the desktop page, `docs/working/web-desktop.md` round 3): an
+//! open with `"history": <lines>` gets the pane's inline history as one
+//! text frame `{"type":"history","text"}` right after `opened` and before
+//! any byte of the live screen (`web.pane_history`), and its view session
+//! leaves the mouse to the page (`tmux::view_command_for`): the page keeps
+//! its own scrollback, scrolled by the wheel.
+//!
 //! Control (docs/working/web-ui-remote.md, slice 5 decision 3): the
 //! daemon says who holds each pane (`web.pane_open`, and its `control`
 //! map after that). A page that holds it types into it and its resizes pin
@@ -124,11 +131,16 @@ async fn pane(app: &Arc<App>, mut ws: WebSocket) {
     let id = t["id"].as_str().unwrap_or("").to_string();
     // A viewer's client draws at the window's size.
     let (cols, rows) = size(&t).unwrap_or((cols, rows));
+    // The desktop page keeps the pane's history (and the wheel) itself.
+    let history = open["history"].as_u64().filter(|n| *n > 0);
     let view = view_name();
     let bridge = {
         let (session, view) = (session.clone(), view.clone());
-        tokio::task::spawn_blocking(move || Bridge::attach(&session, &view, cols, rows, false))
-            .await
+        let scrolls = history.is_some();
+        tokio::task::spawn_blocking(move || {
+            Bridge::attach(&session, &view, cols, rows, false, scrolls)
+        })
+        .await
     };
     let mut bridge = match bridge {
         Ok(Ok(b)) => b,
@@ -151,7 +163,9 @@ async fn pane(app: &Arc<App>, mut ws: WebSocket) {
         control: t["control"] == true,
         size: (cols, rows),
     };
-    let reason = if ws.send(text(opened)).await.is_err() {
+    let reason = if ws.send(text(opened)).await.is_err()
+        || !send_history(app, &mut ws, &id, history).await
+    {
         "gone"
     } else {
         pump(app, &mut ws, &bridge, me).await
@@ -161,6 +175,26 @@ async fn pane(app: &Arc<App>, mut ws: WebSocket) {
     }
     pane_closed(app, &id, &surface);
     tokio::task::spawn_blocking(move || bridge.end()).await.ok();
+}
+
+/// The pane's history, ahead of the live screen (the view's first bytes
+/// wait in its PTY meanwhile). A daemon that can't read it sends none.
+/// False: the page went.
+async fn send_history(app: &Arc<App>, ws: &mut WebSocket, id: &str, lines: Option<u64>) -> bool {
+    let Some(lines) = lines else {
+        return true;
+    };
+    let text = match app
+        .daemon
+        .call("web.pane_history", json!({"target": id, "lines": lines}))
+        .await
+    {
+        Ok(v) => v["history"].as_str().unwrap_or("").to_string(),
+        Err(_) => String::new(),
+    };
+    ws.send(self::text(json!({"type": "history", "text": text})))
+        .await
+        .is_ok()
 }
 
 /// This socket's pane and surface, and whether it holds the pane.

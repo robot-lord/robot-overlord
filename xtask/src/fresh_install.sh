@@ -124,7 +124,8 @@ step agents-none rlord agents
 step overlord-status-none rlord overlord status
 mkdir -p "$HOME/proj"
 step new-none rlord new --project "$HOME/proj" --agent claude --name e2e-none
-step setup rlord setup "$HOME/proj"
+# The code folder goes through the overlord: with none, nothing is saved.
+step setup-none rlord setup "$HOME/proj"
 step setup-config rlord config show
 
 # Stand-ins for the three agents' CLIs, where a global install would put

@@ -40,7 +40,8 @@ rlord search <words> / rlord history <ref>        # past work
 Checking what a new user's tmux looks like while you have your own profile
 imported: `RLORD_TMUX_PROFILE=default rlord` (agent sessions switch to
 rlord's own bar and clickable hints for that run; a plain `rlord` switches
-back). `rlord tmux profile` says which setup is active and why.
+back; `RLORD_TMUX_PROFILE=keys rlord` shows your keys on rlord's look).
+`rlord tmux profile` says which setup is active and why.
 
 ### The web UI
 
@@ -53,12 +54,13 @@ The page (`crates/web/ui/`, TypeScript) needs Node (the major in
 cargo xtask web check      # types, lint, format, unit tests (installs the pinned tools first)
 cargo xtask web build      # the page into crates/web/ui/dist/; rebuild rlord-web to embed it
 cargo xtask web watch      # rebuild on change; run a debug rlord-web with RLORD_WEB_ASSETS=crates/web/ui/dist
+cargo xtask web e2e        # the desktop page in headless Chromium against a demo; screenshots in target/web-e2e/shots
 cargo build -p robot-overlord-web && rlord web   # a checkout's rlord runs the rlord-web beside it
 ```
 
 `scripts/demo/demo.sh --web DIR` sets up the demo with the plugin
-(`RLORD_DEMO_SOCKET` and `[web] port` in its config run a second demo
-beside another). `cargo xtask check-deps` keeps network crates out of
+(each demo has its own tmux server; another `[web] port` in its config
+runs a second one beside it, and `RLORD_DEMO_SOCKET` names its server). `cargo xtask check-deps` keeps network crates out of
 `rlord`; see "Web UI" in docs/architecture.md.
 
 ### The phone app
@@ -120,6 +122,9 @@ rlord relay pair                    # scan with the app, check the code, confirm
 
 `tailscale serve reset` takes it down. `relay.key` in `data_dir` is the
 relay's identity: keep the folder, or every host sets the relay up again.
+Serve terminates TLS with Tailscale's own settings (it may accept TLS
+1.2); the host and the phone offer TLS 1.3 only, so the link is 1.3
+anyway.
 
 ## Demo and screenshots
 
@@ -131,7 +136,10 @@ alone and never shows "needs you". Give the demo a short DIR: the daemon's
 unix socket lives under it.) It sets `RLORD_NO_LOGIN_SHELL=1` (rlord then
 never asks your login shell where an agent is, so only the stand-ins on the
 demo's PATH exist) and a stand-in `SHELL`: set both in any scratch rlord you
-build yourself, so it can never launch a real agent. `scripts/demo/screenshots.sh DIR` retakes the
+build yourself, so it can never launch a real agent. Each demo runs its
+own tmux server (`rlord-demo-<hash of DIR's path>`, in its `env.sh`), so a
+demo left running never mixes with a new one. Setting up a demo again in
+the same DIR stops the old one and wipes its files first. `scripts/demo/screenshots.sh DIR` retakes the
 README's images in `docs/images` with [vhs](https://github.com/charmbracelet/vhs).
 
 `scripts/demo/demo.sh --real-claude [--web] DIR` runs the real Claude Code
@@ -178,6 +186,42 @@ relay) and `tail -f DIR/fake-model.log` to watch the requests.
 interrupt an answer). `cargo xtask app test-term` starts such a demo by
 itself (its own tmux socket and web port, under `/tmp/rlord-term-<pid>`),
 with the relay and the engine, and fails on a `BLOCKED` line.
+
+To review a UI change, `cargo xtask ui-shots` builds this checkout into
+fresh demos and shoots both UIs, dark and light: vhs takes the terminal
+UI (the list, an attached session per agent, the overlord's overlay), and
+Playwright the desktop web page (`test/web-e2e/review.spec.ts`: the list,
+a session with the list shown and hidden, the overlord's modal over a
+session and from its row,
+the switcher, the menu, the help, the details panel, the tags editor, the
+Groups tab and every form), plus short looping clips of keyboard flows.
+It writes one self-contained page (`target/ui-shots/index.html`, every
+image and clip inline) and stops the demos (`--keep` leaves the terminal
+one running).
+
+```sh
+cargo xtask ui-shots                            # both UIs
+cargo xtask ui-shots --web --base origin/main   # the web page, before and after
+```
+
+- `--tui` / `--web`: one UI only. `--no-clips`: no recordings.
+- `--base REF`: shoots REF too, from a git worktree in
+  `target/ui-shots-base` (kept between runs, so later builds are
+  incremental; `git worktree remove target/ui-shots-base` drops it), and
+  shows each screen before and after, side by side or flipped in place.
+  This checkout's spec drives both, so a screen the base can't reach shows
+  as missing, with the step it stopped at.
+- `--notes FILE` (default `target/ui-shots/notes.toml`): the round's notes,
+  TOML with `summary = """…"""` (shown as "What changed this round") and a
+  `[screens]` table of `"web/list" = "what to look at"`, by the ids the
+  page shows. Paragraphs, `- ` lists and `` `code` `` are kept.
+
+Images go in as lossless WebP when `cwebp` is installed and clips are
+re-encoded when `ffmpeg` is (PNG and Playwright's WebM otherwise); the run
+prints the page's size (an Artifact holds 16 MiB). Needs `tmux`,
+`sqlite3` and `python3`; `vhs` for the terminal UI; Node and the web
+page's tools (`cargo xtask web install`) for the web page. The demos use
+a scratch code folder, so no path from your machine shows in the forms.
 
 The website's phone screenshots (`public/img/phone-*.webp` in
 robot-lord/website) come from the same demo:

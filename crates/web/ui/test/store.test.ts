@@ -56,6 +56,34 @@ afterEach(() => {
 });
 
 describe("store", () => {
+  it("settles once the snapshot for the current view is in", async () => {
+    const s = new Store();
+    const { api, calls } = fakeApi();
+    s.connected(api);
+    let done = false;
+    void (async () => {
+      await s.settled();
+      done = true;
+    })();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toBe(false);
+    calls[0]?.resolve(snap("r1"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toBe(true);
+    // A change waits out its debounce and its answer.
+    s.changed("r2");
+    done = false;
+    void (async () => {
+      await s.settled();
+      done = true;
+    })();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS + 50);
+    expect(done).toBe(false);
+    calls[1]?.resolve(snap("r2"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toBe(true);
+  });
+
   it("fetches at hello, then passes its rev and keeps the snapshot when unchanged", async () => {
     const s = new Store();
     const { api, calls } = fakeApi();

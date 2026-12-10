@@ -4,13 +4,14 @@
 // pane and Take over in its place while another screen does). One link while mounted (`mountTerm` with the
 // entry's `makeLink`); the view remounts it (by `key`) for another target.
 
+import type { Terminal } from "@xterm/xterm";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type ControlView, controlKey, controlView, controlWords, takenAway } from "../control";
 import type { MakeLink, PaneOpen, PaneState } from "../paneLink";
 import type { HapticKind, PaneTaken } from "../proto";
 import type { Store } from "../store";
-import { mountTerm, type TermHandle } from "../term";
+import { mountTerm, type TermCtx, type TermExt, type TermHandle } from "../term";
 import { type InputMode, loadMode, modeFor, saveMode, tapTypes } from "../term/inputMode";
 import type { Mods } from "../term/keys";
 import { fontStep, loadFont, saveFont } from "../term/layout";
@@ -41,6 +42,14 @@ function safeStorage(): Storage | null {
   }
 }
 
+/** What the desktop page's keys do to the pane on screen (desktop/nav.ts). */
+export interface PaneApi {
+  /** Give the terminal the keyboard. */
+  focus(): void;
+  /** Take over, when another screen holds the pane. False: nothing to take. */
+  take(): boolean;
+}
+
 /** How long "Take over to type" stays marked after a key press. */
 const BLOCKED_MS = 2500;
 
@@ -51,6 +60,10 @@ export function Pane({
   expectId,
   notRunning,
   phone,
+  pageKey,
+  extend,
+  bind,
+  onOpen,
 }: {
   store: Store;
   makeLink: MakeLink;
@@ -61,6 +74,14 @@ export function Pane({
   /** What to offer when the target isn't running. */
   notRunning: ComponentChildren;
   phone?: PhoneExtras;
+  /** The desktop page's keys, taken before the agent sees them (term.ts `pageKey`). */
+  pageKey?: (e: KeyboardEvent) => boolean | "native";
+  /** The desktop page's own terminal (term.ts `extend`). */
+  extend?: (term: Terminal, ctx: TermCtx) => TermExt;
+  /** The desktop page's handle on this pane while it is mounted (null, and the one going, when it goes). */
+  bind?: (api: PaneApi | null, gone?: PaneApi) => void;
+  /** The link opened (the desktop page may give the terminal the keyboard). */
+  onOpen?: (api: PaneApi) => void;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const handle = useRef<TermHandle | null>(null);
@@ -96,6 +117,8 @@ export function Pane({
       onEcho: phone ? setEcho : undefined,
       mirror: phone?.debug ? setMirror : undefined,
       onFocus: phone ? setTyping : undefined,
+      pageKey: phone ? undefined : pageKey,
+      extend: phone ? undefined : extend,
     });
     handle.current = h;
     return () => {
@@ -168,6 +191,27 @@ export function Pane({
     lastView.current = { kind: view.kind, open };
     if (open && takenAway(was.kind, view, was.open === open)) phone?.haptic?.("warning");
   }, [view.kind, open]);
+
+  // The desktop page's handle: its calls read this render's state.
+  const latest = useRef<{ take: () => boolean }>({ take: () => false });
+  latest.current = {
+    take: () => {
+      if (!open || view.kind !== "viewer" || !view.canTake || taking) return false;
+      void take();
+      return true;
+    },
+  };
+  const api = useRef<PaneApi>({
+    focus: () => handle.current?.focus(),
+    take: () => latest.current.take(),
+  });
+  useEffect(() => {
+    bind?.(api.current);
+    return () => bind?.(null, api.current);
+  }, []);
+  useEffect(() => {
+    if (open) onOpen?.(api.current);
+  }, [open]);
 
   const take = async (): Promise<void> => {
     const h = handle.current;

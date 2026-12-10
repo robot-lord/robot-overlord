@@ -115,10 +115,11 @@ pub enum BackgroundOutcome {
 }
 
 /// The remote API levels this engine speaks (`hello.api`). Level 2 has
-/// panes and no `overlord.ask` or `overlord.messages`; the app and the
+/// panes and no `overlord.ask` or `overlord.messages`; level 3 drops the
+/// reopened forms (`session.new`, `confirm_new_session`). The app and the
 /// host are the user's own two builds, so only the one level.
-pub const API_MIN: u32 = 2;
-pub const API_MAX: u32 = 2;
+pub const API_MIN: u32 = 3;
+pub const API_MAX: u32 = 3;
 
 /// This engine's version (the workspace's).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

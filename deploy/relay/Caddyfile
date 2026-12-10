@@ -2,9 +2,15 @@
 # your relay's: the same as `origin` in relay.toml, which hosts and devices
 # pin. Caddy gets and renews its certificate.
 #
+# TLS 1.3 only, like the relay's own files mode (hosts and devices offer
+# nothing older either).
+#
 # reverse_proxy passes WebSocket upgrades through as they are, and sets
 # X-Forwarded-For to the client's address, which the relay's proxy mode
 # reads for its per-address limits.
 relay.example.com {
+	tls {
+		protocols tls1.3
+	}
 	reverse_proxy relay:8080
 }

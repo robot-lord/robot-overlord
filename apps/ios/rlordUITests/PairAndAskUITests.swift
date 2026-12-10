@@ -383,8 +383,7 @@ final class PairAndAskUITests: XCTestCase {
     /// Screenshots of the screens round 3 added to the checklist: the
     /// app lock, the Scan step and the scanner, the list empty, with no
     /// match and with an archived row, a session's Edit and the fork form,
-    /// the manual form (top and bottom), the repo picker, a parked form's
-    /// banner and the overlord's proposal. Light and dark, into the folder
+    /// the repo picker and the new-session form filled in. Light and dark, into the folder
     /// `TEST_RUNNER_RLORD_SHOTS` names. Skipped without it.
     func testShowsMoreScreens() throws {
         guard let dir = ProcessInfo.processInfo.environment["RLORD_SHOTS"] else {
@@ -506,21 +505,12 @@ final class PairAndAskUITests: XCTestCase {
             tap("back to the list")
 
             tap("New session")
-            tap("Fill in every field yourself instead (no overlord)")
-            waitFor(page().buttons["Launch"], "the manual form")
-            try shot("new-session-manual-\(look)")
-            page().buttons["Launch"].swipeUp()
-            try shot("new-session-manual-bottom-\(look)")
-            // (Close is scrolled away; the button bar's Cancel isn't.)
-            page().buttons["Cancel"].tap()
-
-            tap("New session")
             let pick = page().buttons.matching(NSPredicate(format: "label BEGINSWITH '/'")).firstMatch
             waitFor(pick, "the repo button")
             pick.tap()
             Thread.sleep(forTimeInterval: 1)
             try shot("picker-\(look)")
-            // A form of the user's own, then the overlord's: the banner.
+            // The form filled in: its prompt typed.
             let describe = page().textViews.firstMatch
             describe.tap()
             app.typeText("tidy the release notes")
@@ -529,12 +519,7 @@ final class PairAndAskUITests: XCTestCase {
             if tip.waitForExistence(timeout: 2) {
                 app.buttons.matching(NSPredicate(format: "label == 'Continue'")).firstMatch.tap()
             }
-            try stack(#"rpc ui.confirm_new_session {"description":"Tidy the release notes for 1.4","agent":"codex","tags":["release"],"note":"Codex, as the last release sessions used it.","changed":["agent"]}"#)
-            waitFor(shows("The overlord opened"), "the parked form's banner")
-            try shot("banner-\(look)")
-            tap("open it now")
-            waitFor(shows("Codex, as the last release"), "the overlord's proposal")
-            try shot("new-session-proposal-\(look)")
+            try shot("new-session-\(look)")
             tap("close")
         }
     }

@@ -69,7 +69,7 @@
   "opencode_model": "",
   "repo_roots": [],
   "repo_scan_depth": 3,
-  "scan_note": "no code folder yet: the finder scans ~ until setup is done (confirm_setup)",
+  "scan_note": "no code folder yet: the finder scans ~ until setup is done (set_code_folder)",
   "scan_roots": [
     "/scratch/home"
   ],

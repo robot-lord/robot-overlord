@@ -61,6 +61,7 @@ fn content_type(path: &str) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",
@@ -143,6 +144,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The web app manifest (when the page is built with it): local icons
+    /// that are embedded, and a start URL with no token in it (the
+    /// installed app finds the token the page kept, as a reload does).
+    #[test]
+    fn the_manifest_is_local_and_carries_no_token() {
+        let Some(m) = ASSETS.iter().find(|a| a.path == "/manifest.webmanifest") else {
+            return;
+        };
+        assert_eq!(m.content_type, "application/manifest+json");
+        let v: serde_json::Value = serde_json::from_slice(m.bytes).unwrap();
+        for k in ["start_url", "scope", "id"] {
+            assert_eq!(v[k], "/", "{k}");
+        }
+        assert_eq!(v["display"], "standalone");
+        let icons = v["icons"].as_array().unwrap();
+        assert!(!icons.is_empty());
+        for i in icons {
+            let src = i["src"].as_str().unwrap();
+            assert!(ASSETS.iter().any(|a| a.path == src), "{src} not embedded");
+        }
+        let text = String::from_utf8_lossy(m.bytes);
+        assert!(!text.contains("#t=") && !text.contains("//"), "{text}");
     }
 
     #[test]

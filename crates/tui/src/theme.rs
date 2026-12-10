@@ -138,18 +138,23 @@ pub fn title(text: &str) -> String {
 }
 
 /// How a status reads: glyph, short label, color.
+/// (Glyph and label: `Status`'s, shared with the agent session bar.)
 pub fn status_parts(status: &str) -> (&'static str, &'static str, Color) {
-    match status {
-        "working" => ("●", "working", green()),
+    use rlord_core::types::Status;
+    let Some(st) = Status::of(status) else {
+        return ("·", "unknown", faint_c());
+    };
+    let color = match st {
+        Status::Working => green(),
         // Blocked mid-turn on the user (a permission prompt, a question).
-        "waiting_input" => ("◐", "needs you", yellow()),
+        Status::WaitingInput => yellow(),
         // Its turn is over: the next prompt is the user's.
-        "idle" => ("○", "your turn", cyan()),
-        "error" => ("✕", "error", red()),
-        "starting" => ("◌", "starting", overlord()),
-        "stopped" => ("■", "stopped", faint_c()),
-        _ => ("·", "unknown", faint_c()),
-    }
+        Status::Idle => cyan(),
+        Status::Error => red(),
+        Status::Starting => overlord(),
+        Status::Stopped => faint_c(),
+    };
+    (st.glyph(), st.label(), color)
 }
 
 /// An agent's marker for the list, exactly three columns wide so names
@@ -207,10 +212,7 @@ pub fn background_short(n: &str) -> String {
 /// A stable color per tag, so a group reads the same everywhere.
 pub fn tag_color(tag: &str) -> Color {
     let palette = palette().tag_colors();
-    let h = tag
-        .bytes()
-        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
-    color(palette[h as usize % palette.len()])
+    color(palette[themes::stable_hash(tag) as usize % palette.len()])
 }
 
 /// `#tag` spans, space-separated.

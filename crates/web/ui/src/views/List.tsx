@@ -32,18 +32,21 @@ export function List({
   oneNew = false,
   hideNew = false,
   compact = false,
+  usageSwitch = false,
   waiting,
   empty,
 }: {
   store: Store;
   route: Route;
   caps: Caps;
-  /** One New button (describe; manual from inside it): no keyboard for `n` / `N`. */
+  /** The New button tinted, for a page without the keyboard's `n` (the phone). */
   oneNew?: boolean;
   /** No New button here (the phone's is in its title bar). */
   hideNew?: boolean;
   /** The sort, the order and live/archived behind one button and a sheet (the phone). */
   compact?: boolean;
+  /** A select for the Usage column's measure (the desktop page; the TUI's `U`). */
+  usageSwitch?: boolean;
   /** Under the overlord's row: what waits in the phone's outbox. */
   waiting?: ComponentChildren;
   /** Drawn instead of the plain line when there are no rows (the phone's empty states). */
@@ -58,32 +61,17 @@ export function List({
     <div class="list">
       {!hideNew && (
         <div class="new">
-          {oneNew ? (
-            <button type="button" class="tinted" onClick={() => open(store, "describe")}>
-              + New session
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                title="describe it; the overlord sets it up (n)"
-                onClick={() => open(store, "describe")}
-              >
-                + New session
-              </button>
-              <button
-                type="button"
-                class="dim"
-                title="pick every field yourself (N)"
-                onClick={() => open(store, "manual")}
-              >
-                Manual
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            class={oneNew ? "tinted" : undefined}
+            title={oneNew ? undefined : "describe it; the overlord sets it up (n)"}
+            onClick={() => open(store, "describe")}
+          >
+            + New session
+          </button>
         </div>
       )}
-      <Controls store={store} view={view} compact={compact} />
+      <Controls store={store} view={view} compact={compact} usageSwitch={usageSwitch} />
       {snap && <OverlordRow o={snap.overlord} labels={labels} active={route.kind === "overlord"} />}
       {snap?.overlord && caps.tell && <Tell store={store} />}
       {waiting}
@@ -111,7 +99,20 @@ export function open(store: Store, kind: FormKind): void {
   store.form.value = { kind, cmd: null, touched: false };
 }
 
-function Controls({ store, view, compact }: { store: Store; view: View; compact: boolean }) {
+/** The usage measures, in the TUI's order. */
+const USAGE = ["turns", "tokens", "context"] as const;
+
+function Controls({
+  store,
+  view,
+  compact,
+  usageSwitch,
+}: {
+  store: Store;
+  view: View;
+  compact: boolean;
+  usageSwitch: boolean;
+}) {
   const [viewing, setViewing] = useState(false);
   // Typing waits a moment before asking the daemon.
   const text = useSignal(view.search);
@@ -194,6 +195,19 @@ function Controls({ store, view, compact }: { store: Store; view: View; compact:
             <option value="only">archived</option>
             <option value="all">live and archived</option>
           </select>
+          {usageSwitch && (
+            <select
+              class="usage-measure"
+              aria-label="the Usage column's measure"
+              title="the Usage column: turns, tokens or context used"
+              value={view.usage ?? store.rows.value[0]?.usage_metric ?? "turns"}
+              onChange={(e) => store.setView({ usage: e.currentTarget.value })}
+            >
+              {USAGE.map((u) => (
+                <option value={u}>{u}</option>
+              ))}
+            </select>
+          )}
         </>
       )}
     </div>
@@ -320,6 +334,7 @@ function Groups({ store, snap }: { store: Store; snap: Snapshot }) {
     <div class="groups" role="listbox" aria-label="groups">
       {snap.groups.map((g) => (
         <button
+          key={g.tag}
           type="button"
           role="option"
           aria-selected={g.tag === picked}

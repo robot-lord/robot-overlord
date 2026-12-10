@@ -34,7 +34,13 @@ When a change touches anything the overlord can see or do, update
 `overlord.md` in the same change:
 
 - **New or changed MCP tool** (`crates/daemon/src/mcp.rs`): describe what it's
-  for and when to use it. A test fails if a tool isn't mentioned.
+  for and when to use it. A test fails if a tool isn't mentioned. Place it
+  for worker sessions too (they get the overlord's tools over
+  `rlord_session`): read-only or not (`READ_ONLY_TOOLS`), pre-approved
+  (`WORKER_PREAPPROVED`, look-ups only), hidden (`WORKER_HIDDEN`, with
+  why), or, by default, asking through the agent's permission prompt;
+  reword it in `WORKER_WORDING` if its description speaks as the
+  overlord. A test fails if a tool isn't classified.
 - **New session meta-context** (a field, tags, groups, notes, a state): say
   how the overlord should maintain it, so upkeep stays its job rather than the
   user's.
@@ -111,36 +117,46 @@ the user can keep talking to the overlord while it runs.
 - Gemini (`.gemini/agents/*.md`) has its own format; add it when its
   adapter lands.
 
-## Input: describe, then confirm
+## Input: describe, then hand off to the overlord
 
-The standard way rlord takes config-style input (a new session today; any
-form with options tomorrow) is a conversation with the overlord, not a
-terminal form to fill in:
+rlord takes config-style input (a new session, the code folder; any
+form with options tomorrow) as a request to the overlord, not a
+terminal form that edits settings:
 
 1. **Describe.** The user says what they want in their own words. Option
-   fields sit below as *optional hints*: shown with their defaults, visibly
-   secondary, and labelled so the user knows they can skip them.
-2. **The description wins.** The form sends the description plus each hint
-   and whether the user picked it or left the default.
-3. **Propose.** If the description contradicts a hint, the overlord doesn't
-   act on either. It reopens the same form with the hints as it would apply
-   them, marks what it changed, and says why in one line.
-4. **Confirm.** The user checks it, edits if they like, and sends it back
-   marked confirmed. Then the overlord acts exactly as shown.
+   fields sit below as *optional hints*: shown with their defaults,
+   visibly secondary, and labelled "optional", nothing more. One muted
+   line under the title says the form goes to the overlord. Keep form
+   copy minimal: short labels, no explanatory paragraphs.
+2. **Send.** The form sends the description plus each hint and whether
+   the user picked it or left the default, closes, and lands the user in
+   the overlord (the TUI's overlay, the web page's modal, the phone's
+   overlord view). The request shows there as the message the overlord
+   received; nothing else summarizes it.
+3. **The overlord resolves it in its own conversation.** The description
+   wins over a default. If it contradicts a hint the user picked, or
+   something that changes the outcome is unknown, the overlord asks
+   there, briefly, and waits. No form is reopened, and no plain-code
+   guard checks picked hints: `overlord.md` ("Requests from a form")
+   says how to treat them (the user's decision).
+4. **The overlord acts through a cheap rlord tool** that does the
+   deterministic part (the folder exists, the config write, the launch)
+   and returns what changed, then says in one line what it did.
 
-The user stays in control of every option without having to set any of
-them. A new form or option should follow this loop: a describe field, hint
-fields with defaults, a `confirm_*` MCP tool that reopens the form, and
-`overlord.md` rules for when to use it. Reference implementation: `n` in the
-list (`tui/src/newform.rs`, `confirm_new_session`, `ask::format_request`).
-A manual form (`N`) can exist alongside it for users who want no overlord.
-The code-folder form (`tui/src/setupform.rs`, `confirm_setup`) is the
-second, with one difference: what the overlord only has to confirm is
-saved by plain code when the user confirms (`setup.apply`), without another
-overlord turn. The fork form (`f`, `tui/src/forkform.rs`) has the same
-shape but no overlord turn and no `confirm_*` tool at all: it forks by
-plain code (`session.fork`), since its few options each have a safe
-default (the user's decision). Give it a `confirm_fork` if options grow.
+A form never saves by itself and never comes back pre-filled. A new
+form follows this loop: a describe field, hint fields with defaults, a
+`[rlord … request]` message (`ask.rs`), a plain-code tool for the
+overlord to act with, and `overlord.md` rules for when to ask and when
+to act. Reference: `n` in the list (`tui/src/newform.rs`,
+`ask::format_request`, `create_session`) and the code-folder form
+(`tui/src/setupform.rs`, `ask::format_setup_request`,
+`set_code_folder`; `rlord setup` sends the same request).
+
+The exception is a direct action on one session the user selected, with
+a few options that each have a safe default: the fork form (`f`,
+`tui/src/forkform.rs`) forks by plain code (`session.fork`), as stop
+and archive do (the user's decision). The overlord forks too
+(`fork_session`) when asked in words, and so does `rlord fork`.
 
 ## Review every PR before it merges
 
@@ -302,3 +318,9 @@ get handled without the user looking. For each one:
   (the one exception: a device may unpair itself, `device.leave`).
   A change to the protocol updates `docs/working/e2e-protocol.md` and the
   vectors (`cargo xtask e2e vectors`).
+- rlord's tmux keys: every Alt/Meta (`M-`) key rlord binds goes through
+  `tmux::bind_nav_keys`, which adds its macOS Option-character fallback
+  (`keys::option_fallback`); never `bind-key` one directly. The back key
+  must stay guarded: rlord refuses to start without it
+  (`core/src/nav_keys.rs`). "Navigation between rlord and agent panes" in
+  `docs/architecture.md` has both.

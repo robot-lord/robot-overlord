@@ -10,14 +10,12 @@ import { Devices } from "../views/Devices";
 export function LocalForms({ store, form }: { store: Store; form: OpenForm }) {
   switch (form.kind) {
     case "setup":
-      return <CodeFolder store={store} cmd={form.cmd} />;
+      return <CodeFolder store={store} />;
     case "keys":
       return <Keys store={store} row={form.cmd?.cmd === "keys" ? form.cmd.row : ""} />;
     case "devices":
       return <Devices store={store} />;
     case "describe":
-    case "confirm":
-    case "manual":
     case "fork":
       return null;
   }

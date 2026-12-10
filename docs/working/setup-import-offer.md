@@ -42,8 +42,9 @@ until now only the overlord offered when asked.
 
 - The `y` path (overlay + delivery to a live overlord) and the dialog's
   look are untested against a live daemon and overlord.
-- A UI push (e.g. the overlord's `confirm_setup`) can replace the open
-  offer; it closes unrecorded and asks again next start.
+- A UI push (e.g. the overlord's `open_keys`; `confirm_setup` is gone
+  since 2026-12-09, `overlord-forms.md`) can replace the open offer; it
+  closes unrecorded and asks again next start.
 - The offer is checked once per run; if the overlord is created after that
   check, it waits for the next start.
 - `offer` lists sessions instead of a COUNT query; `y`/`d` could share a

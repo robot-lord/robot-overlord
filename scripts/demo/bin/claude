@@ -4,6 +4,12 @@
 # through rlord's hooks like the real thing. Never talks to a model.
 set -u
 demo=${RLORD_DEMO_DIR:?}
+# `claude auth status` (rlord's Remote Control check): not logged in, at
+# once (not a session that never exits).
+if [[ ${1:-} == auth ]]; then
+  echo '{"loggedIn": false}'
+  exit 0
+fi
 args=("$@")
 sid='' prompt='' print=0 overlord='' parent='' fork=0
 for ((i = 0; i < ${#args[@]}; i++)); do

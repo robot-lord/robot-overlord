@@ -75,6 +75,9 @@ pub enum Source {
     Send,
     /// A resume after a usage limit.
     Resume,
+    /// The first prompt of a session another session launched (its
+    /// words, not the user's).
+    Launch,
 }
 
 impl Source {
@@ -82,6 +85,7 @@ impl Source {
         match self {
             Source::Send => "send",
             Source::Resume => "resume",
+            Source::Launch => "launch",
         }
     }
 }

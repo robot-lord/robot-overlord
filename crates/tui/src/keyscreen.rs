@@ -370,6 +370,9 @@ impl App {
                         keys::Scope::Global => "Anywhere: every session, the list and the overlay",
                         keys::Scope::List => "In the list",
                         keys::Scope::Overlay => "In the overlord's overlay",
+                        keys::Scope::Web => {
+                            "On the desktop web page (anywhere on it; the terminal has none of these)"
+                        }
                     },
                     Style::default().fg(theme::accent()).bold(),
                 ));

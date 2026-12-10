@@ -1,0 +1,856 @@
+# The Mac app
+
+**Status:** planned
+
+A macOS app around the desktop web page. Plan only: nothing here is
+built. Read with `docs/working/web-desktop.md` (the desktop page, rounds
+0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
+phone app) and "Web UI", "Remote access" and "The phone app" in
+`docs/architecture.md`.
+
+## The user's decision (2026-12-09)
+
+Build a macOS app that wraps the desktop web experience.
+
+- Distributed outside the App Store: signed with the Developer ID,
+  notarized, a `.dmg` on the GitHub release and a Homebrew cask.
+- Two modes, the same desktop page in both:
+  - **Local** (this Mac): the web view loads the plugin's page at
+    `http://127.0.0.1:<port>` with the URL token. The relay isn't
+    involved.
+  - **Remote** (another computer): a paired device through the relay,
+    using the device engine, as the phone app does.
+- What the app is for: every key reaches the terminal (Cmd-W and the
+  rest), a dock badge for "needs you", native notifications, a menu bar,
+  a global hotkey, window restore.
+
+## What exists that this builds on
+
+- **The desktop page** (`crates/web/ui/src/main.tsx`, `desktop/`): the
+  list as a sidebar, the pane, the overlord's modal, the switcher,
+  details, find. It runs on `LocalTransport` (the control websocket,
+  `api.ts`) and `PaneSocket` (the pane websocket, `pane.ts`) and has no
+  remote build today.
+- **Round 4** (`desktop/calls.ts`, `desktop/alerts.ts`): the count of
+  sessions that need you (`needsYou`, `Alerts.waiting`), the notify rule
+  (`NotifyRule`: one per change of state, none for the session on
+  screen), the title and icon. Also the installed browser window and
+  its limit: Keyboard Lock is Chromium only and only in full screen, and
+  Safari's Add to Dock likely starts without the token. The Mac app
+  replaces that path on macOS.
+- **The phone page** (`app.tsx`, `remote.ts`, `remotePane.ts`): the same
+  store and views behind `RemoteTransport`, which posts to
+  `webkit.messageHandlers.rlord` and is answered through
+  `window.__rlord_recv`. Views ask `caps` (`transport.ts`), never the
+  user agent.
+- **The iOS shell** (`apps/ios/rlord/`, about 1,900 lines of Swift):
+  `WebView.swift` (the scheme handler for `rlord-app://page/`, the CSP,
+  the content rule list, the navigation policy), `Shell.swift` (starts
+  the engine, passes JSON, serves `scan`, `settings`, `copy`, `paste`,
+  dictation, `haptic`), `Keys.swift` (Secure Enclave `Signers` and
+  `Vault`), `Scanner.swift`, `Dictation.swift`.
+- **The engine** (`crates/e2e-client`) behind UniFFI (`crates/e2e-ffi`),
+  built by `cargo xtask app core-ios` into `RlordCore.xcframework` (iOS
+  device and simulator slices only).
+- **The plugin** (`crates/web`): listens on `127.0.0.1:<[web] port>`
+  only, checks `Host` and `Origin` exactly, the token in the URL
+  fragment (`<data dir>/web.token`). `rlord web url` starts it if needed
+  and prints the URL; `rlord web new-token` rotates the token and drops
+  every page.
+- **The test stack**: `crates/web/examples/remote_stack.rs` (a loopback
+  host: fixture sessions, the real plugin and relay, a fake overlord),
+  `cargo xtask app dev|test-e2e|test-ios|test-term`, `cargo xtask web
+  e2e` (Playwright on a demo rlord).
+
+## 1. Architecture
+
+### A native macOS target, not Catalyst
+
+Recommended: a native macOS app (SwiftUI's `App` with AppKit where
+needed) in `apps/macos`, sharing source files with the iOS shell.
+
+Why not Mac Catalyst:
+
+- The wanted gains are AppKit's. Deciding which key equivalents the app
+  keeps and which go to the web view means owning the main menu and
+  `performKeyEquivalent` on the window. A menu bar item is
+  `NSStatusItem`. A global hotkey is a Carbon hot key or an
+  `NSEvent` global monitor. Catalyst reaches none of them without an
+  AppKit bundle loaded at run time, which is more code and more risk
+  than a native target.
+- Most of what the iOS shell does beyond the bridge is not wanted on a
+  Mac: the camera scanner, haptics, dictation and its 483 MB model, the
+  background refresh task, the app lock. Catalyst would carry them or
+  need them compiled out.
+- The shared part is small and already platform-neutral: the bundled
+  page's scheme handler and manifest, the CSP, the content rules, the
+  bridge's message parsing, starting the engine, the keys
+  (`Security.framework` and CryptoKit are the same on macOS).
+
+Layout:
+
+- `apps/shared/` holds what both shells compile: `PageAssets`,
+  `PageSchemeHandler`, the remote page's policy and rules, the bridge's
+  message types, the engine start, `Keys.swift`. Files move here from
+  `apps/ios/rlord/` with the smallest split that works (`WebView.swift`
+  splits into the shared serving part and the UIKit view; `Shell.swift`
+  into the shared message table and the iOS shell).
+- `apps/macos/` is its own Xcode project: the app, the window, the
+  menus, the two modes, the native integration, its tests. Bundle id
+  `com.robot-lord.rlord.mac` (the iOS app is `com.robot-lord.rlord`,
+  which is also the `rlord` binary's signing identifier).
+- `apps/ios/` keeps its project and adds the shared files by reference.
+- `RlordCore.xcframework` gains a macOS slice (`aarch64-apple-darwin`,
+  the only Mac target rlord ships). `cargo xtask app core-ios` becomes
+  one task that builds whichever slices are asked for.
+- Minimum macOS: an open question (below); the code needs macOS 14
+  (`WKWebsiteDataStore(forIdentifier:)`,
+  `WKPreferences.inactiveSchedulingPolicy`).
+
+### One page, two builds
+
+- **Local mode** shows the plugin's own page, unchanged: whatever
+  version of `rlord-web` is installed serves it. The app adds only a
+  shell bridge (below).
+- **Remote mode** needs a new build of the desktop page behind
+  `RemoteTransport`: a third entry beside `index.html` (local desktop)
+  and `app.html` (phone), bundled in the app and served from
+  `rlord-app://page/` under the phone page's policy (`connect-src
+  'none'`, `style-src 'self'`, Trusted Types). `cargo xtask web build
+  --mac` writes `dist-mac/` with its manifest; `cargo xtask web
+  check-app` gains the same checks for it (no `WebSocket`, no `ws://`,
+  no dev shim).
+  - `main.tsx` splits into a shared `desktop/App.tsx` (the tree, taking
+    a `Transport`, a pane-link maker and `caps`) and two thin entries:
+    `main.tsx` (token, `LocalTransport`, `PaneSocket`) and
+    `macApp.tsx` (`findBridge`, `RemoteTransport`, `RemotePaneLink`,
+    the pairing and connection screens from `views/Phone.tsx`).
+  - `views/panes.tsx` takes the link maker as a prop instead of naming
+    `PaneSocket`, so the remote entry's bundle has no websocket.
+  - The remote desktop page must run xterm.js on the WebGL renderer
+    only, as the phone does (`style-src 'self'` refuses xterm.js's
+    `<style>` elements). `desktop/termx.ts` (history, OSC 52, find,
+    links) has only ever run under the plugin's `'unsafe-inline'`; this
+    is the largest unknown in the page work.
+
+### How the shell picks a mode
+
+- The app keeps a mode in `UserDefaults`: `local`, `remote`, or unset.
+- Unset (first launch): if an `rlord` binary is found, start in local
+  mode; otherwise show a chooser with two buttons, "This Mac" and
+  "Another computer".
+- The app's menu has "Connect to" with "This Mac" and the paired host's
+  name (or "Pair with another computer…"). Choosing one switches the
+  window. One window, one mode at a time: a laptop can be set up for
+  both and switch.
+- Each mode has its own web view configuration and its own website data
+  store, so nothing of one origin is visible to the other. The engine
+  runs only while remote mode is the chosen one or a host is paired and
+  notifications are on (open question 6).
+
+### Local mode: finding the plugin and the token
+
+Recommended: the shell asks the `rlord` CLI, it does not read rlord's
+files.
+
+- `rlord web url` already does the whole job: it starts the daemon's
+  plugin if it isn't running, knows the data dir and the port, and
+  prints `http://127.0.0.1:<port>/#t=<token>`. Reading `web.token` and
+  the config from Swift would repeat the data-dir rules, the port
+  lookup and the token's format in a second language, and couldn't
+  start the plugin.
+- Add `rlord web url --json` (`{url, port, version}`) so the shell
+  parses a shape, not a line. The shell accepts the URL only if it is
+  exactly `http://127.0.0.1:<port>/#t=<64 hex>`; anything else is an
+  error screen.
+- Finding `rlord`: a path the user set in the app's settings, else the
+  usual places in order (`/opt/homebrew/bin`, `/usr/local/bin`,
+  `~/.local/bin`, `~/.cargo/bin`), else what a login shell's `command
+  -v rlord` says. Running a subprocess is not network code; the app is
+  not sandboxed (it couldn't run `rlord` if it were).
+- States the shell draws itself, each with the one command or button
+  that fixes it:
+  - no `rlord` found: "Install rlord" with the install line, and a
+    "Choose…" button for the path;
+  - the plugin isn't installed (`rlord web url` says so): "Install the
+    web plugin" runs `rlord web install --yes` on the user's click (the
+    CLI downloads and verifies; the app does not) and shows its output;
+  - the plugin won't start (hash mismatch after an update, a taken
+    port): the CLI's own message and `rlord web status`.
+- **Token rotation and refresh.** The page already tells the cases
+  apart: `unauthorized` (4401: the token was rotated) and `closed`
+  (retrying). With a shell present, on `unauthorized` the page sends the
+  shell `reauth`; the shell runs `rlord web url` again and loads the new
+  URL. A load that fails outright (the port changed, the plugin was
+  removed) sends the shell back to the same look-up. A plugin or daemon
+  restart needs nothing: the page reconnects with the same token, and
+  reloads itself when the plugin's build changed (existing behaviour).
+- The token stays where a browser keeps it: the page's `localStorage`
+  in the local mode's own data store on this Mac. The shell never logs
+  the URL.
+- The plugin doesn't change: a `WKWebView` loading the page sends the
+  same `Host` and `Origin` as a browser.
+
+### Remote mode: the engine and pairing
+
+- The shell starts the engine exactly as the iOS shell does (`Engine`
+  with `Signers`, `Vault`, `Listener`), from the shared files, and
+  passes JSON between it and the bundled page. The bridge contract is
+  the phone's.
+- Keys: Secure Enclave P-256 keys on Apple Silicon, as on the phone. A
+  release build refuses to run remote mode without an enclave. (See
+  risk 2: enclave keys in a Developer ID app need the data protection
+  keychain, which needs a provisioning profile.)
+- **Pairing starts on the host, by the user, as for the phone.** The
+  user runs `rlord relay pair` on the host (or opens Devices in the
+  host's TUI or local page). The Mac app's side:
+  - "Paste pairing code": the host's `rlord relay pair --text` prints
+    the `RLORD1:…` string; the app's pairing screen takes it from a
+    text field or the pasteboard and calls the engine's `scanned`, the
+    same entry the phone's camera uses.
+  - Both sides show the six-digit code; the user confirms on the host.
+    Nothing about confirmation changes.
+  - No camera in the first version (open question 5).
+- One paired host, as the engine has today.
+- The Mac stays connected while the app runs (`lifecycle(true)` from
+  launch to quit, whether or not a window is open), so the badge and
+  notifications work. There is no background refresh on macOS: a quit
+  app says nothing.
+- A Mac device is a device to the host in every way: `rlord relay
+  input <device> off` makes it view-only, `rlord relay revoke` removes
+  it, `device.leave` is its own unpair.
+
+## 2. Rules to change
+
+Today: "The phone app has one network path: the device engine's relay
+link. Its page has `connect-src 'none'`, and `cargo xtask check-deps`
+fails if `apps/` names a network API." Local mode is a second path, so
+the rule needs a carve-out narrow enough that the phone's rule reads the
+same afterwards.
+
+What makes the carve-out safe:
+
+- The shell itself still opens no connection. Only the local mode's web
+  view does, and only to the loopback address.
+- The engine is not started in local mode, so the relay host is never
+  reachable from a local-mode page, and the local page can't send the
+  engine a message (the engine's message handler isn't registered on
+  the local mode's web view).
+- The plugin listens on `127.0.0.1` only and refuses `localhost`. The
+  rule names `[::1]` too so it doesn't need rewriting if the plugin ever
+  listens there; nothing uses it now.
+
+### Proposed CLAUDE.md wording
+
+Replace the phone app bullet's first two sentences and add one bullet
+(under "Other rules"):
+
+> - The phone app (`apps/ios`, on the dark feature branch) has one
+>   network path: the device engine's relay link (`crates/e2e-client`).
+>   Its page has `connect-src 'none'`, and `cargo xtask check-deps` fails
+>   if `apps/` names a network API, or if `apps/ios` or `apps/shared`
+>   names a URL to load. *(the rest of the bullet unchanged)*
+> - The Mac app (`apps/macos`, dark like the phone app) shows the
+>   desktop page in one of two modes, each with one network path.
+>   **Remote** is the phone app's rule unchanged: the engine's relay
+>   link, and a bundled page under `connect-src 'none'`. **Local** loads
+>   the plugin's page from `http://127.0.0.1:<port>` in its web view and
+>   opens nothing else: only loopback (`127.0.0.1`, `[::1]`), never the
+>   relay host, never a name. The engine isn't started in local mode,
+>   and the local page gets the shell's bridge only (badge,
+>   notifications, clipboard, keys), never the engine's. The shell
+>   builds that URL in one file (`apps/macos/rlord/LocalPage.swift`),
+>   takes it from `rlord web url`, and its navigation policy and content
+>   rules refuse every other origin. Its Info.plist's only App Transport
+>   Security key is `NSAllowsLocalNetworking`. `cargo xtask check-deps`
+>   checks each of these. The app has no updater and no other network
+>   code: an update comes through Homebrew or `rlord`. Read "The Mac
+>   app" in docs/architecture.md first.
+
+### Proposed check-deps changes (`xtask/src/check_deps.rs`)
+
+Check 8 stays word for word for every file under `apps/` (the Mac
+app's included): no `URLSession`, `NWConnection`, `CFNetwork`,
+`socket(` and the rest of `APP_DENIED`. `WKWebView.load` names none of
+them, so the existing check would not notice local mode at all; these
+are added:
+
+> 10. A URL to load is named in one place. No source under `apps/`
+>     (test targets aside: folders named `*Tests`) contains `http://`,
+>     `https://`, `ws://`, `wss://`, `127.0.0.1`, `localhost` or `::1`,
+>     except `apps/macos/rlord/LocalPage.swift`. In that file every
+>     `http://` and `ws://` is followed by `127.0.0.1` or `[::1]`, and
+>     `https://` and `wss://` don't appear.
+> 11. App Transport Security. `apps/ios/Config/Info.plist` has no
+>     `NSAppTransportSecurity`. `apps/macos/Config/Info.plist` has
+>     exactly one key under it, `NSAllowsLocalNetworking` (true): no
+>     `NSAllowsArbitraryLoads`, `NSAllowsArbitraryLoadsInWebContent` or
+>     `NSExceptionDomains`.
+> 12. The local page stays out of the phone app: `apps/ios`'s project
+>     file doesn't list `LocalPage.swift`, and the Mac app's
+>     entitlements file names no `com.apple.security.network.server`.
+
+Error text for 10: "a URL in the app's sources (the phone app loads
+none; the Mac app's local mode names loopback in LocalPage.swift
+only)". The summary line gains "the Mac app loopback only". Each check
+gets unit tests on its pure part (the scan of a source string, the
+plist's keys), as the others have.
+
+What check-deps can't see is held by Swift unit tests in the Mac app's
+test target (`cargo xtask app test-mac --unit`, CI): the local mode's
+navigation policy allows exactly `http://127.0.0.1:<port>/` for the
+port it was given and refuses `localhost`, another port, `https`, the
+relay's host and `rlord-app://`; the local mode's content rule list
+blocks every URL but that origin's `http` and `ws`; a message from any
+other origin or from a subframe is dropped; the local mode's message
+handler rejects every engine message. A live test like
+`LivePageTests.swift` loads a page in each mode and tries a fetch and a
+websocket to another address.
+
+Rules that don't change:
+
+- The `rlord` binary still has no network code. `rlord web url --json`
+  prints a string; an `rlord app install` (section 5) would download
+  with the compiled-in script as `rlord web install` does.
+- The plugin's only listener is still the loopback one in
+  `crates/web/src/main.rs`. Nothing in it changes for the app.
+- Pairing, confirming and revoking stay user-only: never an MCP tool,
+  never a remote op, `device.leave` the one exception. A Mac in remote
+  mode can't pair, confirm, revoke or change another device.
+- `rlord_e2e` sans-IO, the relay without content crypto, TLS 1.3 only.
+  The macOS slice of the FFI library is the same package, already in
+  `TLS_PACKAGES`.
+
+## 3. The desktop page over remote ops
+
+### Ops the desktop page uses that are local-only today
+
+From `web::OPS` (`crates/daemon/src/web.rs`) and the desktop page's
+requests.
+
+| Op | Used for | Remote? | Why |
+| --- | --- | --- | --- |
+| `keys.list` | the page's keys (read from the host's config), the help, the key screen | **Yes**, idempotent | Read-only. Without it the remote desktop has no keymap. |
+| `term.theme` | the terminal's and the page's colours | **Yes**, idempotent | Read-only; without it the page falls back to its default look. |
+| `session.details` | the details panel | **Yes**, idempotent | A look-up, already clipped. A device already reads the session's transcript and pane. Also gives the phone its owed details panel. |
+| `tag.order` | the Groups tab's favourites | **Yes** | The same kind of metadata edit as `session.tag`, which is remote. |
+| `tag.rename` | renaming a group on every session | **Yes** | As above; not idempotent, so deduplicated by request id like every other edit. |
+| `overlord.ask` | the "tell the overlord" box | **No** | A device types into the overlord's pane; the modal is that pane. `caps.tell` stays false. |
+| `form.setup`, `overlord.setup_request` | the code-folder form | **No** for now | It is about the host's folders and ends in a config write. In remote mode the user asks the overlord in its pane. Open question 3. |
+| `device.list`, `device.pair`, `device.pair_cancel`, `device.confirm`, `device.reject`, `device.revoke`, `device.input` | the Devices view | **No, never** | The user-only rule. The remote snapshot has no `relay` key, so the Devices button has nothing to show either. |
+
+Already remote and used as they are: `snapshot`, `session.*` (get,
+resume, restart, stop, archive, unarchive, rename, describe, notes, tag,
+pin, fork, messages), `overlord.ensure`, `overlord.switch`,
+`overlord.new_session`, `form.defaults`, `form.repos`, `page.report`,
+`page.pending`, `view.default`, `pane.open`, `pane.take`,
+`device.leave`.
+
+### What isn't an op but differs
+
+- **Pane history.** The local pane socket's open takes `history` (lines)
+  and the plugin sends the pane's inline history first
+  (`web.pane_history`); the desktop page keeps the scrollback
+  (`termx.ts`, 3,000 lines asked). A device's `pane.open` has no such
+  argument. Recommended: add an optional `history` argument to
+  `pane.open` (additive), answered on the stream ahead of the live
+  screen, under the stream's credit and the 64 KiB/s pace, and capped
+  in bytes on the host (a number to settle when built; a few hundred
+  KiB at that pace is several seconds, so the live screen should come
+  first and the history after it, or the cap stays small). Until then
+  remote mode has scrollback only from when the pane opened.
+- **Pane limits.** Two panes per device. The desktop page shows at most
+  two at once (the session and the overlord's modal), which fits
+  exactly; switching session must close the old stream before opening
+  the next. Raising the limit to three for slack is cheap and worth
+  doing with the history change.
+- **Pane pace.** 64 KiB/s per pane and 15 ms gathering are tuned for a
+  phone. A large desktop pane redraws more bytes. Measure before
+  changing anything.
+- **The snapshot.** The remote snapshot's keys are pinned
+  (`remote_api.json`). The desktop page reads the same `Snapshot` type,
+  so the work is a check, key by key, that nothing the desktop views
+  read is missing from the remote one (`relay` is, on purpose).
+- **Clipboard.** `navigator.clipboard` needs a secure context, which
+  `rlord-app://` is not; the phone page already uses the shell's `copy`
+  and `paste`. The desktop page uses them whenever a shell is present,
+  in both modes, so OSC 52 and paste behave the same.
+- **Surface naming.** The daemon calls any device surface `phone`
+  (`ui.state.phone`, `"on": "phone"`, `overlord.md`'s "on your phone").
+  A paired Mac would be called a phone. Recommended: the device says
+  its kind at pairing (`settings.platform`), the daemon answers `"on":
+  "device"` with the device's name, and `overlord.md` changes in the
+  same change (it is one sentence there). This changes a remote shape,
+  so it belongs with the API bump below.
+
+### The API level
+
+- Making an op remote is additive, so it stays within the level by the
+  rule ("the remote API only grows within its `api` level"), and
+  `remote_api.json` gains the ops.
+- But the remote desktop page can't work against a host without
+  `keys.list` and `term.theme`, and `api` is the only thing a device's
+  `hello` says about the host. Recommended: bump `web::API` to 4 in the
+  change that makes these ops remote, with the surface naming change
+  riding along. The Mac app supports 4 and up and says "update rlord on
+  the host" below it. The phone page supports 3 and 4 (nothing it uses
+  changes shape unless the `on` answer does, which it doesn't read).
+- An alternative that avoids the bump (the device's `hello` lists the
+  remote ops, and the page turns each into a `caps` bit) is more
+  machinery for one moment in time. Not recommended.
+
+### `caps` (`transport.ts`)
+
+- `REMOTE_CAPS` stays the phone's. A new `MAC_REMOTE_CAPS`: `panes:
+  true, tell: false, setup: false, keys: true, devices: false, pending:
+  true`, plus new bits the desktop views ask instead of assuming local:
+  - `details` (the panel: `session.details`),
+  - `groups` (`tag.order`, `tag.rename`),
+  - `history` (scrollback prefill),
+  - `theme` (`term.theme`).
+  `LOCAL_CAPS` has all four true; `REMOTE_CAPS` all false.
+- A separate, optional `shell` object on the page (not on `Transport`:
+  local mode has a shell and a local transport): `badge`, `notify`,
+  `clipboard`, `keys: "all"`. `desktop/shell.ts`, imported only by the
+  desktop entries, finds it at `webkit.messageHandlers.rlordShell` (a
+  different name from the engine bridge's `rlord`, so the phone page's
+  `findBridge` never sees it and the local mode's web view never has
+  the engine's).
+
+### What degrades in remote mode
+
+- No Devices view, no code-folder form, no "tell the overlord" box
+  (hidden by `caps`, as on the phone).
+- No scrollback from before the pane opened, until `pane.open` takes
+  `history`.
+- Slower redraws on a busy pane (the pace above), and everything the
+  phone has when the link drops: the connection strip, requests waiting
+  in the outbox (`pending`), panes reopened on reconnect.
+- A view-only device watches and can't type or take over; the page
+  already draws that.
+- An older host: "update rlord on the host", nothing else.
+
+## 4. Native integration
+
+All of it goes through the shell bridge, with the page deciding and the
+shell doing. The page already knows what needs you and when to say so;
+the shell only has what the OS gives no web page.
+
+### Keys
+
+In AppKit the main menu sees a key equivalent before the web view does.
+So the rule is set by what the menu binds: the app binds only the keys
+it keeps, and everything else falls through to the page, which gives it
+to the terminal or to its own keymap (`desktop/keymap.ts`, `nav.ts`).
+
+Kept by the app (or by macOS, which never offers them):
+
+- Cmd-Q (quit), Cmd-, (the app's settings), Cmd-H and Option-Cmd-H
+  (hide), Cmd-M (minimise), Ctrl-Cmd-F (full screen);
+- Cmd-Tab, Cmd-Space, Cmd-\`, Mission Control and the other system
+  keys (the system's, not the app's to give);
+- the global hotkey, whatever the user set;
+- Cmd-C, Cmd-V, Cmd-X, Cmd-A, Cmd-Z as Edit menu items whose actions go
+  to the web view, so the page gets its usual `copy` and `paste` events
+  and text fields behave. The page's terminal already treats them as a
+  terminal app does (round 3).
+
+Given to the page: everything else, including Cmd-W, Cmd-T, Cmd-N,
+Cmd-R, Cmd-L, Cmd-F, Cmd-K, Cmd-P, Cmd-1 to 9, Cmd-[ and ], Cmd-+ and
+-, Ctrl-Tab, and every Ctrl and Option chord. Reload and back/forward
+have no key: the web view has no navigation to do. "Reload page" is a
+menu item without one, for when something is stuck.
+
+- Closing the window is the red button or the Window menu's item with
+  no key. Whether Cmd-W should do something in the page (open question
+  4) is the page's keymap, not the shell's.
+- With a shell that says `keys: "all"`, the page hides "keys to the
+  agent" (the Keyboard Lock command) and its help says which keys the
+  app keeps, in place of `keptKeys`' browser list.
+- Option on a Mac composes characters (Option-D is `∂`). The page's
+  keys already work in a browser by physical key; the by-hand list
+  checks the same in the web view.
+- The same in both modes: this is the window and the menu, not the
+  page's transport.
+
+### Dock badge and notifications
+
+- `Alerts.waiting` (round 4) is the source in both modes. An effect in
+  the desktop entry sends the shell `badge {count}` when it changes;
+  the shell sets `NSApp.dockTile.badgeLabel` (empty at zero).
+- `NotifyRule` decides when; with a shell the page sends `notify
+  {title, body, route}` instead of calling `Notification`
+  (`WKWebView` has no web Notification API). The shell posts it with
+  `UNUserNotificationCenter` and, on a click, brings the window forward
+  and sends the page `open {route}`.
+- Permission is asked on the user's click on the page's existing
+  notifications setting (opt-in, off by default, as round 4 decided);
+  the shell answers `settings` with the OS's state so the page shows
+  "allowed", "denied in System Settings" as it does for a browser.
+- The page must keep running while the window is hidden or the app is
+  behind: `inactiveSchedulingPolicy = .none` on the web view, and the
+  window's web view is kept when the window closes (closing hides; the
+  app quits on Cmd-Q). In remote mode the engine also calls `notify`
+  with a count on its own; on the Mac the page's notifications replace
+  it while the page runs, so the shell drops the engine's to avoid two.
+- The badge is cleared on quit and when the connection is lost long
+  enough that the count is stale (the page sends zero with a `stale`
+  flag; the shell shows nothing, not a wrong number).
+
+### Menu bar
+
+- The main menu: the app menu (About, Settings, Connect to, Quit),
+  Edit (the five above), View (Reload page, full screen, Show list),
+  Session (the page's own commands that have no key conflicts: New
+  session, Overlord, Switcher, Next waiting; each sends the page a
+  `command {id}` it already has in the switcher), Window, Help (opens
+  the page's help).
+- A menu bar item (`NSStatusItem`), optional and off by default: the
+  robot with the count, a menu listing the sessions that need you (the
+  page sends the list with the badge), each opening it. Open question 7
+  asks whether "menu bar" meant this, the main menu, or both.
+
+### Global hotkey
+
+- One hot key that brings the window forward (and hides it when it is
+  already in front), set in the app's settings, none by default.
+- A Carbon hot key (`RegisterEventHotKey`): it needs no Accessibility
+  or Input Monitoring permission, unlike a global event monitor.
+- It is the app's own; it isn't in rlord's config and the overlord
+  never sees it.
+
+### Window state
+
+- The window's frame and screen: `setFrameAutosaveName`.
+- The mode: `UserDefaults`.
+- What the page showed: the page keeps its own (the sidebar's width and
+  the list view in `localStorage`, the route in the hash). Each mode's
+  web view has a persistent data store of its own
+  (`WKWebsiteDataStore(forIdentifier:)`), and the shell reloads the last
+  route's hash on launch. The phone's store is non-persistent on
+  purpose; the Mac's remote store keeps only page preferences, and the
+  engine's sealed files stay the only place keys and host state live.
+
+### The bridge, added up
+
+Page to shell (new, desktop only): `badge`, `notify`, `reauth` (local
+mode), `settings`, `copy`, `paste`. Shell to page: `settings` (platform
+`macos`, `keys: "all"`, notification state), `open {route}`, `command
+{id}`. The engine's messages are the phone's, in remote mode only. The
+contract goes in "The phone app" in `docs/architecture.md` when built
+(a new "The Mac app" section beside it).
+
+## 5. Distribution and updates
+
+### Building
+
+- `cargo xtask app mac`: the page (`web build --mac`), the bindings,
+  the engine's macOS slice, a Debug build, run. `cargo xtask app mac
+  --release --dmg`: a Release build, signed, in a `.dmg`.
+- `cargo xtask app test-mac [--unit]`: section 6.
+
+### Signing and notarizing, in xtask
+
+- Signing reuses `build.rs`'s identity choice (`choose`,
+  `RLORD_SIGN_IDENTITY`, the CI keychain import) with different
+  arguments for the app: hardened runtime (`--options runtime`), a
+  secure timestamp, the app's entitlements file, inside-out (the FFI
+  library, then the app). `rlord` and `rlord-web` stay without the
+  hardened runtime, as `docs/working/signing.md` records.
+- The `.dmg` is made with `hdiutil` (no third-party tool to pin), then
+  signed.
+- Notarizing: `xcrun notarytool submit --wait` on the `.dmg`, then
+  `xcrun stapler staple`, then `spctl --assess` and `stapler validate`
+  as the check. A new xtask module (`notarize.rs`) with the argument
+  building and the result parsing unit-tested.
+- Secrets. Locally: a keychain profile made once with `notarytool
+  store-credentials` (named by `RLORD_NOTARY_PROFILE`). In CI, in the
+  `release` environment beside the signing identity: an App Store
+  Connect API key, `MACOS_NOTARY_KEY_P8`, `MACOS_NOTARY_KEY_ID`,
+  `MACOS_NOTARY_ISSUER`. A publishing run without them fails; a dry run
+  skips notarizing with a warning, as signing does today.
+- If remote mode's enclave keys need a provisioning profile (risk 2),
+  CI also needs the Developer ID profile (`MACOS_APP_PROFILE`), embedded
+  before signing.
+- CI's macOS job needs full Xcode with the macOS SDK the app targets;
+  the runner image's Xcode version becomes something the release
+  depends on (`xtask/src/tools.rs` records the minimum, the job fails
+  early below it).
+
+### The release
+
+- A new asset, `rlord-app-v<ver>-aarch64-apple-darwin.dmg`, named in
+  `xtask/src/version.rs` (`app_dmg`, added to `workflow_assets` and, if
+  dev builds should carry it, `dev_assets`), listed in `SHA256SUMS`,
+  attested like the rest. `release-preflight` hands the name to
+  `release.yml`.
+- `cargo xtask release` verifies it with the other assets, and for it
+  alone also checks the staple.
+- The Homebrew tap gets a cask: `tap.rs` writes `Casks/rlord-app.rb`
+  (the `.dmg`'s URL and checksum, `app "rlord.app"`, `depends_on arch:
+  :arm64`, the minimum macOS) in the same commit as the formula. The
+  cask doesn't depend on the formula: a remote-only Mac needs no rlord.
+- The app's version is the workspace's, as the iOS app's is
+  (`apple_versions`).
+
+### Updates
+
+Recommended: the app has no updater. No Sparkle.
+
+- Sparkle would be network code in the shell (an appcast fetch and a
+  download), a second signing key to keep, and a second update channel
+  beside rlord's. It breaks the rule section 2 keeps.
+- Homebrew installs update with `brew upgrade --cask rlord-app`.
+- A Mac with rlord installed another way: `rlord app install` and
+  `rlord update` carrying it along (`--if-installed`), the same shape
+  as `rlord web install`: the compiled-in script downloads the `.dmg`
+  and `SHA256SUMS` with `gh` or `curl`, checks the sum (and the
+  attestation when `gh` is there), checks `codesign` against a
+  requirement that names the team id, and copies the app to
+  `/Applications`. The plugin's stronger check (a hash compiled into
+  `rlord`) isn't proposed for the app: it would put the Xcode build and
+  notarizing ahead of every `rlord` build. Open question 8.
+- How the app learns of an update without network code:
+  - local mode: the daemon's update check already exists
+    (`update.status`); the page shows it as the TUI does and names the
+    command. The local page is always the plugin's version, so the
+    shell only has to match the bridge contract, which carries a
+    version the page checks ("update the app" when the shell is too old
+    for a message it wants).
+  - remote mode: the host's `hello` carries its version and `api`; the
+    page says "update the app" or "update rlord on the host" across a
+    level, as the phone page does.
+
+### While the branch is dark
+
+`feature/web` is dark until its final merge to `main`: no release, no
+dry run. For the app that means:
+
+- local builds only (`cargo xtask app mac`), installed by hand;
+- no `.dmg` asset, cask or `rlord app install` exercised against a
+  real release; their code is unit-tested and the cask's text checked
+  against a fixture;
+- notarizing uploads the app to Apple. It publishes nothing, but it is
+  the first time the app leaves this Mac: do it only with the user's
+  go-ahead, once, to prove the pipeline (open question 9);
+- `release.yml`'s new job lands with the code but is only rehearsed
+  after the merge to `main`.
+
+## 6. Testing
+
+Automated:
+
+- **Rust**: `web_api.rs` tests each newly remote op from a device and
+  updates `remote_api.json`; a `pane.open` with `history` test in the
+  plugin's remote pane tests; `check_deps.rs` unit tests for checks 10
+  to 12; xtask unit tests for the notarize arguments, the cask text,
+  the asset name, the URL the shell accepts (the same pattern in Swift
+  and in the `--json` output's test).
+- **The remote desktop page in Node**: `cargo xtask app test-e2e`
+  extended to run the desktop entry's store, `RemoteTransport` and the
+  new `caps` over `remote_stack.rs` (keys, theme, details, a group
+  rename, a pane with history).
+- **The remote desktop page in a browser**: `cargo xtask app dev --mac`
+  serves the remote desktop build over the bridge websocket
+  (`rlord-device bridge`), and the Playwright suite (`web e2e`) gains a
+  project that runs the desktop specs that make sense remotely against
+  it. This is where the WebGL-only terminal under `style-src 'self'` is
+  proven without Xcode.
+- **The local page with a shell**: the existing `web e2e` with a fake
+  `rlordShell` injected, checking `badge`, `notify`, `reauth` on a
+  rotated token, and that Keyboard Lock is hidden.
+- **Swift unit tests** (`apps/macos/rlordTests`): the navigation
+  policy, the content rules, the origin check, which messages each
+  mode's handler takes, the menu's key equivalents (exactly the kept
+  set: a test that fails when someone binds Cmd-W), the URL parser.
+- **XCUITest on macOS** (`cargo xtask app test-mac`): against the
+  scratch stack through its control folder, as `test-ios` does.
+  - remote: launch with `-rlordReset YES -rlordQR RLORD1:…`, confirm on
+    the stack, the list shows, a pane opens, typing reaches the fake
+    overlord, the relay restarts and the page recovers;
+  - local: the app launched with `RLORD_BIN` pointing at a demo rlord
+    (the `xtask demo` stack with its own data dir, tmux socket and
+    port), the page loads, a pane opens, `rlord web new-token` and the
+    page comes back by itself;
+  - Cmd-W typed into the window leaves it open.
+  XCUITest can read the dock tile's badge and menus through
+  accessibility; whether it can on CI's runners is to be found out.
+- **CI**: the `web` job runs the Node and Playwright parts (no Xcode).
+  A macOS job runs the Swift unit tests. The UI tests run locally at
+  first, as `test-ios` does.
+
+By hand:
+
+- A Gatekeeper first launch of the downloaded `.dmg` on a clean user
+  account (quarantined, stapled, no warning beyond the first-open one).
+- A real notification while another app is in front, and its click.
+- The dock badge counting up and down; the menu bar item.
+- The global hotkey from another app, with and without the window open.
+- Every kept key and a sample of given ones (Cmd-W, Cmd-T, Cmd-K,
+  Ctrl-W, Option-D, Option-O) in a pane, in both modes.
+- Quit and relaunch: the window's place, the mode, the route.
+- Sleep and wake, and a network change, in remote mode.
+- `brew install --cask` and `brew upgrade --cask` from the real tap
+  (after the merge to `main`).
+- Secure Enclave keys surviving an app update.
+
+## 7. Rounds
+
+One branch and one PR at a time into `feature/web`, as the desktop
+rounds were; each round leaves the phone app and the local page
+working. Sizes are relative to each other.
+
+**Round A: local mode, a window you can use.** Small to medium; almost
+all Swift. `apps/shared` split out of `apps/ios`; `apps/macos` with the
+window, the `rlord` look-up, `rlord web url --json`, the local web view
+and its policy, the error states; check-deps 10 to 12 and the CLAUDE.md
+wording; `cargo xtask app mac`.
+Accept: the page loads and works as in a browser; no `rlord`, no
+plugin, a stopped plugin and a rotated token each recover with the
+shown step; the Swift policy tests and check-deps pass; `app test-ios`
+still passes after the file moves.
+
+**Round B: native integration.** Medium; Swift and a little page code.
+The shell bridge (`desktop/shell.ts`), the menu and the kept keys, the
+dock badge, notifications, the global hotkey, window state, the app's
+settings window, the optional menu bar item.
+Accept: the kept-keys test; `web e2e` with a fake shell; the by-hand
+key, badge, notification and hotkey lists in local mode.
+
+**Round C: the desktop page over the relay.** The largest round, and
+none of it is Swift. The newly remote ops, `web::API` 4,
+`remote_api.json`, the device kind and the `on` answer with
+`overlord.md`; `desktop/App.tsx` split from `main.tsx`; `macApp.tsx`;
+the new `caps`; `web build --mac` and `check-app`; the terminal under
+`style-src 'self'`; `app dev --mac`, `test-e2e` and the Playwright
+project.
+Accept: the remote desktop page runs in a desktop browser over
+`remote_stack.rs` with keys, theme, details, group edits and a pane;
+the phone page's tests unchanged and passing; the phone app against an
+`api` 4 host.
+
+**Round D: remote mode in the app.** Medium. The engine's macOS slice,
+the keys on macOS, the pairing screen (paste), the mode chooser and
+"Connect to", the bundled page, notifications and badge in remote
+mode; `pane.open`'s `history` and the pane limit.
+Accept: `app test-mac` remote and local; two Macs by hand (pair,
+work, sleep, wake, unpair, view-only, revoke from the host).
+
+**Round E: distribution.** Medium; all xtask and CI. Hardened-runtime
+signing, the `.dmg`, notarizing, the asset and `SHA256SUMS`, the cask,
+`rlord app install` and `rlord update`, `release.yml`'s job, the
+update notices in the page.
+Accept: a locally built, notarized `.dmg` opens cleanly on a clean
+account (with the user's go-ahead for the upload); the unit tests for
+every generated name and file; a `release.yml` dry run after the merge
+to `main`.
+
+**Reconcile.** "The Mac app" in `docs/architecture.md`, the guide's
+section, CONTRIBUTING.md's build and release notes, the CLAUDE.md
+bullet as built, `signing.md`'s notarization item closed; this doc
+archived with whatever is still owed.
+
+Rounds A and B give a usable local app before any remote work. C can
+run beside A and B (different files, different skills). D needs A and
+C. E needs only A, and could come early to find the signing surprises
+sooner.
+
+## Risks
+
+1. **The desktop terminal under the phone's CSP.** `termx.ts` has only
+   run with `style-src 'unsafe-inline'`. If something in it needs a
+   `<style>` element or an inline style under WebGL, remote mode's page
+   needs that part reworked. Found out early in round C, in a browser.
+2. **Secure Enclave keys in a Developer ID app.** Enclave keys live in
+   the data protection keychain, which on macOS needs an application
+   identifier entitlement, which needs an embedded provisioning profile
+   even outside the App Store. That is a Developer ID profile to create
+   and renew, and one more secret in CI. If it proves unworkable the
+   fallback is software keys sealed under a keychain item, which is
+   weaker than the phone and a decision for the user. Proven in a spike
+   at the start of round D, before the pairing screen is built.
+3. **Loopback loads under App Transport Security.** The plan relies on
+   `NSAllowsLocalNetworking` alone covering `http://127.0.0.1` and its
+   `ws://`. If WebKit wants more, the carve-out's wording changes; it
+   must not grow to arbitrary loads. Proven in round A's first step.
+4. **Keys macOS never gives an app** (Cmd-Tab, Cmd-Space, Mission
+   Control). "Every key" means every key an app can have; the help says
+   which are kept.
+5. **Remote panes at desktop size.** The pace and credit were tuned for
+   a phone's pane; a 250-column pane on a slow link may feel slow.
+   Measured in round C before any limit is changed.
+6. **Shared Swift churn.** Moving files into `apps/shared` touches the
+   phone app's project. `app test-ios` runs in every round.
+7. **Notarization as a release dependency.** Apple's service becomes a
+   step every stable release waits on. `--resume` must cover a release
+   that stopped there, and `--local` needs the keychain profile.
+8. **CI's Xcode.** The app's minimum macOS and Swift features pin the
+   runner image. A runner without the needed Xcode fails the release.
+9. **Two pages to keep alive.** The desktop page now has a local and a
+   remote build, as the phone page made the shared views have two. The
+   `caps` discipline (views never ask what transport they have) is what
+   keeps this cheap; the Node e2e for the remote desktop entry is what
+   notices when it slips.
+10. **The local page with a bridge.** The plugin's page gains a path to
+    native code. The bridge it gets is small and has no engine, files or
+    process access; the origin check and the message table are the
+    whole boundary, and both are unit-tested.
+
+## Open questions for the user
+
+1. **Minimum macOS.** Recommend macOS 15: it has everything the plan
+   needs (14 would do), it is what CI's runners build for without
+   effort, and the iOS app already targets the newest OS only.
+2. **Bump `web::API` to 4** when `keys.list`, `term.theme`,
+   `session.details`, `tag.order` and `tag.rename` become remote?
+   Recommend yes: the Mac app needs to tell an older host apart, and
+   the surface naming change (`phone` to `device`) can ride along.
+3. **The code-folder form in remote mode.** Recommend no for now: it
+   ends in a change to the host's config, and the overlord's pane does
+   the same job. Making `form.setup` and `overlord.setup_request`
+   remote later is additive.
+4. **What Cmd-W does once it reaches the page.** Recommend: nothing in
+   a pane (it is passed over, as the terminal has no code for it), and
+   "back to the list" when the list or a panel has the focus. The
+   alternative is to leave it unbound everywhere.
+5. **Pairing a Mac: paste only, or also the camera?** Recommend paste
+   only first (`rlord relay pair --text` on the host, pasted into the
+   app). A camera scan or reading the QR from a screenshot can follow
+   if pasting across two computers is a nuisance in practice.
+6. **Remote mode's link while the window is closed.** Recommend the
+   engine stays connected while the app runs, window or not, so the
+   badge and notifications work; quitting ends it. No login item, no
+   background agent.
+7. **"Menu bar": the app's main menu, a menu bar item, or both?**
+   Recommend both, with the menu bar item optional and off by default.
+8. **How a non-Homebrew install gets the app.** Recommend `rlord app
+   install`, verified by `SHA256SUMS`, the attestation and the code
+   signature's team id (not a hash compiled into `rlord`). The
+   alternative is the cask and a manual `.dmg` download only, which is
+   less code and no worse for a first version.
+9. **Notarizing while the branch is dark.** Recommend one upload with
+   your go-ahead in round E, to prove the pipeline before the merge;
+   nothing is published by it.
+10. **Do dev builds carry the app?** Recommend no: a dev build is a
+    quick local cut, and the Xcode build and notarizing would slow
+    every one. Stable releases only; a dev build's app is built locally
+    with `cargo xtask app mac`.
+11. **The app's name and icon.** Recommend "rlord" (as the phone app),
+    bundle id `com.robot-lord.rlord.mac`, the robot icon at the sizes
+    macOS wants (the 512 px one is owed anyway).
+
+## User's calls (2026-12-09)
+
+1. Minimum macOS 15: yes.
+2. `web::API` 4: yes.
+3. Code-folder form over the relay: yes, make it remote. The user's reasoning: users already talk to agents running on their machine; keeping a form local-only adds no security. Apply the same reasoning to the other form/overlord ops listed as "stay local" (`overlord.ask`, `form.setup`, `overlord.setup_request`). Pairing, confirming and revoking devices (`device.*`) stay local-only: that is CLAUDE.md's hard rule, not this call.
+4. Cmd-W: no page-specific behaviour. The app uses the same key bindings as the TUI and web page; Cmd-W is left to the standard macOS default (close the window; the remote link stays up, call 6).
+5. Pairing by pasted code: yes.
+6. Remote link stays up with the window closed: yes.
+7. Menus: no separate menu-bar item and no app-specific UI. The app shows the same UI as the web page (minus native extras such as notifications and the dock badge). The only extra native UI is choosing the target rlord server: this Mac (local) and/or one or more paired remotes. Keep only the standard macOS main menu the app needs to work (app menu with Quit, Edit for copy/paste, Window).
+8. `rlord app install` beside the Homebrew cask: yes.
+9. One notarization upload while `feature/web` is dark: yes, with a heads-up before it runs.
+10. Dev builds don't carry the app: yes.
+11. Name "rlord", bundle id `com.robot-lord.rlord.mac`: yes.
+
+Guiding principle (user): same UI as the web app wherever possible; it simplifies development, and the goal is easy first-class access to rlord.

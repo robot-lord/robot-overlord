@@ -38,12 +38,38 @@ impl Status {
         }
     }
 
+    /// Its glyph, shown before the label (`○ your turn`): the list's and
+    /// the agent session bar's.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Status::Starting => "◌",
+            Status::Working => "●",
+            Status::WaitingInput => "◐",
+            Status::Idle => "○",
+            Status::Stopped => "■",
+            Status::Error => "✕",
+        }
+    }
+
+    /// A stored status value (`as_str`), if it is one.
+    pub fn of(stored: &str) -> Option<Status> {
+        [
+            Status::Starting,
+            Status::Working,
+            Status::WaitingInput,
+            Status::Idle,
+            Status::Stopped,
+            Status::Error,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == stored)
+    }
+
     /// The label for a stored status value (unknown ones as they are).
     pub fn label_of(stored: &str) -> &str {
-        match stored {
-            "waiting_input" => Status::WaitingInput.label(),
-            "idle" => Status::Idle.label(),
-            other => other,
+        match Status::of(stored) {
+            Some(s) => s.label(),
+            None => stored,
         }
     }
 }
@@ -124,6 +150,14 @@ pub struct Session {
     /// for one session (`session.get`), never on list rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forks: Vec<ForkRef>,
+    /// The session that launched it (`create_session` or `fork_session`
+    /// from a worker: its launch spec's `launched_by`), and that
+    /// session's name as it is now (None when it is gone). None for the
+    /// overlord's and the user's launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by_name: Option<String>,
 }
 
 /// A session forked from another (`Session::forks`).
