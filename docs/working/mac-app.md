@@ -1086,3 +1086,54 @@ Owed:
 - The app icon (macOS sizes).
 - `APP_KEPT_LINE` and `MainMenu`'s keys are two lists in two languages; a
   test across them would need the page's bundle in the Swift tests.
+
+### Round C: the desktop page over the relay (branch `feat/mac-app`)
+
+Built:
+
+- Remote API 4 (`web::API`; the engine's `API_MIN..=API_MAX` is 3..=4;
+  `remote_api.json` regenerated). Newly remote: `keys.list`,
+  `term.theme`, `session.details`, `tag.order`, `tag.rename`,
+  `overlord.ask`, `form.setup`, `overlord.setup_request` (call 3), each
+  tested from a device in `web_api.rs`. Look-ups among them are
+  idempotent and in the engine's `outbox::is_lookup`. Local-only now:
+  `device.*` alone (`device.leave` unchanged). A view-only device is
+  refused `overlord.ask` (`not_allowed`), as its keys are.
+- Surface naming: device surfaces are `"device"` everywhere (`"on"`,
+  `ui.state.device`, `by` in control), `overlord.md` and `mcp.rs` say "a
+  paired device". `proto.ts` still accepts `"phone"` in `by` from an
+  older host.
+- Page: `desktop/App.tsx` (the tree and wiring) split from `main.tsx`;
+  `macApp.tsx` (RemoteTransport, RemotePaneLink, `MAC_REMOTE_CAPS`),
+  `desktop/Connect.tsx` (starting, no bridge, too old, pairing: scan,
+  name, code). `Caps` gains `details`, `groups`, `theme`, `history`;
+  the phone's caps are unchanged. Views take a `LinkFor`, so neither
+  app bundle has the pane websocket. `term.ts`'s `fitSize` restores its
+  style through CSSOM (the app policy refused the attribute; this was
+  latent on the phone too).
+- xtask: `web build --mac`, `web check-app --mac` (the phone page's
+  rules on `dist-mac`), `app dev --mac`, and `app test-e2e` runs the
+  phone page, the Mac page's ops in Node (`test/app-e2e/mac.test.ts`)
+  and the Mac page in headless Chromium (`test/mac-e2e/remote.spec.ts`,
+  `playwright.mac.config.ts`: pair, keys, theme, details, a group
+  rename, the overlord's pane typed into, no CSP refusal other than
+  xterm.js's own `<style>`). CI builds `--mac`; the Playwright cache
+  moved before `app test-e2e`.
+
+Deviations:
+
+- No device kind at pairing: the surface is called "device" whatever it
+  is, and the device's name tells them apart. Nothing in the overlord's
+  behaviour needed the kind.
+- Pairing in the page uses the shell's `scan`; the paste flow and the
+  shell side are round D.
+- `pane.open`'s `history` and the pane limit stay in round D: the remote
+  desktop page has no scrollback history; a wheel scroll goes to tmux's
+  copy mode.
+
+Owed:
+
+- `connWords` still says "phone" in a few lines ("no longer knows this
+  phone"); the Mac page shows them.
+- The phone app against an `api` 4 host is covered by `app test-e2e`
+  and `app test-ios`; not by hand on a device.

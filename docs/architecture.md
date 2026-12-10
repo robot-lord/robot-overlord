@@ -1332,14 +1332,14 @@ plugin's own relay status (`changed_relay`): the plugin wakes no device
 for that. `web.pane_open`, `web.pane_size` and `web.pane_closed` open a
 pane for a surface (resolving its tmux session; starting nothing) and
 keep who controls it ("Control", below); `web.pane_history` reads a
-pane's inline history for the desktop page. `session.details` (local,
-a look-up) is the desktop page's details panel: the session as
+pane's inline history for the desktop page. `session.details` (a
+look-up) is the desktop page's details panel: the session as
 `session.get` gives it, the card's rows in rlord's words (status,
 shells, Remote Control, Codex's shared server, lineage, sub-agents:
 `rlord_core::statuswords`, the same sentences the TUI's card and
 `rlord show` use), its sub-agents and event log latest first (each
 clipped to one line) and every tag in use for the tags editor;
-`tag.order` and `tag.rename` (local) edit the Groups tab's favourites
+`tag.order` and `tag.rename` edit the Groups tab's favourites
 and names. Adding an op: put it on `OPS` with its arguments, add it to
 `OPS` in `crates/web/ui/src/proto.ts` (a test holds the two lists
 together), and test it in `crates/daemon/tests/web_api.rs`.
@@ -1419,7 +1419,8 @@ ops list. The release workflow builds the page once in its own job
 (`web-assets`) and hands it to the build jobs as `RLORD_WEB_DIST`.
 
 **The desktop page's keys** (`ui/src/desktop/`, imported only by
-`main.tsx`). The page binds rlord's keys, read from `keys.list` (each
+the desktop page's entries: `main.tsx` for the local page, `macApp.tsx`
+for the Mac app's remote page; both mount `desktop/App.tsx`). The page binds rlord's keys, read from `keys.list` (each
 row's `spec`, the key in the list's spelling) on every `hello`, so a key
 moved in `config.toml` moves on the page after a reload. `keymap.ts`
 (pure) turns them into bindings; `nav.ts` acts on them. *Page keys* are
@@ -1481,7 +1482,7 @@ desktop's `Pane` passes, so the phone's bundle has none of it.
   (the page's colour tokens: background, panel, text, dim, lines,
   accent, status colours, from the same palette); a theme family follows
   the browser's appearance, and the page reads it on every `hello`.
-  `main.tsx` writes the tokens on `:root` (only known names, only
+  `desktop/App.tsx` writes the tokens on `:root` (only known names, only
   `#rrggbb`: `look.ts` `pageTokens`) with `color-scheme`; the `st-*`
   tokens are the statuses in the TUI's colours (working green, needs you
   yellow, your turn cyan: `theme::status_parts`), which the desktop
@@ -1584,7 +1585,7 @@ hooks only through props the phone page doesn't pass (`Pane`'s
 `set_code_folder`'s notice) land on one *surface*:
 the user's terminal (a tmux client), one web page (a browser tab's
 control socket), or one paired device (the phone, through the relay:
-"The phone as a surface" below).
+"A device as a surface" below).
 
 - *Which one* (`ui::target`, on the pure `ui::pick`): the surface the user
   last did something on. A terminal's last use is tmux's
@@ -1767,8 +1768,7 @@ tool, never reachable from a device.
 **How a device's request reaches the daemon.** The plugin passes the
 control stream's `{id, op, args}` on as `web.call {op, args, via:
 "remote", device}`. `web::OPS` has a `remote` column: a device may call
-what a local page may except what writes `config.toml`, the key screen
-and device management (it may remove itself: `device.leave`, which a
+what a local page may except device management (it may remove itself: `device.leave`, which a
 local page is refused as `bad_request`; the plugin removes the device as
 `revoke` does once the answer has had time to reach it). To
 make an op remote, set `remote: true` on its `Op` and test it from a
@@ -1778,13 +1778,15 @@ look-up); anything else is deduplicated by request id.
 `session.messages {ref}` gives a session's recent conversation (the
 overlord's too, by its id) as text, read from its transcript (at most 50
 messages of 4 KiB), for the phone's Transcript tab. `overlord.ask` is
-the local page's only: a phone types into the overlord's pane. A device's `hello` carries `api`, the
+remote again from `api` 4 (the Mac app's page sends forms with it); a
+view-only device is refused it (`not_allowed`), as its keys are. A device's `hello` carries `api`, the
 remote API level (`web::API`, from `web.hello`'s answer): the ops, the
 snapshot and the `ui` commands as a device sees them. Within a level
 they only grow; `web_api.rs` pins the remote ops and snapshot keys
 against `crates/daemon/tests/fixtures/remote_api.json`.
 
-**The phone as a surface.** A paired device is a third kind of surface
+**A device as a surface.** A paired device (a phone, or a Mac
+app connected to another computer) is a third kind of surface
 beside the terminal and the pages. The daemon keeps a page's record per
 device, by the id the plugin stamps (`page.report` and `page.pending`
 are remote; the device's `hello` gives its id as `page`), at most 16,
@@ -1795,7 +1797,7 @@ live session. `ui::pick` takes devices beside pages by the same rule
 (`ui_target = "web"` covers both); `target_local` leaves them out for
 what needs this computer (`open_keys`; the overlay is
 the terminal's anyway), which then takes a terminal or page, or fails
-naming them. Answers say `"on": "phone"`; `ui.state` has `phone`, shaped
+naming them. Answers say `"on": "device"`; `ui.state` has `device`, shaped
 like `web`. A device's command is the line `{"notify":"ui","to":
 "device","device","n","cmd"}`, parked in that device's one slot (10
 minutes): the plugin sends `{"event":"ui","cmd"}` on its live session
@@ -1871,6 +1873,16 @@ is still to come and needs nothing new from the engine or the page.
   the page can't reach the network at all. The engine's relay link is
   the app's only connection; `check-deps` fails if `apps/` names a
   network API.
+- *The Mac app's remote page* (`cargo xtask web build --mac`,
+  `dist-mac/`, `mac.html` and `macApp.tsx`) is the desktop page over the
+  same bridge: `desktop/App.tsx` behind `RemoteTransport` and
+  `RemotePaneLink`, with `MAC_REMOTE_CAPS` (forms, keys, details, group
+  edits, theme; no device management, no pane history yet). It needs
+  `api` 4 and says so to an older host. Views take a `LinkFor` (a pane
+  link per target), so neither app page's bundle holds a websocket;
+  `check-app --mac` holds it to the phone page's rules. `cargo xtask app
+  dev --mac` serves its dev build over `rlord-device bridge`, and `app
+  test-e2e` drives it in headless Chromium (`playwright.mac.config.ts`).
 
 **The bridge contract.** Page to engine: requests `{id, op, args}` as on
 a local page, and `app` messages (`ready`, which replays `conn`,

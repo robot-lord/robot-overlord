@@ -349,7 +349,7 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 ### Requests by mailbox
 
 Only `overlord.new_session` travels by the mailbox (`overlord.ask` left
-the remote API at `api` 2), one frame each, when the device finds its host offline or has no live
+the remote API at `api` 2 and came back at `api` 4, live only), one frame each, when the device finds its host offline or has no live
 session. The host, for each lane-2 frame: acknowledges and ignores a
 frame whose relay `boot` and `seq` it has handled already (delivered
 again after a crash); drops (and acknowledges) a frame whose id is not
