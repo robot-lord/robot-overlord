@@ -116,10 +116,12 @@ pub enum BackgroundOutcome {
 
 /// The remote API levels this engine speaks (`hello.api`). Level 2 has
 /// panes and no `overlord.ask` or `overlord.messages`; level 3 drops the
-/// reopened forms (`session.new`, `confirm_new_session`). The app and the
-/// host are the user's own two builds, so only the one level.
+/// reopened forms (`session.new`, `confirm_new_session`); level 4 adds the
+/// desktop page's ops and the forms' (`web::API`). The engine passes ops
+/// through, so it speaks both; a page that needs 4 (the Mac app's remote
+/// page) says so itself, from `hello.api`.
 pub const API_MIN: u32 = 3;
-pub const API_MAX: u32 = 3;
+pub const API_MAX: u32 = 4;
 
 /// This engine's version (the workspace's).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -163,18 +163,20 @@ async fn pair_confirm_then_use_it() {
     );
     assert_ne!(ask["error"]["code"], "not_allowed", "{ask}");
 
-    // What a device may not do (overlord.ask is the local page's only:
-    // the phone types into the overlord's pane).
+    // What a device may not do: manage devices (the user's alone).
     for op in [
-        "overlord.ask",
-        "overlord.setup_request",
-        "keys.list",
         "device.list",
+        "device.pair",
         "device.confirm",
         "device.revoke",
     ] {
         let a = live.request(&mut c, op, json!({})).await.unwrap();
         assert_eq!(a["error"]["code"], "not_allowed", "{op}: {a}");
+    }
+    // The desktop page's look-ups reach it (API 4: the Mac app's page).
+    for op in ["keys.list", "term.theme"] {
+        let a = live.request(&mut c, op, json!({})).await.unwrap();
+        assert!(a["ok"].is_object(), "{op}: {a}");
     }
 
     // A change reaches the live session.

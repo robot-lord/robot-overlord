@@ -225,7 +225,8 @@ export interface Mail {
 export interface Control {
   /** `terminal`, `page:<id>` or `device:<id>`: compare with this page's surface. */
   holder: string;
-  by: "terminal" | "web" | "phone";
+  /** (`device` a paired phone or Mac: `phone` from a host at API 3.) */
+  by: "terminal" | "web" | "device" | "phone";
   /** How other screens name it ("laptop's terminal", "a browser on laptop", the phone's name). */
   name: string;
   /** It left; it keeps control a while (30 s) before passing it on. */

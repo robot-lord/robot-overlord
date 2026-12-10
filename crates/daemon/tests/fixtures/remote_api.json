@@ -1,11 +1,15 @@
 {
-  "api": 3,
+  "api": 4,
   "ops": [
     "device.leave",
     "form.defaults",
     "form.repos",
+    "form.setup",
+    "keys.list",
+    "overlord.ask",
     "overlord.ensure",
     "overlord.new_session",
+    "overlord.setup_request",
     "overlord.switch",
     "page.pending",
     "page.report",
@@ -13,6 +17,7 @@
     "pane.take",
     "session.archive",
     "session.describe",
+    "session.details",
     "session.fork",
     "session.get",
     "session.messages",
@@ -25,6 +30,9 @@
     "session.tag",
     "session.unarchive",
     "snapshot",
+    "tag.order",
+    "tag.rename",
+    "term.theme",
     "view.default"
   ],
   "snapshot": [

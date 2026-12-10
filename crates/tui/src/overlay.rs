@@ -1549,7 +1549,7 @@ mod tests {
         use super::{viewer_key, viewer_line, OverlayKeys, ViewerKey};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use serde_json::json;
-        let c = json!({"holder": "device:ab12", "by": "phone", "name": "pocket",
+        let c = json!({"holder": "device:ab12", "by": "device", "name": "pocket",
                        "away": false, "cols": 54, "rows": 40});
         assert_eq!(
             viewer_line(&c, "⌥t").as_deref(),
