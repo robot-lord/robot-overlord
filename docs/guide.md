@@ -844,7 +844,7 @@ ship with:
 ```sh
 rlord web            # the first time: asks, installs the plugin, then opens the browser
 rlord web install    # just install it (--yes: don't ask)
-rlord web url        # the link, to open yourself
+rlord web url        # the link, to open yourself (--json: as JSON, for scripts)
 rlord web status     # installed? running? on which port?
 rlord web stop       # stop it (rlord web starts it again)
 rlord web new-token  # a new link: the old one stops working, open pages disconnect

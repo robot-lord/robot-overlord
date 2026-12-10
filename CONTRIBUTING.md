@@ -126,6 +126,30 @@ Serve terminates TLS with Tailscale's own settings (it may accept TLS
 1.2); the host and the phone offer TLS 1.3 only, so the link is 1.3
 anyway.
 
+### The Mac app
+
+The Mac app (`apps/macos`, in progress: docs/working/mac-app.md) shows
+the desktop page in a window of its own. Today it has local mode: this
+Mac's rlord, through `rlord web url --json` and the plugin on 127.0.0.1.
+Local builds are signed ad hoc (no team, no notarization). It shares
+`apps/shared` with the iOS app.
+
+```sh
+cargo xtask app mac --demo          # build it and run it against a throwaway demo rlord (Cmd-Q stops both)
+cargo xtask app mac                 # build it and open it for this Mac's own rlord
+cargo xtask app test-mac            # XCTest (unit and live) and XCUITest against a demo rlord
+cargo xtask app test-mac --unit     # the unit tests alone (no demo)
+```
+
+XCUITest on macOS needs Automation Mode, which asks for your password
+unless `sudo automationmodetool enable-automationmode-without-authentication`
+was run once; until then `test-mac` skips `rlordUITests` (the live
+XCTests in `rlordTests` cover the same flows) unless given `--ui`.
+
+`cargo xtask check-deps` holds its loopback carve-out: a URL to load only
+in `apps/macos/rlord/LocalPage.swift`, and loopback only there; App
+Transport Security `NSAllowsLocalNetworking` alone.
+
 ## Demo and screenshots
 
 `scripts/demo/demo.sh` starts a throwaway rlord full of made-up sessions

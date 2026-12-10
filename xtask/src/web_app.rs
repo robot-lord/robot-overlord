@@ -422,18 +422,40 @@ fn inline_script(html: &str) -> bool {
     false
 }
 
-/// What of the phone's code is in the local page's files.
+/// What of the phone's code is in the local page's files. A WebKit
+/// message handler other than the Mac app's shell (`rlordShell`,
+/// `desktop/shell.ts`) is the phone's bridge.
 pub fn local_problems(files: &[(String, Vec<u8>)]) -> Vec<String> {
     let mut out = vec![];
     for (path, bytes) in files {
         let text = String::from_utf8_lossy(bytes);
-        for mark in [REMOTE_MARKER, DEV_MARKER, "__rlord_recv", "messageHandlers"] {
+        for mark in [REMOTE_MARKER, DEV_MARKER, "__rlord_recv"] {
             if text.contains(mark) {
                 out.push(format!("{path} carries {mark}"));
             }
         }
+        if other_message_handler(&text) {
+            out.push(format!("{path} carries messageHandlers"));
+        }
     }
     out
+}
+
+/// Whether `text` names a WebKit message handler other than `rlordShell`
+/// (`messageHandlers.x`, `messageHandlers?.x`, or `messageHandlers` alone).
+fn other_message_handler(text: &str) -> bool {
+    text.match_indices("messageHandlers").any(|(at, m)| {
+        let rest = &text[at + m.len()..];
+        let rest = rest
+            .strip_prefix("?.")
+            .or_else(|| rest.strip_prefix('.'))
+            .unwrap_or("");
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        name != "rlordShell"
+    })
 }
 
 #[cfg(test)]
@@ -645,6 +667,21 @@ mod tests {
             b"window.__rlord_recv=f;class R{static marker=\"rlord-remote-transport\"}",
         );
         assert_eq!(local_problems(&mixed).len(), 2);
+        // The Mac app's shell is the local page's own; the phone's bridge isn't.
+        let shell = with(
+            &local,
+            "/assets/index-1.js",
+            b"const h=e.webkit?.messageHandlers?.rlordShell;h.postMessage(t)",
+        );
+        assert!(local_problems(&shell).is_empty());
+        for phone in [
+            &b"window.webkit.messageHandlers.rlord.postMessage(x)"[..],
+            b"const i=w.webkit?.messageHandlers?.rlord;",
+            b"const m=w.webkit.messageHandlers;m.rlordShell",
+        ] {
+            let got = local_problems(&with(&local, "/assets/index-1.js", phone));
+            assert_eq!(got.len(), 1, "{}", String::from_utf8_lossy(phone));
+        }
     }
 
     #[test]

@@ -42,9 +42,10 @@ usage: cargo xtask app <task>
   mac [--demo]          the Mac app (apps/macos), a Debug build signed ad hoc, opened for
                         this Mac's rlord; --demo: against a throwaway demo rlord instead
                         (its own data, tmux socket and plugin port) until the app quits
-  test-mac [--unit] [--only CLASS/TEST]
+  test-mac [--unit | --ui] [--only CLASS/TEST]
                         the Mac app's XCTest and XCUITest against a demo rlord (--unit:
-                        the unit tests alone, no demo)";
+                        the unit tests alone, no demo); XCUITest is skipped while macOS
+                        would ask for a password first (automationmodetool), unless --ui";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";

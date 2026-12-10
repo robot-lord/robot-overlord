@@ -22,6 +22,12 @@ final class LocalMode: TargetMode {
     private var reloads: [Date] = []
     nonisolated static let maxReloads = 3
     nonisolated static let reloadWindow: TimeInterval = 60
+    /// The environment rlord runs with: this app's (nil), or the tests' demo.
+    private let env: [String: String]?
+
+    init(env: [String: String]? = nil) {
+        self.env = env
+    }
 
     func start() { lookUp() }
 
@@ -60,13 +66,13 @@ final class LocalMode: TargetMode {
         if screen != .page { show(.looking) }
         Task {
             defer { lookingUp = false }
-            switch await RlordLocator.locate() {
+            switch await RlordLocator.locate(env: env ?? ProcessInfo.processInfo.environment) {
             case .none(let tried):
                 stop()
                 show(.noRlord(tried: tried))
             case .path(let p):
                 rlord = p
-                switch await Rlord.webURL(p) {
+                switch await Rlord.webURL(p, env: env) {
                 case .page(let url, _): load(url)
                 case .notInstalled(let why):
                     stop()
@@ -92,7 +98,7 @@ final class LocalMode: TargetMode {
         stop()
         var detail = ""
         if let rlord {
-            let r = await Rlord.run(rlord, ["web", "status"], timeout: 30)
+            let r = await Rlord.run(rlord, ["web", "status"], timeout: 30, env: env)
             detail = (r.stdout + r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         show(.failed(why, detail: detail))
@@ -111,7 +117,7 @@ final class LocalMode: TargetMode {
         guard let rlord else { return retry() }
         show(.installing(""))
         Task {
-            let r = await Rlord.run(rlord, ["web", "install", "--yes"], timeout: 600)
+            let r = await Rlord.run(rlord, ["web", "install", "--yes"], timeout: 600, env: env)
             let out = (r.stdout + r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
             if r.status != 0 {
                 show(.failed("Installing the web plugin failed.", detail: out))

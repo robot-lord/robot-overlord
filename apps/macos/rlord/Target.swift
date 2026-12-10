@@ -11,7 +11,7 @@ import WebKit
 
 /// A server the window can show.
 enum Target: Equatable {
-    /// This Mac's rlord, through its web plugin on 127.0.0.1.
+    /// This Mac's rlord, through its web plugin on loopback (LocalPage.swift).
     case local
 }
 

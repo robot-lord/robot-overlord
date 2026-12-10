@@ -34,8 +34,12 @@ final class LivePageTests: XCTestCase {
         }
         page.onReauth = { [weak self] in self?.reauths += 1 }
         page.start()
+        // (The web view's first, empty document is "complete" too: wait for
+        // the page's own origin.)
+        let origin = url.origin
         try await until("the page is up") {
-            try await self.js("return document.readyState") as? String == "complete"
+            try await self.js("return location.origin + ' ' + document.readyState") as? String
+                == "\(origin) complete"
         }
     }
 
@@ -104,9 +108,12 @@ final class LivePageTests: XCTestCase {
     }
 
     func testANavigationElsewhereIsRefused() async throws {
+        let before = page.webView
         _ = try await js("location.href = 'http://localhost:\(page.url.port)/'; return 1")
         try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertEqual(page.webView?.url.map { page.url.allows($0) }, true)
+        XCTAssertTrue(page.webView === before)
+        let origin = try await js("return location.origin") as? String
+        XCTAssertEqual(origin, page.url.origin)
     }
 
     func testReauthReachesTheShellAndNothingElseDoes() async throws {

@@ -63,9 +63,9 @@ enum RlordLocator {
         return p
     }
 
-    /// The whole look-up, this process's environment and defaults.
-    static func locate() async -> Found {
-        let env = ProcessInfo.processInfo.environment
+    /// The whole look-up: `env` (this process's by default) and the
+    /// user's choice.
+    static func locate(env: [String: String] = ProcessInfo.processInfo.environment) async -> Found {
         let found = find(
             env: env, chosen: UserDefaults.standard.string(forKey: pathKey),
             home: NSHomeDirectory(), isExecutable: FileManager.default.isExecutableFile(atPath:))

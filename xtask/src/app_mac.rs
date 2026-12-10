@@ -118,11 +118,13 @@ fn app_env(demo: &Demo) -> Result<BTreeMap<String, String>> {
 pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
     let mut unit = false;
+    let mut ui = false;
     let mut only = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--unit" => unit = true,
+            "--ui" => ui = true,
             "--only" => {
                 only = Some(
                     it.next()
@@ -132,7 +134,7 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
             }
             other => {
                 return cmd::usage(format!(
-                    "unknown option {other}\nusage: cargo xtask app test-mac [--unit] [--only CLASS/TEST]"
+                    "unknown option {other}\nusage: cargo xtask app test-mac [--unit | --ui] [--only CLASS/TEST]"
                 ))
             }
         }
@@ -145,6 +147,23 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     }
     if let Some(o) = &only {
         c.arg(format!("-only-testing:{o}"));
+    } else if !ui {
+        let said = cmd::output(&mut Command::new("automationmodetool")).unwrap_or_default();
+        if !automation_ready(&said) {
+            // XCUITest would wait for the user's password and time out.
+            // rlordTests' live tests run the same flows without it.
+            eprintln!(
+                "note: macOS asks for your password before UI tests can drive an app \
+                 ({}); skipping rlordUITests. Run `sudo automationmodetool \
+                 enable-automationmode-without-authentication` once, or `cargo xtask app \
+                 test-mac --ui` and authenticate when asked.",
+                said.lines()
+                    .next()
+                    .unwrap_or("automationmodetool said nothing")
+                    .trim()
+            );
+            c.arg("-skip-testing:rlordUITests");
+        }
     }
     let demo = Demo::start(root, DEMO, &[], &[])?;
     let env = app_env(&demo)?;
@@ -174,6 +193,12 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     let _ = watcher.join();
     drop(demo);
     r.context("the Mac app's tests failed")
+}
+
+/// Whether XCUITest can drive the app without the user typing a password:
+/// `automationmodetool` says Automation Mode is on, or needs no password.
+fn automation_ready(said: &str) -> bool {
+    said.contains("Automation Mode is enabled") || said.contains("does not require")
 }
 
 /// A `rlord` whose plugin isn't installed: what the app's "Install the
@@ -296,6 +321,18 @@ mod tests {
             .any(|w| w == ["-destination", "platform=macOS,arch=arm64"]));
         assert!(a.windows(2).any(|w| w == ["-derivedDataPath", "build"]));
         assert_eq!(a.last().unwrap(), "test");
+    }
+
+    #[test]
+    fn ui_tests_run_only_without_a_password_prompt() {
+        assert!(!automation_ready(
+            "Automation Mode is disabled.\nThis device requires user authentication to enable Automation Mode."
+        ));
+        assert!(automation_ready("Automation Mode is enabled."));
+        assert!(automation_ready(
+            "Automation Mode is disabled.\nThis device does not require user authentication to enable Automation Mode."
+        ));
+        assert!(!automation_ready(""));
     }
 
     #[test]
