@@ -52,6 +52,7 @@ import {
   termKey,
 } from "./look";
 import { Alerts } from "./alerts";
+import { copyText, type Shell } from "./shell";
 import { type Field, groupName, moveFavourite, toggleFavourite } from "./edits";
 import { DesktopTerm } from "./termx";
 import {
@@ -196,10 +197,13 @@ export class Nav {
 
   private readonly store: Store;
   private readonly storage: Storage | null;
+  /** The Mac app's shell, when the page runs in it. */
+  private readonly shell: Shell | null;
 
-  constructor(store: Store, storage: Storage | null = null) {
+  constructor(store: Store, storage: Storage | null = null, shell: Shell | null = null) {
     this.store = store;
     this.storage = storage;
+    this.shell = shell;
     let raw: string | null = null;
     try {
       raw = storage?.getItem(SIDE_KEY) ?? null;
@@ -219,6 +223,7 @@ export class Nav {
       storage,
       (r) => this.go(r),
       () => this.shownIds(),
+      shell,
     );
     try {
       // The theme last drawn with, until the daemon answers (no flash of the default).
@@ -284,6 +289,7 @@ export class Nav {
         this.colors,
         this.dragging,
         () => this.focusedSlot() === slot,
+        (text) => copyText(this.shell, text),
       );
       this.terms[slot] = t;
       return {
@@ -904,12 +910,15 @@ export class Nav {
         label: this.alerts.notifyOn.peek() ? "notifications off" : "notifications on",
         words: "notify me when a session needs you, while the page is away",
       },
-      {
+    );
+    // (The Mac app gives the page every key already.)
+    if (!this.alerts.inApp) {
+      out.push({
         id: "lock_keys",
         label: this.alerts.locked.peek() ? "keys back to the browser" : "keys to the agent",
         words: "full screen keyboard lock Ctrl-W Cmd-W reach the terminal",
-      },
-    );
+      });
+    }
     for (const a of o?.overlords ?? []) {
       if (a.active || !a.installed) continue;
       out.push({

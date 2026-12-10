@@ -56,7 +56,9 @@ function Calls({ nav }: { nav: Nav }) {
             </button>{" "}
             <span class="dim">
               {denied
-                ? "The browser blocks them for this page: allow them in its site settings."
+                ? a.inApp
+                  ? "macOS blocks them: allow rlord in System Settings, Notifications."
+                  : "The browser blocks them for this page: allow them in its site settings."
                 : on
                   ? "While the page is away, once per session that starts needing you."
                   : "Off unless you turn them on."}

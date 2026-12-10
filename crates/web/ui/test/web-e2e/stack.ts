@@ -66,6 +66,38 @@ export async function paneShows(name: string, text: string): Promise<void> {
   await expect.poll(() => screenOf(t), { timeout: 10_000 }).toContain(text);
 }
 
+function tmux(args: string[]): string {
+  return execFileSync(
+    process.env.RLORD_E2E_TMUX ?? "tmux",
+    ["-L", process.env.RLORD_E2E_SOCKET ?? "", ...args],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+/** Session `name` blocked on a permission prompt (as its agent's hook says), or back to its turn being over (as the demo has it). */
+export async function waits(name: string, on: boolean): Promise<void> {
+  const s = await rpc<{ id: string; tmux_session: string; agent_session: string | null }>(
+    "session.get",
+    { ref: name },
+  );
+  const pane = tmux(["display-message", "-p", "-t", `=${s.tmux_session}:`, "#{pane_id}"]);
+  const event = on ? "Notification" : "Stop";
+  await rpc("hook.emit", {
+    instance: s.id,
+    agent: "claude",
+    event,
+    pane,
+    payload: {
+      hook_event_name: event,
+      session_id: s.agent_session,
+      ...(on ? { notification_type: "permission_prompt", message: "needs permission" } : {}),
+    },
+  });
+  await expect
+    .poll(async () => (await rpc<{ status: string }>("session.get", { ref: name })).status)
+    .toBe(on ? "waiting_input" : "idle");
+}
+
 /** The demo's config.toml as it was before a test changed it. */
 let original: string | null = null;
 

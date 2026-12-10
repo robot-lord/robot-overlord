@@ -12,7 +12,7 @@ import { LocalForms } from "./components/LocalForms";
 import { Toast } from "./components/Toast";
 import { tick } from "./components/time";
 import type { UiCmd } from "./proto";
-import { followHash, parse, route } from "./route";
+import { followHash, href, parse, route } from "./route";
 import { listView, Store } from "./store";
 import { surfaceOf } from "./control";
 import { LOCAL_CAPS, menu } from "./transport";
@@ -31,7 +31,7 @@ import { Menu } from "./desktop/Menu";
 import { Nav } from "./desktop/nav";
 import { OverlordModal } from "./desktop/OverlordModal";
 import { RenameGroup } from "./desktop/RenameGroup";
-import { findShell, Reauth } from "./desktop/shell";
+import { findShell, PLACE_KEY, placeToRestore, Reauth } from "./desktop/shell";
 import { Grip, HideSide } from "./desktop/Side";
 import { Switcher } from "./desktop/Switcher";
 import "./app.css";
@@ -47,7 +47,11 @@ function safeStorage(): Storage | null {
 
 const storage = safeStorage();
 const store = new Store(storage, { defaultView: true });
-const nav = new Nav(store, storage);
+// In the Mac app: its shell (desktop/shell.ts) takes the notifications,
+// the Dock's badge, the agent's copies, and a fresh link when this one
+// stops working.
+const shell = findShell();
+const nav = new Nav(store, storage, shell);
 nav.install();
 // The sidebar's width, as a CSS variable (a CSSOM write: no inline style).
 effect(() => {
@@ -68,13 +72,32 @@ let build: string | null = null;
 let version = "";
 
 const token = takeToken(location, storage, (u) => history.replaceState(null, "", u));
-// In the Mac app: a refused token or a plugin gone a while asks the shell
-// for a fresh link (desktop/shell.ts).
-const shell = findShell();
+// A refused token or a plugin gone a while asks the shell for a fresh link.
 const reauth = shell ? new Reauth(shell) : null;
-// (After the token: the fragment was `#t=…` until then.)
+// (After the token: the fragment was `#t=…` until then.) The app's window
+// opens where it was (its own storage; a browser tab keeps its address).
+if (shell) {
+  let kept: string | null = null;
+  try {
+    kept = storage?.getItem(PLACE_KEY) ?? null;
+  } catch {
+    // Storage off: the list.
+  }
+  const to = placeToRestore(location.hash, kept);
+  if (to) history.replaceState(null, "", to);
+}
 route.value = parse(location.hash);
 followHash();
+if (shell) {
+  effect(() => {
+    const at = href(nav.place.value);
+    try {
+      storage?.setItem(PLACE_KEY, at);
+    } catch {
+      // Storage off: not kept.
+    }
+  });
+}
 tick();
 
 /** Carry out an overlord's UI command (`ui.ts` decides). */
