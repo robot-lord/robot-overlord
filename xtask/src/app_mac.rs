@@ -1,0 +1,306 @@
+//! `cargo xtask app mac|test-mac`: the Mac app (apps/macos,
+//! docs/working/mac-app.md). Local builds only, signed ad hoc: no team,
+//! no hardened runtime, no notarization (round E).
+//!
+//! `app mac` builds it and opens it for this Mac's own rlord; `app mac
+//! --demo` runs it against a throwaway demo rlord instead (its own data,
+//! tmux socket and plugin port: `demo.rs`), until the app quits.
+//! `app test-mac` runs its XCTest and XCUITest against such a demo. The
+//! app is always told which `rlord` to run (`RLORD_BIN`, used alone), so a
+//! test never reaches this Mac's own rlord, daemon or tmux server.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+
+use crate::cmd::{self, run};
+use crate::demo::Demo;
+
+/// The demo's name prefix (`/tmp/rlord-mac-<pid>`, `tmux -L rlord-mac-<pid>`).
+const DEMO: &str = "rlord-mac";
+
+pub(crate) fn mac_dir(root: &Path) -> PathBuf {
+    root.join("apps/macos")
+}
+
+fn app_path(root: &Path) -> PathBuf {
+    mac_dir(root).join("build/Build/Products/Debug/rlord.app")
+}
+
+/// `xcodebuild <action>` on the Mac app's project, Debug, this Mac.
+fn xcodebuild(root: &Path, action: &[&str]) -> Result<Command> {
+    let (marketing, build) = crate::app::apple_versions(&crate::app::workspace_version(root)?);
+    let mut c = crate::app::xcode("xcodebuild");
+    c.current_dir(mac_dir(root)).args(xcodebuild_args(action));
+    c.arg(format!("MARKETING_VERSION={marketing}"));
+    c.arg(format!("CURRENT_PROJECT_VERSION={build}"));
+    Ok(c)
+}
+
+fn xcodebuild_args(action: &[&str]) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-project",
+        "rlord.xcodeproj",
+        "-scheme",
+        "rlord",
+        "-configuration",
+        "Debug",
+        "-destination",
+        "platform=macOS,arch=arm64",
+        "-derivedDataPath",
+        "build",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    a.extend(action.iter().map(|s| s.to_string()));
+    a
+}
+
+fn ensure_macos() -> Result<()> {
+    if !cfg!(target_os = "macos") || !cfg!(target_arch = "aarch64") {
+        bail!("the Mac app builds on an Apple Silicon Mac only");
+    }
+    Ok(())
+}
+
+/// `app mac [--demo]`.
+pub fn mac(root: &Path, args: &[String]) -> Result<()> {
+    ensure_macos()?;
+    let demo = match args {
+        [] => false,
+        [a] if a == "--demo" => true,
+        _ => return cmd::usage("usage: cargo xtask app mac [--demo]"),
+    };
+    run(&mut xcodebuild(root, &["build"])?)?;
+    let app = app_path(root);
+    if !demo {
+        run(Command::new("open").arg("-n").arg(&app))?;
+        println!("opened {}", app.display());
+        return Ok(());
+    }
+    let demo = Demo::start(root, DEMO, &[], &[])?;
+    let env = app_env(&demo)?;
+    println!(
+        "the app runs against the demo in {} (its own tmux socket {}); quit it (Cmd-Q) to stop the demo",
+        demo.dir.display(),
+        demo.socket
+    );
+    let mut c = Command::new(app.join("Contents/MacOS/rlord"));
+    c.env_clear().envs(&env);
+    let r = cmd::status(&mut c);
+    drop(demo);
+    r.map(|_| ())
+}
+
+/// What the app runs with against `demo`: the demo's environment (its
+/// XDG dirs, tmux socket, stand-in agents, `RLORD_NO_LOGIN_SHELL=1`), its
+/// `rlord` as `RLORD_BIN`, and this user's `HOME`.
+fn app_env(demo: &Demo) -> Result<BTreeMap<String, String>> {
+    let mut env = demo.env()?;
+    env.insert(
+        "RLORD_BIN".into(),
+        demo.dir.join("bin/rlord").display().to_string(),
+    );
+    if let Ok(home) = std::env::var("HOME") {
+        env.entry("HOME".into()).or_insert(home);
+    }
+    if let Ok(user) = std::env::var("USER") {
+        env.entry("USER".into()).or_insert(user);
+    }
+    Ok(env)
+}
+
+/// `app test-mac [--unit] [--only CLASS/TEST]`.
+pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
+    ensure_macos()?;
+    let mut unit = false;
+    let mut only = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--unit" => unit = true,
+            "--only" => {
+                only = Some(
+                    it.next()
+                        .context("--only needs a test (CLASS/TEST)")?
+                        .clone(),
+                )
+            }
+            other => {
+                return cmd::usage(format!(
+                    "unknown option {other}\nusage: cargo xtask app test-mac [--unit] [--only CLASS/TEST]"
+                ))
+            }
+        }
+    }
+    let mut c = xcodebuild(root, &["test"])?;
+    if unit {
+        // The Swift unit tests alone; the live page test skips (no demo).
+        c.arg("-only-testing:rlordTests");
+        return run(&mut c);
+    }
+    if let Some(o) = &only {
+        c.arg(format!("-only-testing:{o}"));
+    }
+    let demo = Demo::start(root, DEMO, &[], &[])?;
+    let env = app_env(&demo)?;
+    let control = demo.dir.join("control");
+    std::fs::create_dir_all(&control)?;
+    let fake = demo.dir.join("fake");
+    std::fs::create_dir_all(&fake)?;
+    let no_plugin = fake.join("rlord-no-plugin");
+    write_script(&no_plugin, FAKE_NO_PLUGIN)?;
+    // The tests are told (TEST_RUNNER_ reaches them without the prefix):
+    // the environment to launch the app with, the control folder, and the
+    // fake rlord whose plugin isn't installed.
+    c.env("TEST_RUNNER_RLORD_APP_ENV", serde_json::to_string(&env)?)
+        .env("TEST_RUNNER_RLORD_CONTROL", &control)
+        .env("TEST_RUNNER_RLORD_FAKE_NO_PLUGIN", &no_plugin);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let stop = stop.clone();
+        let control = control.clone();
+        let rlord = demo.dir.join("bin/rlord");
+        let socket = demo.socket.clone();
+        let env = env.clone();
+        std::thread::spawn(move || serve_control(&control, &rlord, &socket, &env, &stop))
+    };
+    let r = run(&mut c);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = watcher.join();
+    drop(demo);
+    r.context("the Mac app's tests failed")
+}
+
+/// A `rlord` whose plugin isn't installed: what the app's "Install the
+/// web plugin" screen is tested against.
+const FAKE_NO_PLUGIN: &str = r#"#!/bin/sh
+# A stand-in rlord for the Mac app's tests: its web plugin isn't installed.
+case "$1 $2" in
+  "web url") echo '{"error":"the web plugin is not installed (a test stand-in)","installed":false}'; exit 1 ;;
+  "web status") echo 'plugin:  not usable: a test stand-in'; exit 0 ;;
+esac
+exit 1
+"#;
+
+fn write_script(path: &Path, text: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// A command a test may ask for, by its file's name (`<name>.cmd`).
+#[derive(Debug, PartialEq)]
+enum Control {
+    /// `rlord web new-token`: the page's token is refused.
+    NewToken,
+    /// `rlord web stop`: the plugin is gone.
+    WebStop,
+    /// Every pane of the demo's tmux server, captured.
+    Screen,
+}
+
+fn parse_control(name: &str) -> Option<Control> {
+    match name.strip_suffix(".cmd")? {
+        "new-token" => Some(Control::NewToken),
+        "web-stop" => Some(Control::WebStop),
+        "screen" => Some(Control::Screen),
+        _ => None,
+    }
+}
+
+/// Carry out the tests' `<name>.cmd` files until `stop`: each answered by
+/// `<name>.out` (what it printed; the first line `ok` or `failed`).
+fn serve_control(
+    dir: &Path,
+    rlord: &Path,
+    socket: &str,
+    env: &BTreeMap<String, String>,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let names = cmd::file_names(dir).unwrap_or_default();
+        for name in names {
+            let Some(what) = parse_control(&name) else {
+                continue;
+            };
+            let _ = std::fs::remove_file(dir.join(&name));
+            let out = match what {
+                Control::NewToken => {
+                    answer(Command::new(rlord).args(["web", "new-token"]).envs(env))
+                }
+                Control::WebStop => answer(Command::new(rlord).args(["web", "stop"]).envs(env)),
+                Control::Screen => screens(socket),
+            };
+            let base = name.trim_end_matches(".cmd");
+            let tmp = dir.join(format!("{base}.tmp"));
+            if std::fs::write(&tmp, out).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join(format!("{base}.out")));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn answer(c: &mut Command) -> String {
+    match c.output() {
+        Ok(o) if o.status.success() => format!("ok\n{}", String::from_utf8_lossy(&o.stdout)),
+        Ok(o) => format!("failed\n{}", String::from_utf8_lossy(&o.stderr)),
+        Err(e) => format!("failed\n{e}"),
+    }
+}
+
+/// Every pane on the demo's own tmux server (`tmux -L <socket>`).
+fn screens(socket: &str) -> String {
+    let panes = Command::new("tmux")
+        .args(["-L", socket, "list-panes", "-a", "-F", "#{pane_id}"])
+        .output();
+    let Ok(panes) = panes else {
+        return "failed\ntmux".into();
+    };
+    let mut out = String::from("ok\n");
+    for id in String::from_utf8_lossy(&panes.stdout).lines() {
+        if let Ok(o) = Command::new("tmux")
+            .args(["-L", socket, "capture-pane", "-p", "-t", id])
+            .output()
+        {
+            out.push_str(&String::from_utf8_lossy(&o.stdout));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_are_known_by_name() {
+        assert_eq!(parse_control("new-token.cmd"), Some(Control::NewToken));
+        assert_eq!(parse_control("web-stop.cmd"), Some(Control::WebStop));
+        assert_eq!(parse_control("screen.cmd"), Some(Control::Screen));
+        assert_eq!(parse_control("screen.out"), None);
+        assert_eq!(parse_control("rm-rf.cmd"), None);
+    }
+
+    #[test]
+    fn builds_for_this_mac_in_its_own_folder() {
+        let a = xcodebuild_args(&["test"]);
+        assert!(a
+            .windows(2)
+            .any(|w| w == ["-destination", "platform=macOS,arch=arm64"]));
+        assert!(a.windows(2).any(|w| w == ["-derivedDataPath", "build"]));
+        assert_eq!(a.last().unwrap(), "test");
+    }
+
+    #[test]
+    fn the_stand_in_says_its_plugin_is_missing() {
+        assert!(FAKE_NO_PLUGIN.contains(r#""installed":false"#));
+        assert!(FAKE_NO_PLUGIN.starts_with("#!/bin/sh\n"));
+    }
+}

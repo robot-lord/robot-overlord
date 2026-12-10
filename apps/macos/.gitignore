@@ -1,0 +1,6 @@
+# Made by `cargo xtask app mac`, never committed.
+/build/
+# Personal settings (see Local.xcconfig.example).
+/Local.xcconfig
+xcuserdata/
+*.xcuserstate

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- None yet. Never com.apple.security.network.server: the app listens on
+     nothing (`cargo xtask check-deps` checks it). Round D adds what the
+     Secure Enclave keys need, round E the hardened runtime's. -->
+<plist version="1.0">
+<dict/>
+</plist>

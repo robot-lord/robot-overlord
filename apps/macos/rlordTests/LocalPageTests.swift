@@ -1,0 +1,185 @@
+// Local mode's boundary, as plain values: the one URL form the shell
+// accepts, the navigation policy, the frame origin check, the content
+// rules, and the page's messages (docs/working/mac-app.md, section 2: what
+// check-deps can't see is held here).
+
+import XCTest
+
+@testable import rlord
+
+final class LocalURLTests: XCTestCase {
+    let token = String(repeating: "0123456789abcdef", count: 4)
+
+    func testAcceptsOnlyLoopbackWithAToken() throws {
+        let u = try XCTUnwrap(LocalURL.parse("http://127.0.0.1:7400/#t=\(token)"))
+        XCTAssertEqual(u.port, 7400)
+        XCTAssertEqual(u.host, .v4)
+        XCTAssertEqual(u.origin, "http://127.0.0.1:7400")
+        XCTAssertEqual(u.page.absoluteString, "http://127.0.0.1:7400/#t=\(token)")
+        let v6 = try XCTUnwrap(LocalURL.parse("http://[::1]:7400/#t=\(token)"))
+        XCTAssertEqual(v6.host, .v6)
+
+        for bad in [
+            "http://localhost:7400/#t=\(token)",
+            "https://127.0.0.1:7400/#t=\(token)",
+            "ws://127.0.0.1:7400/#t=\(token)",
+            "http://127.0.0.1.example.com:7400/#t=\(token)",
+            "http://127.0.0.2:7400/#t=\(token)",
+            "http://0.0.0.0:7400/#t=\(token)",
+            "http://user@127.0.0.1:7400/#t=\(token)",
+            "http://127.0.0.1/#t=\(token)",
+            "http://127.0.0.1:0/#t=\(token)",
+            "http://127.0.0.1:07400/#t=\(token)",
+            "http://127.0.0.1:70000/#t=\(token)",
+            "http://127.0.0.1:7400/x#t=\(token)",
+            "http://127.0.0.1:7400/?q=1#t=\(token)",
+            "http://127.0.0.1:7400/#t=\(token.prefix(63))",
+            "http://127.0.0.1:7400/#t=\(token)0",
+            "http://127.0.0.1:7400/#t=\(token.uppercased())",
+            "http://127.0.0.1:7400/#t=\(token)&x",
+            "http://127.0.0.1:7400/",
+            "rlord-app://page/#t=\(token)",
+            " http://127.0.0.1:7400/#t=\(token)",
+        ] {
+            XCTAssertNil(LocalURL.parse(bad), bad)
+        }
+    }
+
+    func testNavigatesOnlyToItsOwnPage() throws {
+        let u = try XCTUnwrap(LocalURL.parse("http://127.0.0.1:7400/#t=\(token)"))
+        XCTAssertTrue(u.allows(URL(string: "http://127.0.0.1:7400/")))
+        XCTAssertTrue(u.allows(URL(string: "http://127.0.0.1:7400/#/s/flaky")))
+        XCTAssertTrue(u.allows(u.page))
+        for bad in [
+            "http://localhost:7400/",
+            "http://127.0.0.1:7401/",
+            "https://127.0.0.1:7400/",
+            "http://127.0.0.1:7400/assets/x.js",
+            "http://127.0.0.1:7400/?q=1",
+            "http://127.0.0.1:74000/",
+            "https://relay.example.com/",
+            "rlord-app://page/",
+            "about:blank",
+        ] {
+            XCTAssertFalse(u.allows(URL(string: bad)), bad)
+        }
+        XCTAssertFalse(u.allows(nil))
+    }
+
+    func testOnlyItsOwnOriginMayTalkToTheShell() throws {
+        let u = try XCTUnwrap(LocalURL.parse("http://127.0.0.1:7400/#t=\(token)"))
+        XCTAssertTrue(u.isOrigin(protocol: "http", host: "127.0.0.1", port: 7400))
+        XCTAssertFalse(u.isOrigin(protocol: "http", host: "127.0.0.1", port: 7401))
+        XCTAssertFalse(u.isOrigin(protocol: "https", host: "127.0.0.1", port: 7400))
+        XCTAssertFalse(u.isOrigin(protocol: "http", host: "localhost", port: 7400))
+        XCTAssertFalse(u.isOrigin(protocol: "rlord-app", host: "page", port: 0))
+    }
+
+    func testContentRulesLetOnlyThisOriginThrough() throws {
+        let u = try XCTUnwrap(LocalURL.parse("http://127.0.0.1:7400/#t=\(token)"))
+        let rules = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(u.contentRules.utf8)) as? [[String: Any]])
+        XCTAssertEqual(rules.count, 3)
+        func filter(_ i: Int) -> String? {
+            (rules[i]["trigger"] as? [String: Any])?["url-filter"] as? String
+        }
+        func action(_ i: Int) -> String? { (rules[i]["action"] as? [String: Any])?["type"] as? String }
+        XCTAssertEqual(filter(0), ".*")
+        XCTAssertEqual(action(0), "block")
+        XCTAssertEqual(filter(1), #"^http://127\.0\.0\.1:7400/"#)
+        XCTAssertEqual(filter(2), #"^ws://127\.0\.0\.1:7400/"#)
+        XCTAssertEqual(action(1), "ignore-previous-rules")
+        XCTAssertEqual(action(2), "ignore-previous-rules")
+        // The same rules as regular expressions: what they let through.
+        let pass = try [1, 2].map { try NSRegularExpression(pattern: XCTUnwrap(filter($0))) }
+        func allowed(_ s: String) -> Bool {
+            pass.contains { $0.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        }
+        XCTAssertTrue(allowed("http://127.0.0.1:7400/assets/a.js"))
+        XCTAssertTrue(allowed("ws://127.0.0.1:7400/ws"))
+        XCTAssertFalse(allowed("http://127.0.0.1:74001/"))
+        XCTAssertFalse(allowed("http://127.0.0.1:7401/"))
+        XCTAssertFalse(allowed("http://127a0b0c1:7400/"))
+        XCTAssertFalse(allowed("http://localhost:7400/"))
+        XCTAssertFalse(allowed("https://127.0.0.1:7400/"))
+        XCTAssertFalse(allowed("wss://127.0.0.1:7400/"))
+        let v6 = try XCTUnwrap(LocalURL.parse("http://[::1]:7400/#t=\(token)"))
+        XCTAssertTrue(v6.contentRules.contains(#"^http://\\[::1\\]:7400/"#))
+    }
+}
+
+final class WebURLAnswerTests: XCTestCase {
+    let token = String(repeating: "ab", count: 32)
+
+    func testAPage() {
+        let out = #"{"url":"http://127.0.0.1:7400/#t=\#(token)","port":7400,"version":"1.27.0"}"# + "\n"
+        XCTAssertEqual(
+            WebURLAnswer.parse(status: 0, stdout: out, stderr: ""),
+            .page(LocalURL(host: .v4, port: 7400, token: token), version: "1.27.0"))
+    }
+
+    func testAnAddressItWontLoad() {
+        for url in [
+            "http://localhost:7400/#t=\(token)", "http://192.168.1.2:7400/#t=\(token)",
+            "https://127.0.0.1:7400/#t=\(token)",
+        ] {
+            let out = #"{"url":"\#(url)","port":7400,"version":"x"}"#
+            guard case .failed(let why) = WebURLAnswer.parse(status: 0, stdout: out, stderr: "") else {
+                return XCTFail(url)
+            }
+            // The message never repeats the URL (it carries the token).
+            XCTAssertFalse(why.contains(token))
+        }
+        // A port that disagrees with the URL.
+        let out = #"{"url":"http://127.0.0.1:7400/#t=\#(token)","port":7401,"version":"x"}"#
+        XCTAssertNotEqual(WebURLAnswer.parse(status: 0, stdout: out, stderr: "").isPage, true)
+    }
+
+    func testThePluginIsntInstalled() {
+        let out = #"{"error":"the web plugin is not installed","installed":false}"#
+        XCTAssertEqual(
+            WebURLAnswer.parse(status: 1, stdout: out, stderr: ""),
+            .notInstalled("the web plugin is not installed"))
+    }
+
+    func testOtherFailures() {
+        let out = #"{"error":"the plugin didn't start: port taken","installed":true}"#
+        XCTAssertEqual(
+            WebURLAnswer.parse(status: 1, stdout: out, stderr: ""),
+            .failed("the plugin didn't start: port taken"))
+        let noDaemon = #"{"error":"no daemon","installed":null}"#
+        XCTAssertEqual(WebURLAnswer.parse(status: 1, stdout: noDaemon, stderr: ""), .failed("no daemon"))
+        // An rlord from before `--json`.
+        let old = WebURLAnswer.parse(
+            status: 2, stdout: "", stderr: "error: unexpected argument '--json' found\n")
+        XCTAssertEqual(old, .failed("This rlord is older than the app: update rlord (`rlord update`)."))
+        XCTAssertEqual(WebURLAnswer.parse(status: 1, stdout: "", stderr: "boom\n"), .failed("boom"))
+    }
+}
+
+extension WebURLAnswer {
+    var isPage: Bool {
+        if case .page = self { return true }
+        return false
+    }
+}
+
+final class ShellMessageTests: XCTestCase {
+    func testOnlyReauthIsTaken() {
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"reauth","why":"unauthorized"}"#), .reauth)
+        XCTAssertEqual(ShellMessage.parse(#"{"type":"reauth"}"#), .reauth)
+    }
+
+    /// The engine's messages (the phone page's bridge) mean nothing here:
+    /// local mode has no engine.
+    func testEngineMessagesAreRefused() {
+        for m in [
+            #"{"type":"hello"}"#, #"{"type":"request","id":1,"op":"snapshot"}"#,
+            #"{"type":"scanned","text":"RLORD1:x"}"#, #"{"type":"pair"}"#, #"{"type":"unpair"}"#,
+            #"{"type":"pane.open","session":"x"}"#, #"{"type":"settings"}"#, #"{"type":"copy","text":"x"}"#,
+            "not json", "[]", #"{"type":1}"#, "",
+        ] {
+            XCTAssertNil(ShellMessage.parse(m), m)
+        }
+    }
+}

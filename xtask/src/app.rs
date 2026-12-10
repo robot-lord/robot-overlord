@@ -1,4 +1,5 @@
-//! `cargo xtask app …`: the phone app (apps/ios; Android later). The tasks
+//! `cargo xtask app …`: the phone app (apps/ios; Android later), and the
+//! Mac app (apps/macos, `app_mac.rs`: `app mac`, `app test-mac`). The tasks
 //! make what the Xcode build consumes (the phone page, the UniFFI bindings
 //! and the engine's xcframework); the Xcode build never calls them. iOS
 //! needs full Xcode: if `xcode-select` points at the command line tools,
@@ -37,7 +38,13 @@ usage: cargo xtask app <task>
                         plugin restarted, unpair (no simulator, no Xcode)
   test-term             the real Claude Code's terminal through the phone's pane link
                         in Node (headless xterm.js), over the real relay, on the
-                        demo's fake model (needs tmux and npm; no model calls)";
+                        demo's fake model (needs tmux and npm; no model calls)
+  mac [--demo]          the Mac app (apps/macos), a Debug build signed ad hoc, opened for
+                        this Mac's rlord; --demo: against a throwaway demo rlord instead
+                        (its own data, tmux socket and plugin port) until the app quits
+  test-mac [--unit] [--only CLASS/TEST]
+                        the Mac app's XCTest and XCUITest against a demo rlord (--unit:
+                        the unit tests alone, no demo)";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";
@@ -61,6 +68,8 @@ pub fn main(args: &[String]) -> Result<()> {
         Some("dev") => crate::app_dev::dev(&root, &args[1..]),
         Some("test-e2e") => crate::app_dev::test_e2e(&root, &args[1..]),
         Some("test-term") => crate::app_term::test_term(&root, &args[1..]),
+        Some("mac") => crate::app_mac::mac(&root, &args[1..]),
+        Some("test-mac") => crate::app_mac::test_mac(&root, &args[1..]),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -100,7 +109,7 @@ fn pick_developer_dir(selected: &str, xcode_installed: bool) -> Option<String> {
 }
 
 /// A command with Xcode's developer directory set if needed.
-fn xcode(program: &str) -> Command {
+pub(crate) fn xcode(program: &str) -> Command {
     let mut c = Command::new(program);
     if let Some(d) = developer_dir() {
         c.env("DEVELOPER_DIR", d);
@@ -294,14 +303,14 @@ fn parse_dest(args: &[String]) -> Result<Dest> {
 
 /// The workspace version as Apple wants it: `CFBundleShortVersionString`
 /// is numbers only (`1.3.0`); the build number carries the `-dev.N`.
-fn apple_versions(version: &str) -> (String, String) {
+pub(crate) fn apple_versions(version: &str) -> (String, String) {
     match version.split_once("-dev.") {
         Some((base, n)) => (base.to_string(), n.to_string()),
         None => (version.to_string(), "1".to_string()),
     }
 }
 
-fn workspace_version(root: &Path) -> Result<String> {
+pub(crate) fn workspace_version(root: &Path) -> Result<String> {
     let toml = std::fs::read_to_string(root.join("Cargo.toml"))?;
     crate::version::workspace_version(&toml).context("no version in Cargo.toml")
 }
