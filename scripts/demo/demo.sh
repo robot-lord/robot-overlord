@@ -21,10 +21,22 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
+# A demo's tmux server is never a real one: rlord's own (`rlord`) or the
+# user's default. --stop kills it.
+refuse_socket() {
+  case $1 in
+    '' | rlord | default)
+      echo "$2 is \"$1\": a demo never runs on (or stops) a real tmux server" >&2
+      exit 1
+      ;;
+  esac
+}
+
 if [[ ${1:-} == --stop ]]; then
   d=${2:?DIR}
   # shellcheck disable=SC1091
   source "$d/env.sh"
+  refuse_socket "${RLORD_TMUX_SOCKET:-}" "RLORD_TMUX_SOCKET in $d/env.sh"
   rlord tmux unbind >/dev/null 2>&1 || true
   tmux -L "$RLORD_TMUX_SOCKET" kill-server 2>/dev/null || true
   pkill -f "$d/bin/rlord daemon" 2>/dev/null || true
@@ -46,6 +58,8 @@ while [[ ${1:-} == --* ]]; do
   esac
   shift
 done
+
+if [[ -n ${RLORD_DEMO_SOCKET:-} ]]; then refuse_socket "$RLORD_DEMO_SOCKET" RLORD_DEMO_SOCKET; fi
 
 d=${1:-$(mktemp -d "${TMPDIR:-/tmp}/rlord-demo.XXXXXX")}
 mkdir -p "$d"
