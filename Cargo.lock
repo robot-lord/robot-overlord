@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-core"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "grep-matcher",
@@ -2678,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-daemon"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-e2e"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-e2e-client"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-e2e-device"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-e2e-ffi"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "robot-overlord-e2e-client",
  "tempfile",
@@ -2761,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-e2e-wasm"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "getrandom 0.3.4",
  "robot-overlord-e2e",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-relay"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-relay-proto"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -2808,7 +2808,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-tui"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-web"
-version = "1.27.0-dev.1"
+version = "1.27.0-dev.2"
 dependencies = [
  "anyhow",
  "axum",
