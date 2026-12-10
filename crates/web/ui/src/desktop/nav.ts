@@ -1196,13 +1196,18 @@ export class Nav {
     return i < 0 ? undefined : this.store.snapshot.peek()?.groups[i];
   }
 
-  /** The favourite groups, in order (the snapshot's). */
-  private favourites(): string[] {
-    return (this.store.snapshot.peek()?.groups ?? []).filter((g) => g.favourite).map((g) => g.tag);
+  /**
+   * The favourite groups, in order: the whole stored list (`tag.order`
+   * read), not the snapshot's groups, which are only the shown rows'
+   * (an edit from those would drop a favourite the filter hides).
+   */
+  private async favourites(): Promise<string[]> {
+    const r = await this.store.request<{ order: string[] }>("tag.order");
+    return r.order;
   }
 
   /** A group's edit (the TUI's rules: untagged is no favourite and can't be renamed). */
-  groupAction(a: GroupAction, g: Group): void {
+  groupAction(a: GroupAction, g: Group): Promise<void> {
     const store = this.store;
     const say = (t: string) => {
       store.toast.value = t;
@@ -1210,22 +1215,23 @@ export class Nav {
     if (a === "rename") {
       if (!g.tag) say("untagged isn't a group you can rename");
       else this.renaming.value = g.tag;
-      return;
+      return Promise.resolve();
     }
-    const order =
-      a === "favourite"
-        ? toggleFavourite(this.favourites(), g.tag)
-        : moveFavourite(this.favourites(), g.tag, a === "up" ? -1 : 1);
-    if (!order) {
-      say(
-        a === "favourite"
-          ? "untagged can't be a favourite"
-          : `${this.keyOf("pin") ?? "p"} first makes it a favourite`,
-      );
-      return;
-    }
-    void (async () => {
+    return (async () => {
       try {
+        const now = await this.favourites();
+        const order =
+          a === "favourite"
+            ? toggleFavourite(now, g.tag)
+            : moveFavourite(now, g.tag, a === "up" ? -1 : 1);
+        if (!order) {
+          say(
+            a === "favourite"
+              ? "untagged can't be a favourite"
+              : `${this.keyOf("pin") ?? "p"} first makes it a favourite`,
+          );
+          return;
+        }
         await store.request("tag.order", { order });
         if (a !== "favourite") return;
         say(
@@ -1421,7 +1427,7 @@ export class Nav {
                 ? "down"
                 : null;
       if (ga) {
-        this.groupAction(ga, g);
+        void this.groupAction(ga, g);
         return true;
       }
       // `l` (the log key) on the group column goes into the group, as in the TUI.
