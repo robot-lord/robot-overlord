@@ -96,6 +96,27 @@ export function changedMeanwhile(base: string, stored: string, draft: string): s
   return stored;
 }
 
+/**
+ * What saving an edit does, all three as the field compares them: `base`
+ * when it began, `stored` now, `text` to save. Done when the draft is the
+ * base unchanged (nothing to write, and nothing to ask: writing it back
+ * would undo a change made meanwhile) or already stored; the conflict to
+ * ask about (unless `force`); else save.
+ */
+export function saveStep(
+  base: string,
+  stored: string,
+  text: string,
+  force: boolean,
+): "done" | "save" | { conflict: string } {
+  if (text === base) return "done";
+  if (!force) {
+    const other = changedMeanwhile(base, stored, text);
+    if (other !== null) return { conflict: other };
+  }
+  return text === stored ? "done" : "save";
+}
+
 /** The favourites with `tag` added at the end, or taken out. Null for untagged (""). */
 export function toggleFavourite(order: readonly string[], tag: string): string[] | null {
   if (!tag) return null;
