@@ -125,7 +125,7 @@ interface Pending {
 export class RemoteTransport implements Transport, PaneBridge {
   /** (The local page's bundle check fails if this string is in it.) */
   static readonly marker = "rlord-remote-transport";
-  readonly caps: Caps = REMOTE_CAPS;
+  readonly caps: Caps;
   private nextId: number;
   private pending = new Map<number, Pending>();
   private stopped = false;
@@ -142,10 +142,17 @@ export class RemoteTransport implements Transport, PaneBridge {
   /**
    * `firstId`: the first request's number. By default the clock, so a
    * reloaded page never reuses a number the engine may still answer.
+   * `caps`: the phone's, or the Mac app's remote page's (`MAC_REMOTE_CAPS`).
    */
-  constructor(bridge: Bridge, on: RemoteEvents, firstId: number = Date.now()) {
+  constructor(
+    bridge: Bridge,
+    on: RemoteEvents,
+    firstId: number = Date.now(),
+    caps: Caps = REMOTE_CAPS,
+  ) {
     this.bridge = bridge;
     this.on = on;
+    this.caps = caps;
     this.nextId = firstId;
     bridge.listen((t) => this.recv(t));
     this.state("connecting");

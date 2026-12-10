@@ -1,0 +1,7 @@
+{
+  "//": "The Mac app's remote page's browser tests run in Node (Playwright): Node's types here only, never in the page's.",
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": [".", "../../playwright.mac.config.ts"],
+  "exclude": []
+}

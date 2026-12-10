@@ -253,13 +253,17 @@ describe("the phone page over the bridge", () => {
     await until("the overlord's answer on screen", () => screen.has(answer));
     // And in its transcript, which the Transcript tab reads.
     await until("the answer in the transcript", async () => (await transcript()).includes(answer));
-    // The chat's way in is gone from the remote API.
-    const asked = await t.request("overlord.ask", { text: "not any more" }).then(
-      () => null,
-      (e: unknown) => e,
+    // The desktop page's "tell the overlord" box is a device's too since
+    // API 4 (the Mac app's remote page has it; the phone page doesn't):
+    // the host takes it, it isn't refused.
+    const asked = await t.request("overlord.ask", { text: "asked, not typed" }).then(
+      () => "ok",
+      (e: unknown) => (e instanceof ApiError ? e.code : String(e)),
     );
-    expect(asked).toBeInstanceOf(ApiError);
-    expect((asked as ApiError).code).toBe("not_allowed");
+    expect(asked).not.toBe("not_allowed");
+    await until("the answer to the ask", async () =>
+      (await transcript()).some((m) => m.includes("asked, not typed")),
+    );
   });
 
   it("recovers from the relay killed and restarted", async () => {

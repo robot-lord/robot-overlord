@@ -871,3 +871,35 @@ html.dragging * {
 .app .faint {
   color: var(--faint);
 }
+
+/* The Mac app's remote page before the list (Connect.tsx): starting,
+   pairing with another computer, a host too old. */
+.connect {
+  max-width: 34rem;
+  margin: 12vh auto 0;
+  padding: 0 1.5rem;
+}
+.connect h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+}
+.connect p {
+  line-height: 1.5;
+}
+.connect .buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.connect .field {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+}
+.connect .pair-code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 2rem;
+  letter-spacing: 0.1em;
+  margin: 0.5rem 0;
+}

@@ -26,6 +26,7 @@ import type {
 import type { TermCtx, TermExt } from "../term";
 import { href, parse, type Route, route } from "../route";
 import { query, SORTS, type Store } from "../store";
+import { type Caps, LOCAL_CAPS } from "../transport";
 import type { FormKind } from "../ui";
 import { open as openForm } from "../views/List";
 import { openFork } from "../views/Session";
@@ -199,11 +200,19 @@ export class Nav {
   private readonly storage: Storage | null;
   /** The Mac app's shell, when the page runs in it. */
   private readonly shell: Shell | null;
+  /** What the page's connection can do (the local page's, or the Mac app's remote page's). */
+  readonly caps: Caps;
 
-  constructor(store: Store, storage: Storage | null = null, shell: Shell | null = null) {
+  constructor(
+    store: Store,
+    storage: Storage | null = null,
+    shell: Shell | null = null,
+    caps: Caps = LOCAL_CAPS,
+  ) {
     this.store = store;
     this.storage = storage;
     this.shell = shell;
+    this.caps = caps;
     let raw: string | null = null;
     try {
       raw = storage?.getItem(SIDE_KEY) ?? null;
@@ -242,14 +251,17 @@ export class Nav {
 
   /** Ask the daemon for the keys (on every hello: a config reload may have moved one). */
   async load(): Promise<void> {
-    try {
-      const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
-      this.keys.value = keymap(r.keys);
-      // (The browser tests wait for this before pressing keys.)
-      document.documentElement.dataset.keys = "on";
-    } catch {
-      // Not answered: the next hello asks again.
+    if (this.caps.keys) {
+      try {
+        const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
+        this.keys.value = keymap(r.keys);
+        // (The browser tests wait for this before pressing keys.)
+        document.documentElement.dataset.keys = "on";
+      } catch {
+        // Not answered: the next hello asks again.
+      }
     }
+    if (!this.caps.theme) return;
     try {
       const t = await this.store.request<TermTheme>("term.theme");
       this.theme.value = t;
@@ -1163,6 +1175,10 @@ export class Nav {
     edit: Field | null = null,
     tab: DetailsAt["tab"] = "card",
   ): void {
+    if (!this.caps.details) {
+      this.store.toast.value = "the details panel needs a newer rlord on the computer";
+      return;
+    }
     const a = document.activeElement;
     // (Not from inside the panel: an edit there hands focus back to where the panel was opened from.)
     if (a instanceof HTMLElement && a !== document.body && !a.closest(".details-panel")) {
@@ -1228,6 +1244,10 @@ export class Nav {
     const say = (t: string) => {
       store.toast.value = t;
     };
+    if (!this.caps.groups) {
+      say("group edits need a newer rlord on the computer");
+      return Promise.resolve();
+    }
     if (a === "rename") {
       if (!g.tag) say("untagged isn't a group you can rename");
       else this.renaming.value = g.tag;

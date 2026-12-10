@@ -29,13 +29,17 @@ usage: cargo xtask app <task>
                         the app's XCTest and XCUITest on a simulator (--unit: XCTest only;
                         --only: one UI test, e.g. PairAndAskUITests/testShowsTheScreens;
                         the dictation model only if already cached)
-  dev [--port N]        the phone page in a desktop browser: a loopback host (fixture
-                        sessions, a fake overlord, the real relay and plugin), the
-                        engine behind `rlord-device bridge`, paired, and the page served
-                        on 127.0.0.1 (rebuilt on change); prints its URL
-  test-e2e              the phone page's store and RemoteTransport in Node over the
-                        bridge against that host: pair, list, ask, the relay and the
-                        plugin restarted, unpair (no simulator, no Xcode)
+  dev [--mac] [--port N]
+                        the phone page (--mac: the Mac app's remote page) in a desktop
+                        browser: a loopback host (fixture sessions, a fake overlord, the
+                        real relay and plugin), the engine behind `rlord-device bridge`,
+                        paired, and the page served on 127.0.0.1 (rebuilt on change);
+                        prints its URL
+  test-e2e              against that host, over the bridge: the phone page's store and
+                        RemoteTransport in Node (pair, list, ask, the relay and the plugin
+                        restarted, unpair); the Mac app's remote page's ops in Node; and
+                        that page in headless Chromium (Playwright: keys, theme, details,
+                        group edits, a pane). No simulator, no Xcode
   test-term             the real Claude Code's terminal through the phone's pane link
                         in Node (headless xterm.js), over the real relay, on the
                         demo's fake model (needs tmux and npm; no model calls)

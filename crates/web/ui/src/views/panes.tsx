@@ -1,39 +1,21 @@
-// The local page's bodies for the overlord and session views: their live
-// panes on the local pane socket (pane.ts), or Start / Resume when not
-// running. Only main.tsx imports this, so the phone's bundle has no
-// websocket.
+// The desktop page's bodies for the overlord and session views: their live
+// panes, or Start / Resume when not running. The link comes from the
+// entry (`LinkFor`): the local pane socket (main.tsx's `localLinks`) or a
+// stream over a paired device's bridge (macApp.tsx), so neither bundle
+// carries the other's.
 
 import { useMemo } from "preact/hooks";
-import { wsUrl } from "../api";
 import { ResumeButton, type Runner, RunnerNote } from "../components/Actions";
 import { Pane, type PaneApi } from "../components/Pane";
-import { PaneSocket } from "../pane";
-import type { MakeLink } from "../paneLink";
+import type { LinkFor, MakeLink } from "../paneLink";
 import type { Overlord, SessionBase } from "../proto";
 import type { Store } from "../store";
 import type { Nav, Slot } from "../desktop/nav";
-import { HISTORY_LINES } from "../desktop/termx";
 import { StartOverlord } from "./Overlord";
 
-/** A pane socket for `target`, naming this page to the plugin (control). */
-function useSocket(store: Store, target: string, token: string): MakeLink {
-  return useMemo<MakeLink>(
-    () => (screen, onState) =>
-      new PaneSocket({
-        url: wsUrl("/pane"),
-        token,
-        target,
-        page: () => {
-          const s = store.surface.peek();
-          return s?.startsWith("page:") ? s.slice("page:".length) : null;
-        },
-        screen,
-        onState,
-        // The page keeps the pane's history (desktop/termx.ts).
-        history: HISTORY_LINES,
-      }),
-    [store, target, token],
-  );
+/** One link maker per target, kept while the target is. */
+function useLink(links: LinkFor, target: string): MakeLink {
+  return useMemo<MakeLink>(() => links(target), [links, target]);
 }
 
 /** The page's keys in a pane (desktop/nav.ts), for the pane in `slot`. */
@@ -50,18 +32,18 @@ function keys(nav: Nav, slot: Slot) {
 export function OverlordPane({
   store,
   o,
-  token,
+  links,
   nav,
   slot = "main",
 }: {
   store: Store;
   o: Overlord;
-  token: string;
+  links: LinkFor;
   nav: Nav;
   /** Its modal over the page (`#/overlord`, the `overlord` slot). */
   slot?: Slot;
 }) {
-  const makeLink = useSocket(store, "overlord", token);
+  const makeLink = useLink(links, "overlord");
   return (
     <Pane
       store={store}
@@ -84,16 +66,16 @@ export function SessionPane({
   store,
   s,
   act,
-  token,
+  links,
   nav,
 }: {
   store: Store;
   s: SessionBase;
   act: Runner;
-  token: string;
+  links: LinkFor;
   nav: Nav;
 }) {
-  const makeLink = useSocket(store, s.id, token);
+  const makeLink = useLink(links, s.id);
   return (
     <Pane
       key={s.id}
