@@ -1039,10 +1039,9 @@ Gates run: fmt, clippy, `cargo test --workspace` with tmux tests (two
 timing tests, `engine` and `remote_pane`'s flood, failed under load and
 pass alone; no Rust changed), check-deps, `web check`, `web e2e` (44),
 `app test-ios` (its pairing UI test stalled once and passes alone), and
-`app test-mac`'s 40 unit and live tests. `rlordUITests` couldn't run: the
-screen was locked, and XCUITest can't bring an app forward then ("Failed
-to activate application… Running Background"). Owed: one
-`cargo xtask app test-mac --ui` with the screen unlocked.
+`app test-mac --ui`: its 40 unit and live tests and all six
+`LocalModeUITests`. (XCUITest can't bring an app forward while the screen
+is locked: "Failed to activate application… Running Background".)
 
 By hand (not done by an agent; they need a real rlord and the OS's
 prompts):
