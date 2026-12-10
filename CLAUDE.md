@@ -320,7 +320,9 @@ get handled without the user looking. For each one:
   notifications, clipboard, keys later), never the engine's. The shell
   builds that URL in one file (`apps/macos/rlord/LocalPage.swift`),
   takes it from `rlord web url --json`, and its navigation policy and
-  content rules refuse every other origin. Its Info.plist's only App
+  content rules refuse every other origin; a web link the user opens
+  (http or https only) goes to the default browser (`NSWorkspace`,
+  `Links.swift`), never into the web view. Its Info.plist's only App
   Transport Security key is `NSAllowsLocalNetworking`. `cargo xtask
   check-deps` checks each of these. The app has no updater and no other
   network code: an update comes through Homebrew or `rlord`. Read

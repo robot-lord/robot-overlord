@@ -76,6 +76,10 @@ struct LocalURL: Equatable {
     }
 
     /// Block every load, then let this origin's `http` and `ws` through.
+    /// A popup (`window.open`) is left to the UI delegate (the last rule),
+    /// which makes no window and hands a web link to the browser: WebKit
+    /// drops a blocked `window.open` before asking the app, so the
+    /// terminal's links would do nothing.
     var contentRules: String {
         func rule(_ prefix: String) -> String {
             var p = ""
@@ -88,7 +92,9 @@ struct LocalURL: Equatable {
         return """
             [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
              \(rule(origin)),
-             \(rule(socketOrigin))]
+             \(rule(socketOrigin)),
+             {"trigger":{"url-filter":".*","resource-type":["popup"]},
+              "action":{"type":"ignore-previous-rules"}}]
             """
     }
 }
@@ -165,6 +171,9 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onLoadFailed: ((String) -> Void)?
     /// A new web view to show.
     var onWebView: ((WKWebView) -> Void)?
+    /// Opens a web link the user followed (the default browser; tests
+    /// replace it).
+    var openLink: (URL) -> Void = { Links.openInBrowser($0) }
 
     init(url: LocalURL) {
         self.url = url
@@ -250,7 +259,13 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     ) {
         MainActor.assumeIsolated {
             let main = action.targetFrame?.isMainFrame ?? false
-            decisionHandler(main && url.allows(action.request.url) ? .allow : .cancel)
+            if main && url.allows(action.request.url) { return decisionHandler(.allow) }
+            // Never in this web view: a web link the user opened goes to the
+            // default browser, anything else is dropped.
+            if Links.isOpened(action), Links.isWebLink(action.request.url), let to = action.request.url {
+                openLink(to)
+            }
+            decisionHandler(.cancel)
         }
     }
 
@@ -275,10 +290,18 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: WKUIDelegate: no windows, no panels.
 
+    /// `window.open` (the terminal's links): a web link goes to the default
+    /// browser; no window is ever made. (WebKit asks only on the user's
+    /// gesture: `javaScriptCanOpenWindowsAutomatically` is off.)
     nonisolated func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
-    ) -> WKWebView? { nil }
+    ) -> WKWebView? {
+        MainActor.assumeIsolated {
+            if Links.isWebLink(action.request.url), let to = action.request.url { openLink(to) }
+        }
+        return nil
+    }
 }
 
 /// The handler's name: the phone engine's is `rlord`, never registered here.

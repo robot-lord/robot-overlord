@@ -856,6 +856,24 @@ sooner.
 
 Guiding principle (user): same UI as the web app wherever possible; it simplifies development, and the goal is easy first-class access to rlord.
 
+## User's calls (2026-12-10)
+
+12. Links in the app's page open in the user's default browser
+    (`NSWorkspace.open`): http and https only, the page's `isWebLink`
+    rule. Navigation inside the web view stays locked to the loopback
+    page. Built (`apps/macos/rlord/Links.swift`, `LocalPage.swift`): a
+    `window.open` (the terminal's links), a `target="_blank"` link and a
+    plain link click go to the browser; a script moving the page
+    (`location.href`) is refused and goes nowhere; any other scheme is
+    dropped. WebKit drops a `window.open` the content rules block before
+    asking the app, so the rules gain one exemption: `popup` loads reach
+    the UI delegate, which makes no window. A script's `window.open`
+    without the user's gesture still opens nothing (WebKit's popup
+    blocker). Tested (`LinkTests`, `LivePageTests`).
+13. Automation Mode for the UI tests: the user enables it
+    (`sudo automationmodetool enable-automationmode-without-authentication`)
+    themselves.
+
 ## Progress
 
 ### Round A: local mode (branch `feat/mac-app`, from `feat/web-ui-6`)
@@ -874,7 +892,7 @@ Built:
   installing, failed with `rlord web status`); `LocalPage.swift` (the one
   file with loopback URLs) accepts only `http://127.0.0.1:<port>/#t=<64
   hex>` (and `[::1]`), compiles the content rules for that origin's `http`
-  and `ws`, allows main-frame navigations to its `/` only, and registers
+  and `ws` (and popups, call 12), allows main-frame navigations to its `/` only, and registers
   `rlordShell` only (never `rlord`), from its own main frame only.
 - `apps/shared/Page.swift`: the bundled page's serving (`PageAssets`,
   `PageSchemeHandler`, the policy, the rules, `sameDocument`), moved out
@@ -947,10 +965,6 @@ Owed:
   enable-automationmode-without-authentication`, or `test-mac --ui` with
   the user there to authenticate).
 - The app icon (macOS sizes); it shows the generic one.
-- Links: the page's `window.open` (terminal links) does nothing in the
-  app. Opening http(s) links in the default browser (`NSWorkspace`) hands
-  a URL to the browser and isn't network code, but is a new thing the
-  shell does: decide in round B.
 - A daemon autostarted by `rlord web url` from a Finder-launched app
   inherits the app's environment (a short `PATH`). Check by hand that
   sessions it starts still find their agents (rlord's login-shell

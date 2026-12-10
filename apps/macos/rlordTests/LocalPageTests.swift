@@ -79,7 +79,7 @@ final class LocalURLTests: XCTestCase {
         let u = try XCTUnwrap(LocalURL.parse("http://127.0.0.1:7400/#t=\(token)"))
         let rules = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(u.contentRules.utf8)) as? [[String: Any]])
-        XCTAssertEqual(rules.count, 3)
+        XCTAssertEqual(rules.count, 4)
         func filter(_ i: Int) -> String? {
             (rules[i]["trigger"] as? [String: Any])?["url-filter"] as? String
         }
@@ -90,6 +90,11 @@ final class LocalURLTests: XCTestCase {
         XCTAssertEqual(filter(2), #"^ws://127\.0\.0\.1:7400/"#)
         XCTAssertEqual(action(1), "ignore-previous-rules")
         XCTAssertEqual(action(2), "ignore-previous-rules")
+        // Popups (`window.open`) reach the UI delegate, which makes no
+        // window and hands web links to the browser.
+        XCTAssertEqual(filter(3), ".*")
+        XCTAssertEqual((rules[3]["trigger"] as? [String: Any])?["resource-type"] as? [String], ["popup"])
+        XCTAssertEqual(action(3), "ignore-previous-rules")
         // The same rules as regular expressions: what they let through.
         let pass = try [1, 2].map { try NSRegularExpression(pattern: XCTUnwrap(filter($0))) }
         func allowed(_ s: String) -> Bool {
@@ -181,5 +186,22 @@ final class ShellMessageTests: XCTestCase {
         ] {
             XCTAssertNil(ShellMessage.parse(m), m)
         }
+    }
+}
+
+final class LinkTests: XCTestCase {
+    /// The page's `isWebLink` rule: http and https, any case, nothing else.
+    func testOnlyWebLinksOpen() {
+        for good in ["https://example.com/", "http://example.com/x?y#z", "HTTPS://Example.com/"] {
+            XCTAssertTrue(Links.isWebLink(URL(string: good)), good)
+        }
+        for bad in [
+            "file:///etc/passwd", "javascript:alert(1)", "mailto:a@example.com",
+            "rlord-app://page/", "ftp://example.com/", "about:blank", "data:text/html,x",
+            "ws://127.0.0.1:7400/", "x-apple.systempreferences:", "ssh://host",
+        ] {
+            XCTAssertFalse(Links.isWebLink(URL(string: bad)), bad)
+        }
+        XCTAssertFalse(Links.isWebLink(nil))
     }
 }

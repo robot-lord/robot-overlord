@@ -15,6 +15,8 @@ final class LivePageTests: XCTestCase {
     var page: LocalPage!
     var window: NSWindow!
     var reauths = 0
+    /// Links the page handed to the browser (never opened in a test).
+    var opened: [String] = []
 
     override func setUp() async throws {
         let raw = ProcessInfo.processInfo.environment["RLORD_APP_ENV"] ?? ""
@@ -33,6 +35,7 @@ final class LivePageTests: XCTestCase {
             self?.window.contentView?.addSubview(web)
         }
         page.onReauth = { [weak self] in self?.reauths += 1 }
+        page.openLink = { [weak self] in self?.opened.append($0.absoluteString) }
         page.start()
         // (The web view's first, empty document is "complete" too: wait for
         // the page's own origin.)
@@ -110,10 +113,92 @@ final class LivePageTests: XCTestCase {
     func testANavigationElsewhereIsRefused() async throws {
         let before = page.webView
         _ = try await js("location.href = 'http://localhost:\(page.url.port)/'; return 1")
+        // Not even on the user's gesture: a script moving the page isn't a
+        // link the user opened.
+        try await gesture("location.href = 'https://example.com/'")
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertTrue(page.webView === before)
         let origin = try await js("return location.origin") as? String
         XCTAssertEqual(origin, page.url.origin)
+        XCTAssertEqual(opened, [])
+    }
+
+    /// Web links go to the default browser (the terminal's `window.open`, a
+    /// new-window link, a plain link); the web view stays on its page, and
+    /// nothing but http(s) is handed over.
+    func testWebLinksOpenInTheBrowser() async throws {
+        let before = page.webView
+        try await gesture("window.open('https://example.com/a', '_blank', 'noopener,noreferrer')")
+        try await until("window.open reaches the browser") { self.opened == ["https://example.com/a"] }
+        try await gesture("window.open('https://example.com/b')")
+        for (i, target) in ["_blank", ""].enumerated() {
+            try await gesture(click("http://example.com/\(i)", target: target))
+        }
+        try await until("the links reach the browser") { self.opened.count == 4 }
+        XCTAssertEqual(
+            opened,
+            ["https://example.com/a", "https://example.com/b", "http://example.com/0", "http://example.com/1"])
+        for bad in ["file:///etc/passwd", "rlord-app://page/", "mailto:a@example.com"] {
+            try await gesture("window.open(\(quoted(bad)), '_blank')")
+            try await gesture(click(bad, target: "_blank"))
+            try await gesture(click(bad, target: ""))
+        }
+        // Without the user's gesture a script opens nothing. (A script the
+        // test runs counts as one, and a timer under a second inherits it.)
+        _ = try await js("setTimeout(() => window.open('https://example.com/nogesture'), 1500); return 1")
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        XCTAssertEqual(opened.count, 4, "\(opened)")
+        XCTAssertTrue(page.webView === before)
+        let origin = try await js("return location.origin") as? String
+        XCTAssertEqual(origin, page.url.origin)
+    }
+
+    /// A script that clicks a link to `href` (in a new window when `target`
+    /// is `_blank`).
+    private func click(_ href: String, target: String) -> String {
+        """
+        const a = document.createElement('a')
+        a.href = \(quoted(href))
+        if (\(quoted(target))) a.target = \(quoted(target))
+        document.body.append(a)
+        a.click()
+        a.remove()
+        """
+    }
+
+    /// Run `body` in the page on the user's gesture: a real key event sent
+    /// through the window, caught before the page's own keys see it, as a
+    /// user's click on a link would be.
+    private func gesture(_ body: String) async throws {
+        _ = try await js("""
+            if (!window.__testKey) {
+              window.__testKey = true
+              window.addEventListener('keydown', (e) => {
+                if (e.key !== 'q' || !window.__act) return
+                e.preventDefault()
+                e.stopImmediatePropagation()
+                const f = window.__act
+                window.__act = null
+                f()
+              }, true)
+            }
+            window.__act = () => { \(body) }
+            document.activeElement?.blur?.()
+            return 1
+            """)
+        let web = try XCTUnwrap(page.webView)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(web)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let e = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "q",
+                charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)!
+            window.sendEvent(e)
+        }
+        try await until("the page takes the key") {
+            try await self.js("return window.__act === null") as? Bool == true
+        }
     }
 
     func testReauthReachesTheShellAndNothingElseDoes() async throws {
