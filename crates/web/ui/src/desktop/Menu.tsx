@@ -84,16 +84,16 @@ function groupItems(nav: Nav, g: Group): Item[] {
     {
       label: g.favourite ? "Not a favourite" : "Favourite",
       action: "pin",
-      run: () => nav.groupAction("favourite", g),
+      run: () => void nav.groupAction("favourite", g),
     },
   ];
   if (g.favourite) {
     out.push(
-      { label: "Move up", kbd: "K", run: () => nav.groupAction("up", g) },
-      { label: "Move down", kbd: "J", run: () => nav.groupAction("down", g) },
+      { label: "Move up", kbd: "K", run: () => void nav.groupAction("up", g) },
+      { label: "Move down", kbd: "J", run: () => void nav.groupAction("down", g) },
     );
   }
-  out.push({ label: "Rename…", action: "rename", run: () => nav.groupAction("rename", g) });
+  out.push({ label: "Rename…", action: "rename", run: () => void nav.groupAction("rename", g) });
   return out;
 }
 

@@ -15,14 +15,7 @@ import { Status } from "../components/Status";
 import { compact } from "../components/usage";
 import type { SessionBase, SessionDetails } from "../proto";
 import type { Store } from "../store";
-import {
-  changedMeanwhile,
-  type Field,
-  hasTag,
-  normalizeTag,
-  type TagChoice,
-  tagChoices,
-} from "./edits";
+import { type Field, hasTag, normalizeTag, saveStep, type TagChoice, tagChoices } from "./edits";
 import type { DetailsAt, Nav } from "./nav";
 
 /** The card's keys in the TUI card's words. */
@@ -345,20 +338,19 @@ function Text({
     );
   }
   const save = async (force: boolean) => {
-    const text = field === "notes" ? draft.replace(/\s+$/, "") : draft.trim();
+    const norm = (v: string) => (field === "notes" ? v.replace(/\s+$/, "") : v.trim());
+    const text = norm(draft);
     if (field === "name" && !text) {
       setErr("a name can't be empty");
       return;
     }
-    if (!force) {
-      const other = changedMeanwhile(base.current, value, text);
-      if (other !== null) {
-        setConflict(other);
-        return;
-      }
-    }
-    if (text === value.trim()) {
+    const step = saveStep(norm(base.current), norm(value), text, force);
+    if (step === "done") {
       done();
+      return;
+    }
+    if (step !== "save") {
+      setConflict(step.conflict);
       return;
     }
     setBusy(true);

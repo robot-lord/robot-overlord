@@ -2121,7 +2121,9 @@ fn setup_cmd(path: Option<String>, describe: Option<String>) -> Result<()> {
 
 /// The `overlord.setup_request` params for `rlord setup`: PATH as the
 /// user's pick (else the current setting, if any), the configured
-/// `repo_roots` as they are, and the description. `status`: `setup.status`.
+/// `repo_roots` as they are unless the daemon says saving follows the
+/// default (`roots_default`, as the forms use it), and the description.
+/// `status`: `setup.status`.
 fn setup_request_params(path: Option<&str>, describe: Option<&str>, status: &Value) -> Value {
     let current = status["code_dir"].as_str().unwrap_or("").trim();
     let (code_dir, source) = match path {
@@ -2133,7 +2135,7 @@ fn setup_request_params(path: Option<&str>, describe: Option<&str>, status: &Val
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let (roots, roots_source) = if roots.is_empty() {
+    let (roots, roots_source) = if roots.is_empty() || status["roots_default"] == "follow" {
         (json!("follow"), "default")
     } else {
         (json!(roots), "config")
@@ -3556,6 +3558,20 @@ mod tests {
         assert_eq!(
             (&p["roots"], &p["roots_source"]),
             (&json!("follow"), &json!("default"))
+        );
+        // An old `repo_roots = ["~"]` the daemon says to replace is not
+        // sent as the user's config (the forms do the same).
+        let st = json!({"code_dir": "", "repo_roots": ["~"], "roots_default": "follow"});
+        let p = setup_request_params(None, None, &st);
+        assert_eq!(
+            (&p["roots"], &p["roots_source"]),
+            (&json!("follow"), &json!("default"))
+        );
+        let st = json!({"code_dir": "", "repo_roots": ["~"], "roots_default": "leave"});
+        let p = setup_request_params(None, None, &st);
+        assert_eq!(
+            (&p["roots"], &p["roots_source"]),
+            (&json!(["~"]), &json!("config"))
         );
         assert_eq!(absolute_folder("/a/", Path::new("/c")).unwrap(), "/a");
         assert_eq!(absolute_folder("b", Path::new("/c")).unwrap(), "/c/b");

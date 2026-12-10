@@ -8,6 +8,7 @@ import {
   groupName,
   moveFavourite,
   normalizeTag,
+  saveStep,
   suggestTags,
   tagChoices,
   toggleFavourite,
@@ -52,6 +53,15 @@ describe("an edit changed meanwhile", () => {
   it("asks when it changed to something else", () => {
     expect(changedMeanwhile("a", "c", "b")).toBe("c");
     expect(changedMeanwhile("a", "", "b")).toBe("");
+  });
+  it("saves nothing, and asks nothing, when the draft is unchanged", () => {
+    // The overlord changed it meanwhile: no false conflict, and its edit stays.
+    expect(saveStep("a", "c", "a", false)).toBe("done");
+    expect(saveStep("a", "c", "a", true)).toBe("done");
+    expect(saveStep("a", "c", "b", false)).toEqual({ conflict: "c" });
+    expect(saveStep("a", "c", "b", true)).toBe("save");
+    expect(saveStep("a", "a", "b", false)).toBe("save");
+    expect(saveStep("a", "b", "b", false)).toBe("done");
   });
 });
 
