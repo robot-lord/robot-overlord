@@ -874,6 +874,13 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
 13. Automation Mode for the UI tests: the user enables it
     (`sudo automationmodetool enable-automationmode-without-authentication`)
     themselves. Done; the UI tests run (Progress, round A).
+14. A global hotkey after all, with no new UI. `[mac] hotkey` in rlord's
+    config, default `ctrl+opt+o`; `hotkey = ""` turns it off (the one
+    spelling, in the config template). It brings the app's window forward,
+    showing it if it was closed; nothing else (no hide when in front). A
+    Carbon hot key (`RegisterEventHotKey`): no Accessibility permission. A
+    value the app can't use is logged and leaves no hotkey, never a crash.
+    Built (`apps/macos/rlord/Hotkey.swift`, below).
 
 ## Progress
 
@@ -1010,11 +1017,25 @@ Built:
   `RLORD_NO_LOGIN_SHELL=1`; a failing shell leaves the app's environment.
   `-l` only, not `-i`, as rlord's own login-shell look-ups.
 
+- The global hotkey (call 14): `[mac] hotkey` (`MacConfig`), which the app
+  learns from `rlord web url --json` (`hotkey`: the string, or null when
+  the config doesn't load; the app then uses the default). The app reads
+  no config file. A change takes effect at the next look-up (a fresh link,
+  "Try again") or relaunch. Spelling: modifiers and one key joined by `+`,
+  any case (`ctrl`/`control`, `opt`/`option`/`alt`, `cmd`/`command`,
+  `shift`; a letter, digit, `f1`-`f20`, `space`), at least one of ctrl, opt
+  or cmd; keys are physical ANSI positions. The hot key is held only while
+  the window doesn't have the keyboard (another app in front, or the
+  window closed): in the window the key reaches the page and the terminal.
+  Key conflicts, for the record: while another app is in front,
+  `ctrl+opt+o` is rlord's, not that app's (Emacs's C-M-o, `split-line`,
+  is lost there, though not in rlord's own panes); `ctrl+opt` is
+  VoiceOver's modifier (VO-O is unbound by default, so VoiceOver keeps
+  working, but a VoiceOver user may want another key). If another app has
+  registered the same key first, registering fails and is logged.
+
 Skipped, with why (the user's call 7: no app-specific UI):
 
-- The global hotkey: it needs a place to set it (none by default), which
-  is a settings window. A fixed hotkey would take a key from every other
-  app. Needs the user's call if wanted.
 - The app's settings window, "Reload page", the View, Session and Help
   menus, and the menu bar item (`NSStatusItem`).
 - The engine's own `notify` being dropped while the page runs: remote mode
@@ -1022,6 +1043,11 @@ Skipped, with why (the user's call 7: no app-specific UI):
 
 Acceptance:
 
+- Hotkey: `HotkeyParseTests` (spellings, off, bad values say why);
+  `GlobalHotkeyTests` registers a key, hears a Carbon press event, and
+  lets go when disarmed, off or bad; `testThePageCarriesTheHotkey`; Rust:
+  the template's default, `""`, `url_answer`'s `hotkey`. UI test: with the
+  window closed and Finder in front, `ctrl+opt+o` brings it back.
 - Kept keys: `MainMenuTests` (unchanged list). Given keys: a live XCTest
   sends Cmd-K, Cmd-T, Cmd-N, Cmd-1, Cmd-[, Ctrl-W, Ctrl-Tab, Option-D,
   Option-O and Shift-Cmd-K through `NSApp.sendEvent` (the menu first, as a

@@ -106,7 +106,9 @@ extension Character {
 
 /// What `rlord web url --json` said.
 enum WebURLAnswer: Equatable {
-    case page(LocalURL, version: String)
+    /// `hotkey`: `[mac] hotkey` as rlord said it ("" = off); nil when it
+    /// didn't say (an older rlord, a config that doesn't load).
+    case page(LocalURL, version: String, hotkey: String?)
     /// The plugin isn't installed (`rlord web install` fixes it).
     case notInstalled(String)
     case failed(String)
@@ -131,7 +133,7 @@ enum WebURLAnswer: Equatable {
             // (Never the URL itself: it carries the token.)
             return .failed("`rlord web url` gave an address this app doesn't load: it loads 127.0.0.1 only.")
         }
-        return .page(url, version: obj["version"] as? String ?? "")
+        return .page(url, version: obj["version"] as? String ?? "", hotkey: obj["hotkey"] as? String)
     }
 }
 

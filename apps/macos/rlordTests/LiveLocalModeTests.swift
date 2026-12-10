@@ -189,7 +189,9 @@ final class LiveLocalModeTests: XCTestCase {
     }
 
     func testNoPluginOffersToInstallIt() async throws {
-        let fake = try XCTUnwrap(ProcessInfo.processInfo.environment["RLORD_FAKE_NO_PLUGIN"])
+        guard let fake = ProcessInfo.processInfo.environment["RLORD_FAKE_NO_PLUGIN"] else {
+            throw XCTSkip("no stand-in rlord (cargo xtask app test-mac makes one)")
+        }
         try start(rlord: fake)
         try await until("the screen") {
             if case .noPlugin = self.mode.screen { return true }

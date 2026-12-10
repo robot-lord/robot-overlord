@@ -1,9 +1,10 @@
 // Local mode end to end, against the demo rlord `cargo xtask app
 // test-mac` starts (never this Mac's own): the page loads and works as in
 // a browser, a rotated token and a stopped plugin each come back by
-// themselves, the screens for no rlord and no plugin show their step, and
-// Cmd-W closes the window without quitting. The demo is driven through its
-// control folder: `<name>.cmd` asks, `<name>.out` answers (`app_mac.rs`).
+// themselves, the screens for no rlord and no plugin show their step,
+// Cmd-W closes the window without quitting, and the hotkey brings it
+// back. The demo is driven through its control folder: `<name>.cmd`
+// asks, `<name>.out` answers (`app_mac.rs`).
 
 import XCTest
 
@@ -127,6 +128,26 @@ final class LocalModeUITests: XCTestCase {
         launch(rlord: fake)
         XCTAssertTrue(app.staticTexts["Install the web plugin"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Install the web plugin"].exists)
+    }
+
+    /// `[mac] hotkey` (default ctrl+opt+o), typed while another app is in
+    /// front, brings the closed window back to the front.
+    func testTheHotkeyBringsTheWindowForward() throws {
+        launch()
+        XCTAssertTrue(connected())
+        app.typeKey("w", modifierFlags: .command)
+        let gone = NSPredicate(format: "count == 0")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: gone, evaluatedWith: app.windows)], timeout: 5), .completed)
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        finder.activate()
+        XCTAssertTrue(finder.wait(for: .runningForeground, timeout: 10))
+        finder.typeKey("o", modifierFlags: [.control, .option])
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "the hotkey didn't bring the app forward")
+        let back = NSPredicate(format: "count == 1")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: back, evaluatedWith: app.windows)], timeout: 5), .completed,
+            "the window didn't come back")
     }
 
     /// The user's call 4: Cmd-W is the standard close; the app keeps

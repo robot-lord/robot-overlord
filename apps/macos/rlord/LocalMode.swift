@@ -13,6 +13,9 @@ final class LocalMode: TargetMode {
     private(set) var screen: Screen = .looking
     var webView: WKWebView? { screen == .page ? page?.webView : nil }
     var onChange: (() -> Void)?
+    /// `[mac] hotkey` as rlord said it, on every look-up that found the
+    /// page (nil: rlord said nothing).
+    var onHotkey: ((String?) -> Void)?
 
     private var page: LocalPage?
     private var rlord: String?
@@ -100,7 +103,9 @@ final class LocalMode: TargetMode {
             case .path(let p):
                 rlord = p
                 switch await Rlord.webURL(p, env: env) {
-                case .page(let url, _): load(url)
+                case .page(let url, _, let hotkey):
+                    onHotkey?(hotkey)
+                    load(url)
                 case .notInstalled(let why):
                     stop()
                     show(.noPlugin(why))

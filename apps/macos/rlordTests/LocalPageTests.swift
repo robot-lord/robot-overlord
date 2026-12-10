@@ -120,7 +120,21 @@ final class WebURLAnswerTests: XCTestCase {
         let out = #"{"url":"http://127.0.0.1:7400/#t=\#(token)","port":7400,"version":"1.27.0"}"# + "\n"
         XCTAssertEqual(
             WebURLAnswer.parse(status: 0, stdout: out, stderr: ""),
-            .page(LocalURL(host: .v4, port: 7400, token: token), version: "1.27.0"))
+            .page(LocalURL(host: .v4, port: 7400, token: token), version: "1.27.0", hotkey: nil))
+    }
+
+    /// `[mac] hotkey` rides along: a string (even "", which is off), or
+    /// nothing said.
+    func testThePageCarriesTheHotkey() {
+        let base = #"{"url":"http://127.0.0.1:7400/#t=\#(token)","port":7400,"version":"1"#
+        for (extra, want) in [
+            (#","hotkey":"ctrl+opt+o"}"#, "ctrl+opt+o" as String?), (#","hotkey":""}"#, ""),
+            (#","hotkey":null}"#, nil), (#","hotkey":3}"#, nil),
+        ] {
+            guard case .page(_, _, let hotkey) = WebURLAnswer.parse(status: 0, stdout: base + "\"" + extra, stderr: "")
+            else { return XCTFail(extra) }
+            XCTAssertEqual(hotkey, want, extra)
+        }
     }
 
     func testAnAddressItWontLoad() {

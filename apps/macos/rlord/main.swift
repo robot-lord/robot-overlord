@@ -9,6 +9,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: MainWindow?
     private var mode: TargetMode?
+    /// `[mac] hotkey`: the window from any app (Hotkey.swift).
+    private let hotkey = GlobalHotkey()
 
     /// Hosting unit tests: the window, but no look-up (a test must never
     /// run this Mac's own rlord).
@@ -28,13 +30,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.mode?.open(route: route)
             }
             AppNative.shared.install()
+            installHotkey(w)
             let m = LocalMode()
+            m.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
             mode = m
             w.show(m)
             m.start()
         }
         w.bringForward()
         NSApp.activate()
+    }
+
+    /// The hotkey brings the window forward. It is held only while the
+    /// window doesn't have the keyboard: in it, the key is the page's.
+    private func installHotkey(_ w: MainWindow) {
+        hotkey.onPress = { [weak self] in
+            self?.window?.bringForward()
+            NSApp.activate()
+        }
+        let rearm: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.rearmHotkey() }
+        }
+        let nc = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main, using: rearm)
+        }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            nc.addObserver(forName: name, object: w.window, queue: .main, using: rearm)
+        }
+        rearmHotkey()
+    }
+
+    private func rearmHotkey() {
+        let inWindow = NSApp.isActive && (window?.window.isKeyWindow ?? false)
+        hotkey.arm(!inWindow)
     }
 
     /// Closing the window doesn't quit (Cmd-Q does).

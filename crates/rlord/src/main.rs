@@ -2238,7 +2238,11 @@ fn web_url_json() -> (Value, bool) {
         .ok()
         .map(|st| st["installed"] == true || st["state"] == "running");
     match web_url_port() {
-        Ok((url, port)) => (url_answer(&url, port), true),
+        Ok((url, port)) => {
+            // (A config that doesn't load leaves the app its default.)
+            let hotkey = Config::load().ok().map(|c| c.mac.hotkey);
+            (url_answer(&url, port, hotkey.as_deref()), true)
+        }
         Err(e) => (
             json!({"error": format!("{e:#}"), "installed": installed}),
             false,
@@ -2246,10 +2250,11 @@ fn web_url_json() -> (Value, bool) {
     }
 }
 
-/// `{"url", "port", "version"}` (this rlord's version: the plugin is
-/// always the same one).
-fn url_answer(url: &str, port: u64) -> Value {
-    json!({"url": url, "port": port, "version": env!("CARGO_PKG_VERSION")})
+/// `{"url", "port", "version", "hotkey"}` (this rlord's version: the
+/// plugin is always the same one; `[mac] hotkey`, null when the config
+/// doesn't load).
+fn url_answer(url: &str, port: u64, hotkey: Option<&str>) -> Value {
+    json!({"url": url, "port": port, "version": env!("CARGO_PKG_VERSION"), "hotkey": hotkey})
 }
 
 /// The URL and its port.
@@ -3397,7 +3402,9 @@ mod tests {
     fn web_url_json_is_the_shape_the_mac_app_reads() {
         let token = "0123456789abcdef".repeat(4);
         let url = format!("http://127.0.0.1:7400/#t={token}");
-        let v = super::url_answer(&url, 7400);
+        let v = super::url_answer(&url, 7400, Some("ctrl+opt+o"));
+        assert_eq!(v["hotkey"], "ctrl+opt+o");
+        assert!(super::url_answer(&url, 7400, None)["hotkey"].is_null());
         assert_eq!(v["url"], url.as_str());
         assert_eq!(v["port"], 7400);
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));

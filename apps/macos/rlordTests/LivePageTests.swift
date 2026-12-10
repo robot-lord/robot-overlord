@@ -45,7 +45,7 @@ final class LivePageTests: XCTestCase {
         guard let env = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: String],
               let bin = env["RLORD_BIN"]
         else { throw XCTSkip("no demo rlord (cargo xtask app test-mac starts one)") }
-        guard case .page(let url, _) = await Rlord.webURL(bin, env: env) else {
+        guard case .page(let url, _, _) = await Rlord.webURL(bin, env: env) else {
             return XCTFail("the demo's `rlord web url --json` gave no page")
         }
         page = LocalPage(url: url, native: native)
