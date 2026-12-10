@@ -13,4 +13,4 @@ serde_json.workspace = true
 # Ctrl-C handling (cmd::on_interrupt).
 libc.workspace = true
 # The review page's inline images (ui_shots).
-base64 = "0.22"
+base64 = "0.23"
