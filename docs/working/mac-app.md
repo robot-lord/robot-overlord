@@ -1,9 +1,10 @@
 # The Mac app
 
-**Status:** planned
+**Status:** in progress
 
-A macOS app around the desktop web page. Plan only: nothing here is
-built. Read with `docs/working/web-desktop.md` (the desktop page, rounds
+A macOS app around the desktop web page. Round A (local mode) is built;
+see "Progress" at the end, which also records where the build departs
+from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
 phone app) and "Web UI", "Remote access" and "The phone app" in
 `docs/architecture.md`.
@@ -854,3 +855,107 @@ sooner.
 11. Name "rlord", bundle id `com.robot-lord.rlord.mac`: yes.
 
 Guiding principle (user): same UI as the web app wherever possible; it simplifies development, and the goal is easy first-class access to rlord.
+
+## Progress
+
+### Round A: local mode (branch `feat/mac-app`, from `feat/web-ui-6`)
+
+Built:
+
+- `apps/macos`: an AppKit app (`main.swift`, `Window.swift`,
+  `MainMenu.swift`), bundle id `com.robot-lord.rlord.mac`, macOS 15,
+  arm64, signed ad hoc, not sandboxed. `Target.swift` holds the window's
+  target (`.local` only) and the `TargetMode` a target gives the window;
+  the server picker adds remote targets beside it.
+- Local mode: `Rlord.swift` finds `rlord` (`RLORD_BIN` alone if set, else
+  the user's choice, the usual places, the login shell's `command -v`)
+  and runs it; `LocalMode.swift` runs `rlord web url --json` and shows the
+  page or a screen (no rlord, no plugin with its install button,
+  installing, failed with `rlord web status`); `LocalPage.swift` (the one
+  file with loopback URLs) accepts only `http://127.0.0.1:<port>/#t=<64
+  hex>` (and `[::1]`), compiles the content rules for that origin's `http`
+  and `ws`, allows main-frame navigations to its `/` only, and registers
+  `rlordShell` only (never `rlord`), from its own main frame only.
+- `apps/shared/Page.swift`: the bundled page's serving (`PageAssets`,
+  `PageSchemeHandler`, the policy, the rules, `sameDocument`), moved out
+  of `apps/ios/rlord/WebView.swift`; both projects add the folder.
+- `rlord web url --json`: `{url, port, version}`, or `{error, installed}`
+  and exit 1.
+- The page (`desktop/shell.ts`): `findShell` and `Reauth`; it asks the
+  shell (`{"type":"reauth"}`) at once on `unauthorized` (or no token) and
+  after 5 s of a closed control socket, once per episode.
+- Rules: the CLAUDE.md bullet as proposed (pointing here until "The Mac
+  app" exists in docs/architecture.md); check-deps 10 to 12 with unit
+  tests and a check of the tree as it is; `web_app.rs`'s local-page check
+  allows `messageHandlers` only as `rlordShell`.
+- `cargo xtask app mac [--demo]`, `cargo xtask app test-mac [--unit |
+  --ui] [--only CLASS/TEST]` (`xtask/src/app_mac.rs`).
+
+Acceptance:
+
+- The page loads and works: live XCTests against the scratch demo load
+  it in the app's window, open a session's pane and type into it with
+  real key events (the text reaches the agent's tmux pane).
+- No rlord, no plugin: their screens (live XCTests, the second with a
+  stand-in rlord). The install button isn't exercised (it downloads).
+- A stopped plugin and a rotated token come back with no step from the
+  user (live XCTests: `rlord web stop`, `rlord web new-token`).
+- Swift policy tests (URL form, navigation, frame origin, content rules,
+  messages, engine messages refused, the kept keys) and check-deps pass;
+  `app test-ios` passes after the move.
+- Risk 3 is retired: `NSAllowsLocalNetworking` alone lets the web view
+  load the page and its websockets from 127.0.0.1; the content rules
+  block another port, `localhost` and https (checked from inside the page).
+
+Where the build departs from the plan:
+
+- AppKit's life cycle, not SwiftUI's `App`: SwiftUI adds menus and key
+  equivalents of its own; the app owns its menu outright (call 7).
+  SwiftUI draws only the shell's own screens.
+- The menu is the app menu, Edit and Window only (call 7): no View,
+  Session or Help menu, no "Reload page", no Settings item yet. Cmd-W is
+  Window, Close (call 4); the window hides, the app stays until Cmd-Q, the
+  Dock icon brings it back. The plan's "Cmd-W leaves it open" test is now
+  "Cmd-W closes it". The kept keys: Cmd-Q, H, Option-Cmd-H, Z, Shift-Cmd-Z,
+  X, C, V, A, W, M, Ctrl-Cmd-F (a unit test lists them).
+- `apps/shared` holds the page serving only. `Keys.swift`, the bridge's
+  message table and the engine start move in round D, with the engine's
+  macOS slice: they need the UniFFI bindings the Mac app doesn't link yet.
+- `reauth` and a minimal `desktop/shell.ts` landed in round A, not B: the
+  token and plugin acceptance needs them. The rest of the shell bridge is
+  still round B's.
+- Each load the shell starts makes a new web view (same data store): a
+  new token only in the fragment would be a same-document change the page
+  never reads. A page that asks more than three times a minute gets the
+  failure screen instead of another reload.
+- Check 10 also skips SwiftPM manifests (`Package.swift`: Dictation's
+  names its source repository) and scans comments. Check 12 can't look for
+  `LocalPage.swift` in the iOS project's file list (its folders are
+  synchronized): it fails if the project names `LocalPage` or `macos`, or
+  if `LocalPage.swift` exists anywhere but `apps/macos/rlord/`.
+- UI tests: XCUITest on macOS needs Automation Mode, and on this Mac
+  enabling it asks for the user's password, so the runner times out.
+  `rlordUITests/LocalModeUITests.swift` is written (it drives the demo
+  through a control folder, as `test-ios` does) but hasn't run;
+  `test-mac` skips it unless Automation Mode needs no password or `--ui`
+  is given. The same flows run as live XCTests hosted in the app
+  (`rlordTests/LiveLocalModeTests.swift`, `LivePageTests.swift`).
+
+Owed:
+
+- Run `rlordUITests` once (`sudo automationmodetool
+  enable-automationmode-without-authentication`, or `test-mac --ui` with
+  the user there to authenticate).
+- The app icon (macOS sizes); it shows the generic one.
+- Links: the page's `window.open` (terminal links) does nothing in the
+  app. Opening http(s) links in the default browser (`NSWorkspace`) hands
+  a URL to the browser and isn't network code, but is a new thing the
+  shell does: decide in round B.
+- A daemon autostarted by `rlord web url` from a Finder-launched app
+  inherits the app's environment (a short `PATH`). Check by hand that
+  sessions it starts still find their agents (rlord's login-shell
+  environment should cover it).
+- A settings window (the rlord path beyond "Choose…") and "Reload page",
+  if wanted, are round B's, within call 7.
+- The by-hand checks of section 6 for local mode (a real rlord, keys,
+  Option characters) are round B's list.
