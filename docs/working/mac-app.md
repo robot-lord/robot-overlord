@@ -1131,8 +1131,18 @@ Deviations:
   desktop page has no scrollback history; a wheel scroll goes to tmux's
   copy mode.
 
+Gates run: fmt, clippy, `cargo test --workspace` with tmux tests (1427;
+`hostile.rs`'s replayed-message test timed out once under load and
+passes alone), check-deps, `web check`, `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 6, Mac ops 4,
+Mac page in Chromium 4), `app test-ios` (its screenshot tests skip
+without a shots folder), `app test-mac`: 46 unit and live tests pass;
+its XCUITest failed to activate the app with the screen locked
+("Running Background"), so the UI tests are still to run.
+
 Owed:
 
+- `app test-mac --ui` with the screen unlocked.
 - `connWords` still says "phone" in a few lines ("no longer knows this
   phone"); the Mac page shows them.
 - The phone app against an `api` 4 host is covered by `app test-e2e`
