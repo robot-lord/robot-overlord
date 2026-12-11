@@ -484,6 +484,10 @@ enum Command {
         /// The Option-character fallback is on (the daemon works it out)
         #[arg(long)]
         option_chars: bool,
+        /// The system's light or dark appearance (the daemon knows it,
+        /// sparing the overlay asking on every open)
+        #[arg(long, value_parser = ["light", "dark"])]
+        appearance: Option<String>,
     },
 }
 
@@ -765,7 +769,8 @@ fn main() -> Result<()> {
             token,
             outbox,
             option_chars,
-        } => rlord_tui::run_overlay(token, outbox, option_chars),
+            appearance,
+        } => rlord_tui::run_overlay(token, outbox, option_chars, appearance.map(|a| a == "dark")),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()
@@ -2451,9 +2456,21 @@ fn run_daemon() -> Result<()> {
     };
     let rt = tokio::runtime::Runtime::new()?;
     let r = rt.block_on(async {
-        let db = rlord_core::db::Db::open(&paths::db_path())?;
+        use rlord_daemon::timed;
+        let db = timed("open the database", || {
+            rlord_core::db::Db::open(&paths::db_path())
+        })?;
         let daemon = Daemon::new(db, Config::load()?);
         daemon.startup()?;
+        // The socket answers as soon as the lock is ours and the DB open:
+        // the tmux side of starting runs after it (`startup_tmux`), so a
+        // client (`rlord reset` waiting for this daemon) never waits on
+        // tmux.
+        let listener = Daemon::bind(&paths::socket_path())?;
+        let pidfile = paths::pid_path();
+        std::fs::write(&pidfile, std::process::id().to_string())?;
+        tracing::info!(socket = %paths::socket_path().display(), db = %paths::db_path().display(), pid = std::process::id(), "rlordd starting");
+        daemon.spawn_startup_tmux()?;
         // Load every live session's sub-agent data in the background.
         rlord_daemon::warm::start(&daemon);
         rlord_daemon::summary::start(&daemon);
@@ -2482,10 +2499,6 @@ fn run_daemon() -> Result<()> {
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.
         std::thread::spawn(rlord_core::agents::install::warm);
-        let listener = Daemon::bind(&paths::socket_path())?;
-        let pidfile = paths::pid_path();
-        std::fs::write(&pidfile, std::process::id().to_string())?;
-        tracing::info!(socket = %paths::socket_path().display(), db = %paths::db_path().display(), pid = std::process::id(), "rlordd starting");
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let r = tokio::select! {
             r = daemon.serve(listener) => r,
@@ -2675,10 +2688,8 @@ fn option_char_notice(client: &str) {
 fn nav_overlord() -> Result<()> {
     // Say where the key was pressed (run-shell runs in that client's
     // context), rather than making the daemon guess which terminal it was.
-    let r = call(
-        "ui.overlord",
-        json!({"client": tmux::current_client(), "from": tmux::current_session()}),
-    )?;
+    let (client, from) = tmux::current_client_session();
+    let r = call("ui.overlord", json!({"client": client, "from": from}))?;
     if r["overlord"] == "already here" {
         let back = Config::load().map(|c| c.tmux.back).unwrap_or_default();
         let back = tmux::key_label(if back.trim().is_empty() { "M-d" } else { &back });
@@ -2735,9 +2746,10 @@ fn reset(hard: bool, yes: bool, rescan: bool) -> Result<()> {
     Ok(())
 }
 
-/// Restart the daemon (via launchd when its agent owns it).
+/// Restart the daemon (via launchd when its agent owns it), stopping one
+/// that holds the lock but is stuck (`autostart::reset_daemon`).
 fn restart_daemon() -> Result<()> {
-    autostart::restart_daemon(&paths::socket_path())
+    autostart::reset_daemon(&paths::socket_path())
 }
 
 /// `rlord mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
@@ -3345,6 +3357,13 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(rlord_core::tmux::in_test_binary());
+        assert_ne!(rlord_core::tmux::socket_name(), "rlord");
+    }
+
     #[test]
     fn import_lists_a_conversations_name_and_group_in_another_manager() {
         use serde_json::json;

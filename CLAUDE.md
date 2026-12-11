@@ -286,7 +286,9 @@ get handled without the user looking. For each one:
 ## Other rules
 
 - Don't touch the user's default tmux server in tests or scripts. rlord runs
-  on its own socket (`tmux -L rlord`); tests use scratch sockets.
+  on its own socket (`tmux -L rlord`); tests use scratch sockets. In any
+  test binary `tmux::socket_name` never resolves to `rlord` (it falls
+  back to `rlord-test-<pid>`): keep every tmux spawn going through it.
 - rlord's tmux keys: every Alt/Meta (`M-`) key rlord binds goes through
   `tmux::bind_nav_keys`, which adds its macOS Option-character fallback
   (`keys::option_fallback`); never `bind-key` one directly. The back key
