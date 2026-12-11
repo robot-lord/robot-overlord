@@ -18,8 +18,10 @@
 //!
 //! 1. `rlord` also names none of the end-to-end, relay and crypto crates
 //!    (`qrcode` is allowed: it draws a string).
-//! 2. `rlord-relay` holds no content crypto and none of rlord: it routes
-//!    ciphertext and never needs to read it.
+//! 2. `rlord-relay` holds no content crypto (the Noise, ML-KEM, X25519
+//!    and ChaCha20-Poly1305 crates and their parts) and no rlord package
+//!    but its own and `relay-proto`: it routes ciphertext and never needs
+//!    to read it.
 //! 3. `rlord_e2e` is sans-IO: no async runtime, sockets or TLS.
 //! 4. The web plugin's one listener stays the loopback one in `main.rs`:
 //!    no other file under `crates/web/src/` names `TcpListener`.
@@ -59,6 +61,10 @@
 //!     only in `apps/macos/rlord/`, the phone app's project names neither it
 //!     nor the Mac app's folder, and the Mac app's entitlements name no
 //!     `com.apple.security.network.server`.
+//!
+//! The dependency trees are read twice, with each package's default
+//! features and with all of them (`--all-features`), so a feature can't
+//! bring in what the defaults keep out.
 
 use std::path::Path;
 
@@ -163,13 +169,26 @@ pub const RELAY_DENIED: &[&str] = &[
     "robot-overlord-e2e",
     "snow",
     "libcrux-ml-kem",
+    "libcrux-sha3",
+    "libcrux-intrinsics",
+    "libcrux-platform",
+    "libcrux-secrets",
+    "libcrux-traits",
     "ml-kem",
     "chacha20poly1305",
+    "chacha20",
+    "poly1305",
     "curve25519-dalek",
     "x25519-dalek",
+    "robot-overlord",
     "robot-overlord-core",
     "robot-overlord-daemon",
+    "robot-overlord-tui",
     "robot-overlord-web",
+    "robot-overlord-e2e-client",
+    "robot-overlord-e2e-device",
+    "robot-overlord-e2e-ffi",
+    "robot-overlord-e2e-wasm",
 ];
 
 /// The crypto core's package, and what keeps it sans-IO.
@@ -347,22 +366,10 @@ pub fn check() -> Result<()> {
 }
 
 /// A package's normal and build dependencies with the features each has
-/// on, every target, one `name vX.Y.Z` or `name feature "f"` per line.
+/// on, every target, one `name vX.Y.Z` or `name feature "f"` per line
+/// (default features, then all: [`trees`]).
 fn feature_tree(package: &str) -> Result<String> {
-    cmd::output(cargo().args([
-        "tree",
-        "--locked",
-        "-p",
-        package,
-        "-e",
-        "normal,build,features",
-        "--target",
-        "all",
-        "--prefix",
-        "none",
-        "--format",
-        "{p}",
-    ]))
+    trees(package, "normal,build,features")
 }
 
 /// Whether a [`feature_tree`] turns on rustls's `tls12` feature.
@@ -372,22 +379,28 @@ pub fn tls12_in_tree(tree: &str) -> bool {
 }
 
 /// A package's normal and build dependencies, every target, one
-/// `name vX.Y.Z` per line.
+/// `name vX.Y.Z` per line (default features, then all: [`trees`]).
 fn tree(package: &str) -> Result<String> {
-    cmd::output(cargo().args([
-        "tree",
-        "--locked",
-        "-p",
-        package,
-        "-e",
-        "normal,build",
-        "--target",
-        "all",
-        "--prefix",
-        "none",
-        "--format",
-        "{p}",
-    ]))
+    trees(package, "normal,build")
+}
+
+/// `cargo tree` over `edges`, with the package's default features and
+/// again with all of them, one after the other.
+fn trees(package: &str, edges: &str) -> Result<String> {
+    let mut out = String::new();
+    for all in [false, true] {
+        let mut c = cargo();
+        c.args([
+            "tree", "--locked", "-p", package, "-e", edges, "--target", "all", "--prefix", "none",
+            "--format", "{p}",
+        ]);
+        if all {
+            c.arg("--all-features");
+        }
+        out.push_str(&cmd::output(&mut c)?);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Names from `denied` in `cargo tree --prefix none --format {p}` output
@@ -960,6 +973,34 @@ mod tests {
             denied_in_tree(&planted, RELAY_DENIED),
             ["robot-overlord-core", "snow"]
         );
+        // The primitives on their own, and the rest of rlord.
+        let parts = format!(
+            "{clean}chacha20 v0.10.0\npoly1305 v0.9.0\nlibcrux-sha3 v0.0.4\n\
+             libcrux-intrinsics v0.0.4\nrobot-overlord v1.3.0 (/x)\n\
+             robot-overlord-tui v1.3.0 (/x)\nrobot-overlord-e2e-client v1.3.0 (/x)\n\
+             robot-overlord-e2e-device v1.3.0 (/x)\nrobot-overlord-e2e-ffi v1.3.0 (/x)\n\
+             robot-overlord-e2e-wasm v1.3.0 (/x)\n"
+        );
+        assert_eq!(
+            denied_in_tree(&parts, RELAY_DENIED),
+            [
+                "chacha20",
+                "libcrux-intrinsics",
+                "libcrux-sha3",
+                "poly1305",
+                "robot-overlord",
+                "robot-overlord-e2e-client",
+                "robot-overlord-e2e-device",
+                "robot-overlord-e2e-ffi",
+                "robot-overlord-e2e-wasm",
+                "robot-overlord-tui",
+            ]
+        );
+        // What the relay links on purpose stays allowed (`rand_chacha` is
+        // not `chacha20`).
+        let own = "sha2 v0.11.1\nhmac v0.13.0\necdsa v0.17.1\nrand_chacha v0.9.0\n\
+                   rustls-webpki v0.103.4\nrobot-overlord-relay-proto v1.3.0 (/x)\n";
+        assert!(denied_in_tree(own, RELAY_DENIED).is_empty());
     }
 
     #[test]
