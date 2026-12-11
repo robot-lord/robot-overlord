@@ -34,7 +34,7 @@ function harness(caps?: Caps) {
     go: (h) => went.push(h),
     onHello: () => hellos++,
     firstId: 1,
-    caps,
+    ...(caps ? { caps } : {}),
   });
   /** The requests sent, by op. */
   const ops = () => bridge.all().flatMap((m) => (typeof m.op === "string" ? [m.op] : []));
