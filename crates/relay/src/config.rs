@@ -80,7 +80,8 @@ pub struct Config {
     pub max_hosts: usize,
     /// Open connections; at the cap an upgrade gets HTTP 503.
     pub max_connections: usize,
-    /// Connections from one address that haven't reached `ready`.
+    /// Connections from one address (an IPv6 one: its /64) that haven't
+    /// reached `ready`.
     pub unauthenticated_per_address: usize,
     /// A host not seen for this long is forgotten (`None`: never).
     pub host_expiry: Option<Duration>,

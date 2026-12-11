@@ -222,7 +222,8 @@ frame parses without knowing its lane in advance.)
   log names fingerprints by their first 8 hex characters.
 - **Limits** (`relay.toml` `[limits]`, per account through the
   `Authorizer`): hosts 1000, devices per host 16, unauthenticated
-  connections per address 8, 256 KiB/s per connection (burst 1 MiB; a
+  connections per address 8 (an IPv6 address counts by its /64),
+  256 KiB/s per connection (burst 1 MiB; a
   host's times 1 + its links),
   queues as above, rendezvous 300 s and 4 per host, ping every 25 s and
   closed after 60 s of silence, unused hosts expire after 90 days,

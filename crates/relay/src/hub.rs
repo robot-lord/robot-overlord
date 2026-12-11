@@ -285,6 +285,7 @@ struct Inner {
     flags: HashSet<Pair>,
     to_device: HashMap<Pair, Queue>,
     to_host: HashMap<Pair, Queue>,
+    /// Unauthenticated connections, by network ([`unauth_key`]).
     unauth: HashMap<IpAddr, usize>,
     /// The last link id given. One counter for the whole relay, so a host
     /// that reconnects never sees an id its last connection used (a stale
@@ -456,9 +457,10 @@ impl Hub {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Counts an unauthenticated connection from `ip`; `None` over the
-    /// limit.
+    /// Counts an unauthenticated connection from `ip`'s network
+    /// ([`unauth_key`]); `None` over the limit.
     pub fn unauth_enter(self: &Arc<Self>, ip: IpAddr) -> Option<UnauthGuard> {
+        let ip = unauth_key(ip);
         let mut g = self.lock();
         let n = g.unauth.entry(ip).or_insert(0);
         if *n >= self.cfg.unauthenticated_per_address {
@@ -1103,7 +1105,20 @@ fn enqueue(q: &mut Queue, limits: &Limits, payload: &[u8]) -> Result<u64, &'stat
     Ok(q.next_seq)
 }
 
-/// Releases one unauthenticated slot of an address.
+/// What the limit on unauthenticated connections counts by: an IPv4
+/// address as it is, an IPv6 address by its /64 (one subscriber's network
+/// holds 2^64 addresses, so counting exact ones limits nothing), and an
+/// IPv4-mapped IPv6 address as its IPv4 address.
+fn unauth_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(
+            u128::from(v6) & !u128::from(u64::MAX),
+        )),
+        v4 => v4,
+    }
+}
+
+/// Releases one unauthenticated slot of a network.
 pub struct UnauthGuard {
     hub: Arc<Hub>,
     ip: IpAddr,
@@ -1337,6 +1352,47 @@ mod tests {
             matches!(r, Route::Reply(FromRelay::Refused { ref code, .. }) if code == code::UNKNOWN)
         );
         assert!(hub.lock().to_host.is_empty());
+    }
+
+    /// IPv6 addresses count by their /64; IPv4 ones, and IPv4-mapped IPv6
+    /// ones, by the address.
+    #[test]
+    fn unauthenticated_connections_count_by_network() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(unauth_key(ip("203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(unauth_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(
+            unauth_key(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")),
+            ip("2001:db8:1:2::")
+        );
+        assert_ne!(
+            unauth_key(ip("2001:db8:1:2::1")),
+            unauth_key(ip("2001:db8:1:3::1"))
+        );
+
+        let (hub, _dir) = hub();
+        let hub = Arc::new(hub);
+        let limit = hub.cfg.unauthenticated_per_address;
+        // One /64, a new address each time: the limit holds.
+        let mut held: Vec<UnauthGuard> = (0..limit)
+            .map(|i| {
+                hub.unauth_enter(ip(&format!("2001:db8::{:x}", i + 1)))
+                    .unwrap()
+            })
+            .collect();
+        assert!(hub.unauth_enter(ip("2001:db8::ffff:1")).is_none());
+        // Another /64, and an IPv4 address, are counted apart.
+        assert!(hub.unauth_enter(ip("2001:db8:0:1::1")).is_some());
+        let v4: Vec<UnauthGuard> = (0..limit)
+            .map(|_| hub.unauth_enter(ip("198.51.100.1")).unwrap())
+            .collect();
+        assert!(hub.unauth_enter(ip("::ffff:198.51.100.1")).is_none());
+        // One leaves: room again, and the counts go when all have.
+        held.pop();
+        assert!(hub.unauth_enter(ip("2001:db8::abcd")).is_some());
+        drop(held);
+        drop(v4);
+        assert!(hub.lock().unauth.is_empty());
     }
 
     /// The host's mailbox frame to its device, as it sends it.
