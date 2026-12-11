@@ -197,7 +197,7 @@ async fn a_pane_opens_and_carries_bytes() {
     let (mut c, mut l) = live(&dev).await;
     assert_eq!(
         l.hello["panes"],
-        json!({"max": 2, "window": 65536, "frames": 48})
+        json!({"max": 3, "window": 65536, "frames": 48})
     );
     assert_eq!(l.hello["input"], true);
     let a = open(&mut c, &mut l, 1, "alpha", 54, 20).await;
@@ -470,6 +470,85 @@ async fn a_view_only_device_cannot_type_or_take() {
     assert!(line.ends_with(" ro"), "{line}");
 }
 
+/// A view session's own `mouse` option ("" when it isn't set there).
+fn view_mouse(v: &str) -> String {
+    tx(&["show-options", "-v", "-t", &format!("={v}:"), "mouse"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_with_history_carries_it_in_the_answer() {
+    if !gated() {
+        return;
+    }
+    let _g = LOCK.lock().await;
+    let _w = world().await;
+    // Enough lines that the first scroll above the agent's screen.
+    for i in 1..=40 {
+        tx(&[
+            "send-keys",
+            "-t",
+            "=rp_alpha:",
+            &format!("hist-{i:02}"),
+            "Enter",
+        ]);
+    }
+    wait_for("the agent echoed them all", || {
+        tx(&["capture-pane", "-p", "-t", "=rp_alpha:", "-S", "-200"]).contains("got:hist-40")
+    })
+    .await;
+    let dev = pair("phone").await;
+    let (mut c, mut l) = live(&dev).await;
+    // Anything but a count of lines is refused.
+    for bad in [json!("10"), json!(-1), json!(1.5), json!(true)] {
+        let a = l
+            .request(
+                &mut c,
+                "pane.open",
+                json!({"stream": 1, "target": "alpha", "cols": 54, "rows": 20, "history": bad}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(a["error"]["code"], "bad_request", "{bad}: {a}");
+    }
+    assert!(views().is_empty());
+    let a = l
+        .request(
+            &mut c,
+            "pane.open",
+            json!({"stream": 1, "target": "alpha", "cols": 54, "rows": 20, "history": 500}),
+        )
+        .await
+        .unwrap();
+    let h = a["ok"]["history"].as_str().unwrap_or_else(|| panic!("{a}"));
+    assert!(h.contains("got:hist-01"), "{h:?}");
+    assert!(h.len() <= 128 * 1024);
+    see(&mut c, &mut l, 1, "got:hist-40").await;
+    // Its view leaves the mouse to the page.
+    let v = views();
+    assert_eq!(v.len(), 1);
+    assert_eq!(view_mouse(&v[0]), "off");
+    // Without it (or with 0): no history, and tmux keeps the mouse.
+    for (stream, args) in [
+        (
+            2u8,
+            json!({"stream": 2, "target": "alpha", "cols": 54, "rows": 20}),
+        ),
+        (
+            3u8,
+            json!({"stream": 3, "target": "alpha", "cols": 54, "rows": 20, "history": 0}),
+        ),
+    ] {
+        let a = l.request(&mut c, "pane.open", args).await.unwrap();
+        assert_eq!(a["ok"]["stream"], stream, "{a}");
+        assert!(a["ok"].get("history").is_none(), "{a}");
+    }
+    let plain: Vec<String> = views().into_iter().filter(|x| *x != v[0]).collect();
+    assert_eq!(plain.len(), 2);
+    for x in plain {
+        assert_eq!(view_mouse(&x), "", "{x}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn too_many_panes_and_revoking_ends_them() {
     if !gated() {
@@ -481,9 +560,10 @@ async fn too_many_panes_and_revoking_ends_them() {
     let (mut c, mut l) = live(&dev).await;
     assert!(open(&mut c, &mut l, 1, "alpha", 54, 20).await["ok"].is_object());
     assert!(open(&mut c, &mut l, 2, "beta", 54, 20).await["ok"].is_object());
-    let a = open(&mut c, &mut l, 3, "alpha", 54, 20).await;
+    assert!(open(&mut c, &mut l, 3, "alpha", 54, 20).await["ok"].is_object());
+    let a = open(&mut c, &mut l, 4, "beta", 54, 20).await;
     assert_eq!(a["error"]["code"], "too_many", "{a}");
-    wait_for("two views", || views().len() == 2).await;
+    wait_for("three views", || views().len() == 3).await;
     rpc("relay.revoke", json!({"device": dev.id()}))
         .await
         .unwrap();

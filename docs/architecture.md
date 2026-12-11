@@ -1752,7 +1752,12 @@ and when it may send again attaches a fresh one behind `CAN ESC c`
 (only unsent bytes go; the device gets one whole redraw). Reads after 15
 ms of quiet go at once, else they gather for 15 ms. A pane lives in one
 session: a reconnect reopens it (tmux draws the whole screen for the new
-client). 2 panes per device, 8 remote in all. A view-only device (`rlord
+client). An open with `history` (the desktop page) gets the pane's
+inline history in its answer, clipped on the host to the newest lines
+within 128 KiB (it travels on the control stream, outside the pane's
+credit), and its view client leaves the mouse to the page. 3 panes per
+device (two shown at once, one of slack while switching), 8 remote in
+all. A view-only device (`rlord
 relay input <device> off`, the Devices screens; never an MCP tool or a
 remote op) gets read-only clients and never holds a pane. The audit log
 names opens, takes, the first input and closes, never bytes.

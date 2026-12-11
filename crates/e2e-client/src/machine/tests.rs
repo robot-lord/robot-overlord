@@ -2011,14 +2011,14 @@ impl World {
 fn the_hello_carries_panes_and_input() {
     let mut w = World::paired();
     w.host.hello_extra =
-        json!({"panes": {"max": 2, "window": 65536, "frames": 48}, "input": false});
+        json!({"panes": {"max": 3, "window": 65536, "frames": 48}, "input": false});
     w.foreground();
     w.link_up(HostState::Online);
     let hello = w.page_events("hello").pop().unwrap();
     assert_eq!(hello["api"], API_MAX);
     assert_eq!(
         hello["panes"],
-        json!({"max": 2, "window": 65536, "frames": 48})
+        json!({"max": 3, "window": 65536, "frames": 48})
     );
     assert_eq!(hello["input"], false);
     // A reloaded page gets the same.

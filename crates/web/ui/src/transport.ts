@@ -32,7 +32,7 @@ export interface Caps {
   groups: boolean;
   /** rlord's theme for the page and its terminals (`term.theme`). */
   theme: boolean;
-  /** A pane opens with its history ahead of the live screen (the local pane socket's `history`). */
+  /** A pane opens with its history ahead of the live screen (`history` on the pane socket's open or `pane.open`). */
   history: boolean;
 }
 
@@ -67,8 +67,8 @@ export const REMOTE_CAPS: Caps = {
 /**
  * The Mac app's remote page (macApp.tsx): the desktop page over a paired
  * device's bridge, against a host at API 4. Everything the local page has
- * but device management (the user's, on the host) and a pane's history
- * from before it opened (`pane.open` has none yet).
+ * but device management (the user's, on the host). A pane's history comes
+ * in `pane.open`'s answer (its `history` argument).
  */
 export const MAC_REMOTE_CAPS: Caps = {
   panes: true,
@@ -80,7 +80,7 @@ export const MAC_REMOTE_CAPS: Caps = {
   details: true,
   groups: true,
   theme: true,
-  history: false,
+  history: true,
 };
 
 /** The remote API level the Mac app's remote page needs of the host (`hello.api`). */

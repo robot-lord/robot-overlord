@@ -891,7 +891,11 @@ fn clip_history(text: &str) -> String {
         return text.to_string();
     }
     let cut = text.len() - HISTORY_MAX_BYTES;
-    let from = text[cut..].find('\n').map_or(text.len(), |i| cut + i + 1);
+    // (By bytes: `cut` may fall inside a character; a newline never does.)
+    let from = text.as_bytes()[cut..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(text.len(), |i| cut + i + 1);
     text[from..].to_string()
 }
 
@@ -2743,6 +2747,15 @@ mod tests {
         assert_eq!(clip_history("a\nb\n"), "a\nb\n");
         let long = format!("{}\nlast\n", "x".repeat(HISTORY_MAX_BYTES));
         assert_eq!(clip_history(&long), "last\n");
+        // A cut inside a character (three bytes each) never panics.
+        for pad in 0..3 {
+            let wide = format!(
+                "{}{}\nlast\n",
+                "x".repeat(pad),
+                "€".repeat(HISTORY_MAX_BYTES / 3)
+            );
+            assert_eq!(clip_history(&wide), "last\n");
+        }
     }
 
     #[test]

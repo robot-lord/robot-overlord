@@ -748,6 +748,12 @@ export interface PaneOpened {
   cols: number;
   rows: number;
   window: { cols: number; rows: number };
+  /**
+   * The pane's inline history (oldest first, at most 128 KiB, the newest
+   * lines kept), when the open asked for `history` lines: the desktop
+   * page's scrollback, written ahead of the live screen.
+   */
+  history?: string;
 }
 
 /** `pane.take {target, cols, rows}`'s answer. */
@@ -783,6 +789,12 @@ export type AppMessage =
   | { app: "cancel"; request: string }
   /** The shell's: opens the native scanner. */
   | { app: "scan" }
+  /**
+   * The shell's (the Mac app, which has no scanner): a pairing code the
+   * user pasted (`rlord relay pair --text` on the host), handed to the
+   * engine as a scan with the shell's default device name.
+   */
+  | { app: "pair_code"; code: string }
   /** The shell's: sets what is given, answers `settings` either way. */
   | {
       app: "settings";

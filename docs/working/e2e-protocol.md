@@ -384,15 +384,33 @@ of the device's session (slice 5; the plan is in
 `docs/working/web-ui-remote.md`, "Slice 5 plan" and "Slice 5 build").
 
 - **Open**: the op `{"id","op":"pane.open","args":{"stream","target",
-  "cols","rows"}}` (stream 1 to 250 and not open on this session; sizes
-  2 to 1000). The host refuses a bad one (`bad_request`) and one past its
-  limits (2 per device, 8 remote panes in all: `too_many`), asks the
+  "cols","rows","history"?}}` (stream 1 to 250 and not open on this
+  session; sizes 2 to 1000; `history`, optional, a count of lines). The
+  host refuses a bad one (`bad_request`, a `history` that isn't a
+  non-negative integer too) and one past its limits (3 per device: the
+  desktop page shows two at once and opens the next before the old
+  one's close lands; 8 remote panes in all: `too_many`), asks the
   daemon (`web.call`, which resolves the target, refuses `not_found`, says
   `running` and applies control, below), attaches a view client and
   answers `{"stream","id","name","overlord","input","control","cols",
-  "rows","window":{"cols","rows"}}` (`not_running` when it isn't).
-  Opening never starts anything. It counts as an op against the rate
-  limit; it is never kept in the request store or the outbox.
+  "rows","window":{"cols","rows"},"history"?}` (`not_running` when it
+  isn't). Opening never starts anything. It counts as an op against the
+  rate limit; it is never kept in the request store or the outbox.
+- **History** (the desktop page): an open with `history` of 1 or more
+  gets the pane's inline history (`web.pane_history`: the lines above
+  its screen, oldest first, with colour escapes, at most that many and
+  the daemon's 10,000) as the answer's `history` text, always there when
+  asked (`""` when there is none or the daemon can't read it) and absent
+  when not (no `history`, or 0). The host keeps the newest whole lines
+  within 128 KiB (`panes::HISTORY_BYTES`; a newest line longer than that
+  by itself is dropped, leaving `""`): the answer goes on the control
+  stream, ahead of the stream's first byte and outside its credit and
+  rate, and JSON escaping can grow it up to 6x toward the 1 MiB message
+  limit. Its view client leaves the mouse to the page (`page_scrolls`,
+  as the local desktop page's: `mouse off` on the view session), and a
+  client reattached after a hold overflow (below) is attached the same
+  way. The page writes the history ahead of the stream's bytes and
+  keeps its own scrollback.
 - **Order**: the answer goes before the stream's first byte and
   `{"event":"pane","stream","type":"closed","reason","message"}` after
   its last, in the session's one sequence. Reasons: `ended` (the client
@@ -409,7 +427,7 @@ of the device's session (slice 5; the plan is in
   the page has parsed), `{…"type":"close"}`. Events, not ops: no rate
   limit, no answer.
 - **Credit**: the host sends on a stream while the device has under 64 KiB
-  and 48 frames unacknowledged (`hello`'s `"panes":{"max":2,"window":
+  and 48 frames unacknowledged (`hello`'s `"panes":{"max":3,"window":
   65536,"frames":48}`), so a stalled phone never nears the relay's
   128-frame cliff because of a pane.
 - **Reconnect**: a stream lives in one session. When the link goes the

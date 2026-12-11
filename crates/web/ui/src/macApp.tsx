@@ -14,6 +14,7 @@ import { RemotePaneLink } from "./remotePane";
 import type { LinkFor } from "./paneLink";
 import { DesktopApp, desktop, reports, routes } from "./desktop/App";
 import { NoBridge, Pairing, Starting, TooOld } from "./desktop/Connect";
+import { HISTORY_LINES } from "./desktop/termx";
 import { MAC_API_MIN, MAC_REMOTE_CAPS } from "./transport";
 
 const d = desktop(MAC_REMOTE_CAPS);
@@ -48,7 +49,13 @@ transport?.send({ app: "settings" });
 /** Each pane a stream of the device's link. */
 const links: LinkFor | null = transport
   ? (target) => (out, onState) =>
-      new RemotePaneLink({ bridge: transport, target, screen: out, onState })
+      new RemotePaneLink({
+        bridge: transport,
+        target,
+        screen: out,
+        onState,
+        history: HISTORY_LINES,
+      })
   : null;
 
 /** Whether the host speaks the API this page needs (unknown until its hello). */
