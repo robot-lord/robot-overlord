@@ -1648,6 +1648,65 @@ fn relay_commands_go_to_the_plugin_and_back() {
     }
 }
 
+/// A device paired since the last report, by any path, puts a notice on
+/// every surface: the terminal, each page, and the other paired devices
+/// with a live session. The first report after the plugin starts is no
+/// news, nor is the same state again.
+#[test]
+fn a_new_pairing_is_told_everywhere() {
+    let r = start();
+    let mut stream = WebStream::open(&r.sock);
+    ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
+    let state = |devices: Value| {
+        json!({"relay": "https://relay.example.com", "connected": true, "devices": devices,
+               "pairing": null, "pending": null})
+    };
+    let phone = json!({"id": PHONE, "name": "pocket", "linked": true});
+    let tablet = json!({"id": "cd56", "name": "tab", "linked": false});
+    // The first report: what it lists was paired before.
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    // The tablet is paired: the page and the phone hear of it.
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone.clone(), tablet.clone()])),
+    );
+    let mut got = [stream.next_ui(), stream.next_ui()];
+    got.sort_by_key(|v| v["device"].is_null());
+    let (to_device, to_page) = (&got[0], &got[1]);
+    assert_eq!(to_page["page"], "p1-aaaa", "{to_page}");
+    let text = to_page["cmd"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("paired a device") && text.contains("\"tab\"") && text.contains("Devices"),
+        "{text}"
+    );
+    assert_eq!(to_device["device"], PHONE, "{to_device}");
+    assert!(to_device["n"].is_null(), "a notice isn't kept: {to_device}");
+    assert!(
+        to_device["cmd"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"tab\""),
+        "{to_device}"
+    );
+    // The same again, or one unpaired: nothing to tell. The next notice
+    // is the next pairing's.
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone.clone(), tablet.clone()])),
+    );
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone, {"id": "ef78", "name": "laptop"}])),
+    );
+    let n = stream.next_ui();
+    assert!(n["cmd"]["text"].as_str().unwrap().contains("laptop"), "{n}");
+}
+
 /// The plugin's mirror: kept, answered from, a change of `rev`, and a
 /// notice on every surface when a device starts waiting for the user.
 #[test]

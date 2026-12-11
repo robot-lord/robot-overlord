@@ -417,6 +417,17 @@ impl Daemon {
         }
     }
 
+    /// A one-line notice on paired devices `ids`, on their live sessions
+    /// only (never kept for later, and no signal wakes a device for it).
+    pub(crate) fn notice_devices(&self, ids: &[String], text: &str) {
+        let cmd = json!({"cmd": "notice", "text": text});
+        for id in ids {
+            let _ = self.notify.send(
+                json!({"notify": "ui", "to": "device", "device": id, "cmd": cmd}).to_string(),
+            );
+        }
+    }
+
     /// Internal call that maps method errors to anyhow (used by the MCP layer).
     pub(crate) fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         match self.call(method, params) {

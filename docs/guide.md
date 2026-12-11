@@ -1006,7 +1006,7 @@ rlord relay setup https://relay.example.com#k=…   # the address the relay's ow
 rlord relay setup <address> --token T             # a relay that needs an enrolment token
 rlord relay pair                                  # show a QR code for a device (--text: the string)
 rlord relay pair --expires 7d                     # ... paired for 7 days (12h, 30d, 1y, never: the default)
-rlord relay confirm | reject                      # answer a device waiting for you
+rlord relay confirm | reject                      # answer a device waiting for you (confirm needs a terminal)
 rlord relay devices                               # paired devices, when each was last seen and expires
 rlord relay revoke <device>                       # by id, id prefix or name
 rlord relay status                                # connected? any error?
@@ -1026,12 +1026,15 @@ Expires choice beside "Pair a device".
 - **Pairing needs you twice.** The QR code is good for 5 minutes and one
   device. When a device scans it, both show the device's name and the
   same six-digit code (rlord puts a notice on every screen); the device
-  can do nothing until you confirm on this machine. Turn away a code you
-  don't recognise.
+  can do nothing until you confirm on this machine. Confirm in a
+  terminal, on the Devices screen or on the page: a script can't.
+  Turn away a code you don't recognise. Every screen says when a device
+  is paired.
 - **What a device can do:** what the browser page can, except change your
   config, see the key screen or manage devices. Pairing a device gives it
-  control of your sessions; revoke one you no longer use. A device not
-  seen for 90 days is revoked on its own.
+  control of your sessions; revoke one you no longer use. A view-only
+  device can only watch. A device not seen for 90 days is revoked on its
+  own.
 - **Pair for a while.** When you pair a device you can say how long it
   stays paired: never (the default), 7 days, 1 month or 1 year in the
   Devices screens, any duration with `rlord relay pair --expires`. When

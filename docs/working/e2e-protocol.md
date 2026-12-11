@@ -664,7 +664,21 @@ The daemon holds no keys and does no crypto.
   every change. The daemon keeps it, answers `relay.status` and
   `relay.devices` from it, calls `changed_relay()` (moves `rev`; the
   `web.subscribe` line says `"relay": true` when nothing else changed),
-  and sends a notice to every surface when a new `pending` appears.
+  and sends a notice to every surface when a new `pending` appears. It
+  sends one too when a device is paired: a device id the previous report
+  didn't list, so a pairing confirmed by any path is seen. It goes to
+  the terminal, every page, and the other paired devices with a live
+  session (`{"notify":"ui","device","cmd"}` without `n`: never kept).
+  The first report after the daemon or the plugin starts has no
+  previous one, so it raises none.
+- **Confirming is a person's.** `rlord relay confirm` asks yes or no on
+  a terminal and refuses without one; `rlord relay pair` without one
+  leaves the device waiting. The TUI and the local page ask too. No MCP
+  tool and no remote op reaches `relay.*`, and the overlord and worker
+  sessions are told never to run `rlord relay pair`, `confirm`, `input`
+  or `setup`. This stops the easy path (an agent running the command)
+  only: a process running as the user can still fake a terminal or call
+  the daemon's socket itself. The pairing notice makes that visible.
 - **Panes and control** (slice 5). `pane.open` from a device reaches the
   daemon as `web.call` and is answered with `tmux_session` too (the
   plugin keeps it); a local page's pane socket uses `web.pane_open

@@ -1783,7 +1783,17 @@ rendezvous id, the host's static key and a pairing secret, valid 300 s
 for one device. Both sides then show a six-digit code from the handshake
 hash; the device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. Never an MCP
-tool, never reachable from a device.
+tool, never reachable from a device. Confirming needs a person: `rlord
+relay confirm` asks on a terminal and refuses without one, and the TUI
+and the local page ask too. The overlord and worker sessions are told
+never to run `rlord relay pair`, `confirm`, `input` or `setup`
+(`overlord.md`, `session_tools::lookup_section`, the session MCP
+server's instructions). That stops an agent running the command, not a
+process that fakes a terminal or calls the socket itself: so every
+surface shows a notice when a device is paired, by any path
+(`relay::remote_state` compares device ids across the plugin's reports;
+the first report after a start is not news), the other paired devices
+included.
 
 **A device may be paired for a while.** The user picks its lifetime when
 pairing, on the host only (`relay.pair {lifetime}`: `rlord relay pair

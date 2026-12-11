@@ -47,7 +47,8 @@ pub enum RelayCmd {
         #[arg(long, value_name = "DUR", value_parser = parse_expires)]
         expires: Option<Expires>,
     },
-    /// Confirm the device waiting to pair (check its code first)
+    /// Confirm the device waiting to pair (check its code first). Asks
+    /// on a terminal; without one it refuses
     Confirm,
     /// Turn away the device waiting to pair
     Reject,
@@ -232,12 +233,34 @@ fn pair(text: bool, lifetime: Option<u64>, call: fn(&str, Value) -> Result<Value
     }
 }
 
+/// What `pair` says when no terminal can answer: the device is left
+/// waiting for a person to confirm it elsewhere.
+const ANSWER_ELSEWHERE: &str = "confirm it in a terminal (`rlord relay confirm`), on the Devices \
+     screen in `rlord`, or on the local page; `rlord relay reject` turns it away";
+
+/// Why `confirm` refuses without a terminal.
+const CONFIRM_NEEDS_TERMINAL: &str = "confirming a pairing needs a terminal: run `rlord relay \
+     confirm` in one, or use the Devices screen in `rlord` or the local page";
+
+/// Only a person confirms a pairing: `rlord relay confirm` asks yes or no
+/// on a terminal and refuses without one, so a script or an agent running
+/// the command can't pair a device. This stops the easy path only: a
+/// process running as the user can still fake a terminal or call the
+/// daemon's socket itself. The notice every surface shows for a new
+/// pairing (`relay::remote_state` in the daemon) makes that visible.
+fn may_confirm(terminal: bool) -> Result<()> {
+    if !terminal {
+        bail!("{CONFIRM_NEEDS_TERMINAL}");
+    }
+    Ok(())
+}
+
 /// The device waiting: show it, ask, and confirm or reject it. Without a
-/// terminal it is left waiting, with the commands that answer it.
+/// terminal it is left waiting, with where to answer it.
 fn answer(pending: &Value, call: fn(&str, Value) -> Result<Value>) -> Result<()> {
     println!("{}", pending_text(pending));
     if !std::io::stdin().is_terminal() {
-        println!("answer with `rlord relay confirm` or `rlord relay reject`");
+        println!("{ANSWER_ELSEWHERE}");
         return Ok(());
     }
     if ask_yes("Pair it? [y/N] ", "")? {
@@ -250,20 +273,15 @@ fn answer(pending: &Value, call: fn(&str, Value) -> Result<Value>) -> Result<()>
     Ok(())
 }
 
-/// `rlord relay confirm`: the waiting device, shown, then (on a terminal,
-/// after a yes) paired.
+/// `rlord relay confirm`: the waiting device, shown, then paired after a
+/// yes typed on a terminal (`may_confirm`).
 fn confirm(call: fn(&str, Value) -> Result<Value>) -> Result<()> {
+    may_confirm(std::io::stdin().is_terminal())?;
     let st = call("relay.status", json!({}))?;
     if !st["pending"].is_object() {
         bail!("no device is waiting to pair (`rlord relay pair` starts a pairing)");
     }
-    if std::io::stdin().is_terminal() {
-        return answer(&st["pending"], call);
-    }
-    println!("{}", pending_text(&st["pending"]));
-    let r = call("relay.confirm", json!({}))?;
-    println!("{}", paired_text(&r["device"]));
-    Ok(())
+    answer(&st["pending"], call)
 }
 
 /// "paired: phone (ab12…)", and when its lifetime ends.
@@ -462,6 +480,21 @@ mod tests {
              "last_seen": 1_700_000_100, "linked": false,
              "expires_at": 1_700_604_800, "expired": true},
         ])
+    }
+
+    /// Confirming needs a terminal; without one it is refused, naming the
+    /// places a person can confirm. `pair` without one leaves the device
+    /// waiting and names the same places.
+    #[test]
+    fn confirming_needs_a_terminal() {
+        assert!(may_confirm(true).is_ok());
+        let e = may_confirm(false).unwrap_err().to_string();
+        assert!(e.contains("needs a terminal"), "{e}");
+        for place in ["Devices screen", "local page", "rlord relay confirm"] {
+            assert!(e.contains(place), "{e}");
+            assert!(ANSWER_ELSEWHERE.contains(place), "{ANSWER_ELSEWHERE}");
+        }
+        assert!(ANSWER_ELSEWHERE.contains("in a terminal"));
     }
 
     #[test]
