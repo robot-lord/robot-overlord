@@ -243,9 +243,16 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
     // `--option-chars`: the overlay honours the Option-character fallback
     // as the tmux bindings do (worked out here, once per daemon, so the
     // overlay never asks the keyboard layout itself).
+    // `--appearance`: the system's light or dark, as the daemon knows it
+    // (the overlay would otherwise spawn a process to ask, every open).
     let cmd = format!(
-        "exec {} overlay --token {token}{}{}",
+        "exec {} overlay --token {token} --appearance {}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if rlord_core::themes::system_is_dark_cached() {
+            "dark"
+        } else {
+            "light"
+        },
         if params["landing"] == true {
             " --outbox"
         } else {

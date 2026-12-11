@@ -515,8 +515,8 @@ pub fn ensure_session(db: &Db, cfg: &Config, id: &str) -> Result<Value> {
 /// `ensure` for one overlord: `cur`, or (None) a new one from `params`.
 fn ensure_one(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -> Result<Value> {
     let v = ensure_running(db, cfg, cur, params)?;
-    style(db, cfg);
-    // The user's keys and the window name, on every path that starts it.
+    // Its bar (`style_cmds`), the user's keys and the window name, on
+    // every path that starts it: a tmux call to read and one to write.
     if let Some(s) = v["id"].as_str().and_then(|id| db.resolve_ref(id).ok()) {
         if let Err(e) = crate::profile::sync(db, cfg, &s, false) {
             tracing::debug!(error = %e, "syncing the overlord's tmux");
@@ -659,9 +659,15 @@ pub fn style(db: &Db, cfg: &Config) {
         .filter_map(|s| s.tmux_session)
         .filter(|t| live.contains(t))
         .collect();
-    if names.is_empty() {
-        return;
+    let cmds: Vec<Vec<String>> = names.iter().flat_map(|n| style_cmds(cfg, n)).collect();
+    if let Err(e) = tmux::run_batch(&cmds) {
+        tracing::debug!(error = %e, "styling the overlord's session");
     }
+}
+
+/// `style` for the overlord on tmux session `name`, as commands for
+/// `tmux::run_batch` (`profile::sync` adds them to its own).
+pub fn style_cmds(cfg: &Config, name: &str) -> Vec<Vec<String>> {
     let p = themes::resolve(&cfg.theme, themes::system_is_dark_cached());
     let back = if cfg.tmux.back.trim().is_empty() {
         "M-d"
@@ -673,13 +679,7 @@ pub fn style(db: &Db, cfg: &Config) {
         rlord_core::tmux::key_label(back)
     );
     let bar = format!("bg={},fg={}", p.overlord.tmux(), p.on_accent.tmux());
-    let cmds: Vec<Vec<String>> = names
-        .iter()
-        .flat_map(|name| tmux::style_session_cmds(name, &bar, &label))
-        .collect();
-    if let Err(e) = tmux::run_batch(&cmds) {
-        tracing::debug!(error = %e, "styling the overlord's session");
-    }
+    tmux::style_session_cmds(name, &bar, &label)
 }
 
 fn ensure_running(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -> Result<Value> {

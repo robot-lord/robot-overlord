@@ -484,6 +484,10 @@ enum Command {
         /// The Option-character fallback is on (the daemon works it out)
         #[arg(long)]
         option_chars: bool,
+        /// The system's light or dark appearance (the daemon knows it,
+        /// sparing the overlay asking on every open)
+        #[arg(long, value_parser = ["light", "dark"])]
+        appearance: Option<String>,
     },
 }
 
@@ -765,7 +769,8 @@ fn main() -> Result<()> {
             token,
             outbox,
             option_chars,
-        } => rlord_tui::run_overlay(token, outbox, option_chars),
+            appearance,
+        } => rlord_tui::run_overlay(token, outbox, option_chars, appearance.map(|a| a == "dark")),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()
@@ -2688,10 +2693,8 @@ fn option_char_notice(client: &str) {
 fn nav_overlord() -> Result<()> {
     // Say where the key was pressed (run-shell runs in that client's
     // context), rather than making the daemon guess which terminal it was.
-    let r = call(
-        "ui.overlord",
-        json!({"client": tmux::current_client(), "from": tmux::current_session()}),
-    )?;
+    let (client, from) = tmux::current_client_session();
+    let r = call("ui.overlord", json!({"client": client, "from": from}))?;
     if r["overlord"] == "already here" {
         let back = Config::load().map(|c| c.tmux.back).unwrap_or_default();
         let back = tmux::key_label(if back.trim().is_empty() { "M-d" } else { &back });

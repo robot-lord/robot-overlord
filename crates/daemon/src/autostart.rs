@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use rlord_core::paths;
 
-use crate::{build_id, client_call, exe_id, methods};
+use crate::{build_id, client_call, client_call_within, exe_id, methods};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -27,6 +27,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// can't be confirmed as an rlord daemon still starting (`lock_holder`),
 /// how long to wait for something to answer anyway.
 const LOCK_HOLDER_GRACE: Duration = Duration::from_secs(3);
+/// How long a ping while waiting for a new daemon may take.
+const PING_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The daemon holding the instance lock is a live `rlord daemon` for
 /// this data dir (`lock_holder`), but hasn't answered on the socket
@@ -122,6 +124,12 @@ pub fn ensure_daemon(socket: &Path) -> Result<()> {
 
 /// Stop the running daemon (if any) and start a fresh one on this binary.
 pub fn restart_daemon(socket: &Path) -> Result<()> {
+    restart(socket, false)
+}
+
+/// `restart_daemon`; `force`: an old daemon still running `STOP_TIMEOUT`
+/// after SIGTERM gets SIGKILL (while it is still `rlord daemon`).
+fn restart(socket: &Path, force: bool) -> Result<()> {
     // A pidfile left by a crashed daemon may name a pid the OS has since
     // reused: only ever signal a process that is actually `rlord daemon`.
     let old = read_pid().filter(|&pid| is_rlord_daemon(pid));
@@ -138,18 +146,27 @@ pub fn restart_daemon(socket: &Path) -> Result<()> {
         // SAFETY: plain syscalls, no memory involved.
         unsafe { libc::kill(pid, libc::SIGTERM) };
         if !wait_exit(pid, STOP_TIMEOUT) {
-            bail!("old daemon (pid {pid}) did not exit within {STOP_TIMEOUT:?}");
+            if !force || !is_rlord_daemon(pid) {
+                bail!("old daemon (pid {pid}) did not exit within {STOP_TIMEOUT:?}");
+            }
+            eprintln!("rlord: the old daemon (pid {pid}) didn't exit on SIGTERM; SIGKILL");
+            // SAFETY: as above; still `rlord daemon`.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            if !wait_exit(pid, STOP_TIMEOUT) {
+                bail!("old daemon (pid {pid}) did not exit after SIGKILL");
+            }
         }
     }
     start_daemon(socket, old)
 }
 
-/// `rlord reset`'s restart: `restart_daemon`, and when the daemon that
-/// holds the lock is stuck (`HolderStuck`), stop it (SIGTERM, then
-/// SIGKILL after `STOP_TIMEOUT`) and start again. It is signalled only
-/// while it is still that `rlord daemon` (`lock_holder`).
+/// `rlord reset`'s restart: `restart_daemon`, killing an old daemon that
+/// ignores SIGTERM, and when the daemon that holds the lock is stuck
+/// (`HolderStuck`), stopping it (SIGTERM, then SIGKILL after
+/// `STOP_TIMEOUT`) and starting again. It is signalled only while it is
+/// still that `rlord daemon` (`lock_holder`).
 pub fn reset_daemon(socket: &Path) -> Result<()> {
-    let e = match restart_daemon(socket) {
+    let e = match restart(socket, true) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
@@ -260,7 +277,10 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
     let mut respawns = 0;
     loop {
         let pid = read_pid();
-        if pid.is_some() && pid != old && client_call(socket, "ping", Value::Null).is_ok() {
+        // (Bounded: a daemon that accepts but never answers mustn't hang
+        // this wait.)
+        let ping = || client_call_within(socket, "ping", Value::Null, Some(PING_TIMEOUT));
+        if pid.is_some() && pid != old && ping().is_ok() {
             return Ok(());
         }
         if bowed_out.is_none()
