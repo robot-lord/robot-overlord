@@ -8,7 +8,7 @@ import { wirePhone } from "../src/phoneApp";
 import type { UiCmd } from "../src/proto";
 import { Store } from "../src/store";
 import { decide } from "../src/ui";
-import { REMOTE_CAPS } from "../src/transport";
+import { type Caps, MAC_REMOTE_CAPS, REMOTE_CAPS, tells } from "../src/transport";
 import cmds from "./fixtures/ui_cmds.json";
 import { FakeBridge } from "./fake";
 
@@ -21,7 +21,7 @@ const cmd = (name: string): UiCmd => {
 
 const HELLO = { event: "hello", version: "1", build: "b", rev: "r-0", page: "dev1", api: 3 };
 
-function harness() {
+function harness(caps?: Caps) {
   const bridge = new FakeBridge();
   const store = new Store();
   const phone = new Phone();
@@ -34,6 +34,7 @@ function harness() {
     go: (h) => went.push(h),
     onHello: () => hellos++,
     firstId: 1,
+    caps,
   });
   /** The requests sent, by op. */
   const ops = () => bridge.all().flatMap((m) => (typeof m.op === "string" ? [m.op] : []));
@@ -113,5 +114,18 @@ describe("the phone entry", () => {
     expect(h.phone.conn.value?.state).toBe("unpaired");
     expect(h.phone.pairing.value).toEqual({ kind: "waiting", code: "654321" });
     expect(h.store.conn.value).toBe("closed");
+  });
+
+  it("the Mac's remote page hides the overlord box on a view-only device", () => {
+    const h = harness(MAC_REMOTE_CAPS);
+    h.bridge.push(HELLO);
+    expect(h.store.input.value).toBe(true);
+    expect(tells(h.t.caps, h.store.input.value)).toBe(true);
+    // The user made this Mac view-only on the host: the next hello says so.
+    h.bridge.push({ ...HELLO, input: false });
+    expect(h.store.input.value).toBe(false);
+    expect(tells(h.t.caps, h.store.input.value)).toBe(false);
+    h.bridge.push({ ...HELLO, input: true });
+    expect(tells(h.t.caps, h.store.input.value)).toBe(true);
   });
 });

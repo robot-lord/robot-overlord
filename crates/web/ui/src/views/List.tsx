@@ -1,5 +1,5 @@
 // The list (`#/`): the overlord on top (with a box to tell it something,
-// on the local page), then the sessions. Sessions and Groups tabs, a filter, the sort, and
+// on a desktop page that may type), then the sessions. Sessions and Groups tabs, a filter, the sort, and
 // live/archived. The daemon sorts and groups; this draws.
 
 import { useSignal, useSignalEffect } from "@preact/signals";
@@ -14,7 +14,7 @@ import { usageFigure } from "../components/usage";
 import type { Overlord, Row, Snapshot, Sort } from "../proto";
 import { href, type Route } from "../route";
 import { DEFAULT_VIEW, SORTS, type Store, type View } from "../store";
-import type { Caps } from "../transport";
+import { type Caps, tells } from "../transport";
 import type { FormKind } from "../ui";
 
 /** "Claude Code" for "claude", from the overlord's roster. */
@@ -73,7 +73,7 @@ export function List({
       )}
       <Controls store={store} view={view} compact={compact} usageSwitch={usageSwitch} />
       {snap && <OverlordRow o={snap.overlord} labels={labels} active={route.kind === "overlord"} />}
-      {snap?.overlord && caps.tell && <Tell store={store} />}
+      {snap?.overlord && tells(caps, store.input.value) && <Tell store={store} />}
       {waiting}
       {view.tab === "groups" && snap && <Groups store={store} snap={snap} />}
       {snap ? (

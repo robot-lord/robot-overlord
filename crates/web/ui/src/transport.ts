@@ -125,6 +125,16 @@ export interface Transport {
 }
 
 /**
+ * Whether the "tell the overlord" box shows: the connection has it and
+ * this screen may type (`store.input`, from the device's `hello.input`
+ * on the phone and the Mac app's remote page). A view-only device is
+ * refused `overlord.ask`, so it never sees the box.
+ */
+export function tells(caps: Caps, input: boolean): boolean {
+  return caps.tell && input;
+}
+
+/**
  * The header's menu: the buttons for local-only screens, in order,
  * for what `caps` allows.
  */
