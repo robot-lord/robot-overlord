@@ -979,6 +979,40 @@ async fn a_device_flooding_its_link_never_breaks_anothers() {
     drop(w);
 }
 
+/// Keying a mailbox costs the host ML-KEM and X25519 work: it counts
+/// against the device's rate limit (burst 40), and a device past it loses
+/// its link (before, every one was answered and the link stayed). Another
+/// device is unaffected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_keying_mailboxes_without_end_loses_its_link() {
+    let _g = LOCK.lock().await;
+    let w = world(1).await;
+    let flood = pair("keys").await;
+    let calm = pair("calm").await;
+    let mut cf = flood.connect().await.unwrap();
+    let mut lf = flood.live(&mut cf).await.unwrap();
+    let host = flood.host.as_ref().unwrap().static_key;
+    let mut sent = 0;
+    for _ in 0..80 {
+        let (_, m1) =
+            rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay, None).unwrap();
+        let ev = json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)});
+        if lf.send_json(&mut cf, &ev).await.is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    assert!(sent > 41, "{sent}");
+    let code = cf.wait_closed(Duration::from_secs(30)).await.unwrap();
+    assert!(code == close::RESET || code == 1006, "{code}");
+    // The other device keys and asks as before.
+    let mut cc = calm.connect().await.unwrap();
+    let mut lc = calm.live(&mut cc).await.unwrap();
+    let snap = lc.request(&mut cc, "snapshot", json!({})).await.unwrap();
+    assert!(snap["ok"]["rows"].is_array(), "{snap}");
+    drop(w);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_refused_by_a_full_queue_is_sent_again() {
     let _g = LOCK.lock().await;

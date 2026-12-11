@@ -462,6 +462,7 @@ impl Actor {
         }
         self.lapse_devices();
         self.pairing_tick();
+        self.unfinished_links();
         self.leave_due(None);
         self.signal_owed();
         let wanted = self.wanted();

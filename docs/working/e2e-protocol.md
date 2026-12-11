@@ -324,7 +324,11 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
    answered `{"id","ok"}` or `{"id","error":{"code","message"}}`. The host
    passes each to the daemon as `web.call {op, args, via: "remote",
    device}`. A device may send 20 ops per second (burst 40); over that the
-   answer is `rate_limited`. An id is unique for its device; an op that
+   answer is `rate_limited`. A `mailbox_key` costs one too (over the
+   limit the link is dropped); `pane` events are free. The host holds at
+   most 4 links per device and 64 in all (a link past either is
+   dropped), and drops a link whose `hello` hasn't come 30 s after
+   message 2 (a link without message 1 may wait: the cheap check). An id is unique for its device; an op that
    changes something needs one (else `bad_request`) and runs at most once
    per id (§4).
 4. Mailbox keying, on the live session: `{"event":"mailbox_key","msg":
