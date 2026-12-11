@@ -194,7 +194,11 @@ frame parses without knowing its lane in advance.)
   `ready.limits` (`bytes_per_sec`, `burst_bytes`); sharing them fairly
   between links is the host's job (its writer takes turns between
   per-link queues, and keeps under that rate so its backlog stays in
-  them rather than in the sockets' buffers).
+  them rather than in the sockets' buffers). Mailbox frames take no
+  permit; a connection whose unwritten mailbox frames pass twice what its
+  queues may hold (one queue for a device, one per listed device for a
+  host) is not reading and is closed (4408, as for 1024 unread control
+  messages).
 - **Mailbox queues** (in memory only; never on disk): per device and
   direction, at most 32 messages, 128 KiB and 600 s each
   (`mailbox_ttl = 0` turns queues off: `refused` `no_queue`). A full queue
@@ -203,7 +207,8 @@ frame parses without knowing its lane in advance.)
   receiver's cipher skips such gaps (§3, Frames).
   Messages get increasing `seq` numbers per queue; a message is delivered
   when its recipient is connected (at once, or on connect after `ready`),
-  and kept until acknowledged or expired.
+  and kept until acknowledged or expired. An `ack` above the highest `seq`
+  the queue handed out is answered `err` `bad` and deletes nothing.
 - **Signals and `boot`.** The flag per device is in memory; `boot` is a
   random id per relay process. A device that reads `signal: 0`,
   `queued: 0` and the `boot` it saw last has nothing to fetch.

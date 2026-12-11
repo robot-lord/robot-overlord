@@ -163,7 +163,7 @@ All under `[limits]` in `relay.toml`, with these defaults:
 | `devices_per_host` | 16 | devices on one host's list |
 | `unauthenticated_per_address` | 8 | connections from one address still connecting |
 | `bytes_per_second`, `burst_bytes` | 262144, 1048576 | per connection, times (1 + its links) for a host; a faster sender is read more slowly |
-| `mailbox_messages`, `mailbox_bytes`, `mailbox_ttl` | 32, 131072, 600 | each mailbox queue (per device and direction); `mailbox_ttl = 0` turns queues off |
+| `mailbox_messages`, `mailbox_bytes`, `mailbox_ttl` | 32, 131072, 600 | each mailbox queue (per device and direction); `mailbox_ttl = 0` turns queues off. A connection with more than twice its queues' worth of mailbox messages waiting unread is closed as not reading |
 | `rendezvous_per_host`, `rendezvous_ttl`, `rendezvous_attempts` | 4, 300, 3 | pairings a host has open, their longest life in seconds, and attempts each |
 | `auth_timeout` | 5 | seconds to finish connecting |
 | `ping_interval`, `idle_timeout` | 25, 60 | seconds; a silent connection is closed |

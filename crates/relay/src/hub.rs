@@ -43,6 +43,29 @@ pub const DEVICE_FRAMES: usize = 128;
 pub const LINK_FRAMES: usize = 64;
 /// Control messages queued to a peer that doesn't read before it is closed.
 const MAX_PENDING_TEXT: usize = 1024;
+/// What a mailbox message adds to its payload on the wire, at most (the
+/// lane, the sequence number, and toward a host the device's fingerprint).
+const MAILBOX_FRAME_OVERHEAD: usize = 64;
+
+/// Bytes of mailbox frames a connection may have queued and not yet
+/// written before it is closed as not reading ([`Outbox::frame`]). Live
+/// frames are not counted: their permits bound them already
+/// ([`DEVICE_FRAMES`], [`LINK_FRAMES`]). Mailbox frames hold no permit, but
+/// an honest peer has no more of them waiting than its queues hold: it
+/// acknowledges a message only once it has read it, and a queue holds at
+/// most `mailbox_messages` messages and `mailbox_bytes` bytes. A device has
+/// one queue toward it, a host one per device on its list (all delivered
+/// at once when it connects). Twice that, for messages that expired from
+/// a queue while still waiting to be written. With the default limits:
+/// about 266 KiB for a device, 4.2 MiB for a host.
+pub fn mailbox_cap(role: Role, limits: &Limits) -> usize {
+    let queue = limits.mailbox_bytes + limits.mailbox_messages * MAILBOX_FRAME_OVERHEAD;
+    let queues = match role {
+        Role::Host => limits.devices_per_host.max(1),
+        Role::Device | Role::Pair => 1,
+    };
+    2 * queues * queue
+}
 
 pub type RendezvousId = [u8; 16];
 
@@ -50,7 +73,8 @@ pub type RendezvousId = [u8; 16];
 pub enum Out {
     Text(String),
     /// A binary frame; a live frame holds one permit (the link's, or the
-    /// device connection's) until it is written.
+    /// device connection's) until it is written. One without (a mailbox
+    /// frame) counts toward the outbox's `mailbox` bytes until written.
     Frame(Vec<u8>, Option<OwnedSemaphorePermit>),
     Close(u16, &'static str),
 }
@@ -62,12 +86,17 @@ pub struct Outbox {
     tx: mpsc::UnboundedSender<Out>,
     pub permits: Arc<Semaphore>,
     pending: Arc<AtomicUsize>,
+    /// Bytes of mailbox frames queued and not yet written, and the most
+    /// allowed ([`mailbox_cap`], set when the peer is admitted).
+    mailbox: Arc<AtomicUsize>,
+    mailbox_cap: Arc<AtomicUsize>,
     kill: Arc<watch::Sender<bool>>,
 }
 
 pub struct OutboxEnds {
     pub rx: mpsc::UnboundedReceiver<Out>,
     pub pending: Arc<AtomicUsize>,
+    pub mailbox: Arc<AtomicUsize>,
     pub kill: watch::Receiver<bool>,
 }
 
@@ -76,20 +105,34 @@ impl Outbox {
         let (tx, rx) = mpsc::unbounded_channel();
         let (kill_tx, kill_rx) = watch::channel(false);
         let pending = Arc::new(AtomicUsize::new(0));
+        let mailbox = Arc::new(AtomicUsize::new(0));
         (
             Outbox {
                 id,
                 tx,
                 permits: Arc::new(Semaphore::new(DEVICE_FRAMES)),
                 pending: pending.clone(),
+                mailbox: mailbox.clone(),
+                // A device's until the peer is admitted (nothing is sent
+                // before).
+                mailbox_cap: Arc::new(AtomicUsize::new(mailbox_cap(
+                    Role::Device,
+                    &Limits::default(),
+                ))),
                 kill: Arc::new(kill_tx),
             },
             OutboxEnds {
                 rx,
                 pending,
+                mailbox,
                 kill: kill_rx,
             },
         )
+    }
+
+    /// The most mailbox bytes this connection may have waiting.
+    pub fn set_mailbox_cap(&self, cap: usize) {
+        self.mailbox_cap.store(cap, Ordering::Relaxed);
     }
 
     pub fn send(&self, m: &FromRelay) {
@@ -100,7 +143,18 @@ impl Outbox {
         let _ = self.tx.send(Out::Text(m.to_json()));
     }
 
+    /// Queue a binary frame. A mailbox frame (no permit) that would take
+    /// the bytes waiting past the cap closes the connection instead: the
+    /// peer isn't reading.
     pub fn frame(&self, b: Vec<u8>, permit: Option<OwnedSemaphorePermit>) {
+        if permit.is_none() {
+            let waiting = self.mailbox.fetch_add(b.len(), Ordering::Relaxed) + b.len();
+            if waiting > self.mailbox_cap.load(Ordering::Relaxed) {
+                self.mailbox.fetch_sub(b.len(), Ordering::Relaxed);
+                self.kill(close::TOO_SLOW, "not reading", None);
+                return;
+            }
+        }
         let _ = self.tx.send(Out::Frame(b, permit));
     }
 
@@ -205,11 +259,17 @@ impl Queue {
         }
     }
 
-    fn ack(&mut self, seq: u64) {
+    /// Drop the messages up to `seq`. False, changing nothing, for a `seq`
+    /// this queue never handed out: a peer acknowledges only what it read.
+    fn ack(&mut self, seq: u64) -> bool {
+        if seq > self.next_seq {
+            return false;
+        }
         while self.msgs.front().is_some_and(|m| m.seq <= seq) {
             let m = self.msgs.pop_front().unwrap();
             self.bytes -= m.payload.len();
         }
+        true
     }
 }
 
@@ -436,6 +496,7 @@ impl Hub {
     /// A close code when it can't be admitted.
     pub fn register(&self, p: &Peer) -> Result<(), u16> {
         let now = Instant::now();
+        p.out.set_mailbox_cap(mailbox_cap(p.role, &p.limits));
         let mut guard = self.lock();
         let g = &mut *guard;
         match p.role {
@@ -745,7 +806,9 @@ impl Hub {
                     return err(n, code::BAD);
                 };
                 if let Some(q) = self.lock().to_host.get_mut(&(p.fp, device)) {
-                    q.ack(seq);
+                    if !q.ack(seq) {
+                        return err(n, code::BAD);
+                    }
                 }
                 FromRelay::Ok { n }
             }
@@ -762,7 +825,9 @@ impl Hub {
                 },
             ) => {
                 if let Some(q) = self.lock().to_device.get_mut(&(p.host, p.fp)) {
-                    q.ack(seq);
+                    if !q.ack(seq) {
+                        return err(n, code::BAD);
+                    }
                 }
                 FromRelay::Ok { n }
             }
@@ -1272,5 +1337,126 @@ mod tests {
             matches!(r, Route::Reply(FromRelay::Refused { ref code, .. }) if code == code::UNKNOWN)
         );
         assert!(hub.lock().to_host.is_empty());
+    }
+
+    /// The host's mailbox frame to its device, as it sends it.
+    fn to_device(hub: &Hub, h: &Conn, device: Fp, payload: Vec<u8>) -> FromRelay {
+        match hub.binary(&h.peer, &FromHost::Mailbox { device, payload }.encode()) {
+            Route::Reply(r) => r,
+            _ => panic!("unexpected route"),
+        }
+    }
+
+    /// A device that acknowledges mailbox messages without reading them is
+    /// closed once what waits for it passes the cap; one that reads (its
+    /// writer takes each frame off) never is.
+    #[test]
+    fn a_device_that_doesnt_read_its_mailbox_is_closed() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let mut d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        let cap = mailbox_cap(Role::Device, &hub.cfg.limits);
+        assert!(cap >= 2 * hub.cfg.limits.mailbox_bytes, "{cap}");
+        let payload = vec![7u8; 16 * 1024];
+        let fits = cap / (payload.len() + 9);
+        // Reading: the writer takes each frame and its bytes off.
+        for i in 0..(3 * fits) as u64 {
+            let r = to_device(&hub, &h, dfp, payload.clone());
+            assert!(
+                matches!(r, FromRelay::Queued { seq, .. } if seq == i + 1),
+                "{r:?}"
+            );
+            let ack = ToRelay::Ack {
+                n: i,
+                seq: i + 1,
+                device: None,
+            };
+            assert_eq!(hub.control(&d.peer, ack), FromRelay::Ok { n: i });
+            while let Ok(o) = d.ends.rx.try_recv() {
+                if let Out::Frame(b, None) = o {
+                    d.ends.mailbox.fetch_sub(b.len(), Ordering::Relaxed);
+                }
+            }
+        }
+        assert!(!d.killed());
+        // Not reading, but acknowledging what it never read.
+        let mut sent = 3 * fits as u64;
+        for _ in 0..fits {
+            to_device(&hub, &h, dfp, payload.clone());
+            sent += 1;
+            let ack = ToRelay::Ack {
+                n: sent,
+                seq: sent,
+                device: None,
+            };
+            hub.control(&d.peer, ack);
+        }
+        assert!(!d.killed(), "within the cap");
+        to_device(&hub, &h, dfp, payload.clone());
+        assert!(d.killed());
+        assert!(d.ends.mailbox.load(Ordering::Relaxed) <= cap);
+        // The host is unaffected.
+        assert!(!h.killed());
+    }
+
+    /// The cap scales with the queues a peer may be sent: a host's covers
+    /// every device's queue delivered at once.
+    #[test]
+    fn a_hosts_cap_covers_every_devices_queue() {
+        let l = Limits::default();
+        let one = mailbox_cap(Role::Device, &l);
+        assert_eq!(mailbox_cap(Role::Host, &l), l.devices_per_host * one);
+        assert!(one > l.mailbox_bytes + l.mailbox_messages * MAILBOX_FRAME_OVERHEAD);
+        assert!(mailbox_cap(Role::Host, &l) < 8 * 1024 * 1024);
+    }
+
+    /// An acknowledgement of a message the queue never handed out is
+    /// refused (`bad`) and deletes nothing, from a device and from a host.
+    #[test]
+    fn an_ack_ahead_of_the_queue_is_refused() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        // Host to device: seq 1 handed out.
+        to_device(&hub, &h, dfp, b"m".to_vec());
+        let ahead = ToRelay::Ack {
+            n: 1,
+            seq: 2,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(1, code::BAD));
+        assert_eq!(hub.lock().to_device[&(hfp, dfp)].msgs.len(), 1);
+        let ok = ToRelay::Ack {
+            n: 2,
+            seq: 1,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ok), FromRelay::Ok { n: 2 });
+        assert!(hub.lock().to_device[&(hfp, dfp)].msgs.is_empty());
+        // Device to host.
+        hub.binary(&d.peer, &FromDevice::Mailbox(b"q".to_vec()).encode());
+        let dev = Some(B64(dfp.to_vec()));
+        let ahead = ToRelay::Ack {
+            n: 3,
+            seq: 9,
+            device: dev.clone(),
+        };
+        assert_eq!(hub.control(&h.peer, ahead), err(3, code::BAD));
+        assert_eq!(hub.lock().to_host[&(hfp, dfp)].msgs.len(), 1);
+        let ok = ToRelay::Ack {
+            n: 4,
+            seq: 1,
+            device: dev,
+        };
+        assert_eq!(hub.control(&h.peer, ok), FromRelay::Ok { n: 4 });
+        assert!(hub.lock().to_host[&(hfp, dfp)].msgs.is_empty());
     }
 }
