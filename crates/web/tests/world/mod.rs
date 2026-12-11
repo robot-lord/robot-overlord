@@ -108,11 +108,32 @@ pub async fn world_panes() -> World {
     world_inner(1, true, |_| {}).await
 }
 
+/// Kills the scratch tmux server and waits until it is gone. `kill-server`
+/// returns before the server has exited (it waits for its clients, such as
+/// an earlier test's plugin, to leave), and a `new-session` in that window
+/// fails with "server exited unexpectedly" (seen on Linux).
+async fn kill_tmux_server() {
+    let _ = rlord_core::tmux::command().arg("kill-server").output();
+    let t = Instant::now();
+    loop {
+        let out = rlord_core::tmux::command()
+            .arg("list-sessions")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && !err.contains("exited unexpectedly") {
+            return;
+        }
+        assert!(t.elapsed() < WAIT, "the tmux server never went: {err}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn world_inner(n: usize, panes: bool, f: impl FnOnce(&mut rlord_relay::Config)) -> World {
     let name = env!("CARGO_CRATE_NAME");
     env_once(name, &format!("rlord-test-{name}"));
     if panes {
-        let _ = rlord_core::tmux::command().arg("kill-server").output();
+        kill_tmux_server().await;
         rlord_core::tmux::new_session(PANE_TMUX, "/tmp", PANE_AGENT).unwrap();
     }
     let rig = tokio::task::spawn_blocking(move || {
