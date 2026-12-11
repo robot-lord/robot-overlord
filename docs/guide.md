@@ -893,7 +893,8 @@ and one session's profile never affects another.
 - rlord tracks the agent's pane, so splits never confuse the preview or
   status.
 
-**When it gets stuck:** `rlord reset` restarts the daemon, closes overlays,
+**When it gets stuck:** `rlord reset` restarts the daemon (stopping one that
+is stuck, even mid-start), closes overlays,
 resyncs session state, reloads the tmux config and keys, and restarts the
 list. Agent sessions keep running. `rlord reset --hard` also kills rlord's
 whole tmux server. Every session stops, but no conversation is lost: `enter`

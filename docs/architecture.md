@@ -40,7 +40,7 @@ Status: v1 plan, 2026-09-11, kept current as the design changes.
 ```
 
 One cargo workspace, one installed binary `rlord` with subcommands; the
-daemon is `rlord daemon` (started on demand by the first client that needs it, or by an optional service unit: a launchd user agent on macOS, a systemd user unit `rlord.service` on Linux; when one is installed, starts and restarts go through it). The daemon logs to `~/Library/Logs/rlordd.log` on macOS and `$XDG_STATE_HOME/robot-overlord/rlordd.log` elsewhere. Crates:
+daemon is `rlord daemon` (started on demand by the first client that needs it, or by an optional service unit: a launchd user agent on macOS, a systemd user unit `rlord.service` on Linux; when one is installed, starts and restarts go through it). The daemon logs to `~/Library/Logs/rlordd.log` on macOS and `$XDG_STATE_HOME/robot-overlord/rlordd.log` elsewhere; with `XDG_DATA_HOME` set (a scratch or test rlord) it logs beside that data instead (its state dir's `robot-overlord/` if `XDG_STATE_HOME` is set too). Crates:
 
 - `rlord-core` — domain types, state store, event log, status engine,
   mailbox, adapter trait + claude/codex adapters, tmux supervisor.
@@ -54,12 +54,22 @@ daemon is `rlord daemon` (started on demand by the first client that needs it, o
 - State reads (`ls`, sort, filter) never touch tmux or disk on the hot path:
   the daemon holds the session table in memory, persisting write-through to
   SQLite. A CLI `rlord ls` is one UDS round-trip.
-- tmux interaction goes over **one persistent control-mode client**
-  (`tmux -C`) owned by the daemon: pane lifecycle, activity events, and
-  output capture are streamed/pushed by tmux itself rather than re-spawning
-  `tmux` binaries per query (forking tmux for every query is what makes
-  such tools sluggish). Plain `tmux` exec remains as fallback for the
-  few operations control mode handles poorly.
+- Every tmux command is a `tmux` process (`core::tmux::run`), and a spawn
+  can cost tens of milliseconds (managed Macs with endpoint security: a
+  1.26.0 daemon took 37 s to start with about 30 sessions). So work over
+  many sessions never makes a tmux call per session: it reads them all in
+  one call (`tmux::sessions_now`, a `list-panes -a` format) and writes
+  through `tmux::run_batch` (commands joined with `;`, chunked under
+  tmux's 16 KB message limit, a failed chunk rerun one command at a time),
+  skipping what is already set (a bar's `@rlord-bar-sig`, a window's
+  name, a nav key bound the same). Profiles turned on or off go through
+  `tmux::change_profiles` the same way.
+- The daemon's socket answers before any tmux work: `run_daemon` takes the
+  lock, opens the DB, replays the hook spool and binds; `startup_tmux`
+  (names, reconcile, keys, profiles and bars) runs on a thread after. A
+  slow or wedged tmux never keeps clients (`rlord reset` among them) from
+  reaching the daemon. Start steps are timed in the log
+  (`RUST_LOG=rlord_daemon=debug`; over a second, at info).
 - Status is event-driven: hook events arrive over UDS within milliseconds of
   Claude firing them; clients receive push notifications on a subscription
   stream instead of polling.
@@ -1277,8 +1287,8 @@ on `@rlord-theme`. The name and status change, so they live in
 `@rlord-name` and `@rlord-status`, which a daemon thread (`daemon::bar`)
 keeps current: woken by the daemon's change notifications (and a slow
 fallback), it reads the live sessions' shown status (the list's
-precedence: background work over your turn) and makes one tmux call per
-session whose text changed. Colours are lowercase hex: tmux reads `#D`
+precedence: background work over your turn) and pushes the text of every
+session whose text changed in one batched tmux call. Colours are lowercase hex: tmux reads `#D`
 and `#F` in a format as the pane id and window flags.
 
 ### The user's tmux profile, per session
@@ -2455,6 +2465,14 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
 - **Daemon crash/restart**: clients reconnect with backoff; hook `emit` spools
   to disk and is drained on startup; tmux panes are untouched (agents keep
   running — the daemon is an observer/controller, not a parent process).
+- **Two daemons starting at once**: one takes `daemon.lock` (in the data
+  dir) and writes its pid there before anything else; the other exits
+  quietly. A client whose daemon lost that race waits for the holder when
+  it can confirm it is a live `rlord daemon` that started before the pid
+  was written (`autostart::lock_holder`), up to the start timeout; past
+  that the holder is stuck, and `rlord reset` stops it (SIGTERM, then
+  SIGKILL) and starts again. An old daemon that ignores SIGTERM on `rlord
+  reset` gets SIGKILL the same way.
 - **Reboot**: the launchd agent or systemd unit (if installed; else the first client) starts daemon → reconcile → sessions marked
   resumable → auto-resume policy or one keystroke in the TUI (`R` = restart
   selection / all resumable).

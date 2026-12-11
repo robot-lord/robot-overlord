@@ -14,57 +14,110 @@ Branch `daemon-start-lag` (1.26.1, a fix).
 - Opening the overlord lags 1-2 s.
 - Likely 20-40 live sessions, `[tmux] profile = "keys"` or imported.
 
-## Measured
+## Measured cause
 
 Scratch rlord: 35 stand-in sessions plus the overlord, `profile = "keys"`
-with an imported profile, macOS, tmux 3.8. Measurement scripts live in
-the session scratchpad (not committed): a counting `tmux` wrapper first
-on the daemon's PATH, optionally sleeping before exec to stand in for a
-slow process spawn.
+with an imported profile, macOS, tmux 3.8. The scripts live in the
+session scratchpad (not committed): a counting `tmux` wrapper first on
+the daemon's PATH, optionally sleeping 70 ms before exec to stand in for
+a slow process spawn.
 
-Before (1.26.0):
-
-| | normal spawn | 70 ms per tmux spawn |
-| --- | --- | --- |
-| lock to socket answering | 1.35 s (3.0 s with busy panes) | 41.6 s |
-| tmux calls before the socket | 487 | 487 |
-| `rlord nav overlord` | 195 ms, 18 tmux calls | 1.55 s |
-| overlay to first frame | 120 ms, 10 tmux calls | 0.86 s |
-
-Cause: every tmux command is its own `tmux` process, and startup ran
-about 14 per live session before binding the socket (`sync_tmux_names`:
+Every tmux command is its own `tmux` process. 1.26.0's startup ran about
+14 per live session before binding the socket (`sync_tmux_names`:
 has-session, list-panes, 2 set-option; `reconcile`: has-session;
 `profile::sync_all`: has-session, show-options, 2 list-keys for the bar's
-hints, the bar's set-option, list-panes, rename-window, set-option).
-A spawn on this Mac costs about 3-7 ms; at about 70 ms per spawn (what
-the field report's 37 s implies, plausible on a managed work Mac with
-endpoint security) the same 487 calls take 37-42 s. Opening the overlord
-is the same story at a smaller scale (about 28 spawns).
+hints, the bar's set-option, list-panes, rename-window, set-option): 487
+tmux calls before the socket. A spawn here costs 3-7 ms (1.35 s to the
+socket); at 70 ms, what the field's 37 s implies (plausible on a managed
+Mac with endpoint security), the same calls take 41.6 s. Reproduced:
+37-42 s. Opening the overlord is the same at a smaller scale (about 30
+spawns), and `rlord reset` worse (783 calls: `sync_all(refresh)` turned
+every profile off and on, about 21 calls a session).
 
-## Plan
+## Results (scratch setup above)
 
-1. Timings (`tracing`, debug; info over 1 s) around each startup step.
-2. Bind the socket before any tmux work; the tmux part of startup runs
-   on a thread after it.
-3. Batch: one `list-sessions`/`list-panes -a` snapshot instead of
-   per-session reads; writes joined with `;` into a few tmux calls
-   (chunked under tmux's 16 KB message limit); skip what is unchanged
-   (window name, the bar via a signature option).
-4. Reset race: pid in `daemon.lock`; `wait_for_new` waits for a lock
-   holder that is still starting, stops one that is stuck.
-5. Overlord open: fewer tmux calls on the key's path and the overlay's
-   start.
-6. Log path follows a scratch data dir.
+| | 1.26.0 | now |
+| --- | --- | --- |
+| lock to socket answering | 1.35 s; 41.6 s at 70 ms/spawn | 0.06 s (either) |
+| tmux calls before the socket | 487 | 0 |
+| tmux side of starting (after the socket) | n/a | 14 calls: 0.16 s; 1.0 s at 70 ms |
+| `rlord nav overlord` | 205 ms, 19 calls; 1.6 s at 70 ms | 50 ms, 4-5 calls; 0.35 s |
+| overlay to first frame | 120 ms, 10 calls; 0.87 s at 70 ms | 60 ms, 4 calls; 0.35 s |
+| `rlord reset` | 5.0 s, 783 calls; fails at 70 ms ("did not start within 15s") | 0.8 s, ~55 calls; 3.1 s |
 
-## Progress
+## What changed
 
-- [ ] timings
-- [ ] bind first
-- [ ] batching
-- [ ] reset race
-- [ ] overlord open
-- [ ] log path
+- `run_daemon` binds the socket after the lock, DB and hook spool;
+  `Daemon::startup_tmux` (names, reconcile, keys, profiles and bars) runs
+  on a thread after it. Steps timed (`timed`: debug, info over 1 s).
+- `tmux::run_batch` (commands joined with `;`, chunked under 12 KB, a
+  failed chunk rerun one by one), `tmux::sessions_now`/`session_now` (one
+  `list-panes` format for every session), `session_names_checked`.
+- `profile::sync`/`sync_all` gather a `Work`: profile changes
+  (`tmux::change_profiles`, batched, same commands as `set_profile`; a
+  gated test compares them), one batch for own bars, window names and the
+  overlord's bar, then the whole-profile bars one by one. A bar whose
+  `@rlord-bar-sig` matches and a window already named are skipped.
+  `sync_all` reads under the DB lock and runs tmux without it, one at a
+  time (`SYNC_ALL`).
+- `reconcile`: one `list-sessions`; tmux failing (not "no server") marks
+  nothing stopped. `sync_tmux_names`: one read, batched remain-on-exit.
+- `bind_nav_keys`: a key or status click already bound the same is not
+  bound again (both tables in one call when it is); presence hooks in one
+  call. The bar thread's pushes and the overlord's style are batched.
+- Overlord open: the key's client and session in one call; the popup's
+  close and open in one call; the server version asked once per process;
+  the appearance cached 10 s in the daemon and passed to the overlay
+  (`--appearance`); the overlay reads its session (`tmux::shown`) and all
+  key tables (`all_bindings`) in two calls.
+- Reset race: `daemon.lock` holds the holder's pid (opened without
+  truncating, written right after `flock`). `wait_for_new` confirms a
+  holder (`lock_holder`: live `rlord daemon`, started before the pid was
+  written) and waits `START_TIMEOUT` for it, says so on stderr, respawns if
+  it exits, and otherwise fails with `HolderStuck`; pings are bounded
+  (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
+  `STOP_TIMEOUT`, each only while it is still the holder) and starts
+  again, and SIGKILLs an old daemon that ignores SIGTERM.
+- Log: with `XDG_DATA_HOME` set, the daemon logs beside that data
+  (`log_place_in`; `cargo xtask dev-daemon` mirrors it).
+
+Error texts:
+
+- waiting: `rlord: another rlord daemon (pid N) holds the lock and is
+  still starting; waiting for it`
+- stuck (any client): `the rlord daemon holding the lock (pid N) started
+  but hasn't answered on SOCK within 15s: it looks stuck (`rlord reset`
+  stops it and starts a new one; see LOG)`
+- reset on stuck: `rlord: the daemon holding the lock (pid N) is stuck;
+  stopping it`, then `rlord: SIGTERM to pid N` / `SIGKILL to pid N`
+- not an rlord daemon: `another process holds rlord's daemon lock (LOCK)
+  but nothing answers on SOCK, and it isn't an rlord daemon that is
+  starting; see LOG`
+
+Checked on the scratch setup: a holder SIGSTOPped then continued after
+5 s (reset waits, succeeds); one left stopped (reset stops it after 15 s,
+SIGKILL, succeeds; `rlord ls` gives the stuck text); an old daemon that
+ignores SIGTERM (SIGKILL, succeeds); a non-rlord process holding the lock
+(the last text after 3 s).
+
+Promoted already: `docs/architecture.md` (the tmux-spawn rule and socket
+first, under "Why the daemon fixes the responsiveness problem"; the lock
+race under "Failure model"; the log path; the bar thread's batch).
 
 ## Owed
 
-(none yet)
+- Confirm on the work Mac: after 1.26.1,
+  `RUST_LOG=rlord_daemon=debug` shows each start step's time in the log;
+  the 70 ms per spawn above is inferred from the field log.
+- `ensure_daemon`'s first ping has no timeout: a daemon that accepts but
+  never answers (stopped, wedged runtime) hangs every CLI call. A bounded
+  ping there would route it through the stuck-holder path.
+- Non-gated daemon tests reach tmux on the default socket name (`rlord`)
+  wherever code runs tmux (read-only listings now; has-session before).
+  Set a scratch `RLORD_TMUX_SOCKET` for the whole test binary.
+- A profile file with a line tmux rejects makes each batch chunk with it
+  fall back to one call per command: correct, slow on slow spawns.
+- A bar option changed by hand isn't repaired while its signature still
+  matches: `rlord reset` (refresh) repairs it.
+- `rlord reset` waits the full `START_TIMEOUT` before stopping a stuck
+  holder.
