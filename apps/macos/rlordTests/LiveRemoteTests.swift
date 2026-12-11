@@ -300,7 +300,8 @@ final class LiveRemoteTests: XCTestCase {
 
     /// The host paired this Mac for a while: once that ends the host
     /// refuses it as if revoked, so it stays listed with the unpaired
-    /// screen ("Pair again", "Remove"), and Remove forgets it.
+    /// screen ("Pair again", "Remove"), saying the pairing expired (the
+    /// engine kept the hello's `expires_at`), and Remove forgets it.
     func testAnExpiredComputerShowsTheUnpairedScreen() async throws {
         _ = try HostStack.require()
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("rlord-servers-\(UUID().uuidString)")
@@ -325,9 +326,10 @@ final class LiveRemoteTests: XCTestCase {
         let entry = try XCTUnwrap(s.list.remotes.first)
         try await until("connected") { try await self.connected() }
 
-        // Its time runs out on the host: the same screen as a revoke.
+        // Its time runs out on the host: the unpaired screen, expired.
         try await until("kept, unpaired", 60) { s.list.remotes.first?.unpaired == true }
-        XCTAssertEqual(m.screen, .unpaired(entry.name))
+        XCTAssertEqual(m.screen, .unpaired(entry.name, expired: true))
+        XCTAssertEqual(s.list.remotes.first?.expired, true)
         XCTAssertNil(m.webView)
         let st = try await HostStack.call("status")
         let devices = ((st["status"] as? [String: Any])?["devices"] as? [[String: Any]]) ?? []

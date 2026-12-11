@@ -103,7 +103,9 @@ export function connWords(c: ConnEvent | null): string {
       case "wrong_relay":
         return `the relay isn't the one ${host} uses: pair again`;
       case "revoked":
-        return `${host} no longer knows this device`;
+        return c.expired
+          ? `this device's pairing with ${host} expired`
+          : `${host} no longer knows this device`;
       case "update_app":
         return `update this app to talk to ${host}`;
       case "update_host":
@@ -271,9 +273,12 @@ export class Phone {
         const was = this.conn.peek();
         this.conn.value = ev;
         if (ev.state === "revoked") {
+          const host = hostName(ev.host ? ev : was);
           this.pairing.value = {
             kind: "start",
-            reason: `This device is no longer paired with ${hostName(ev.host ? ev : was)}. Pair it again to use it.`,
+            reason: ev.expired
+              ? `This device's pairing with ${host} expired. Pair it again to use it.`
+              : `This device is no longer paired with ${host}. Pair it again to use it.`,
           };
         } else if (ev.state === "unpaired" && this.pairing.peek().kind === "done") {
           this.pairing.value = { kind: "start", reason: null };

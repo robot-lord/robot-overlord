@@ -52,6 +52,11 @@ pub const SILENCE_MS: u64 = 45_000;
 /// once; nothing heard for this long again, redial (a terminal makes a
 /// silently dead link painful).
 pub const STALL_MS: u64 = 5_000;
+/// Seconds a 4403 may come before the stored `expires_at` (by this
+/// device's clock) and still read as expired: the host drops the link when
+/// its own clock passes it.
+const EXPIRY_SKEW_S: u64 = 60;
+
 /// A wall or monotonic clock jump of this much between ticks redials.
 pub const JUMP_MS: u64 = 10_000;
 /// Message 2 (and then the host's hello) is due within this.
@@ -226,6 +231,9 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Revoked,
+    /// Refused as revoked once the lifetime the host gave this device
+    /// (`hello`'s `expires_at`) had passed: `revoked`, with `expired`.
+    Expired,
     Suspended,
     UpdateApp,
     UpdateHost,
@@ -235,7 +243,7 @@ pub enum Stop {
 impl Stop {
     fn state(self) -> &'static str {
         match self {
-            Stop::Revoked => "revoked",
+            Stop::Revoked | Stop::Expired => "revoked",
             Stop::Suspended => "suspended",
             Stop::UpdateApp => "update_app",
             Stop::UpdateHost => "update_host",
@@ -671,6 +679,9 @@ impl Machine {
             }
         };
         let mut v = json!({"event": "conn", "state": state});
+        if self.stop == Some(Stop::Expired) {
+            v["expired"] = json!(true);
+        }
         if let Some(r) = &self.rec {
             v["host"] = json!(r.host.name);
         }
@@ -1029,16 +1040,30 @@ impl Machine {
         }
     }
 
-    /// 4403 on a device link: the host revoked this phone (or it expired).
-    /// Final; the old keys are deleted.
+    /// 4403 on a device link: the host revoked this phone, or its lifetime
+    /// ended (the `expires_at` its last hello gave has passed, by this
+    /// device's clock with [`EXPIRY_SKEW_S`] to spare: the host drops the
+    /// link at that moment by its own). Final; the old keys are deleted.
     fn revoked(&mut self) {
         let name = self.rec.as_ref().map(|r| r.host.name.clone());
+        let expired = self
+            .rec
+            .as_ref()
+            .and_then(|r| r.expires_at)
+            .is_some_and(|t| self.now.wall / 1000 + EXPIRY_SKEW_S >= t);
         self.forget();
-        self.stop = Some(Stop::Revoked);
-        self.stop_detail = Some(format!(
-            "this device is no longer paired with {}; pair again to use it",
-            name.as_deref().unwrap_or("that computer")
-        ));
+        let name = name.as_deref().unwrap_or("that computer");
+        if expired {
+            self.stop = Some(Stop::Expired);
+            self.stop_detail = Some(format!(
+                "this device's pairing with {name} expired; pair again to use it"
+            ));
+        } else {
+            self.stop = Some(Stop::Revoked);
+            self.stop_detail = Some(format!(
+                "this device is no longer paired with {name}; pair again to use it"
+            ));
+        }
         if self.bg.is_some() {
             self.bg_done(BackgroundOutcome::Failed {
                 reason: "revoked".into(),
@@ -1386,6 +1411,13 @@ impl Machine {
             if ours.is_some() && theirs.as_str() != ours.as_deref() {
                 self.discard_mailbox();
             }
+        }
+        // When the host's pairing of this device ends (Unix seconds; null
+        // or absent: never), kept so a later 4403 can say it expired.
+        let expires_at = v["expires_at"].as_u64();
+        if let Some(r) = self.rec.as_mut().filter(|r| r.expires_at != expires_at) {
+            r.expires_at = expires_at;
+            self.save();
         }
         let rev = v["rev"].as_str().map(str::to_string);
         self.last_hello = Some(v.clone());
@@ -2182,6 +2214,7 @@ impl Machine {
             rev: None,
             outbox: Outbox::default(),
             notified: Vec::new(),
+            expires_at: None,
         };
         self.drop_link(1000);
         self.adopt(r);

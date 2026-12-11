@@ -1784,9 +1784,12 @@ replaces the record). Once it passes, the plugin treats the device as
 revoked (`lapse_devices` in `remote/mod.rs`, every tick): off the relay's
 allow-list, so the relay closes a connected device with 4403 and refuses
 it after, its live links dropped, its mailbox forgotten, no signals; the
-engine hears the same 4403 as for a revoke, so the phone and the Mac show
-their unpaired screens (they can't tell expired from revoked: nothing on
-the wire changed). Unlike a revoke the record stays, `expired: true` in
+engine hears the same 4403 as for a revoke. The device's `hello` carries
+`expires_at` (null: never), which the engine keeps with the host's
+record; a 4403 once it has passed (by the device's clock, with a minute
+to spare) is `revoked` with `expired: true`, so the phone and the Mac say
+the pairing expired on their unpaired screens (the Mac keeps that in
+`servers.json`). Unlike a revoke the record stays, `expired: true` in
 `web.remote_state`, so the Devices screens show it until the user
 removes it (`relay.revoke`); the daemon counts it as no surface (`relay::
 paired`) and the page's header doesn't count it. The overlord sees none of

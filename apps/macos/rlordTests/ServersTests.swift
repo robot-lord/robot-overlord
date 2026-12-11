@@ -39,13 +39,15 @@ final class FakeRemote: RemoteTarget {
     func scan(_ code: String) { scanned.append(code) }
     func unpair() { unpairs += 1 }
     func forget() { forgotten = true }
-    func showUnpaired(_ name: String) {
-        screen = .unpaired(name)
+    func showUnpaired(_ name: String, expired: Bool) {
+        screen = .unpaired(name, expired: expired)
         onChange?()
     }
 
     /// The engine's `conn`.
-    func say(_ state: String, host: String? = nil) { onConn?(ConnInfo(state: state, host: host)) }
+    func say(_ state: String, host: String? = nil, expired: Bool = false) {
+        onConn?(ConnInfo(state: state, host: host, expired: expired))
+    }
 }
 
 @MainActor
@@ -149,6 +151,34 @@ final class ServersTests: XCTestCase {
         }
         // Revoked is never paired, whatever host it names.
         XCTAssertFalse(ConnInfo(state: "revoked", host: "studio").paired)
+    }
+
+    /// Revoked because its pairing expired: the unpaired screen says so,
+    /// across launches too; a plain revoke doesn't.
+    func testAnExpiredPairingSaysSo() throws {
+        let s = servers()
+        s.show(.remote(a))
+        let ra = try XCTUnwrap(made[a])
+        ra.say("live", host: "studio")
+        ra.say("revoked", host: "studio", expired: true)
+        XCTAssertEqual(ra.screen, .unpaired("studio", expired: true))
+        XCTAssertEqual(s.list.remotes.first { $0.id == a }?.expired, true)
+        let saved = ServerList.load(dir.appendingPathComponent("servers.json"))
+        XCTAssertEqual(saved.remotes.first { $0.id == a }?.expired, true)
+        made = [:]
+        let again = Servers(window: MainWindow(), data: dir) { [unowned self] id, folder in
+            let r = FakeRemote(id: id, dir: folder)
+            made[id] = r
+            return r
+        }
+        _ = again.mode(.remote(a))
+        XCTAssertEqual(made[a]?.screen, .unpaired("studio", expired: true))
+        // The other one, revoked before any expiry: the revoked wording.
+        _ = again.mode(.remote(b))
+        let rb = try XCTUnwrap(made[b])
+        rb.say("live", host: "attic")
+        rb.say("revoked", host: "attic")
+        XCTAssertEqual(rb.screen, .unpaired("attic"))
     }
 
     /// An unpaired `conn` before this run saw it paired (its files failed

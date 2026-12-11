@@ -405,9 +405,16 @@ async fn an_expired_device_is_refused_as_a_revoked_one() {
     assert_eq!(d["expired"], false, "{s}");
     let paired_at = d["paired_at"].as_u64().unwrap();
     assert_eq!(d["expires_at"].as_u64(), Some(paired_at + 3), "{s}");
-    // Connected when its time runs out: the link closes.
+    // Connected when its time runs out: the link closes. Its hello said
+    // when (the device keeps it, to say "expired" on the 4403).
     let mut c = dev.connect().await.unwrap();
     let mut live = dev.live(&mut c).await.unwrap();
+    assert_eq!(
+        live.hello["expires_at"].as_u64(),
+        Some(paired_at + 3),
+        "{}",
+        live.hello
+    );
     let snap = live.request(&mut c, "snapshot", json!({})).await.unwrap();
     assert!(snap["ok"]["rows"].is_array(), "{snap}");
     let code = c.wait_closed(WAIT).await.unwrap();
@@ -445,6 +452,8 @@ async fn an_expired_device_is_refused_as_a_revoked_one() {
     assert!(mine(&s)["expires_at"].is_null(), "{s}");
     let mut c = dev.connect().await.unwrap();
     let mut live = dev.live(&mut c).await.unwrap();
+    // Never, in its hello too.
+    assert!(live.hello["expires_at"].is_null(), "{}", live.hello);
     let snap = live.request(&mut c, "snapshot", json!({})).await.unwrap();
     assert!(snap["ok"]["rows"].is_array(), "{snap}");
     c.close().await;

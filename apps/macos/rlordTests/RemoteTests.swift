@@ -40,6 +40,11 @@ final class RemoteShellTests: XCTestCase {
         XCTAssertFalse(ConnInfo(state: "unpaired", host: nil).paired)
         XCTAssertNil(ConnInfo.parse(#"{"event":"pane","stream":1,"type":"data","b":"x"}"#))
         XCTAssertNil(ConnInfo.parse(#"{"event":"hello","api":4}"#))
+        // `revoked` once the pairing's lifetime ended says `expired`.
+        XCTAssertEqual(
+            ConnInfo.parse(#"{"event":"conn","state":"revoked","host":"studio","expired":true}"#),
+            ConnInfo(state: "revoked", host: "studio", expired: true))
+        XCTAssertEqual(ConnInfo.parse(#"{"event":"conn","state":"revoked"}"#)?.expired, false)
     }
 
     func testTheRemotePageIsLockedToTheBundle() async throws {

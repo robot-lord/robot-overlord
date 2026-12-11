@@ -65,6 +65,9 @@ struct ConnInfo: Equatable {
     var state: String
     /// The computer's name, once paired.
     var host: String?
+    /// `revoked` because this Mac's pairing expired (the engine kept the
+    /// lifetime its hello gave).
+    var expired = false
 
     var paired: Bool { state != "unpaired" && state != "revoked" && host != nil }
 
@@ -74,7 +77,7 @@ struct ConnInfo: Equatable {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj["event"] as? String == "conn", let state = obj["state"] as? String
         else { return nil }
-        return ConnInfo(state: state, host: obj["host"] as? String)
+        return ConnInfo(state: state, host: obj["host"] as? String, expired: obj["expired"] as? Bool ?? false)
     }
 }
 
@@ -202,12 +205,13 @@ final class RemoteMode: TargetMode {
         engine?.pageMessage(json: #"{"app":"unpair"}"#)
     }
 
-    /// That computer no longer accepts this Mac (it unpaired or revoked it;
-    /// the engine has forgotten it): no engine or page until the user
-    /// pairs again or removes it, which the window's screen offers.
-    func showUnpaired(_ name: String) {
+    /// That computer no longer accepts this Mac (it unpaired or revoked it,
+    /// or the pairing expired; the engine has forgotten it): no engine or
+    /// page until the user pairs again or removes it, which the window's
+    /// screen offers.
+    func showUnpaired(_ name: String, expired: Bool) {
         stop()
-        show(.unpaired(name))
+        show(.unpaired(name, expired: expired))
     }
 
     private var unpaired: Bool {

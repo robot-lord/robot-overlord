@@ -130,6 +130,7 @@ fn record(device: &StaticKey, host: &StaticKey, label: &str) -> Record {
         rev: None,
         outbox: Outbox::default(),
         notified: vec![],
+        expires_at: None,
     }
 }
 
@@ -1002,6 +1003,54 @@ fn final_close_codes_stop_the_loop() {
     assert_eq!(w.last_conn(), "wrong_relay");
     w.advance(120_000);
     assert_eq!(w.dials.len(), 1);
+}
+
+/// The hello's `expires_at` is kept with the host's record; a 4403 once it
+/// has passed is `revoked` with `expired`, one before it plain `revoked`.
+#[test]
+fn a_revoke_after_the_hellos_expiry_says_expired() {
+    let soon = 1_700_000_000 + 3_600;
+    let world = |expires_at: Value| {
+        let mut w = World::paired();
+        w.host.hello_extra = json!({ "expires_at": expires_at });
+        w.foreground();
+        w.link_up(HostState::Online);
+        assert!(w.m.live());
+        w
+    };
+    // Kept, and dropped again by a hello that says never.
+    let mut w = world(json!(soon));
+    assert_eq!(w.saved().expires_at, Some(soon));
+    w.host.hello_extra = json!({ "expires_at": null });
+    w.closed(1006);
+    w.advance(1_000);
+    w.link_up(HostState::Online);
+    assert_eq!(w.saved().expires_at, None);
+    // Refused after it: expired.
+    let mut w = world(json!(soon));
+    w.now.wall = soon * 1000;
+    w.closed(close::NOT_ALLOWED);
+    let conn = w.page_events("conn").pop().unwrap();
+    assert_eq!(conn["state"], "revoked");
+    assert_eq!(conn["expired"], true);
+    assert!(
+        conn["detail"].as_str().unwrap().contains("expired"),
+        "{conn}"
+    );
+    assert!(w.disk.is_none());
+    // Refused before it (more than the clocks' slack), or with no
+    // lifetime: revoked.
+    for at in [json!(soon), Value::Null] {
+        let mut w = world(at.clone());
+        w.closed(close::NOT_ALLOWED);
+        let conn = w.page_events("conn").pop().unwrap();
+        assert_eq!(conn["state"], "revoked", "{at}");
+        assert!(conn.get("expired").is_none(), "{at}: {conn}");
+        assert!(conn["detail"]
+            .as_str()
+            .unwrap()
+            .contains("no longer paired"));
+    }
 }
 
 #[test]

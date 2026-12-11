@@ -6,7 +6,7 @@
 // them; this Mac's starts when first shown (looking it up starts its
 // plugin). What the app keeps: `servers.json` in its own folder (the
 // chosen server, each remote's id and name, and whether that computer
-// unpaired this Mac).
+// unpaired this Mac or the pairing expired).
 
 import AppKit
 
@@ -33,11 +33,15 @@ struct RemoteInfo: Codable, Equatable {
     /// with "Pair again" and "Remove" in place of its page (the user's
     /// call), until the user picks one.
     var unpaired = false
+    /// Unpaired because the pairing's lifetime ended (the screen says it
+    /// expired).
+    var expired = false
 
-    init(id: String, name: String, unpaired: Bool = false) {
+    init(id: String, name: String, unpaired: Bool = false, expired: Bool = false) {
         self.id = id
         self.name = name
         self.unpaired = unpaired
+        self.expired = expired
     }
 
     init(from decoder: Decoder) throws {
@@ -45,6 +49,7 @@ struct RemoteInfo: Codable, Equatable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         unpaired = try c.decodeIfPresent(Bool.self, forKey: .unpaired) ?? false
+        expired = try c.decodeIfPresent(Bool.self, forKey: .expired) ?? false
     }
 }
 
@@ -100,8 +105,9 @@ protocol RemoteTarget: TargetMode {
     /// Ask the computer to forget this Mac; its `conn` then says `unpaired`.
     func unpair()
     /// That computer no longer accepts this Mac: the engine and page stop,
-    /// and the window shows the unpaired screen (`Screen.unpaired`).
-    func showUnpaired(_ name: String)
+    /// and the window shows the unpaired screen (`Screen.unpaired`), saying
+    /// the pairing expired when it did.
+    func showUnpaired(_ name: String, expired: Bool)
     /// Everything of this remote goes: its engine, files, keys and data store.
     func forget()
 }
@@ -198,7 +204,7 @@ final class Servers: NSObject, NSMenuDelegate {
         // One unpaired from its side stays so (no engine, no page) until
         // the user pairs again or removes it.
         if let info = list.remotes.first(where: { $0.id == id }), info.unpaired {
-            r.showUnpaired(info.name)
+            r.showUnpaired(info.name, expired: info.expired)
         } else {
             r.start()
         }
@@ -329,13 +335,14 @@ final class Servers: NSObject, NSMenuDelegate {
             // The user's Unpair: it goes.
             drop(r.id)
         } else if gone, let i = listed {
-            // That computer revoked or unpaired this Mac from its side (the
-            // engine has forgotten it): kept, marked, until the user pairs
-            // again or removes it.
+            // That computer revoked or unpaired this Mac from its side, or
+            // the pairing expired (the engine has forgotten it): kept,
+            // marked, until the user pairs again or removes it.
             known.remove(r.id)
             list.remotes[i].unpaired = true
+            list.remotes[i].expired = c.expired
             list.save(listFile)
-            r.showUnpaired(list.remotes[i].name)
+            r.showUnpaired(list.remotes[i].name, expired: c.expired)
         } else if c.paired, let host = c.host {
             known.insert(r.id)
             if let i = listed {

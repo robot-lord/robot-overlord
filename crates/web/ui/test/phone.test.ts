@@ -101,6 +101,24 @@ describe("pairing", () => {
     });
   });
 
+  it("revoked once its lifetime ended: says the pairing expired", () => {
+    const p = run([
+      { event: "conn", state: "live", host: "laptop" },
+      { event: "conn", state: "revoked", expired: true },
+    ]);
+    expect(shown(p)).toBe("pair");
+    expect(p.pairing.value).toEqual({
+      kind: "start",
+      reason: "This device's pairing with laptop expired. Pair it again to use it.",
+    });
+    expect(connWords({ event: "conn", state: "revoked", host: "laptop", expired: true })).toBe(
+      "this device's pairing with laptop expired",
+    );
+    expect(connWords({ event: "conn", state: "revoked", host: "laptop" })).toBe(
+      "laptop no longer knows this device",
+    );
+  });
+
   it("unpaired after being paired: the first screen, no old reason", () => {
     const p = run([
       { event: "conn", state: "unpaired" },

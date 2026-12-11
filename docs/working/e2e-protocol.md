@@ -308,10 +308,12 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
    the device's stored static key, so a revoked or swapped device fails.
 2. The device's first frame: `{"event":"hello"}`. The host answers
    `{"event":"hello","version","api","rev","page":"<id>","device":"<id>",
-   "mailbox":"<id>"|null}` (`api`: the remote API level; `page`: the
-   device's id, the one its `page.report`s are kept under; `mailbox`: the
-   base64url 8-byte id of the mailbox the host holds for this device, null
-   when it holds none; see step 4), and after that
+   "mailbox":"<id>"|null,"expires_at":<s>|null}` (`api`: the remote API
+   level; `page`: the device's id, the one its `page.report`s are kept
+   under; `mailbox`: the base64url 8-byte id of the mailbox the host holds
+   for this device, null when it holds none; see step 4; `expires_at`:
+   when the host's pairing of this device ends, Unix seconds, null for
+   never; see "Expiry" in §5), and after that
    `{"event":"changed","rev"}` on every change of the daemon's state, and
    `{"event":"ui","cmd"}` for each overlord UI command that lands on this
    device (§5), and `{"event":"input","input"}` when the user switches
@@ -620,11 +622,15 @@ The daemon holds no keys and does no crypto.
   Times in the mirror (`paired_at`, `last_seen`, `expires`, `expires_at`)
   are Unix seconds; `last_seen` is null for a device never seen since
   pairing, `expires_at` for one that never expires.
-- **Expiry** is the host's alone and changes nothing on the wire: once
-  a device's `expires_at` passes, the plugin leaves it off the relay's
-  allow-list (`devices` above), drops its links and forgets its mailbox,
-  so the device gets 4403 exactly as for a revoke. The record stays,
-  reported with `expired: true`, until `revoke` removes it.
+- **Expiry** is the host's alone: once a device's `expires_at` passes,
+  the plugin leaves it off the relay's allow-list (`devices` above),
+  drops its links and forgets its mailbox, so the device gets 4403
+  exactly as for a revoke. The record stays, reported with `expired:
+  true`, until `revoke` removes it. The only thing on the wire is the
+  hello's `expires_at` (additive, within the API level): the engine keeps
+  it with the host's record, and a 4403 at or after it (its clock plus
+  60 s, for skew) is reported `revoked` with `expired: true`. No message
+  before the drop, so a device away at that moment still tells.
 - **The mirror.** The plugin reports with `web.remote_state {relay,
   connected, error, devices: [{id, name, paired_at, last_seen, linked,
   input, expires_at, expired}],

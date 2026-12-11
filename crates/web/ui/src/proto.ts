@@ -22,6 +22,11 @@ export interface Hello {
   panes?: PaneLimits;
   /** This device may type into panes (false: view only; a device's hello only). */
   input?: boolean;
+  /**
+   * When this device's pairing ends, Unix seconds (null: never; a device's
+   * hello only). The engine keeps it, to mark a later `revoked` `expired`.
+   */
+  expires_at?: number | null;
 }
 
 /** What a device's hello says of pane streams (credit is the host's to keep). */
@@ -649,6 +654,8 @@ export interface ConnEvent {
   relay?: string;
   /** One line more. */
   detail?: string;
+  /** `revoked` because the pairing's lifetime ended (the hello's `expires_at`). */
+  expired?: boolean;
 }
 
 export interface PairingEvent {

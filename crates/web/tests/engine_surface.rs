@@ -196,7 +196,9 @@ async fn a_phone_leaves_by_itself() {
 /// A phone paired for a while (the user's choice on the computer): once
 /// its time is up the host refuses it as it refuses a revoked one, so
 /// the engine says `revoked` and forgets the host, and the phone shows
-/// its unpaired screen; the computer still lists it, as expired.
+/// its unpaired screen. Its hello said when, so the engine adds
+/// `expired` and the phone says the pairing expired. The computer still
+/// lists it, as expired.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_phone_is_told_as_a_revoked_one() {
     let _g = LOCK.lock().await;
@@ -210,10 +212,11 @@ async fn an_expired_phone_is_told_as_a_revoked_one() {
     let id = device_id(&mut phone).await;
     phone.conn("revoked", LONG).await.unwrap();
     let c = last(&mut phone, "conn");
+    assert_eq!(c["expired"], true, "{c}");
     assert!(
         c["detail"]
             .as_str()
-            .is_some_and(|d| d.contains("no longer paired")),
+            .is_some_and(|d| d.contains("pairing with") && d.contains("expired")),
         "{c}"
     );
     assert!(rlord_e2e_client::store::host_files(dir.path()).is_empty());

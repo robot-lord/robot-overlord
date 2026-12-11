@@ -42,9 +42,9 @@ enum Screen: Equatable {
     case installing(String)
     /// Anything else: the CLI's own message, and `rlord web status`.
     case failed(String, detail: String)
-    /// A paired computer that unpaired or revoked this Mac from its side
-    /// (its name): pair again, or remove it.
-    case unpaired(String)
+    /// A paired computer that unpaired or revoked this Mac from its side,
+    /// or whose pairing expired (its name): pair again, or remove it.
+    case unpaired(String, expired: Bool = false)
 }
 
 /// A target's side of the window.

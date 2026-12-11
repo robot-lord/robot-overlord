@@ -926,6 +926,16 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
     Never an MCP tool or a remote op. Built: "The user's call 18" in
     Progress.
 
+## User's calls (2026-12-11)
+
+19. Replacing call 18's declined item: devices say their pairing
+    expired, the cheap way. The device learns its `expires_at` while
+    connected (the hello) and keeps it; a revoke at or after it reads as
+    expired: the Mac "<name>: this Mac's pairing expired." (Pair again,
+    Remove), the phone "This device's pairing with <name> expired." No
+    push from the host before the drop. Built: "The user's call 19" in
+    Progress.
+
 ## Progress
 
 ### Round A: local mode (branch `feat/mac-app`, from `feat/web-ui-6`)
@@ -1502,3 +1512,38 @@ dark and light, over the scratch `remote_stack`:
 `target/web-e2e/expiry-shots/web-devices-{dark,light}.png` and
 `web-devices-pairing-7d-{dark,light}.png`. The TUI's screen is checked
 by its drawn-text tests, not shot.
+
+### The user's call 19: devices say their pairing expired (branch `feat/mac-app`)
+
+- Host: the device's `hello` has `expires_at` (Unix seconds, null for
+  never; `remote/session.rs`). Additive within remote API 4; the hello
+  isn't in `remote_api.json` (that pins ops and snapshot keys), so the
+  web tests check it.
+- Engine (`crates/e2e-client`): `Record.expires_at` (serde default, so
+  old records read as never), updated and saved when a hello says
+  otherwise. On 4403, `expires_at <= now + 60 s` (`EXPIRY_SKEW_S`: the
+  host drops the link by its own clock) gives `Stop::Expired`: state
+  `revoked` as before, plus `expired: true` and a detail that says the
+  pairing expired. Consumers that don't know `expired` see a revoke.
+- Mac: `ConnInfo.expired`; `RemoteInfo.expired` in `servers.json` (set
+  with `unpaired`, so a relaunch keeps the wording); `Screen.unpaired(name,
+  expired:)` says "<name>: this Mac's pairing expired." with the same
+  Pair again and Remove. The Server menu still says "(unpaired)".
+- Phone page (`phone.ts`): the pair screen's reason "This device's
+  pairing with <name> expired. Pair it again to use it." and the header
+  "this device's pairing with <name> expired".
+
+Tests: the engine (`a_revoke_after_the_hellos_expiry_says_expired`:
+kept, cleared by a null hello, expired after it, revoked before it or
+with none), `remote.rs` (the hello says `expires_at`, null after pairing
+again), `engine_surface.rs` (the expired phone's `conn` has `expired`),
+vitest (`phone.test.ts`), Swift (`ConnInfo` parsing,
+`testAnExpiredPairingSaysSo`, the live
+`testAnExpiredComputerShowsTheUnpairedScreen` now expects the expired
+screen).
+
+Also: CI's `advisories` failed on RUSTSEC-2026-0626 (snow 0.10.0) and
+RUSTSEC-2026-0620 (curve25519-dalek 4.1.3). Fixed by updating, not by
+exceptions: snow 0.10.3 and the e2e pins it resolves (curve25519-dalek
+5.1, chacha20poly1305 0.11, sha2 0.11, getrandom 0.4); the mailbox moved
+to aead 0.6's `AeadInOut`. The vectors are unchanged.

@@ -1036,8 +1036,8 @@ Expires choice beside "Pair a device".
   stays paired: never (the default), 7 days, 1 month or 1 year in the
   Devices screens, any duration with `rlord relay pair --expires`. When
   that time is up this machine refuses the device as if you had revoked
-  it, at once even while it is connected, and the device shows it is no
-  longer paired. It stays in the Devices list as expired until you remove
+  it, at once even while it is connected, and the device shows that its
+  pairing expired. It stays in the Devices list as expired until you remove
   it. There is no extending: pair it again.
 - **What the relay sees:** your IP address and the device's, key
   fingerprints, when and how much you talk; never what you say, session

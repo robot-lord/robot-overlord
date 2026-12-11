@@ -159,8 +159,9 @@ struct ScreenView: View {
             title("Installing the web plugin…")
             ProgressView().controlSize(.small)
             if !out.isEmpty { detail(out) }
-        case .unpaired(let name):
-            Text("\(name) no longer accepts this Mac.").accessibilityIdentifier("screen.unpaired")
+        case .unpaired(let name, let expired):
+            Text(expired ? "\(name): this Mac's pairing expired." : "\(name) no longer accepts this Mac.")
+                .accessibilityIdentifier("screen.unpaired")
             HStack {
                 Button("Pair again", action: actions.pairAgain).accessibilityIdentifier("screen.pairAgain")
                 Button("Remove", action: actions.remove).accessibilityIdentifier("screen.remove")
