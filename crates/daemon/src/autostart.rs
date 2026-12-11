@@ -78,13 +78,15 @@ fn log_place() -> (PathBuf, bool) {
     log_place_in(&env, cfg!(target_os = "macos"))
 }
 
-/// `log_place`, given the environment. A data dir set elsewhere
-/// (`XDG_DATA_HOME`: a scratch or test rlord, a sandbox) takes its log
-/// with it, into its state dir if that is set too, else the data dir:
-/// never into the user's own log.
+/// `log_place`, given the environment. A data dir other than the default
+/// (`XDG_DATA_HOME` away from `~/.local/share`: a scratch or test rlord, a
+/// sandbox) takes its log with it, into its state dir if that is set too,
+/// else the data dir: never into the user's own log. `XDG_DATA_HOME` set
+/// to the default itself changes nothing.
 fn log_place_in(env: &dyn Fn(&str) -> Option<PathBuf>, macos: bool) -> (PathBuf, bool) {
     let own = |d: PathBuf| (d.join("robot-overlord/rlordd.log"), true);
-    if let Some(data) = env("XDG_DATA_HOME") {
+    let default_data = env("HOME").map(|h| h.join(".local/share"));
+    if let Some(data) = env("XDG_DATA_HOME").filter(|d| Some(d) != default_data.as_ref()) {
         return own(env("XDG_STATE_HOME").unwrap_or(data));
     }
     let place = if macos {
@@ -271,7 +273,9 @@ fn spawn_detached() -> Result<Child> {
 /// lock (`lock_holder`) is still starting: it gets `START_TIMEOUT` from
 /// then, and past that it is stuck (`HolderStuck`). A holder that can't be
 /// confirmed gets only `LOCK_HOLDER_GRACE`. A confirmed holder that exits
-/// meanwhile frees the lock: ours is spawned again (twice at most).
+/// meanwhile frees the lock: ours is spawned again (twice at most). With
+/// no child (the service manager starts the daemon), the holder is looked
+/// for each second: one still starting at the deadline is stuck too.
 fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Result<()> {
     let mut deadline = Instant::now() + START_TIMEOUT;
     // Once ours bowed out: the lock's holder, if confirmed.
@@ -279,6 +283,9 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
     let mut respawns = 0;
     // When to say we are waiting for a holder still starting.
     let mut say_at: Option<Instant> = None;
+    let mut said = false;
+    // (The service's daemon: when the holder was last looked for.)
+    let mut looked: Option<Instant> = None;
     loop {
         let pid = read_pid();
         // (Bounded: a daemon that accepts but never answers mustn't hang
@@ -302,15 +309,34 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
             }
             bowed_out = Some(holder);
         }
+        // Started by the service manager: say so once its daemon holds the
+        // lock (`lock_holder` runs `ps`: looked for each second only).
+        let waiting_on = match bowed_out {
+            Some(h) => h,
+            None if child.is_none() && !said => {
+                if looked.is_none_or(|t| t.elapsed() >= SAY_WAITING) {
+                    looked = Some(Instant::now());
+                    let h = lock_holder().filter(|&h| Some(h) != old);
+                    if h.is_some() && say_at.is_none() {
+                        say_at = Some(Instant::now() + SAY_WAITING);
+                    }
+                    h
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
         // Said only once the wait shows (two clients starting a daemon at
         // once is common, and over in moments).
-        if let (Some(Some(pid)), Some(at)) = (bowed_out, say_at) {
+        if let (Some(pid), Some(at)) = (waiting_on, say_at) {
             if Instant::now() >= at {
                 eprintln!(
                     "rlord: another rlord daemon (pid {pid}) holds the lock and is still \
                      starting; waiting for it"
                 );
                 say_at = None;
+                said = true;
             }
         }
         if let Some(Some(pid)) = bowed_out {
@@ -327,23 +353,50 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    match bowed_out {
-        Some(Some(pid)) if lock_holder() == Some(pid) => Err(HolderStuck {
+    match verdict(bowed_out, lock_holder(), old) {
+        Verdict::Stuck(pid) => Err(HolderStuck {
             pid,
             socket: socket.to_path_buf(),
         }
         .into()),
-        Some(_) => bail!(
+        Verdict::Foreign => bail!(
             "another process holds rlord's daemon lock ({}) but nothing answers on {}, and it \
              isn't an rlord daemon that is starting; see {}",
             lock_path().display(),
             socket.display(),
             log_path().display()
         ),
-        None => bail!(
+        Verdict::NotStarted => bail!(
             "daemon did not start within {START_TIMEOUT:?}; see {}",
             log_path().display()
         ),
+    }
+}
+
+/// Why `wait_for_new` gave up.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// A confirmed rlord daemon holds the lock and doesn't answer.
+    Stuck(i32),
+    /// Something holds the lock that isn't one.
+    Foreign,
+    /// No new daemon took the lock.
+    NotStarted,
+}
+
+/// `wait_for_new`'s verdict at its deadline: `bowed_out` (ours lost the
+/// lock, to this holder if confirmed), `holder` (`lock_holder` now),
+/// `old` (the daemon being replaced: never the one that is stuck). With
+/// no child of ours (the service manager's daemon, or ours still running
+/// and not answering), a confirmed holder other than `old` is stuck.
+fn verdict(bowed_out: Option<Option<i32>>, holder: Option<i32>, old: Option<i32>) -> Verdict {
+    match bowed_out {
+        Some(Some(pid)) if holder == Some(pid) => Verdict::Stuck(pid),
+        Some(_) => Verdict::Foreign,
+        None => match holder {
+            Some(pid) if Some(pid) != old => Verdict::Stuck(pid),
+            _ => Verdict::NotStarted,
+        },
     }
 }
 
@@ -680,12 +733,48 @@ mod tests {
             log_place_in(&both, true).0,
             PathBuf::from("/s/state/robot-overlord/rlordd.log")
         );
+        // The default data dir spelled out (a trailing slash too): the
+        // documented place.
+        for d in ["/h/.local/share", "/h/.local/share/"] {
+            let same = |k: &str| match k {
+                "HOME" => Some(PathBuf::from("/h")),
+                "XDG_DATA_HOME" => Some(PathBuf::from(d)),
+                _ => None,
+            };
+            assert_eq!(
+                log_place_in(&same, true).0,
+                PathBuf::from("/h/Library/Logs/rlordd.log")
+            );
+            assert_eq!(
+                log_place_in(&same, false).0,
+                PathBuf::from("/h/.local/state/robot-overlord/rlordd.log")
+            );
+        }
         // A state dir alone on macOS: the user's own log stays put.
         let state = env(&[("HOME", "/h"), ("XDG_STATE_HOME", "/s/state")]);
         assert_eq!(
             log_place_in(&state, true).0,
             PathBuf::from("/h/Library/Logs/rlordd.log")
         );
+    }
+
+    /// Who is stuck when the wait gives up: the holder ours lost to, or,
+    /// with no child of ours (a launchd or systemd unit starts the
+    /// daemon), the confirmed holder unless it is the daemon replaced.
+    #[test]
+    fn a_wait_that_gives_up_names_the_stuck_holder() {
+        use Verdict::*;
+        // Ours bowed out.
+        assert_eq!(verdict(Some(Some(7)), Some(7), None), Stuck(7));
+        assert_eq!(verdict(Some(Some(7)), None, None), Foreign);
+        assert_eq!(verdict(Some(None), Some(9), None), Foreign);
+        // The service manager's daemon (no child): it holds the lock and
+        // never answers.
+        assert_eq!(verdict(None, Some(9), Some(3)), Stuck(9));
+        assert_eq!(verdict(None, Some(9), None), Stuck(9));
+        // Only the old daemon, or nobody: nothing new started.
+        assert_eq!(verdict(None, Some(3), Some(3)), NotStarted);
+        assert_eq!(verdict(None, None, Some(3)), NotStarted);
     }
 
     #[test]

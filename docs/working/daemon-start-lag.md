@@ -77,16 +77,31 @@ every profile off and on, about 21 calls a session).
   it exits, and otherwise fails with `HolderStuck`; pings are bounded
   (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
   `STOP_TIMEOUT`, each only while it is still the holder) and starts
-  again, and SIGKILLs an old daemon that ignores SIGTERM.
+  again, and SIGKILLs an old daemon that ignores SIGTERM. With a launchd
+  or systemd unit (no child of ours to bow out), the wait looks for the
+  holder each second and a confirmed one other than the old daemon that
+  never answers is `HolderStuck` too (`verdict`, unit-tested; the real
+  launchd job is never touched).
+- `admin.reset` waits for the start's tmux pass (`wait_started`) before
+  its own: never two passes at once.
+- The overlord's bar after a light/dark flip (`overlord.style`) asks the
+  appearance fresh (`system_is_dark_fresh`, which refreshes the cache);
+  the 10 s cache serves only the overlay-open path.
 - Tests can't reach the user's server: `tmux::socket_name` resolves
   `rlord` (default or set) to `rlord-test-<pid>` in a test binary
   (`cfg!(test)`, or the exe is cargo's `<crate>-<16 hex>` in `deps/` or
   the build-dir `<hash>/out/`). A test in each crate (core, daemon, tui,
   rlord) fails otherwise. Checked: the whole suite, gated and not, with
   no `RLORD_TMUX_SOCKET` and a logging `tmux` first on PATH: 680 calls,
-  all on `rlord-test-*`, none on `rlord` or the default server.
-- Log: with `XDG_DATA_HOME` set, the daemon logs beside that data
-  (`log_place_in`; `cargo xtask dev-daemon` mirrors it).
+  all on `rlord-test-*`, none on `rlord` or the default server. The
+  fallback is exported into the test process's `RLORD_TMUX_SOCKET` (what
+  it spawns inherits it) and its server killed at exit (`atexit`).
+- Log: with `XDG_DATA_HOME` set to anything but `~/.local/share`, the
+  daemon logs beside that data (`log_place_in`; `cargo xtask dev-daemon`
+  mirrors it).
+- `change_profiles` logs a session's failure and goes on with the rest;
+  the whole-profile bar is marked (`@rlord-bar-sig`) only once the keys
+  are in it, and never while the bar is off.
 
 Error texts:
 
@@ -125,3 +140,10 @@ race under "Failure model"; the log path; the bar thread's batch).
   matches: `rlord reset` (refresh) repairs it.
 - `rlord reset` waits the full `START_TIMEOUT` before stopping a stuck
   holder.
+- `ProfileFiles::read` repeats `apply_profile`'s file and option-name
+  logic, and `change_profiles` runs its own `list-panes` beside
+  `sessions_now`'s: fold both together.
+- A session on the whole profile with its bar off is checked again (three
+  tmux calls) on every sync, since it is never marked.
+- With 70 ms spawns `rlord reset` is 4.4 s rather than 3.1 s: it now
+  waits for the start's pass instead of running beside it.

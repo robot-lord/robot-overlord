@@ -2470,12 +2470,7 @@ fn run_daemon() -> Result<()> {
         let pidfile = paths::pid_path();
         std::fs::write(&pidfile, std::process::id().to_string())?;
         tracing::info!(socket = %paths::socket_path().display(), db = %paths::db_path().display(), pid = std::process::id(), "rlordd starting");
-        {
-            let d = std::sync::Arc::clone(&daemon);
-            std::thread::Builder::new()
-                .name("startup-tmux".into())
-                .spawn(move || timed("tmux side of starting", || d.startup_tmux()))?;
-        }
+        daemon.spawn_startup_tmux()?;
         // Load every live session's sub-agent data in the background.
         rlord_daemon::warm::start(&daemon);
         rlord_daemon::summary::start(&daemon);

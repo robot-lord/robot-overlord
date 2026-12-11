@@ -650,8 +650,10 @@ pub fn color(cfg: &Config) -> String {
 
 /// Each overlord's tmux bar: viewed full screen it should be unmistakable,
 /// otherwise it looks like any session. Re-run when the theme changes
-/// (`overlord.style`). Two tmux calls, however many overlords.
+/// (`overlord.style`, after a light/dark flip: the appearance asked
+/// fresh, never cached). Two tmux calls, however many overlords.
 pub fn style(db: &Db, cfg: &Config) {
+    let dark = themes::system_is_dark_fresh();
     let live = tmux::session_names_checked().unwrap_or_default();
     let names: Vec<String> = all(db)
         .unwrap_or_default()
@@ -659,16 +661,20 @@ pub fn style(db: &Db, cfg: &Config) {
         .filter_map(|s| s.tmux_session)
         .filter(|t| live.contains(t))
         .collect();
-    let cmds: Vec<Vec<String>> = names.iter().flat_map(|n| style_cmds(cfg, n)).collect();
+    let cmds: Vec<Vec<String>> = names
+        .iter()
+        .flat_map(|n| style_cmds(cfg, n, dark))
+        .collect();
     if let Err(e) = tmux::run_batch(&cmds) {
         tracing::debug!(error = %e, "styling the overlord's session");
     }
 }
 
 /// `style` for the overlord on tmux session `name`, as commands for
-/// `tmux::run_batch` (`profile::sync` adds them to its own).
-pub fn style_cmds(cfg: &Config, name: &str) -> Vec<Vec<String>> {
-    let p = themes::resolve(&cfg.theme, themes::system_is_dark_cached());
+/// `tmux::run_batch` (`profile::sync` adds them to its own), in the
+/// light or dark theme as `dark` says.
+pub fn style_cmds(cfg: &Config, name: &str, dark: bool) -> Vec<Vec<String>> {
+    let p = themes::resolve(&cfg.theme, dark);
     let back = if cfg.tmux.back.trim().is_empty() {
         "M-d"
     } else {

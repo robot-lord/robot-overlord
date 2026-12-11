@@ -89,6 +89,9 @@ pub struct Daemon {
     /// What `nav_problems` last logged and said in the list about
     /// rlord's keys: each again only when it changes.
     nav_state: Mutex<NavState>,
+    /// The tmux side of starting (`spawn_startup_tmux`) still running,
+    /// and how `admin.reset` waits for it (`wait_started`).
+    starting: (Mutex<bool>, std::sync::Condvar),
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -142,6 +145,7 @@ impl Daemon {
             ui_view: Mutex::new(Value::Null),
             pending_ui: Mutex::new(None),
             nav_state: Mutex::new(NavState::default()),
+            starting: (Mutex::new(false), std::sync::Condvar::new()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -425,6 +429,34 @@ impl Daemon {
     /// calls whatever the number of sessions (`tmux::run_batch`); until
     /// they are done the list may show a session as running whose tmux has
     /// gone.
+    /// Run `startup_tmux` on its own thread, marked as running until it
+    /// ends (however it ends) for `wait_started`.
+    pub fn spawn_startup_tmux(self: &Arc<Self>) -> std::io::Result<()> {
+        /// Marks the start done when dropped (a panic included).
+        struct Done(Arc<Daemon>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                let (lock, cv) = &self.0.starting;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                cv.notify_all();
+            }
+        }
+        *self.starting.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let done = Done(Arc::clone(self));
+        std::thread::Builder::new()
+            .name("startup-tmux".into())
+            .spawn(move || timed("tmux side of starting", || done.0.startup_tmux()))
+            .map(|_| ())
+    }
+
+    /// Wait (up to `limit`) for the tmux side of starting to end: what
+    /// runs the same passes (`admin.reset`) runs after it, never beside it.
+    pub fn wait_started(&self, limit: std::time::Duration) {
+        let (lock, cv) = &self.starting;
+        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cv.wait_timeout_while(g, limit, |running| *running);
+    }
+
     pub fn startup_tmux(&self) {
         timed("name tmux sessions", || {
             if let Err(e) = methods::sync_tmux_names(&self.db()) {
@@ -1784,7 +1816,10 @@ mod tests {
     #[test]
     fn tests_never_reach_the_users_tmux() {
         assert!(tmux::in_test_binary());
-        assert_ne!(tmux::socket_name(), "rlord");
+        let name = tmux::socket_name();
+        assert_ne!(name, "rlord");
+        // What the tests spawn inherits it.
+        assert_eq!(std::env::var("RLORD_TMUX_SOCKET").ok(), Some(name));
     }
 
     /// A failed start shows as `error` (first in precedence) while it is

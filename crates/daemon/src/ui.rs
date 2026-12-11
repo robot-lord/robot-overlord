@@ -306,6 +306,9 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
 /// commands, resync session state with tmux, re-apply rlord's tmux config and
 /// key bindings, and restart the list (if it's open) so it starts fresh.
 pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
+    // On a daemon just started (`rlord reset` restarts it first): after
+    // its own tmux pass, not beside it.
+    d.wait_started(std::time::Duration::from_secs(120));
     hide_overlord(d);
     // `--rescan`: forget every transcript read position and recount
     // sub-agent totals from the transcripts (after parsing changes, or if

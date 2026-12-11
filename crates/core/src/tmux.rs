@@ -29,11 +29,37 @@ fn exact(name: &str) -> String {
 /// Every tmux rlord runs goes through here (`tmux_cmd`), so no test can
 /// reach the user's sessions, whatever it forgets to set.
 pub fn socket_name() -> String {
-    resolve_socket(
-        std::env::var("RLORD_TMUX_SOCKET").ok().as_deref(),
-        in_test_binary(),
-        std::process::id(),
-    )
+    let env = std::env::var("RLORD_TMUX_SOCKET").ok();
+    let name = resolve_socket(env.as_deref(), in_test_binary(), std::process::id());
+    if env.as_deref() != Some(name.as_str()) && name != REAL_SOCKET {
+        scratch_fallback(&name);
+    }
+    name
+}
+
+/// A test binary fell back to its scratch socket (`socket_name`): once,
+/// put it in the process's environment, so what the test spawns (an
+/// `rlord` it runs, a tmux job) uses it too, and kill that server when
+/// the test process exits.
+fn scratch_fallback(name: &str) {
+    static SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    extern "C" fn kill_scratch_server() {
+        if let Some(name) = SET.get() {
+            let _ = Command::new("tmux")
+                .args(["-L", name, "kill-server"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    SET.get_or_init(|| {
+        // (Test processes only: `resolve_socket` falls back nowhere else.)
+        std::env::set_var("RLORD_TMUX_SOCKET", name);
+        // SAFETY: registers a plain `extern "C"` function, run at exit.
+        unsafe { libc::atexit(kill_scratch_server) };
+        name.to_string()
+    });
 }
 
 /// `socket_name`, given `RLORD_TMUX_SOCKET`, whether this is a test
@@ -1395,11 +1421,10 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     let hints = crate::tmux_bar::inline_hints(bar.hints);
     let styled = format!("#[fg=colour245] {hints} #[default]");
     run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
-    // (Marked done before the checks below, which change nothing more
-    // when their profile hides the bar or the keys are already in it.)
-    run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
+    // Their profile hides the bar: respect it, and leave it unmarked
+    // (`BAR_SIG`), so the keys go in if the bar is turned on later.
     if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
-        return Ok(false); // their profile hides the bar: respect it
+        return Ok(false);
     }
     let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
     let right = right.trim_end_matches('\n');
@@ -1418,6 +1443,8 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
         let want = (len + visible_len(&hints) + 2).to_string();
         run(&["set-option", "-t", &t, "status-right-length", &want])?;
     }
+    // Marked done only once the keys are in the bar.
+    run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
     Ok(false)
 }
 
@@ -1609,14 +1636,17 @@ pub struct SessionNow {
 
 /// `sessions_now`' columns. The window's name last: the only one that
 /// could hold a tab.
-const NOW_FORMAT: &str = "#{session_name}\t#{window_id}\t#{pane_id}\t#{@rlord_pane}\t\
-                          #{automatic-rename}\t#{@rlord_profile}\t#{@rlord-bar-sig}\t\
-                          #{window_name}";
+fn now_format() -> String {
+    format!(
+        "#{{session_name}}\t#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t\
+         #{{automatic-rename}}\t#{{{PROFILE_ON}}}\t#{{{BAR_SIG}}}\t#{{window_name}}"
+    )
+}
 
 /// Every session on rlord's server as `SessionNow`, by session name: one
 /// tmux call. No server: none.
 pub fn sessions_now() -> Result<std::collections::HashMap<String, SessionNow>> {
-    match run(&["list-panes", "-a", "-F", NOW_FORMAT]) {
+    match run(&["list-panes", "-a", "-F", &now_format()]) {
         Ok(out) => Ok(parse_now(&out)),
         Err(e) if no_server(&e) => Ok(Default::default()),
         Err(e) => Err(e),
@@ -1625,14 +1655,14 @@ pub fn sessions_now() -> Result<std::collections::HashMap<String, SessionNow>> {
 
 /// One session as `SessionNow` (one tmux call); None when it is gone.
 pub fn session_now(name: &str) -> Result<Option<SessionNow>> {
-    match run(&["list-panes", "-s", "-t", &exact(name), "-F", NOW_FORMAT]) {
+    match run(&["list-panes", "-s", "-t", &exact(name), "-F", &now_format()]) {
         Ok(out) => Ok(parse_now(&out).remove(name)),
         Err(e) if no_server(&e) || format!("{e:#}").contains("can't find session") => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// `NOW_FORMAT` lines, one per pane, as one `SessionNow` per session: the
+/// `now_format` lines, one per pane, as one `SessionNow` per session: the
 /// agent's window is the pinned pane's (`@rlord_pane`), else that of the
 /// session's first pane.
 fn parse_now(out: &str) -> std::collections::HashMap<String, SessionNow> {
@@ -1653,11 +1683,7 @@ fn parse_now(out: &str) -> std::collections::HashMap<String, SessionNow> {
         *slot = (
             pinned,
             SessionNow {
-                profile: match profile {
-                    "keys" => ProfileMode::Keys,
-                    "" => ProfileMode::Off,
-                    _ => ProfileMode::Full,
-                },
+                profile: profile_mark(profile),
                 window: window.to_string(),
                 pane: pane.to_string(),
                 window_name: wname.to_string(),
@@ -2113,11 +2139,7 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
             windows: Vec::new(),
             first_pane: pane.to_string(),
             pinned: pinned.to_string(),
-            on: match on {
-                "keys" => ProfileMode::Keys,
-                "" => ProfileMode::Off,
-                _ => ProfileMode::Full,
-            },
+            on: profile_mark(on),
             set: set.to_string(),
             wset: wset.to_string(),
         });
@@ -2140,8 +2162,14 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
             if snames.is_empty() {
                 // (No record of what it set: an older rlord's. The old
                 // way, on its own, before anything else here is batched.)
-                run_batch(&std::mem::take(&mut batch))?;
-                profile_off(c.name)?;
+                // A failure is this session's alone: logged, and the
+                // rest go on.
+                let r = run_batch(&std::mem::take(&mut batch)).and_then(|_| profile_off(c.name));
+                if let Err(e) = r {
+                    tracing::warn!(session = c.name, error = %format!("{e:#}"), "turning a tmux profile off");
+                    failed.get_or_insert(e);
+                    continue;
+                }
             } else {
                 batch.push(cmd(&["set-option", "-qu", "-t", &t, BAR_SIG]));
                 for s in &snames {
@@ -2171,8 +2199,9 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
                     files.push((key, f));
                     files.len() - 1
                 }
-                // (The rest still runs; said at the end.)
+                // (The rest still runs.)
                 Err(e) => {
+                    tracing::warn!(session = c.name, error = %format!("{e:#}"), "reading the tmux profile");
                     failed.get_or_insert(e);
                     continue;
                 }
@@ -2206,7 +2235,9 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
         }
         batch.push(cmd(&["set-option", "-t", &t, "key-table", PROFILE_TABLE]));
     }
-    run_batch(&batch)?;
+    if let Err(e) = run_batch(&batch) {
+        failed.get_or_insert(e);
+    }
     failed.map_or(Ok(()), Err)
 }
 
@@ -2262,10 +2293,16 @@ pub fn profile_state(name: &str) -> ProfileMode {
         &format!("{}:", exact(name)),
         PROFILE_ON,
     ]);
-    match v.as_deref() {
-        Ok("keys") => ProfileMode::Keys,
-        Ok(v) if !v.is_empty() => ProfileMode::Full,
-        _ => ProfileMode::Off,
+    v.map(|v| profile_mark(&v)).unwrap_or(ProfileMode::Off)
+}
+
+/// A session's profile by its mark (`PROFILE_ON`): `keys`, none, or
+/// anything else (`full`; an older rlord's `1`) for the whole profile.
+fn profile_mark(mark: &str) -> ProfileMode {
+    match mark.trim() {
+        "keys" => ProfileMode::Keys,
+        "" => ProfileMode::Off,
+        _ => ProfileMode::Full,
     }
 }
 

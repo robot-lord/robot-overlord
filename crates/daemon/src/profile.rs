@@ -123,7 +123,11 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
         return Ok(());
     };
     let want = wanted(db, cfg, s)?;
-    let mut work = Work::default();
+    // (On the overlord's open path: the appearance as cached.)
+    let mut work = Work {
+        dark: rlord_core::themes::system_is_dark_cached(),
+        ..Default::default()
+    };
     work.plan(cfg, s, name, want, &now, refresh);
     work.run(cfg)
 }
@@ -143,6 +147,8 @@ struct Work<'a> {
     rebuilt: Vec<&'a str>,
     /// The key hints, worked out on first need (one tmux call).
     hints: Option<Vec<tmux_bar::Hint>>,
+    /// The system's appearance, for the overlord's bar.
+    dark: bool,
 }
 
 impl<'a> Work<'a> {
@@ -178,7 +184,8 @@ impl<'a> Work<'a> {
         // The overlord keeps its own bar (keys only never touches it), set
         // again each time (it follows the theme).
         if overlord {
-            self.batch.extend(overlord::style_cmds(cfg, name));
+            self.batch
+                .extend(overlord::style_cmds(cfg, name, self.dark));
             self.batch.extend(tmux::name_window_cmds(&window, &s.name));
             return;
         }
@@ -324,7 +331,10 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
             return;
         }
     };
-    let mut work = Work::default();
+    let mut work = Work {
+        dark: rlord_core::themes::system_is_dark_fresh(),
+        ..Default::default()
+    };
     for (s, want) in &plans {
         let Some(name) = s.tmux_session.as_deref() else {
             continue;
