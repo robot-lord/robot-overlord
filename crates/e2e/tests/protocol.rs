@@ -10,8 +10,8 @@ fn paired() -> (StaticKey, StaticKey, Session, Session) {
     let device = StaticKey::generate().unwrap();
     let qr = QrPayload::new(relay(), *host.public()).unwrap();
     let scanned = QrPayload::decode(&qr.encode()).unwrap();
-    let (ini, m1) = Initiator::pair(&scanned, &device, &scanned.relay, None).unwrap();
-    let (h, m2) = Responder::pair(&host, &qr, &relay(), &m1, None).unwrap();
+    let (ini, m1) = Initiator::pair(&scanned, &device, &scanned.relay).unwrap();
+    let (h, m2) = Responder::pair(&host, &qr, &relay(), &m1).unwrap();
     let d = ini.finish(&m2).unwrap();
     assert_eq!(d.short_code(), h.short_code());
     assert_eq!(h.remote_static, *device.public());
@@ -25,16 +25,16 @@ fn paired() -> (StaticKey, StaticKey, Session, Session) {
 }
 
 fn reconnect(host: &StaticKey, device: &StaticKey) -> (Session, Session) {
-    let (ini, k1) = Initiator::reconnect(device, host.public(), &relay(), None).unwrap();
-    let (he, k2) = Responder::reconnect(host, device.public(), &relay(), &k1, None).unwrap();
+    let (ini, k1) = Initiator::reconnect(device, host.public(), &relay()).unwrap();
+    let (he, k2) = Responder::reconnect(host, device.public(), &relay(), &k1).unwrap();
     let de = ini.finish(&k2).unwrap();
     (de.into_session().unwrap(), he.into_session().unwrap())
 }
 
 fn mailbox(host: &StaticKey, device: &StaticKey) -> (MailboxSession, MailboxSession) {
-    let (ini, m1) = Initiator::mailbox(device, host.public(), &relay(), None).unwrap();
+    let (ini, m1) = Initiator::mailbox(device, host.public(), &relay()).unwrap();
     assert_eq!(Kind::of_message(&m1).unwrap(), Kind::Mailbox);
-    let (he, m2) = Responder::mailbox(host, device.public(), &relay(), &m1, None).unwrap();
+    let (he, m2) = Responder::mailbox(host, device.public(), &relay(), &m1).unwrap();
     let de = ini.finish(&m2).unwrap();
     assert_eq!(de.kind(), Kind::Mailbox);
     (de.into_mailbox().unwrap(), he.into_mailbox().unwrap())
@@ -63,11 +63,11 @@ fn message_sizes() {
     let host = StaticKey::generate().unwrap();
     let device = StaticKey::generate().unwrap();
     let qr = QrPayload::new(relay(), *host.public()).unwrap();
-    let (ini, m1) = Initiator::pair(&qr, &device, &relay(), None).unwrap();
-    let (_, m2) = Responder::pair(&host, &qr, &relay(), &m1, None).unwrap();
+    let (ini, m1) = Initiator::pair(&qr, &device, &relay()).unwrap();
+    let (_, m2) = Responder::pair(&host, &qr, &relay(), &m1).unwrap();
     ini.finish(&m2).unwrap();
-    let (ini, k1) = Initiator::reconnect(&device, host.public(), &relay(), None).unwrap();
-    let (_, k2) = Responder::reconnect(&host, device.public(), &relay(), &k1, None).unwrap();
+    let (ini, k1) = Initiator::reconnect(&device, host.public(), &relay()).unwrap();
+    let (_, k2) = Responder::reconnect(&host, device.public(), &relay(), &k1).unwrap();
     ini.finish(&k2).unwrap();
     // 2 header + e 32 + s 32+16 + payload 1184+16
     assert_eq!(m1.len(), 2 + 32 + 48 + KEM_EK_LEN + 16);
@@ -101,8 +101,8 @@ fn in_place_and_batch() {
 #[test]
 fn rekey_keeps_both_sides_in_step() {
     let (host, device, _, _) = paired();
-    let (ini, k1) = Initiator::reconnect(&device, host.public(), &relay(), None).unwrap();
-    let (he, k2) = Responder::reconnect(&host, device.public(), &relay(), &k1, None).unwrap();
+    let (ini, k1) = Initiator::reconnect(&device, host.public(), &relay()).unwrap();
+    let (he, k2) = Responder::reconnect(&host, device.public(), &relay(), &k1).unwrap();
     let (mut d, mut h) = (
         ini.finish(&k2)
             .unwrap()
@@ -149,9 +149,9 @@ fn mailbox_round_trip_and_persistence() {
     let mut d = MailboxSession::import(&d.export().unwrap()).unwrap();
     assert_eq!(d.decrypt(&w).unwrap(), b"answer");
     // Live and mailbox handshakes don't mix.
-    let (ini, m1) = Initiator::mailbox(&device, host.public(), &relay(), None).unwrap();
-    assert!(Responder::reconnect(&host, device.public(), &relay(), &m1, None).is_err());
-    let (he, m2) = Responder::mailbox(&host, device.public(), &relay(), &m1, None).unwrap();
+    let (ini, m1) = Initiator::mailbox(&device, host.public(), &relay()).unwrap();
+    assert!(Responder::reconnect(&host, device.public(), &relay(), &m1).is_err());
+    let (he, m2) = Responder::mailbox(&host, device.public(), &relay(), &m1).unwrap();
     assert!(he.into_session().is_err());
     assert!(ini.finish(&m2).unwrap().into_mailbox().is_ok());
 }
@@ -160,8 +160,8 @@ fn mailbox_round_trip_and_persistence() {
 fn a_revoked_device_cannot_key_a_mailbox() {
     let (host, device, _, _) = paired();
     let other = StaticKey::generate().unwrap();
-    let (_, m1) = Initiator::mailbox(&device, host.public(), &relay(), None).unwrap();
-    assert!(Responder::mailbox(&host, other.public(), &relay(), &m1, None).is_err());
+    let (_, m1) = Initiator::mailbox(&device, host.public(), &relay()).unwrap();
+    assert!(Responder::mailbox(&host, other.public(), &relay(), &m1).is_err());
 }
 
 fn committed() -> serde_json::Value {

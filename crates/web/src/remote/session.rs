@@ -190,11 +190,7 @@ pub(crate) fn next_epoch() -> u64 {
 /// `MAX_LINKS`).
 fn link_fits(links: &HashMap<u32, Link>, fp: &[u8; 32]) -> bool {
     links.len() < MAX_LINKS
-        && links
-            .values()
-            .filter(|l| !l.pair && l.fp == *fp)
-            .count()
-            < LINKS_PER_DEVICE
+        && links.values().filter(|l| !l.pair && l.fp == *fp).count() < LINKS_PER_DEVICE
 }
 
 /// The reconnect links whose hello is overdue at `now` (`HELLO_WAIT`).
@@ -322,7 +318,7 @@ impl Actor {
             return self.drop_link(id, "bad device record");
         };
         let device = dev.id.clone();
-        match Responder::reconnect(&keys.host, &device_static, &keys.relay_id(), msg1, None) {
+        match Responder::reconnect(&keys.host, &device_static, &keys.relay_id(), msg1) {
             Ok((est, msg2)) => match est.into_session() {
                 Ok(session) => {
                     if let Some(l) = self.links.get_mut(&id) {
@@ -465,7 +461,7 @@ impl Actor {
         let Some(device_static) = dev.static_key() else {
             return;
         };
-        match Responder::mailbox(&keys.host, &device_static, &keys.relay_id(), &msg1, None)
+        match Responder::mailbox(&keys.host, &device_static, &keys.relay_id(), &msg1)
             .and_then(|(est, msg2)| est.into_mailbox().map(|m| (m, msg2)))
         {
             Ok((m, msg2)) => {
@@ -515,8 +511,8 @@ mod tests {
         let host = rlord_e2e::StaticKey::from_private([1; 32]);
         let dev = rlord_e2e::StaticKey::from_private([2; 32]);
         let r = rlord_e2e::RelayId::new("http://127.0.0.1", [0; 32]);
-        let (ini, m1) = rlord_e2e::Initiator::reconnect(&dev, host.public(), &r, None).unwrap();
-        let (he, m2) = Responder::reconnect(&host, dev.public(), &r, &m1, None).unwrap();
+        let (ini, m1) = rlord_e2e::Initiator::reconnect(&dev, host.public(), &r).unwrap();
+        let (he, m2) = Responder::reconnect(&host, dev.public(), &r, &m1).unwrap();
         ini.finish(&m2).unwrap();
         he.into_session().unwrap()
     }

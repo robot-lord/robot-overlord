@@ -1357,7 +1357,7 @@ impl Machine {
         let k = k.clone();
         let now = self.now.mono;
         let Some(up) = self.up() else { return };
-        let Ok((ini, m1)) = Initiator::reconnect(&k, &hs, &up.relay, None) else {
+        let Ok((ini, m1)) = Initiator::reconnect(&k, &hs, &up.relay) else {
             return;
         };
         up.sess = Sess::Hs {
@@ -1578,7 +1578,7 @@ impl Machine {
         if up.mb_keying.is_some() {
             return;
         }
-        let Ok((ini, m1)) = Initiator::mailbox(&k, &hs, &up.relay, None) else {
+        let Ok((ini, m1)) = Initiator::mailbox(&k, &hs, &up.relay) else {
             return;
         };
         up.mb_keying = Some(ini);
@@ -2138,7 +2138,7 @@ impl Machine {
         }) else {
             return;
         };
-        match Initiator::pair(&p.qr, &p.static_key, &up.relay, None) {
+        match Initiator::pair(&p.qr, &p.static_key, &up.relay) {
             Ok((ini, m1)) => {
                 up.sess = Sess::PairHs(ini);
                 self.send_live_raw(m1);

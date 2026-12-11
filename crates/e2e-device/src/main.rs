@@ -70,15 +70,14 @@ fn interop_host() -> Result<()> {
         let v: Value = serde_json::from_str(&line?)?;
         let e = |e: rlord_e2e::Error| anyhow::anyhow!("{e}");
         if let Some(m1) = v["pair"].as_str() {
-            let (est, m2) = Responder::pair(&host, &qr, &relay, &unb64(m1)?, None).map_err(e)?;
+            let (est, m2) = Responder::pair(&host, &qr, &relay, &unb64(m1)?).map_err(e)?;
             say(json!({"msg2": b64(&m2), "code": est.short_code()}))?;
             session = Some(est.into_session().map_err(e)?);
         } else if let Some(m1) = v["reconnect"].as_str() {
             let dev: [u8; 32] = unb64(v["device"].as_str().unwrap_or(""))?
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("device key"))?;
-            let (est, m2) =
-                Responder::reconnect(&host, &dev, &relay, &unb64(m1)?, None).map_err(e)?;
+            let (est, m2) = Responder::reconnect(&host, &dev, &relay, &unb64(m1)?).map_err(e)?;
             say(json!({"msg2": b64(&m2)}))?;
             session = Some(est.into_session().map_err(e)?);
         } else if let Some(f) = v["frame"].as_str() {

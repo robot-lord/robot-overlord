@@ -135,16 +135,16 @@ impl Parties {
         };
         let (ini, m1) = match kind {
             Kind::Mailbox => {
-                Initiator::mailbox(&self.device, self.host.public(), &self.relay, Some(d))
+                Initiator::mailbox_fixed(&self.device, self.host.public(), &self.relay, d)
             }
-            _ => Initiator::reconnect(&self.device, self.host.public(), &self.relay, Some(d)),
+            _ => Initiator::reconnect_fixed(&self.device, self.host.public(), &self.relay, d),
         }
         .map_err(e)?;
         let (he, m2) = match kind {
             Kind::Mailbox => {
-                Responder::mailbox(&self.host, self.device.public(), &self.relay, &m1, Some(hh))
+                Responder::mailbox_fixed(&self.host, self.device.public(), &self.relay, &m1, hh)
             }
-            _ => Responder::reconnect(&self.host, self.device.public(), &self.relay, &m1, Some(hh)),
+            _ => Responder::reconnect_fixed(&self.host, self.device.public(), &self.relay, &m1, hh),
         }
         .map_err(e)?;
         let de = ini.finish(&m2).map_err(e)?;
@@ -205,8 +205,8 @@ pub fn run(i: &Inputs) -> Result<Outputs, String> {
     let ph = fixed(&i.pair_host_ephemeral, &i.pair_kem_encaps_seed)?;
 
     // Pairing.
-    let (ini, m1) = Initiator::pair(&qr2, device, relay, Some(&pd)).map_err(e)?;
-    let (h_est, m2) = Responder::pair(host, &qr, relay, &m1, Some(&ph)).map_err(e)?;
+    let (ini, m1) = Initiator::pair_fixed(&qr2, device, relay, &pd).map_err(e)?;
+    let (h_est, m2) = Responder::pair_fixed(host, &qr, relay, &m1, &ph).map_err(e)?;
     let d_est = ini.finish(&m2).map_err(e)?;
     if d_est.handshake_hash != h_est.handshake_hash || h_est.remote_static != *device.public() {
         return Err("pairing mismatch".into());
@@ -410,45 +410,45 @@ fn failures(
         // fails on message 2 (the host cannot tell until no frame arrives).
         let mut wrong = qr2.clone();
         wrong.pairing_secret[0] ^= 1;
-        let (ini, m1) = Initiator::pair(&wrong, device, relay, Some(pd)).map_err(e)?;
-        let (_, m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
+        let (ini, m1) = Initiator::pair_fixed(&wrong, device, relay, pd).map_err(e)?;
+        let (_, m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
         failures.insert("pair_wrong_secret_device".into(), err(ini.finish(&m2)));
     }
     {
         // KEM ciphertext tampered in flight.
-        let (ini, m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
-        let (_, mut m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
+        let (ini, m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
+        let (_, mut m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
         m2[2 + 100] ^= 1;
         failures.insert("pair_wrong_kem_ct_device".into(), err(ini.finish(&m2)));
-        let (ini, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (ini, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let (_, mut k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         k2[2 + 7] ^= 0x80;
         failures.insert("kk_wrong_kem_ct_device".into(), err(ini.finish(&k2)));
     }
     {
         // A flipped bit in each message 1 and in message 2's Noise part.
-        let (_, mut m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
+        let (_, mut m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
         m1[40] ^= 1;
         failures.insert(
             "pair_tampered_msg1_host".into(),
-            err(Responder::pair(host, qr, relay, &m1, Some(ph))),
+            err(Responder::pair_fixed(host, qr, relay, &m1, ph)),
         );
-        let (ini, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (ini, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let mut t1 = k1.clone();
         t1[2 + 32 + 5] ^= 1;
         failures.insert(
             "kk_tampered_msg1_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &t1,
-                Some(kh),
+                kh,
             )),
         );
         let (_, mut k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         let last = k2.len() - 1;
         k2[last] ^= 1;
         failures.insert("kk_tampered_msg2_device".into(), err(ini.finish(&k2)));
@@ -457,46 +457,46 @@ fn failures(
         // Relay pin: the device's connection reached a relay with another
         // identity. The host (on the real relay) rejects message 1; had a
         // message 2 come back, the device would reject it too.
-        let (_, m1) = Initiator::pair(qr2, device, rogue, Some(pd)).map_err(e)?;
+        let (_, m1) = Initiator::pair_fixed(qr2, device, rogue, pd).map_err(e)?;
         failures.insert(
             "pair_other_relay_host".into(),
-            err(Responder::pair(host, qr, relay, &m1, Some(ph))),
+            err(Responder::pair_fixed(host, qr, relay, &m1, ph)),
         );
-        let (_, m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
-        let (_, m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
-        let (ini_rogue, _) = Initiator::pair(qr2, device, rogue, Some(pd)).map_err(e)?;
+        let (_, m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
+        let (_, m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
+        let (ini_rogue, _) = Initiator::pair_fixed(qr2, device, rogue, pd).map_err(e)?;
         failures.insert("pair_other_relay_device".into(), err(ini_rogue.finish(&m2)));
-        let (_, k1) = Initiator::reconnect(device, host.public(), rogue, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), rogue, kd).map_err(e)?;
         failures.insert(
             "kk_other_relay_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &k1,
-                Some(kh),
+                kh,
             )),
         );
-        let (_, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let (_, k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         let (ini_rogue, _) =
-            Initiator::reconnect(device, host.public(), rogue, Some(kd)).map_err(e)?;
+            Initiator::reconnect_fixed(device, host.public(), rogue, kd).map_err(e)?;
         failures.insert("kk_other_relay_device".into(), err(ini_rogue.finish(&k2)));
     }
     {
         // Revoked device: the host no longer knows its key, so it answers
         // only for another device key.
         let other = StaticKey::from_private([7u8; 32]);
-        let (_, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         failures.insert(
             "kk_revoked_device_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 other.public(),
                 relay,
                 &k1,
-                Some(kh),
+                kh,
             )),
         );
     }
@@ -504,19 +504,19 @@ fn failures(
         // Wrong kind: a mailbox message 1 given to the reconnect answer, and
         // a reconnect message 2 given to a mailbox initiator; a mailbox
         // handshake made into a live session and the other way round.
-        let (_, mb1) = Initiator::mailbox(device, host.public(), relay, Some(&p.md)).map_err(e)?;
+        let (_, mb1) = Initiator::mailbox_fixed(device, host.public(), relay, &p.md).map_err(e)?;
         failures.insert(
             "kk_wrong_kind_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &mb1,
-                Some(kh),
+                kh,
             )),
         );
         let (_, _, _, k2) = p.known(Kind::Reconnect)?;
-        let (ini, _) = Initiator::mailbox(device, host.public(), relay, Some(&p.md)).map_err(e)?;
+        let (ini, _) = Initiator::mailbox_fixed(device, host.public(), relay, &p.md).map_err(e)?;
         failures.insert("mailbox_wrong_kind_device".into(), err(ini.finish(&k2)));
         let (d, _, _, _) = p.known(Kind::Mailbox)?;
         failures.insert("mailbox_as_live".into(), err(d.into_session()));

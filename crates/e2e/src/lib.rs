@@ -34,7 +34,9 @@ pub mod stream;
 #[cfg(feature = "vectors")]
 pub mod vectors;
 
-pub use handshake::{Established, FixedRandom, Initiator, Kind, Responder};
+#[cfg(feature = "vectors")]
+pub use handshake::FixedRandom;
+pub use handshake::{Established, Initiator, Kind, Responder};
 pub use kem::{KEM_BACKEND, KEM_CT_LEN, KEM_EK_LEN};
 pub use mailbox::{MailboxSession, MAILBOX_EXPORT_LEN, MAX_SKIP};
 pub use qr::QrPayload;

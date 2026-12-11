@@ -558,7 +558,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     c.send_live(m1.clone()).await.unwrap();
@@ -586,7 +585,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     m1[40] ^= 1;
@@ -994,8 +992,7 @@ async fn a_device_keying_mailboxes_without_end_loses_its_link() {
     let host = flood.host.as_ref().unwrap().static_key;
     let mut sent = 0;
     for _ in 0..80 {
-        let (_, m1) =
-            rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay, None).unwrap();
+        let (_, m1) = rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay).unwrap();
         let ev = json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)});
         if lf.send_json(&mut cf, &ev).await.is_err() {
             break;
