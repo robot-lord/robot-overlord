@@ -52,6 +52,20 @@ async function until<T>(what: string, f: () => Maybe<T> | Promise<Maybe<T>>, ms 
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Waits (up to `ms`) for two screens to show the same text: a fresh open
+ * draws a moment after its answer. The caller then compares them.
+ */
+async function settle(a: HeadlessScreen, b: HeadlessScreen, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  for (;;) {
+    await a.flush();
+    await b.flush();
+    if (a.text() === b.text() || Date.now() > end) return;
+    await sleep(100);
+  }
+}
+
 /** A headless xterm.js as the pane link's screen; its text as the user sees it. */
 class HeadlessScreen implements Screen {
   readonly term: Terminal;
@@ -315,8 +329,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     await sleep(1500);
     await a.screen.flush();
     const b = await open(MAIN, 48, 26);
-    await sleep(1500);
-    await b.screen.flush();
+    await settle(a.screen, b.screen);
     expect(b.screen.text()).toBe(a.screen.text());
     b.link.stop();
     // Back to the phone's size for what follows.
@@ -342,8 +355,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     await sleep(1000);
     await a.screen.flush();
     const b = await open(MAIN);
-    await sleep(1500);
-    await b.screen.flush();
+    await settle(a.screen, b.screen);
     expect(a.screen.text()).toBe(b.screen.text());
     b.link.stop();
   });
