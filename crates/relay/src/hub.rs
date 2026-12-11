@@ -1440,10 +1440,8 @@ mod tests {
         }
         assert!(!d.killed());
         // Not reading, but acknowledging what it never read.
-        let mut sent = 3 * fits as u64;
-        for _ in 0..fits {
+        for sent in (3 * fits as u64 + 1..).take(fits) {
             to_device(&hub, &h, dfp, payload.clone());
-            sent += 1;
             let ack = ToRelay::Ack {
                 n: sent,
                 seq: sent,
