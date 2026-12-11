@@ -1002,4 +1002,3 @@ document.
 - A browser client.
 - Android.
 - A change to the QR format or the Noise prologue.
-```
