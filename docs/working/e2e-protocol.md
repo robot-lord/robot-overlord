@@ -173,8 +173,9 @@ frame parses without knowing its lane in advance.)
   last `devices` the host sent, stored), else 4403. It belongs to its
   host's account.
 - **Pairing devices.** Admitted only for an open rendezvous of a connected
-  host; one pairing link at a time per rendezvous; the third attempt
-  closes the rendezvous; it expires after its `ttl`.
+  host; one pairing link at a time per rendezvous; at most three
+  attempts (`rendezvous_attempts`): the rendezvous is closed once the
+  third has ended; it expires after its `ttl`.
 - **Links.** While a host and one of its devices (or a pairing device) are
   both connected, the relay gives the pair a link id (never reused while
   the relay runs, even across a host's reconnects) and tells the host
@@ -304,7 +305,8 @@ request id (§4).
    reject, 120 s without an answer, or the link ending first:
    `{"event":"pair","state":"rejected"}`, nothing stored.
 5. A pairing link that ends before its first transport frame decrypts
-   counts as a failed attempt; the third closes the rendezvous.
+   counts as a failed attempt; once three have failed, the host closes
+   the rendezvous.
 
 The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 
