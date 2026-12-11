@@ -273,9 +273,29 @@ async fn resize_reaches_the_agent_and_close_leaves_no_view() {
         .await
         .unwrap();
     wait_for("pinned again", || window_size("rp_alpha") == "60x30").await;
-    // The agent got SIGWINCH (bash runs the trap once its read returns).
-    l.pane_send(&mut c, 1, b"after the resize\r").await.unwrap();
-    see(&mut c, &mut l, 1, "size:30 60").await;
+    // The agent gets SIGWINCH (bash runs the trap once its read returns).
+    // tmux sets the pane's tty size a moment after the window's (it
+    // batches resizes), so a line typed at once can see the old size:
+    // type again until the trap reports the new one.
+    let line = b"after the resize\r";
+    let mut typed = 0;
+    loop {
+        l.pane_send(&mut c, 1, line).await.unwrap();
+        typed += line.len();
+        let got = l
+            .pane_wait(&mut c, 1, true, Duration::from_secs(1), |b| {
+                text(b).contains("size:30 60")
+            })
+            .await;
+        if got.is_ok() {
+            break;
+        }
+        assert!(
+            typed < line.len() * 10,
+            "never size:30 60: {:?}",
+            text(&l_data(&l, 1))
+        );
+    }
     l.pane_event(&mut c, 1, "close", json!({})).await.unwrap();
     let ev = l.event(&mut c, "pane", WAIT).await.unwrap();
     assert_eq!(ev["type"], "closed");
@@ -284,7 +304,7 @@ async fn resize_reaches_the_agent_and_close_leaves_no_view() {
     // Its id may be used again once closed.
     let a = open(&mut c, &mut l, 1, "alpha", 54, 20).await;
     assert_eq!(a["ok"]["stream"], 1, "{a}");
-    assert!(audit().contains(&format!("{} pane close alpha in=17 out=", dev.id())));
+    assert!(audit().contains(&format!("{} pane close alpha in={typed} out=", dev.id())));
 }
 
 #[tokio::test(flavor = "multi_thread")]
