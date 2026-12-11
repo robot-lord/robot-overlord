@@ -1463,7 +1463,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "robot-overlord"
-version = "1.26.0"
+version = "1.26.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-core"
-version = "1.26.0"
+version = "1.26.2"
 dependencies = [
  "anyhow",
  "grep-matcher",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-daemon"
-version = "1.26.0"
+version = "1.26.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "robot-overlord-tui"
-version = "1.26.0"
+version = "1.26.2"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
