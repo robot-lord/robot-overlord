@@ -1490,3 +1490,15 @@ engine says `revoked` and forgets the host), the TUI (`e`, the list,
 testAnExpiredComputerShowsTheUnpairedScreen` (paired for 15 s: the
 unpaired screen, the host's record expired, Remove).
 
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1440), `web check` (290), `web e2e` (44), `app test-e2e` (phone
+7, Mac ops 4, Mac page in Chromium 5), `app test-ios`, `app test-mac
+--only rlordTests` (71, the new live test among them). The screen was
+locked, so `app test-mac --ui` didn't run (owed, as for calls 16 and
+17). Shots of the page's Devices modal (the Expires choice, a device
+expiring in 6 days, an expired one with Remove; a 7-day pairing code),
+dark and light, over the scratch `remote_stack`:
+`target/web-e2e/expiry-shots/web-devices-{dark,light}.png` and
+`web-devices-pairing-7d-{dark,light}.png`. The TUI's screen is checked
+by its drawn-text tests, not shot.
