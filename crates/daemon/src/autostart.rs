@@ -29,6 +29,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const LOCK_HOLDER_GRACE: Duration = Duration::from_secs(3);
 /// How long a ping while waiting for a new daemon may take.
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a wait for a lock holder still starting goes unsaid.
+const SAY_WAITING: Duration = Duration::from_secs(1);
 
 /// The daemon holding the instance lock is a live `rlord daemon` for
 /// this data dir (`lock_holder`), but hasn't answered on the socket
@@ -275,6 +277,8 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
     // Once ours bowed out: the lock's holder, if confirmed.
     let mut bowed_out: Option<Option<i32>> = None;
     let mut respawns = 0;
+    // When to say we are waiting for a holder still starting.
+    let mut say_at: Option<Instant> = None;
     loop {
         let pid = read_pid();
         // (Bounded: a daemon that accepts but never answers mustn't hang
@@ -290,16 +294,24 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
         {
             let holder = lock_holder();
             match holder {
-                Some(pid) => {
-                    eprintln!(
-                        "rlord: another rlord daemon (pid {pid}) holds the lock and is still \
-                         starting; waiting for it"
-                    );
+                Some(_) => {
                     deadline = Instant::now() + START_TIMEOUT;
+                    say_at = Some(Instant::now() + SAY_WAITING);
                 }
                 None => deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE),
             }
             bowed_out = Some(holder);
+        }
+        // Said only once the wait shows (two clients starting a daemon at
+        // once is common, and over in moments).
+        if let (Some(Some(pid)), Some(at)) = (bowed_out, say_at) {
+            if Instant::now() >= at {
+                eprintln!(
+                    "rlord: another rlord daemon (pid {pid}) holds the lock and is still \
+                     starting; waiting for it"
+                );
+                say_at = None;
+            }
         }
         if let Some(Some(pid)) = bowed_out {
             if !alive(pid) && respawns < 2 {
