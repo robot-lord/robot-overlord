@@ -2288,6 +2288,50 @@ fn overlord_ask_from_a_device_unless_view_only() {
     assert!(method_error(&got).contains("nothing to send"), "{got}");
 }
 
+/// The describe-a-session and code-folder forms' requests from a paired
+/// device reach their methods, but never from a device the user made
+/// view-only: each is text delivered to the overlord, as `overlord.ask` is.
+#[test]
+fn overlord_requests_from_a_device_unless_view_only() {
+    let r = start();
+    let requests = [
+        (
+            "overlord.new_session",
+            json!({"description": "a thing", "project": "/tmp"}),
+        ),
+        (
+            "overlord.setup_request",
+            json!({"description": "my code is in ~/src"}),
+        ),
+    ];
+    // Past the allow-list (no overlord here: they fail at their method).
+    for (o, args) in &requests {
+        let got = op_remote(&r.sock, PHONE, o, args.clone());
+        assert_ne!(
+            got["error"]["code"],
+            plugin::RPC_ERR_NOT_ALLOWED,
+            "{o}: {got}"
+        );
+        method_error(&got);
+    }
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    for (o, args) in &requests {
+        let m = not_allowed(&op_remote(&r.sock, PHONE, o, args.clone()));
+        assert!(m.contains("view-only"), "{o}: {m}");
+        // A page still reaches it.
+        let got = op(&r.sock, o, args.clone());
+        assert_ne!(
+            got["error"]["code"],
+            plugin::RPC_ERR_NOT_ALLOWED,
+            "{o}: {got}"
+        );
+        method_error(&got);
+    }
+}
+
 /// The desktop page's look-ups and the code-folder form, from a paired
 /// device (API 4, the Mac app's remote page): the keys, the theme, the
 /// form's look-up as a page gets them, and the form's request reaching its

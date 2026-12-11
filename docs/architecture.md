@@ -1784,7 +1784,9 @@ look-up); anything else is deduplicated by request id.
 overlord's too, by its id) as text, read from its transcript (at most 50
 messages of 4 KiB), for the phone's Transcript tab. `overlord.ask` is
 remote again from `api` 4 (the Mac app's page sends forms with it); a
-view-only device is refused it (`not_allowed`), as its keys are. A device's `hello` carries `api`, the
+view-only device is refused it (`not_allowed`), as its keys are, and so
+are `overlord.new_session` and `overlord.setup_request` (text for the
+overlord too). A device's `hello` carries `api`, the
 remote API level (`web::API`, from `web.hello`'s answer): the ops, the
 snapshot and the `ui` commands as a device sees them. Within a level
 they only grow; `web_api.rs` pins the remote ops and snapshot keys

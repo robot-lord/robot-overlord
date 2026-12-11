@@ -447,16 +447,16 @@ pub fn call(d: &Daemon, params: &Value) -> Result<Value> {
             "pane.open is a paired device's: a page opens a pane on its pane socket".into(),
         )
         .into()),
-        // The "tell the overlord" box types into its pane: not for a
-        // device the user made view-only.
-        ("overlord.ask", Via::Remote(device))
-            if !control::who(d, Surface::Device(device.into())).input =>
-        {
-            Err(NotAllowed(
-                "overlord.ask: this device is view-only: it can't type to the overlord".into(),
-            )
-            .into())
-        }
+        // The "tell the overlord" box types into its pane, and the two
+        // forms' requests are text delivered to it (`ask::deliver`): not
+        // for a device the user made view-only.
+        (
+            "overlord.ask" | "overlord.new_session" | "overlord.setup_request",
+            Via::Remote(device),
+        ) if !control::who(d, Surface::Device(device.into())).input => Err(NotAllowed(format!(
+            "{op}: this device is view-only: it can't type to the overlord"
+        ))
+        .into()),
         ("pane.take", Via::Remote(device)) => {
             control::take(d, control::who(d, Surface::Device(device.into())), &args)
         }
