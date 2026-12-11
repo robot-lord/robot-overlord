@@ -73,7 +73,7 @@ every profile off and on, about 21 calls a session).
 - Reset race: `daemon.lock` holds the holder's pid (opened without
   truncating, written right after `flock`). `wait_for_new` confirms a
   holder (`lock_holder`: live `rlord daemon`, started before the pid was
-  written) and waits `START_TIMEOUT` for it, says so on stderr, respawns if
+  written) and waits `START_TIMEOUT` for it, says so on stderr after 1 s, respawns if
   it exits, and otherwise fails with `HolderStuck`; pings are bounded
   (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
   `STOP_TIMEOUT`, each only while it is still the holder) and starts
