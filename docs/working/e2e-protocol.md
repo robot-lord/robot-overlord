@@ -286,7 +286,9 @@ request id (§4).
    `{"event":"pair","name":"…","key":"<its relay public key>"}`. When it
    decrypts the host checks the key's fingerprint is the link's `device`
    (else the relay swapped something: drop), clips the name (40
-   characters, control characters removed), and answers
+   characters; control characters, Unicode format characters such as
+   bidi overrides and zero-width ones, line and paragraph separators,
+   private use and noncharacters removed), and answers
    `{"event":"pair","state":"waiting","code":"123456"}`. The device shows
    the same six digits (`short_code`).
 4. The user confirms on the host (CLI, TUI or local page). The host stores
