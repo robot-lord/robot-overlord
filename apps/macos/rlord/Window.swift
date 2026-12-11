@@ -13,6 +13,13 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private var mode: TargetMode?
     private var shown: NSView?
     private var titleWatch: NSKeyValueObservation?
+    /// What the Server menu chose, under the title: "This Mac" or the
+    /// computer's name.
+    var server: String = "" {
+        didSet { window.subtitle = server }
+    }
+    /// The screens' "Pair with another computer…" (Servers.swift).
+    var onPair: (() -> Void)?
 
     override init() {
         window = NSWindow(
@@ -30,8 +37,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.tabbingMode = .disallowed
     }
 
-    func show(_ mode: TargetMode) {
-        self.mode?.onChange = nil
+    func show(_ mode: TargetMode, server: String = "") {
+        self.server = server
+        if self.mode !== mode { self.mode?.onChange = nil }
         self.mode = mode
         mode.onChange = { [weak self] in self?.refresh() }
         refresh()
@@ -70,7 +78,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
         ScreenActions(
             retry: { mode.retry() },
             choose: { [weak self] in self?.chooseRlord(mode) },
-            installPlugin: { (mode as? LocalMode)?.installPlugin() })
+            installPlugin: { (mode as? LocalMode)?.installPlugin() },
+            pair: { [weak self] in self?.onPair?() })
     }
 
     private func chooseRlord(_ mode: TargetMode) {
@@ -92,6 +101,7 @@ struct ScreenActions {
     var retry: () -> Void
     var choose: () -> Void
     var installPlugin: () -> Void
+    var pair: () -> Void
 }
 
 /// The shell's own screens: what's wrong, and the one step that fixes it.
@@ -124,6 +134,9 @@ struct ScreenView: View {
                 Button("Choose…", action: actions.choose).accessibilityIdentifier("screen.choose")
                 Button("Try again", action: actions.retry).accessibilityIdentifier("screen.retry")
             }
+            Text("Or use rlord on another computer from this Mac.").foregroundStyle(.secondary)
+            Button("Pair with another computer…", action: actions.pair)
+                .accessibilityIdentifier("screen.pair")
             detail("Looked in:\n" + tried.joined(separator: "\n"))
         case .noPlugin(let why):
             title("Install the web plugin")

@@ -65,8 +65,11 @@ struct PageNotice: Equatable {
     /// Where its click goes: the page's own route (`#/s/<id>`, `#/overlord`).
     var route: String
 
-    /// The identifier the OS keeps it under.
-    var identifier: String { "rlord-\(id)" }
+    /// The identifier the OS keeps it under (per server: two computers may
+    /// have a session of the same id).
+    func identifier(server: String) -> String {
+        server == Target.local.key ? "rlord-\(id)" : "rlord-\(server)-\(id)"
+    }
 
     /// A page route, and nothing else (a click hands it back to the page).
     static func isRoute(_ s: String) -> Bool {
@@ -94,13 +97,51 @@ func settingsAnswer(_ state: NotifyState) -> [String: Any] {
     ["platform": "macos", "keys": "all", "notify": state.rawValue]
 }
 
+/// What the Dock counts: every server's.
+func badgeSum(_ counts: [String: Int]) -> Int {
+    min(counts.values.reduce(0) { $0 + max(0, $1) }, 99_999)
+}
+
+/// One server's bridge to the app's natives.
+@MainActor
+final class ServerNative: Native {
+    let server: String
+    let app: AppNative
+
+    init(server: String, app: AppNative) {
+        self.server = server
+        self.app = app
+    }
+
+    func badge(_ count: Int) { app.badge(count, server: server) }
+    func notify(_ notice: PageNotice) { app.notify(notice, server: server) }
+    func notifyState() async -> NotifyState { await app.notifyState() }
+    func askToNotify() async -> NotifyState { await app.askToNotify() }
+    func copy(_ text: String) { app.copy(text) }
+}
+
+/// The answer to a shell message both pages send (`rlordShell`); nil for
+/// those with no answer. `reauth` is the caller's (local mode only).
+@MainActor
+func serveShell(_ m: ShellMessage, native: Native) async -> Any? {
+    switch m {
+    case .settings: return settingsAnswer(await native.notifyState())
+    case .askNotify: return settingsAnswer(await native.askToNotify())
+    case .badge(let n): native.badge(n)
+    case .notify(let n): native.notify(n)
+    case .copy(let t): native.copy(t)
+    case .reauth: break
+    }
+    return nil
+}
+
 /// The Dock's label for a count: nothing at zero.
 func badgeLabel(_ count: Int) -> String? {
     count > 0 ? String(count) : nil
 }
 
-/// What the bridge does natively. The app's is `AppNative.shared`; tests
-/// give their own.
+/// What the bridge does natively, for one server's page. The app's are
+/// `AppNative.shared.native(for:)`; tests give their own.
 @MainActor
 protocol Native: AnyObject {
     func badge(_ count: Int)
@@ -111,14 +152,23 @@ protocol Native: AnyObject {
     func copy(_ text: String)
 }
 
-/// The Dock, the notification centre and the pasteboard.
+/// The Dock, the notification centre and the pasteboard, for every
+/// server's page: the Dock shows what needs you on all of them, and a
+/// notification's click goes back to the server it came from.
 @MainActor
-final class AppNative: NSObject, Native, UNUserNotificationCenterDelegate {
+final class AppNative: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AppNative()
 
-    /// A notification's click: the route to open (the app brings the window
-    /// forward and hands it to the page).
-    var onOpen: ((String) -> Void)?
+    /// A notification's click: the server and the route to open (the app
+    /// shows that server, brings the window forward and hands the route to
+    /// the page).
+    var onOpen: ((_ route: String, _ server: String) -> Void)?
+
+    /// Each server's count (its page's `badge`).
+    private var counts: [String: Int] = [:]
+
+    /// The bridge for one server's page (`server`: its `Target.key`).
+    func native(for server: String) -> Native { ServerNative(server: server, app: self) }
 
     private var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
 
@@ -128,17 +178,20 @@ final class AppNative: NSObject, Native, UNUserNotificationCenterDelegate {
         center.delegate = self
     }
 
-    func badge(_ count: Int) {
-        NSApp.dockTile.badgeLabel = badgeLabel(count)
+    /// One server's count; the Dock shows the sum.
+    func badge(_ count: Int, server: String) {
+        counts[server] = count > 0 ? count : nil
+        NSApp.dockTile.badgeLabel = badgeLabel(badgeSum(counts))
     }
 
-    func notify(_ n: PageNotice) {
+    func notify(_ n: PageNotice, server: String) {
         let content = UNMutableNotificationContent()
         content.title = n.title
         content.body = n.body
         content.sound = .default
-        content.userInfo = ["route": n.route]
-        center.add(UNNotificationRequest(identifier: n.identifier, content: content, trigger: nil))
+        content.userInfo = ["route": n.route, "server": server]
+        center.add(UNNotificationRequest(
+            identifier: n.identifier(server: server), content: content, trigger: nil))
     }
 
     func notifyState() async -> NotifyState {
@@ -169,10 +222,11 @@ final class AppNative: NSObject, Native, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
+        let info = response.notification.request.content.userInfo
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let route = response.notification.request.content.userInfo["route"] as? String,
-              PageNotice.isRoute(route)
+              let route = info["route"] as? String, PageNotice.isRoute(route)
         else { return }
-        await MainActor.run { self.onOpen?(route) }
+        let server = info["server"] as? String ?? Target.local.key
+        await MainActor.run { self.onOpen?(route, server) }
     }
 }

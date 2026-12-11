@@ -1,18 +1,31 @@
 // Which rlord the window shows, and what a target's mode gives the window.
 //
-// Round A has this Mac only. The server picker (the app's one piece of
-// native UI beyond the page: this Mac and/or paired remotes, the user's
-// call 7 in docs/working/mac-app.md) adds `remote` targets in round D:
-// each is a `TargetMode` of its own (the engine, the bundled page), and
-// the window shows whichever is chosen, as it shows `LocalMode` today.
+// A target is this Mac (local mode: LocalMode.swift) or a paired computer
+// (remote mode: RemoteMode.swift, one engine each). Choosing one is the
+// app's one piece of native UI beyond the page (the user's call 7 in
+// docs/working/mac-app.md): the Server menu (Servers.swift).
 
 import AppKit
 import WebKit
 
 /// A server the window can show.
-enum Target: Equatable {
+enum Target: Equatable, Hashable {
     /// This Mac's rlord, through its web plugin on loopback (LocalPage.swift).
     case local
+    /// A paired computer, by the app's id for it (its folder's name).
+    case remote(String)
+
+    /// How the app names it in its files and notifications.
+    var key: String {
+        switch self {
+        case .local: "local"
+        case .remote(let id): id
+        }
+    }
+
+    init(key: String) {
+        self = key == "local" ? .local : .remote(key)
+    }
 }
 
 /// What the window shows for a target: the page, or one of the shell's

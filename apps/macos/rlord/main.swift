@@ -1,14 +1,15 @@
 // The Mac app (docs/working/mac-app.md): the desktop web page in a window
-// of its own, for this Mac's rlord (local mode), with the Dock's badge and
-// native notifications (Bridge.swift). AppKit's own life cycle, so the app
-// owns its main menu and which keys it keeps.
+// of its own, for this Mac's rlord (local mode) or a paired computer's
+// (remote mode), chosen in the Server menu (Servers.swift), with the
+// Dock's badge and native notifications (Bridge.swift). AppKit's own life
+// cycle, so the app owns its main menu and which keys it keeps.
 
 import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: MainWindow?
-    private var mode: TargetMode?
+    private var servers: Servers?
     /// `[mac] hotkey`: the window from any app (Hotkey.swift).
     private let hotkey = GlobalHotkey()
 
@@ -19,23 +20,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        NSApp.mainMenu = MainMenu.make()
         let w = MainWindow()
         window = w
+        let s = Servers(window: w)
+        NSApp.mainMenu = MainMenu.make(servers: Self.hostingUnitTests ? nil : s)
         if !Self.hostingUnitTests {
-            // A notification's click: the window, then the page goes there.
-            AppNative.shared.onOpen = { [weak self] route in
+            servers = s
+            // A notification's click: the window, then that server's page
+            // goes there.
+            AppNative.shared.onOpen = { [weak self] route, server in
                 self?.window?.bringForward()
                 NSApp.activate()
-                self?.mode?.open(route: route)
+                self?.servers?.open(route: route, server: server)
             }
             AppNative.shared.install()
             installHotkey(w)
-            let m = LocalMode()
-            m.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
-            mode = m
-            w.show(m)
-            m.start()
+            s.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
+            w.onPair = { [weak s] in s?.pairNew() }
+            s.launch()
+            #if DEBUG
+            // A pairing code as a launch argument (`-rlordQR RLORD1:…`):
+            // the UI tests, debug builds only.
+            if let qr = UserDefaults.standard.string(forKey: "rlordQR"), qr.hasPrefix("RLORD1:") {
+                s.pairNew(code: qr)
+            }
+            #endif
         }
         w.bringForward()
         NSApp.activate()
@@ -77,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ note: Notification) {
         // (Also clears the Dock's badge.)
-        mode?.stop()
+        servers?.stopAll()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

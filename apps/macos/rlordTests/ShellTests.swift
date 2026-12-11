@@ -116,7 +116,8 @@ final class MainMenuTests: XCTestCase {
             ].sorted())
     }
 
+    /// The standard ones, and Server (which rlord the window shows).
     func testTheMenusAreTheStandardOnes() {
-        XCTAssertEqual(MainMenu.make().items.map(\.title), ["rlord", "Edit", "Window"])
+        XCTAssertEqual(MainMenu.make().items.map(\.title), ["rlord", "Edit", "Server", "Window"])
     }
 }

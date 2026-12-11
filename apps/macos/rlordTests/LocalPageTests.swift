@@ -217,7 +217,8 @@ final class ShellMessageTests: XCTestCase {
             ##"{"type":"notify","id":"s1","title":"\##(t)","body":"b","route":"#/overlord"}"##)
         else { return XCTFail("a long title is clipped") }
         XCTAssertEqual(n.title.count, ShellMessage.maxTitle)
-        XCTAssertEqual(n.identifier, "rlord-s1")
+        XCTAssertEqual(n.identifier(server: Target.local.key), "rlord-s1")
+        XCTAssertEqual(n.identifier(server: "R1"), "rlord-R1-s1")
     }
 
     /// The engine's messages (the phone page's bridge) mean nothing here:
@@ -238,6 +239,9 @@ final class NativeTests: XCTestCase {
     func testTheDocksLabel() {
         XCTAssertNil(badgeLabel(0))
         XCTAssertEqual(badgeLabel(1), "1")
+        // The Dock counts every server's.
+        XCTAssertEqual(badgeSum([:]), 0)
+        XCTAssertEqual(badgeSum(["local": 2, "R1": 3, "R2": 0]), 5)
         XCTAssertEqual(badgeLabel(42), "42")
     }
 

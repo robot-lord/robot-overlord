@@ -1,6 +1,8 @@
 // The standard main menu the app needs and nothing more (the user's call
 // 7 in docs/working/mac-app.md): the app menu, Edit for the clipboard,
-// Window. In AppKit the main menu sees a key equivalent before the web
+// Server (which rlord the window shows: this Mac or a paired computer, the
+// app's one piece of native UI; its items are Servers.swift's, with no
+// keys), Window. In AppKit the main menu sees a key equivalent before the web
 // view, so the keys bound here are the ones the app keeps; every other key
 // (Cmd-T, Cmd-K, Cmd-1…, Ctrl and Option chords) goes to the page, which
 // gives it to the terminal or to its own keymap. Cmd-W is the standard
@@ -10,7 +12,8 @@
 import AppKit
 
 enum MainMenu {
-    static func make() -> NSMenu {
+    /// `servers` fills the Server menu each time it opens.
+    static func make(servers: NSMenuDelegate? = nil) -> NSMenu {
         let main = NSMenu()
 
         let app = submenu(main, "rlord")
@@ -36,6 +39,11 @@ enum MainMenu {
         edit.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
         edit.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
         edit.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
+
+        let server = submenu(main, "Server")
+        server.delegate = servers
+        // (Filled when it opens; an empty menu isn't shown.)
+        server.addItem(NSMenuItem(title: "This Mac", action: nil, keyEquivalent: ""))
 
         let window = submenu(main, "Window")
         window.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))

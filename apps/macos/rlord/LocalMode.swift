@@ -33,7 +33,7 @@ final class LocalMode: TargetMode {
 
     init(env: [String: String]? = nil, native: Native? = nil) {
         self.env = env
-        self.native = native ?? AppNative.shared
+        self.native = native ?? AppNative.shared.native(for: Target.local.key)
     }
 
     func start() { lookUp() }

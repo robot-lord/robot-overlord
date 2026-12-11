@@ -165,7 +165,7 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     init(url: LocalURL, native: Native? = nil) {
         self.url = url
-        self.native = native ?? AppNative.shared
+        self.native = native ?? AppNative.shared.native(for: Target.local.key)
     }
 
     /// Compile the content rules, then load the page in a new web view.
@@ -235,16 +235,9 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let o = frame.securityOrigin
         guard frame.isMainFrame, url.isOrigin(protocol: o.protocol, host: o.host, port: o.port)
         else { return nil }
-        switch ShellMessage.parse(text) {
-        case .reauth: onReauth?()
-        case .settings: return settingsAnswer(await native.notifyState())
-        case .askNotify: return settingsAnswer(await native.askToNotify())
-        case .badge(let n): native.badge(n)
-        case .notify(let n): native.notify(n)
-        case .copy(let t): native.copy(t)
-        case nil: break
-        }
-        return nil
+        guard let m = ShellMessage.parse(text) else { return nil }
+        if m == .reauth { onReauth?() }
+        return await serveShell(m, native: native)
     }
 
     /// A notification's click: the page opens its route.

@@ -2,12 +2,18 @@
 //! docs/working/mac-app.md). Local builds only, signed ad hoc: no team,
 //! no hardened runtime, no notarization (round E).
 //!
+//! Both first make what the Xcode build consumes: the remote page, the
+//! UniFFI bindings and the engine's macOS slice (`app::prepare_mac`).
+//!
 //! `app mac` builds it and opens it for this Mac's own rlord; `app mac
 //! --demo` runs it against a throwaway demo rlord instead (its own data,
-//! tmux socket and plugin port: `demo.rs`), until the app quits.
-//! `app test-mac` runs its XCTest and XCUITest against such a demo. The
-//! app is always told which `rlord` to run (`RLORD_BIN`, used alone), so a
-//! test never reaches this Mac's own rlord, daemon or tmux server.
+//! tmux socket and plugin port: `demo.rs`) and the loopback host
+//! (`remote_stack.rs`, whose pairing code it prints to paste), with the
+//! app's own files in a scratch folder (`RLORD_MAC_DATA`), until the app
+//! quits. `app test-mac` runs its XCTest and XCUITest against such a demo
+//! and host. The app is always told which `rlord` to run (`RLORD_BIN`,
+//! used alone), so a test never reaches this Mac's own rlord, daemon or
+//! tmux server.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +81,7 @@ pub fn mac(root: &Path, args: &[String]) -> Result<()> {
         [a] if a == "--demo" => true,
         _ => return cmd::usage("usage: cargo xtask app mac [--demo]"),
     };
+    crate::app::prepare_mac(root)?;
     run(&mut xcodebuild(root, &["build"])?)?;
     let app = app_path(root);
     if !demo {
@@ -83,15 +90,21 @@ pub fn mac(root: &Path, args: &[String]) -> Result<()> {
         return Ok(());
     }
     let demo = Demo::start(root, DEMO, &[], &[])?;
-    let env = app_env(&demo)?;
+    let mut env = app_env(&demo)?;
+    let data = demo.dir.join("app-data");
+    env.insert("RLORD_MAC_DATA".into(), data.display().to_string());
+    let mut stack = crate::app::Stack::start(root, true)?;
+    let qr = stack.pairing_code()?;
     println!(
-        "the app runs against the demo in {} (its own tmux socket {}); quit it (Cmd-Q) to stop the demo",
+        "the app runs against the demo in {} (its own tmux socket {}); quit it (Cmd-Q) to stop the demo\n\
+         to pair with the loopback host: Server, Pair with Another Computer, and paste\n{qr}",
         demo.dir.display(),
         demo.socket
     );
     let mut c = Command::new(app.join("Contents/MacOS/rlord"));
     c.env_clear().envs(&env);
     let r = cmd::status(&mut c);
+    stack.quit();
     drop(demo);
     r.map(|_| ())
 }
@@ -139,6 +152,7 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
             }
         }
     }
+    crate::app::prepare_mac(root)?;
     if unit {
         // The Swift unit tests alone; the live page test skips (no demo).
         let mut c = xcodebuild(root, &["test"])?;
@@ -178,11 +192,24 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     std::fs::create_dir_all(&fake)?;
     let no_plugin = fake.join("rlord-no-plugin");
     write_script(&no_plugin, FAKE_NO_PLUGIN)?;
+    // The loopback host to pair with (it confirms pairings by itself).
+    let mut stack = match crate::app::Stack::start(root, true) {
+        Ok(s) => s,
+        Err(e) => {
+            drop(demo);
+            return Err(e);
+        }
+    };
     // The tests are told (TEST_RUNNER_ reaches them without the prefix):
-    // the environment to launch the app with, the control folder, and the
-    // fake rlord whose plugin isn't installed.
+    // the environment to launch the app with, the control folders (the
+    // demo's, the host's: `pair` there gives a fresh code), the shots
+    // folder, and the fake rlord whose plugin isn't installed.
+    let shots = root.join("target/web-e2e/mac-shots");
+    std::fs::create_dir_all(&shots)?;
     c.env("TEST_RUNNER_RLORD_APP_ENV", serde_json::to_string(&env)?)
         .env("TEST_RUNNER_RLORD_CONTROL", &control)
+        .env("TEST_RUNNER_RLORD_STACK_CONTROL", &stack.control)
+        .env("TEST_RUNNER_RLORD_SHOTS", &shots)
         .env("TEST_RUNNER_RLORD_FAKE_NO_PLUGIN", &no_plugin);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watcher = {
@@ -196,6 +223,7 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     let r = run(&mut c);
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = watcher.join();
+    stack.quit();
     drop(demo);
     r.context("the Mac app's tests failed")
 }
