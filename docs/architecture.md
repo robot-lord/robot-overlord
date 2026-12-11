@@ -40,7 +40,7 @@ Status: v1 plan, 2026-09-11, kept current as the design changes.
 ```
 
 One cargo workspace, one installed binary `rlord` with subcommands; the
-daemon is `rlord daemon` (started on demand by the first client that needs it, or by an optional service unit: a launchd user agent on macOS, a systemd user unit `rlord.service` on Linux; when one is installed, starts and restarts go through it). The daemon logs to `~/Library/Logs/rlordd.log` on macOS and `$XDG_STATE_HOME/robot-overlord/rlordd.log` elsewhere; with `XDG_DATA_HOME` set (a scratch or test rlord) it logs beside that data instead (its state dir's `robot-overlord/` if `XDG_STATE_HOME` is set too). Crates:
+daemon is `rlord daemon` (started on demand by the first client that needs it, or by an optional service unit: a launchd user agent on macOS, a systemd user unit `rlord.service` on Linux; when one is installed, starts and restarts go through it). The daemon logs to `~/Library/Logs/rlordd.log` on macOS and `$XDG_STATE_HOME/robot-overlord/rlordd.log` elsewhere; with `XDG_DATA_HOME` set to anything but `~/.local/share` (a scratch or test rlord) it logs beside that data instead (its state dir's `robot-overlord/` if `XDG_STATE_HOME` is set too). Crates:
 
 - `rlord-core` — domain types, state store, event log, status engine,
   mailbox, adapter trait + claude/codex adapters, tmux supervisor.
@@ -2471,7 +2471,10 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
   it can confirm it is a live `rlord daemon` that started before the pid
   was written (`autostart::lock_holder`), up to the start timeout; past
   that the holder is stuck, and `rlord reset` stops it (SIGTERM, then
-  SIGKILL) and starts again. An old daemon that ignores SIGTERM on `rlord
+  SIGKILL) and starts again. With a launchd or systemd unit starting the
+  daemon (no child of the client's to lose the race), a confirmed holder
+  other than the daemon being replaced that never answers is stuck the
+  same way. An old daemon that ignores SIGTERM on `rlord
   reset` gets SIGKILL the same way.
 - **Reboot**: the launchd agent or systemd unit (if installed; else the first client) starts daemon → reconcile → sessions marked
   resumable → auto-resume policy or one keystroke in the TUI (`R` = restart
