@@ -11,6 +11,7 @@
 use ratatui::style::Color;
 use ratatui::widgets::Clear;
 use rlord_core::device_expiry;
+use rlord_core::pair_words;
 use rlord_core::qr::Qr;
 use rlord_core::timefmt::rel_age_at;
 use rlord_core::types::now_ms;
@@ -189,17 +190,12 @@ impl Devices {
         out.push(Line::from(""));
         // The device waiting for the user.
         if let Some(p) = self.pending() {
-            let code = p["code"].as_str().unwrap_or("?");
-            let code = if code.len() == 6 && code.is_ascii() {
-                format!("{} {}", &code[..3], &code[3..])
-            } else {
-                code.to_string()
-            };
+            let code = pair_words::spaced(p["code"].as_str().unwrap_or("?"));
             out.push(Line::from(vec![
                 Span::styled("waiting  ", head),
                 Span::styled(
                     format!(
-                        "\"{}\" wants to pair, code ",
+                        "\"{}\" wants to pair. Code: ",
                         p["name"].as_str().unwrap_or("?")
                     ),
                     Style::default().fg(theme::text()),
@@ -207,7 +203,21 @@ impl Devices {
                 Span::styled(code, Style::default().fg(theme::yellow()).bold()),
             ]));
             out.push(Line::styled(
-                "         check the device shows the same code:  y pair it · n turn it away",
+                format!("         {}", pair_words::MUST_MATCH),
+                Style::default().fg(theme::text()),
+            ));
+            out.push(Line::styled(
+                format!("         {}", pair_words::OR_NO),
+                Style::default().fg(theme::text()),
+            ));
+            if let Some(f) = pair_words::failed(p["failed"].as_u64().unwrap_or(0)) {
+                out.push(Line::styled(
+                    format!("         {f}"),
+                    Style::default().fg(theme::yellow()),
+                ));
+            }
+            out.push(Line::styled(
+                "         y pair it · n turn it away",
                 theme::muted(),
             ));
             out.push(Line::from(""));
@@ -581,7 +591,24 @@ mod tests {
         s.set_status(status(pending.clone(), json!({"expires": 9})));
         assert!(s.offer.is_none());
         let t = text(&s);
-        assert!(t.contains("\"laptop\" wants to pair, code 123 456"), "{t}");
+        assert!(t.contains("\"laptop\" wants to pair. Code: 123 456"), "{t}");
+        assert!(t.contains("Your device must show the same code."), "{t}");
+        assert!(
+            t.contains(
+                "If it shows another code or none, answer no: a different device scanned this."
+            ),
+            "{t}"
+        );
+        assert!(!t.contains("earlier"), "{t}");
+        // Earlier tries on this code that failed: said.
+        let mut failed = pending.clone();
+        failed["failed"] = json!(1);
+        s.set_status(status(failed, json!({"expires": 9})));
+        assert!(
+            text(&s).contains("1 earlier try with this code failed."),
+            "{}",
+            text(&s)
+        );
         assert_eq!(s.key(key(KeyCode::Char('y'))), Some(Act::Confirm));
         assert_eq!(s.key(key(KeyCode::Char('n'))), Some(Act::Reject));
         // An offer the plugin no longer has: gone too (once the plugin

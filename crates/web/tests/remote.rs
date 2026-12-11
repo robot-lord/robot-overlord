@@ -495,6 +495,24 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     let mut other = Device::new("second").unwrap();
     assert!(other.start_pairing(&qr).await.is_err());
 
+    // A try that fails before the device that waits: the waiting device
+    // says so (`failed`), for the prompts.
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let good = p["qr"].as_str().unwrap().to_string();
+    status_until("pairing open", |s| s["pairing"].is_object()).await;
+    let mut qr = rlord_e2e::QrPayload::decode(&good).unwrap();
+    qr.pairing_secret[0] ^= 1;
+    let mut d = Device::new("guess").unwrap();
+    assert!(d.start_pairing(&qr.encode()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut dev = Device::new("pocket").unwrap();
+    let run = dev.start_pairing(&good).await.unwrap();
+    let s = status_until("pending", |s| s["pending"].is_object()).await;
+    assert_eq!(s["pending"]["name"], "pocket", "{s}");
+    assert_eq!(s["pending"]["failed"], 1, "{s}");
+    rpc("relay.reject", json!({})).await.unwrap();
+    assert!(run.outcome(&mut dev, WAIT).await.is_err());
+
     // A wrong secret three times closes the rendezvous.
     let p = rpc("relay.pair", json!({})).await.unwrap();
     let good = p["qr"].as_str().unwrap().to_string();

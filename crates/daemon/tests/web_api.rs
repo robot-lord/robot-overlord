@@ -1751,7 +1751,9 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(n["cmd"]["cmd"], "notice");
     let text = n["cmd"]["text"].as_str().unwrap();
     assert!(
-        text.contains("tablet") && text.contains("123456") && text.contains("Devices"),
+        text.contains("\"tablet\" wants to pair. Code: 123 456.")
+            && text.contains("Your device must show the same code.")
+            && text.contains("Devices"),
         "{text}"
     );
     // The terminal's own words, on its status line.
@@ -1797,7 +1799,8 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(
         snap["relay"],
         json!({"enabled": false, "connected": true, "devices": 1,
-               "pending": {"name": "laptop", "code": "654321", "expires": 1_800_000_200}})
+               "pending": {"name": "laptop", "code": "654321", "expires": 1_800_000_200,
+                           "failed": 0}})
     );
     let list = op(&r.sock, "device.list", json!({}))["result"].clone();
     assert_eq!(list["devices"], st["devices"]);

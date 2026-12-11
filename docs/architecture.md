@@ -1781,7 +1781,13 @@ names opens, takes, the first input and closes, never bytes.
 Devices screen, or the local page's) shows a QR: the pin, a one-use
 rendezvous id, the host's static key and a pairing secret, valid 300 s
 for one device. Both sides then show a six-digit code from the handshake
-hash; the device is stored, put on the relay's allow-list and able to
+hash, in two groups of three. The host's prompt stays yes or no (the
+maintainer's choice over typing the code) and says on every surface
+that the device in hand must show the same code, and that another code
+or none means a different device scanned the QR (`rlord_core::
+pair_words`, and the page's copy). It adds a line when earlier tries on
+the QR failed (the pending device's `failed`); a device the relay
+refused while another one waits is not seen by the host. The device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. Never an MCP
 tool, never reachable from a device. Confirming needs a person: `rlord
 relay confirm` asks on a terminal and refuses without one, and the TUI

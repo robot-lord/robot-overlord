@@ -35,6 +35,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use rlord_core::config::Config;
+use rlord_core::pair_words;
 use rlord_core::plugin;
 use rlord_core::qr::Qr;
 
@@ -428,14 +429,14 @@ pub fn remote_state(d: &Daemon, p: &Value) -> Result<Value> {
     };
     let was = old.as_ref().and_then(key);
     if let Some((name, code)) = key(&new).filter(|k| Some(k) != was.as_ref()) {
-        d.notice_all(
-            &format!(
-                "a device wants to pair: \"{name}\", code {code}: check the code, then :relay"
-            ),
-            &format!(
-                "a device wants to pair: \"{name}\", code {code}: check the code, then Devices"
-            ),
-        );
+        let code = pair_words::spaced(&code);
+        let words = |place: &str| {
+            format!(
+                "\"{name}\" wants to pair. Code: {code}. {} Answer in {place}.",
+                pair_words::MUST_MATCH
+            )
+        };
+        d.notice_all(&words(":relay"), &words("Devices"));
     }
     // A device paired since the last report, by any path (the CLI, the
     // TUI, a page): every surface says so, the other paired devices too,
@@ -535,6 +536,8 @@ fn normalize(p: &Value) -> Value {
                 "name": s(&pending["name"], 40),
                 "code": s(&pending["code"], 12),
                 "expires": num(&pending["expires"]),
+                // Earlier tries on this code that failed (the plugin's count).
+                "failed": pending["failed"].as_u64().unwrap_or(0).min(99),
             })
         } else {
             Value::Null
@@ -598,7 +601,7 @@ mod tests {
                             {"id": "cd34", "name": "tab", "paired_at": 5, "last_seen": 6,
                              "linked": false, "input": true, "expires_at": 9, "expired": true}],
                 "pairing": {"expires": 9},
-                "pending": {"name": "tab", "code": "123456", "expires": 9},
+                "pending": {"name": "tab", "code": "123456", "expires": 9, "failed": 0},
             })
         );
         let empty = normalize(&json!({}));

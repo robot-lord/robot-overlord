@@ -1168,6 +1168,10 @@ impl Actor {
                 "name": w.name,
                 "code": format!("{:06}", w.code),
                 "expires": w.deadline,
+                // Earlier links on this code that ended without proving
+                // it. (A device the relay refused while this one waits is
+                // not seen here: the relay doesn't tell the host.)
+                "failed": self.pairing.as_ref().map_or(0, |p| p.attempts),
             })),
         })
     }

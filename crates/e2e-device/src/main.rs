@@ -111,7 +111,13 @@ async fn command(phone: &mut Phone, args: &[String]) -> Result<()> {
             let qr = args.get(1).context(USAGE)?;
             let name = flag(args, "--name").unwrap_or_else(|| "rlord-device".into());
             let code = phone.start_pairing(qr, &name).await?;
-            println!("code {code}: check that the computer shows the same, and confirm there");
+            // (In two groups of three, as the computer shows it.)
+            let shown = if code.len() == 6 {
+                format!("{} {}", &code[..3], &code[3..])
+            } else {
+                code.to_string()
+            };
+            println!("code {shown}: check that the computer shows the same, and confirm there");
             phone.pairing_outcome(Duration::from_secs(130)).await?;
             let s = phone.status().await?;
             println!(

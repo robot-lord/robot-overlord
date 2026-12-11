@@ -14,6 +14,7 @@ pub mod latest;
 pub mod models;
 pub mod names;
 pub mod nav_keys;
+pub mod pair_words;
 pub mod paths;
 pub mod plugin;
 pub mod privacy;

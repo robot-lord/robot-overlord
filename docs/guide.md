@@ -1026,10 +1026,11 @@ Expires choice beside "Pair a device".
 - **Pairing needs you twice.** The QR code is good for 5 minutes and one
   device. When a device scans it, both show the device's name and the
   same six-digit code (rlord puts a notice on every screen); the device
-  can do nothing until you confirm on this machine. Confirm in a
-  terminal, on the Devices screen or on the page: a script can't.
-  Turn away a code you don't recognise. Every screen says when a device
-  is paired.
+  can do nothing until you confirm on this machine. The device in your
+  hand must show the same code. If it shows another code or none, answer
+  no: a different device scanned the QR. Confirm in a terminal, on the
+  Devices screen or on the page: a script can't. Every screen says when
+  a device is paired.
 - **What a device can do:** what the browser page can, except change your
   config, see the key screen or manage devices. Pairing a device gives it
   control of your sessions; revoke one you no longer use. A view-only

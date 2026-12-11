@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use serde_json::{json, Value};
 
+use rlord_core::pair_words;
 use rlord_core::plugin;
 use rlord_core::qr::{Qr, ANSI_OFF, ANSI_ON};
 use rlord_core::timefmt::{fmt_ts, rel_age};
@@ -297,22 +298,25 @@ fn paired_text(d: &Value) -> String {
     t
 }
 
-/// "device "phone" wants to pair, code 123 456".
-fn pending_text(p: &Value) -> String {
-    format!(
-        "device \"{}\" wants to pair. Its code: {} (the device shows the same one: check it)",
-        p["name"].as_str().unwrap_or("?"),
-        spaced_code(p["code"].as_str().unwrap_or("?"))
-    )
+/// The waiting device, one line each: its name and code, that the
+/// device in hand must show the same, what to do if not, and any earlier
+/// tries on this code that failed.
+fn pending_lines(p: &Value) -> Vec<String> {
+    let mut out = vec![
+        format!(
+            "\"{}\" wants to pair. Code: {}",
+            p["name"].as_str().unwrap_or("?"),
+            pair_words::spaced(p["code"].as_str().unwrap_or("?"))
+        ),
+        pair_words::MUST_MATCH.to_string(),
+        pair_words::OR_NO.to_string(),
+    ];
+    out.extend(pair_words::failed(p["failed"].as_u64().unwrap_or(0)));
+    out
 }
 
-/// A six-digit code as two groups of three.
-fn spaced_code(c: &str) -> String {
-    if c.len() == 6 && c.is_ascii() {
-        format!("{} {}", &c[..3], &c[3..])
-    } else {
-        c.to_string()
-    }
+fn pending_text(p: &Value) -> String {
+    pending_lines(p).join("\n")
 }
 
 /// A key fingerprint, shortened for people.
@@ -457,10 +461,11 @@ fn status_text(st: &Value) -> String {
         out.push_str(&format!("pairing: open until {}\n", fmt_ts(e)));
     }
     if st["pending"].is_object() {
-        out.push_str(&format!(
-            "waiting: {}\n         `rlord relay confirm` or `rlord relay reject`\n",
-            pending_text(&st["pending"])
-        ));
+        for (i, l) in pending_lines(&st["pending"]).iter().enumerate() {
+            let head = if i == 0 { "waiting: " } else { "         " };
+            out.push_str(&format!("{head}{l}\n"));
+        }
+        out.push_str("         `rlord relay confirm` or `rlord relay reject`\n");
     }
     out
 }
@@ -480,6 +485,27 @@ mod tests {
              "last_seen": 1_700_000_100, "linked": false,
              "expires_at": 1_700_604_800, "expired": true},
         ])
+    }
+
+    /// The prompt: the code, that the device in hand must show it, what
+    /// to do if not; and earlier failed tries on this code when there
+    /// were some.
+    #[test]
+    fn the_pairing_prompt_says_the_codes_must_match() {
+        let p = json!({"name": "laptop", "code": "123456", "expires": 9});
+        assert_eq!(
+            pending_text(&p),
+            "\"laptop\" wants to pair. Code: 123 456\n\
+             Your device must show the same code.\n\
+             If it shows another code or none, answer no: a different device scanned this."
+        );
+        let mut p = p;
+        p["failed"] = json!(2);
+        assert!(
+            pending_text(&p).ends_with("\n2 earlier tries with this code failed."),
+            "{}",
+            pending_text(&p)
+        );
     }
 
     /// Confirming needs a terminal; without one it is refused, naming the
@@ -573,7 +599,14 @@ mod tests {
             t.contains("3 paired (1 expired: `rlord relay revoke` removes one), 1 linked now"),
             "{t}"
         );
-        assert!(t.contains("\"laptop\"") && t.contains("123 456"), "{t}");
+        assert!(
+            t.contains("waiting: \"laptop\" wants to pair. Code: 123 456\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("         Your device must show the same code.\n"),
+            "{t}"
+        );
         let off = status_text(&json!({
             "enabled": false, "relay": "", "relay_key": "",
             "plugin": {"installed": false, "state": "stopped",

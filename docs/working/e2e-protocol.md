@@ -298,7 +298,16 @@ request id (§4).
    private use and noncharacters removed), and answers
    `{"event":"pair","state":"waiting","code":"123456"}`. The device shows
    the same six digits (`short_code`).
-4. The user confirms on the host (CLI, TUI or local page). The host stores
+4. The user confirms on the host (CLI, TUI or local page). Each prompt
+   is yes or no and says that the device in the user's hand must show
+   the same code, and that a device showing another code or none means
+   a different device scanned the QR: answer no
+   (`rlord_core::pair_words`; the page's copy in `Devices.tsx`). The
+   pending device carries `failed`: earlier links on this QR that ended
+   without proving the secret, shown as "1 earlier try with this code
+   failed." A device the relay refused while another holds the
+   rendezvous (closed 4429 at connect) is not counted: the relay
+   doesn't tell the host. The host stores
    the device, sends the relay the new allow-list, answers
    `{"event":"pair","state":"done","host":"<host name>","host_key":"<host
    relay fingerprint>"}`, closes the rendezvous and drops the link. On
@@ -660,7 +669,8 @@ The daemon holds no keys and does no crypto.
 - **The mirror.** The plugin reports with `web.remote_state {relay,
   connected, error, devices: [{id, name, paired_at, last_seen, linked,
   input, expires_at, expired}],
-  pairing: {expires} | null, pending: {name, code, expires} | null}` on
+  pairing: {expires} | null, pending: {name, code, expires, failed} |
+  null}` on
   every change. The daemon keeps it, answers `relay.status` and
   `relay.devices` from it, calls `changed_relay()` (moves `rev`; the
   `web.subscribe` line says `"relay": true` when nothing else changed),

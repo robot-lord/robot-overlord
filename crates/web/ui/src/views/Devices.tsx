@@ -42,6 +42,17 @@ export function spacedCode(code: string): string {
   return /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
 }
 
+/**
+ * Earlier tries on the code that failed, or null for none (the same words
+ * as the terminal's, crates/core/src/pair_words.rs).
+ */
+export function failedText(n: number | undefined): string | null {
+  if (!n) return null;
+  return n === 1
+    ? "1 earlier try with this code failed."
+    : `${n} earlier tries with this code failed.`;
+}
+
 /** The relay and the link, in a line. */
 export function linkText(l: DeviceList): string {
   if (!l.relay) return "No relay set up: run `rlord relay setup <relay address>` in a terminal.";
@@ -167,10 +178,16 @@ export function Devices({ store }: { store: Store }) {
           {pending && (
             <div class="note pending" role="alert">
               <p>
-                "{pending.name}" wants to pair. Its code:{" "}
+                "{pending.name}" wants to pair. Code:{" "}
                 <strong class="code">{spacedCode(pending.code)}</strong>
               </p>
-              <p class="small dim">Check the device shows the same code before you pair it.</p>
+              <p class="small">
+                Your device must show the same code. If it shows another code or none, turn it away:
+                a different device scanned this.
+              </p>
+              {failedText(pending.failed) && (
+                <p class="small blocker">{failedText(pending.failed)}</p>
+              )}
               <div class="buttons">
                 <button
                   type="button"
