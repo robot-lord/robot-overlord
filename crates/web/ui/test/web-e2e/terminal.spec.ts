@@ -31,6 +31,20 @@ function tmux(args: string[]): string {
   ).trim();
 }
 
+/** Whether this tmux has `get-clipboard` (3.5 and later). */
+function hasGetClipboard(): boolean {
+  try {
+    execFileSync(
+      process.env.RLORD_E2E_TMUX ?? "tmux",
+      ["-L", process.env.RLORD_E2E_SOCKET ?? "", "show", "-s", "get-clipboard"],
+      { stdio: "ignore" },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Write `text` to the pane's terminal, as if its agent printed it. */
 async function agentPrints(name: string, text: string): Promise<void> {
   const t = await tmuxOf(name);
@@ -98,7 +112,9 @@ test("the clipboard: a selection, tmux's copy-mode copy, the agent's own copy", 
   // would echo it), and the clipboard is unchanged.
   await agentPrints(SESSION, "\x1b]52;c;?\x07");
   await page.waitForTimeout(500);
-  expect(screenOf(t)).not.toContain("52;");
+  // (tmux before 3.5 answers a query itself, from its paste buffer: it
+  // has no get-clipboard to turn that off, and the page never sees it.)
+  if (hasGetClipboard()) expect(screenOf(t)).not.toContain("52;");
   expect(await clipboard(page)).toBe("rlord-agent-copy ✓");
   await shot(page, "term-selection");
 });

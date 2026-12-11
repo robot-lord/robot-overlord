@@ -636,7 +636,13 @@ fn web_subscribe_coalesces_changes_and_carries_the_rev() {
             .next()
             .expect("stream open")
             .expect("a notify in time");
-        got.push(serde_json::from_str(&line).unwrap());
+        let v: Value = serde_json::from_str(&line).unwrap();
+        // After a lag the control map comes again (lines were lost).
+        if v["notify"] == "control" {
+            assert_eq!(v, json!({"notify": "control", "sessions": {}}));
+            continue;
+        }
+        got.push(v);
     }
     let took = began.elapsed();
     // Folded: at most one notice per 100 ms (plus the first, sent at
