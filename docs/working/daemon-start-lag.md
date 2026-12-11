@@ -78,6 +78,13 @@ every profile off and on, about 21 calls a session).
   (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
   `STOP_TIMEOUT`, each only while it is still the holder) and starts
   again, and SIGKILLs an old daemon that ignores SIGTERM.
+- Tests can't reach the user's server: `tmux::socket_name` resolves
+  `rlord` (default or set) to `rlord-test-<pid>` in a test binary
+  (`cfg!(test)`, or the exe is cargo's `<crate>-<16 hex>` in `deps/` or
+  the build-dir `<hash>/out/`). A test in each crate (core, daemon, tui,
+  rlord) fails otherwise. Checked: the whole suite, gated and not, with
+  no `RLORD_TMUX_SOCKET` and a logging `tmux` first on PATH: 680 calls,
+  all on `rlord-test-*`, none on `rlord` or the default server.
 - Log: with `XDG_DATA_HOME` set, the daemon logs beside that data
   (`log_place_in`; `cargo xtask dev-daemon` mirrors it).
 
@@ -112,9 +119,6 @@ race under "Failure model"; the log path; the bar thread's batch).
 - `ensure_daemon`'s first ping has no timeout: a daemon that accepts but
   never answers (stopped, wedged runtime) hangs every CLI call. A bounded
   ping there would route it through the stuck-holder path.
-- Non-gated daemon tests reach tmux on the default socket name (`rlord`)
-  wherever code runs tmux (read-only listings now; has-session before).
-  Set a scratch `RLORD_TMUX_SOCKET` for the whole test binary.
 - A profile file with a line tmux rejects makes each batch chunk with it
   fall back to one call per command: correct, slow on slow spawns.
 - A bar option changed by hand isn't repaired while its signature still

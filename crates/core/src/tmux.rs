@@ -22,13 +22,68 @@ fn exact(name: &str) -> String {
     format!("={name}")
 }
 
-/// Socket name of rlord's private tmux server (`tmux -L <name>`). Tests
-/// override it with `RLORD_TMUX_SOCKET`.
+/// Socket name of rlord's private tmux server (`tmux -L <name>`):
+/// `RLORD_TMUX_SOCKET`, else `rlord`. Inside a test binary
+/// (`in_test_binary`) never `rlord`, the user's real server: a scratch
+/// `rlord-test-<pid>` unless the variable names another scratch socket.
+/// Every tmux rlord runs goes through here (`tmux_cmd`), so no test can
+/// reach the user's sessions, whatever it forgets to set.
 pub fn socket_name() -> String {
-    std::env::var("RLORD_TMUX_SOCKET")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "rlord".to_string())
+    resolve_socket(
+        std::env::var("RLORD_TMUX_SOCKET").ok().as_deref(),
+        in_test_binary(),
+        std::process::id(),
+    )
+}
+
+/// `socket_name`, given `RLORD_TMUX_SOCKET`, whether this is a test
+/// binary, and the process id.
+fn resolve_socket(env: Option<&str>, test: bool, pid: u32) -> String {
+    let name = env.filter(|s| !s.is_empty()).unwrap_or(REAL_SOCKET);
+    if test && name == REAL_SOCKET {
+        return format!("rlord-test-{pid}");
+    }
+    name.to_string()
+}
+
+/// The user's real server.
+const REAL_SOCKET: &str = "rlord";
+
+/// Whether this process is a cargo test binary: this crate's own unit
+/// tests, or any other crate's (`target/<profile>/deps/<crate>-<hash>`,
+/// which no installed or `cargo run` rlord is). Asked once.
+pub fn in_test_binary() -> bool {
+    static TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TEST.get_or_init(|| {
+        cfg!(test)
+            || std::env::current_exe()
+                .ok()
+                .is_some_and(|p| is_test_exe_path(&p))
+    })
+}
+
+/// A cargo test binary's path: named `<crate>-<16 hex digits>`, in a
+/// `deps` folder (`target/debug/deps/`), or in cargo's newer build-dir
+/// layout `…/<hash>/out/` under the same hash.
+fn is_test_exe_path(p: &std::path::Path) -> bool {
+    fn name(p: Option<&std::path::Path>) -> Option<&str> {
+        p.and_then(|d| d.file_name()).and_then(|n| n.to_str())
+    }
+    let Some(hash) = name(Some(p))
+        .and_then(|n| n.rsplit_once('-'))
+        .filter(|(krate, hash)| {
+            !krate.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|(_, hash)| hash)
+    else {
+        return false;
+    };
+    let dir = p.parent();
+    match name(dir) {
+        Some("deps") => true,
+        Some("out") => name(dir.and_then(|d| d.parent())) == Some(hash),
+        _ => false,
+    }
 }
 
 /// Config the private server starts with (written next to the database).
@@ -2803,6 +2858,40 @@ mod tests {
 
     fn cmd(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A test binary never resolves the user's real server, even when
+    /// told to; anywhere else the variable or `rlord` stands.
+    #[test]
+    fn a_test_binary_never_reaches_the_real_socket() {
+        assert!(in_test_binary());
+        assert_ne!(socket_name(), "rlord");
+        for env in [None, Some(""), Some("rlord")] {
+            assert_eq!(resolve_socket(env, true, 7), "rlord-test-7");
+            assert_eq!(resolve_socket(env, false, 7), "rlord");
+        }
+        assert_eq!(
+            resolve_socket(Some("rlord-demo-1"), true, 7),
+            "rlord-demo-1"
+        );
+        let p = std::path::Path::new;
+        assert!(is_test_exe_path(p(
+            "/w/target/debug/deps/rlord_daemon-0123456789abcdef"
+        )));
+        assert!(is_test_exe_path(p(
+            "/w/target/debug/build/robot-overlord/4ef1a1b2c83778e0/out/rlord-4ef1a1b2c83778e0"
+        )));
+        assert!(!is_test_exe_path(p(
+            "/w/target/debug/build/x/4ef1a1b2c83778e0/out/rlord-0000000000000000"
+        )));
+        for real in [
+            "/w/target/debug/rlord",
+            "/usr/local/bin/rlord",
+            "/w/target/debug/deps/rlord",
+            "/x/deps/my-tool",
+        ] {
+            assert!(!is_test_exe_path(p(real)), "{real}");
+        }
     }
 
     /// A batch joins commands with `;`, escapes an argument ending in

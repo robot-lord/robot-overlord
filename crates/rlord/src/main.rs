@@ -3362,6 +3362,13 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(rlord_core::tmux::in_test_binary());
+        assert_ne!(rlord_core::tmux::socket_name(), "rlord");
+    }
+
     #[test]
     fn import_lists_a_conversations_name_and_group_in_another_manager() {
         use serde_json::json;

@@ -1780,6 +1780,13 @@ fn refuse_blocked(v: Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(tmux::in_test_binary());
+        assert_ne!(tmux::socket_name(), "rlord");
+    }
+
     /// A failed start shows as `error` (first in precedence) while it is
     /// stored stopped, and `status:error` finds it; `status:stopped` still
     /// does too.
