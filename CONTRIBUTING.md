@@ -132,8 +132,17 @@ The Mac app (`apps/macos`, in progress: docs/working/mac-app.md) shows
 the desktop page in a window of its own, for this Mac's rlord (local
 mode: `rlord web url --json` and the plugin on 127.0.0.1) or a paired
 computer's (remote mode: the device engine and the bundled page, as on
-the phone), chosen in the Server menu. Local builds are signed ad hoc
-(no team, no notarization). It shares `apps/shared` with the iOS app.
+the phone), chosen in the Server menu. Local builds are signed by the
+project's team with Xcode's automatic signing (no hardened runtime or
+notarization yet): remote mode keeps its Secure Enclave keys in the
+app's keychain access group, which needs the team's Mac development
+profile. Sign in to Xcode once (Settings, Accounts, an Apple ID in the
+team `apps/macos/Config/Base.xcconfig` names); the first `app mac` or `app test-mac` then registers the
+app id and this Mac and makes the profile (`-allowProvisioningUpdates`).
+Without that team, set your own `DEVELOPMENT_TEAM` and bundle id in
+`apps/macos/Local.xcconfig` (see `Local.xcconfig.example`). An unsigned
+build can't pair: there is no fallback. It shares `apps/shared` with
+the iOS app.
 `app mac` and `app test-mac` first build what Xcode consumes: the
 remote page (`web build --mac`), the UniFFI bindings and the engine's
 macOS slice (`cargo xtask app core-mac`, an xcframework in
@@ -152,7 +161,8 @@ was run once; until then `test-mac` skips `rlordUITests` (the live
 XCTests in `rlordTests` cover the same flows) unless given `--ui`.
 The UI tests take over the mouse and keyboard while they run. `test-mac`
 re-signs Xcode's UI test runner without the App Sandbox (ad hoc, local
-only) so it can drive the demo through its control folder.
+only) so it can drive the demo through its control folder; the app it
+drives keeps the team's signature.
 
 `cargo xtask check-deps` holds its loopback carve-out: a URL to load only
 in `apps/macos/rlord/LocalPage.swift`, and loopback only there; App

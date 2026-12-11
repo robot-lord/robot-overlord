@@ -1,7 +1,8 @@
 // Remote mode: one paired computer, through the device engine
 // (crates/e2e-client, as the phone app runs it) and the bundled remote
 // page (RemotePage.swift). Each remote has its own folder (the engine's
-// sealed files, its keys: MacKeys.swift), its own engine and its own page,
+// sealed files; its keys, in the keychain, are labelled with it:
+// MacKeys.swift), its own engine and its own page,
 // so a Mac can be paired with several computers; the window shows one
 // (Servers.swift). The engine stays connected while the app runs, window
 // or not (the user's call 6): the page's badge and notifications go on.
@@ -96,7 +97,8 @@ final class RemoteListener: Listener, @unchecked Sendable {
 final class RemoteMode: TargetMode {
     let id: String
     var target: Target { .remote(id) }
-    /// The remote's folder: `engine/` (its sealed files), `keys/`.
+    /// The remote's folder: `engine/` (its sealed files). Its keys are in
+    /// the keychain, labelled with this folder's path (`keyScope`).
     let dir: URL
     /// The name offered for this Mac when pairing.
     let deviceName: String
@@ -123,7 +125,7 @@ final class RemoteMode: TargetMode {
     }
 
     var engineDir: URL { dir.appendingPathComponent("engine", isDirectory: true) }
-    var keysDir: URL { dir.appendingPathComponent("keys", isDirectory: true) }
+    var keyScope: String { dir.standardizedFileURL.path }
 
     func start() {
         guard engine == nil else { return }
@@ -132,12 +134,15 @@ final class RemoteMode: TargetMode {
             return show(.failed("This Mac has no Secure Enclave; rlord needs one to keep its keys.", detail: ""))
         }
         #endif
+        guard MacKeys.group != nil else {
+            return show(.failed("This build of the app can't keep keys in the keychain.", detail: MacKeys.unsigned))
+        }
         do {
             try FileManager.default.createDirectory(
                 at: engineDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             engine = try Engine(
-                dir: engineDir.path, caPem: nil, vault: MacVault(dir: keysDir),
-                signers: MacSigners(dir: keysDir), listener: listener)
+                dir: engineDir.path, caPem: nil, vault: MacVault(scope: keyScope),
+                signers: MacSigners(scope: keyScope), listener: listener)
         } catch {
             return show(.failed("The connection to the other computer couldn't start.", detail: "\(error)"))
         }
@@ -190,6 +195,7 @@ final class RemoteMode: TargetMode {
     func forget() {
         engine?.wipe()
         stop()
+        MacKeys.wipe(scope: keyScope)
         try? FileManager.default.removeItem(at: dir)
         if let uuid = UUID(uuidString: id) {
             WKWebsiteDataStore.remove(forIdentifier: uuid) { _ in }

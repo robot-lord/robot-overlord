@@ -1888,8 +1888,12 @@ is still to come and needs nothing new from the engine or the page.
   which scans it with the Mac's name as the default device name. In the
   Mac app each paired computer has its own engine, page and folder
   (`apps/macos/rlord/RemoteMode.swift`, `Servers.swift`); its keys are
-  CryptoKit Secure Enclave keys whose handles sit in that folder
-  (`MacKeys.swift`). Views take a `LinkFor` (a pane
+  Secure Enclave keys in the data protection keychain under the app's
+  keychain access group, as on the phone, labelled with that folder
+  (`MacKeys.swift`): forgetting a remote removes them, and at launch the
+  keys of a folder that is gone are removed. The access group needs the
+  team's signature and profile; a build without it refuses remote mode
+  and says how to build it. Views take a `LinkFor` (a pane
   link per target), so neither app page's bundle holds a websocket;
   `check-app --mac` holds it to the phone page's rules. `cargo xtask app
   dev --mac` serves its dev build over `rlord-device bridge`, and `app

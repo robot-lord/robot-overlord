@@ -1,6 +1,8 @@
 //! `cargo xtask app mac|test-mac`: the Mac app (apps/macos,
-//! docs/working/mac-app.md). Local builds only, signed ad hoc: no team,
-//! no hardened runtime, no notarization (round E).
+//! docs/working/mac-app.md). Local builds only, signed by the project's
+//! team with Xcode's automatic signing (a Mac development profile, for
+//! the keychain access group remote mode's keys live in); no hardened
+//! runtime, no notarization (round E).
 //!
 //! Both first make what the Xcode build consumes: the remote page, the
 //! UniFFI bindings and the engine's macOS slice (`app::prepare_mac`).
@@ -46,6 +48,31 @@ fn xcodebuild(root: &Path, action: &[&str]) -> Result<Command> {
     Ok(c)
 }
 
+/// What to do when the signed build fails: the usual cause is Xcode
+/// without the team's account, so no profile can be made.
+const SIGNING_HINT: &str = "the Mac app's build failed. If Xcode said \"No Accounts\" or found \
+     no provisioning profile: open Xcode, Settings, Accounts, and sign in with an Apple ID in \
+     the project's team (apps/macos/Config/Base.xcconfig's DEVELOPMENT_TEAM), then run this \
+     again; it registers the app id and this Mac and makes the profile. Without that team, set \
+     your own DEVELOPMENT_TEAM and PRODUCT_BUNDLE_IDENTIFIER in apps/macos/Local.xcconfig \
+     (Local.xcconfig.example). The app needs the signature: its keys live in its keychain \
+     access group";
+
+/// A build that signs: Xcode may register the app id and this Mac and
+/// make the team's development profile.
+fn signed_build(root: &Path, action: &[&str]) -> Result<()> {
+    let mut c = xcodebuild(root, action)?;
+    c.args(PROVISIONING);
+    run(&mut c).context(SIGNING_HINT)
+}
+
+/// Lets Xcode create the team's Mac development profile and register
+/// this Mac (the first build on a Mac).
+const PROVISIONING: [&str; 2] = [
+    "-allowProvisioningUpdates",
+    "-allowProvisioningDeviceRegistration",
+];
+
 fn xcodebuild_args(action: &[&str]) -> Vec<String> {
     let mut a: Vec<String> = [
         "-project",
@@ -82,7 +109,7 @@ pub fn mac(root: &Path, args: &[String]) -> Result<()> {
         _ => return cmd::usage("usage: cargo xtask app mac [--demo]"),
     };
     crate::app::prepare_mac(root)?;
-    run(&mut xcodebuild(root, &["build"])?)?;
+    signed_build(root, &["build"])?;
     let app = app_path(root);
     if !demo {
         run(Command::new("open").arg("-n").arg(&app))?;
@@ -159,13 +186,14 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     crate::app::prepare_mac(root)?;
     if unit {
         // The Swift unit tests alone; the live page test skips (no demo).
-        let mut c = xcodebuild(root, &["test"])?;
+        signed_build(root, &["build-for-testing"])?;
+        let mut c = xcodebuild(root, &["test-without-building"])?;
         c.arg("-only-testing:rlordTests");
         return run(&mut c);
     }
     // Built first, then run: the UI tests' runner is re-signed in between
     // (`unsandbox_runner`).
-    run(&mut xcodebuild(root, &["build-for-testing"])?)?;
+    signed_build(root, &["build-for-testing"])?;
     unsandbox_runner(root)?;
     let mut c = xcodebuild(root, &["test-without-building"])?;
     if let Some(o) = &only {
@@ -259,7 +287,8 @@ const RUNNER_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// Xcode signs the macOS UI test runner into the App Sandbox: it may read
 /// anywhere but write only its own container, so it couldn't ask the demo
 /// for anything through the control folder. Re-signed ad hoc without it
-/// (the app is signed ad hoc too); the runner stays this Mac's, local only.
+/// (the app under test keeps the team's signature; the runner needs no
+/// keychain); the runner stays this Mac's, local only.
 fn unsandbox_runner(root: &Path) -> Result<()> {
     let runner = runner_path(root);
     if !runner.exists() {
@@ -394,6 +423,15 @@ mod tests {
             .any(|w| w == ["-destination", "platform=macOS,arch=arm64"]));
         assert!(a.windows(2).any(|w| w == ["-derivedDataPath", "build"]));
         assert_eq!(a.last().unwrap(), "test");
+    }
+
+    #[test]
+    fn builds_may_provision_and_say_how_to_sign_in() {
+        assert!(PROVISIONING.contains(&"-allowProvisioningUpdates"));
+        assert!(PROVISIONING.contains(&"-allowProvisioningDeviceRegistration"));
+        for words in ["Settings, Accounts", "DEVELOPMENT_TEAM", "Local.xcconfig"] {
+            assert!(SIGNING_HINT.contains(words), "{words}");
+        }
     }
 
     #[test]

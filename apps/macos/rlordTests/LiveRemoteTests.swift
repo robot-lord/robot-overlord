@@ -153,10 +153,12 @@ final class LiveRemoteTests: XCTestCase {
         try await until("connected") { try await self.connected() }
         XCTAssertEqual(mode.conn?.paired, true)
         XCTAssertNotNil(mode.conn?.host)
-        // The engine's keys are in this remote's folder, sealed records beside them.
-        let keys = try FileManager.default.contentsOfDirectory(atPath: mode.keysDir.path)
-        XCTAssertTrue(keys.contains("vault.key"), "\(keys)")
-        XCTAssertTrue(keys.contains { $0.hasPrefix("relay-") }, "\(keys)")
+        // The engine's keys are in the keychain under this remote's label
+        // (the vault's and the relay identity), none in its folder.
+        let scope = mode.keyScope
+        XCTAssertTrue(MacKeys.scopes().contains(scope))
+        XCTAssertNotNil(try MacKeys.find(scope: scope, label: "vault"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mode.dir.appendingPathComponent("keys").path))
 
         // The overlord's pane opens (drawn under the page's policy).
         _ = try await js("location.hash = '#/overlord'; return 1")
@@ -207,5 +209,8 @@ final class LiveRemoteTests: XCTestCase {
         mode.unpair()
         try await until("unpaired") { self.mode.conn?.state == "unpaired" }
         XCTAssertTrue(conns.contains { $0.paired })
+        // Forgotten here: its keys leave the keychain.
+        mode.forget()
+        XCTAssertFalse(MacKeys.scopes().contains(scope))
     }
 }

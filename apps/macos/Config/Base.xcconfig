@@ -1,16 +1,19 @@
 // Settings every configuration of the Mac app shares
-// (docs/working/mac-app.md). Local builds are signed ad hoc ("Sign to Run
-// Locally"): no team, no hardened runtime, no notarization yet (round E).
-// Personal overrides go in ../Local.xcconfig (git-ignored, optional).
+// (docs/working/mac-app.md). Signed by the project's team with Xcode's
+// automatic signing (a Mac development profile, made by `cargo xtask app
+// mac`'s -allowProvisioningUpdates): remote mode's keys need the app's
+// keychain access group (Config/rlord.entitlements). No hardened runtime
+// or notarization yet (round E). Personal overrides go in
+// ../Local.xcconfig (git-ignored, optional).
+DEVELOPMENT_TEAM = PL2X8AJK8A
 PRODUCT_BUNDLE_IDENTIFIER = com.robot-lord.rlord.mac
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
 SDKROOT = macosx
 MACOSX_DEPLOYMENT_TARGET = 15.0
 SWIFT_VERSION = 5.0
 // Apple Silicon only, the only Mac target rlord ships.
 ARCHS = arm64
-CODE_SIGN_STYLE = Manual
-CODE_SIGN_IDENTITY = -
-DEVELOPMENT_TEAM =
 ENABLE_HARDENED_RUNTIME = NO
 // Not sandboxed: the app runs the rlord CLI.
 ENABLE_APP_SANDBOX = NO

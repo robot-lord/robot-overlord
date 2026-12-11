@@ -4,7 +4,8 @@
 
 A macOS app around the desktop web page. Rounds A (local mode), B
 (native integration, trimmed to the user's calls), C (the desktop page
-over the relay) and D (remote mode in the app) are built; see
+over the relay) and D (remote mode in the app) are built, and round
+E's signing slice (call 15) came forward; see
 "Progress" at the end, which also records where the build departs
 from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
@@ -572,9 +573,9 @@ contract goes in "The phone app" in `docs/architecture.md` when built
   Connect API key, `MACOS_NOTARY_KEY_P8`, `MACOS_NOTARY_KEY_ID`,
   `MACOS_NOTARY_ISSUER`. A publishing run without them fails; a dry run
   skips notarizing with a warning, as signing does today.
-- If remote mode's enclave keys need a provisioning profile (risk 2),
-  CI also needs the Developer ID profile (`MACOS_APP_PROFILE`), embedded
-  before signing.
+- Remote mode's enclave keys need a provisioning profile (risk 2, call
+  15), so CI also needs the Developer ID profile (`MACOS_APP_PROFILE`),
+  embedded before signing, with the same `keychain-access-groups`.
 - CI's macOS job needs full Xcode with the macOS SDK the app targets;
   the runner image's Xcode version becomes something the release
   depends on (`xtask/src/tools.rs` records the minimum, the job fails
@@ -739,7 +740,9 @@ mode; `pane.open`'s `history` and the pane limit.
 Accept: `app test-mac` remote and local; two Macs by hand (pair,
 work, sleep, wake, unpair, view-only, revoke from the host).
 
-**Round E: distribution.** Medium; all xtask and CI. Hardened-runtime
+**Round E: distribution.** Medium; all xtask and CI. (Development
+signing with the team and the keychain group came forward: call 15.)
+Hardened-runtime and Developer ID
 signing, the `.dmg`, notarizing, the asset and `SHA256SUMS`, the cask,
 `rlord app install` and `rlord update`, `release.yml`'s job, the
 update notices in the page.
@@ -778,8 +781,9 @@ sooner.
    no entitlement: the private key never leaves the enclave, and the app
    keeps its handle (`dataRepresentation`) in a 0600 file. Weaker than
    the phone's keychain item: another process of the same user can use
-   the handle on this Mac (not copy the key off it). Built that way; the
-   user's call below.
+   the handle on this Mac (not copy the key off it). Built that way
+   first; then the user's call 15: sign the app with the team and keep
+   the keys in the keychain access group, as the phone does.
 3. **Loopback loads under App Transport Security.** The plan relies on
    `NSAllowsLocalNetworking` alone covering `http://127.0.0.1` and its
    `ws://`. If WebKit wants more, the carve-out's wording changes; it
@@ -890,6 +894,14 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
     Carbon hot key (`RegisterEventHotKey`): no Accessibility permission. A
     value the app can't use is logged and leaves no hotkey, never a crash.
     Built (`apps/macos/rlord/Hotkey.swift`, below).
+15. Sign the Mac app properly now, not ad hoc, so its device keys live as
+    the phone's do: Secure Enclave keys with their references in the data
+    protection keychain under the app's keychain access group, no handle
+    files. Round E's signing slice comes forward (development signing
+    with the team's profile); notarization, Developer ID distribution,
+    the icon and the cask stay in round E. No fallback: an unsigned build
+    fails clearly with how to fix it. Paired test state is discarded (no
+    migration). Built: "Signing slice" in Progress.
 
 ## Progress
 
@@ -1170,7 +1182,8 @@ Built:
   (`app::prepare_mac`); none is committed.
 - Keys (`MacKeys.swift`): CryptoKit Secure Enclave signing keys and a
   vault (an enclave key-agreement key; each seal is an ephemeral P-256
-  ECDH, HKDF-SHA256, AES-GCM), their handles in the remote's `keys/`.
+  ECDH, HKDF-SHA256, AES-GCM), their handles in the remote's `keys/`
+  (since replaced: signing slice below).
   Software keys only where there is no enclave, and a release build
   refuses remote mode there.
 - Remote mode (`RemoteMode.swift`, `RemotePage.swift`): one engine, one
@@ -1222,8 +1235,9 @@ Built:
 Deviations:
 
 - No device kind at pairing (as round C): nothing needs it.
-- Keys are CryptoKit enclave keys with file handles, not keychain items
-  (risk 2's result).
+- Keys were CryptoKit enclave keys with file handles, not keychain items
+  (risk 2's result); replaced by keychain items in the signing slice
+  (call 15).
 - The menu is "Server", not "Connect to"; no mode chooser beyond it
   (call 7).
 - The bridge's message table and the engine start stay in each app
@@ -1251,7 +1265,55 @@ Owed:
   menu.
 - Two Macs by hand: pair, work, sleep, wake, unpair, view-only, revoke
   from the host.
-- The user's call on the key storage (risk 2's result): CryptoKit
-  enclave keys with handles in files, or a provisioning profile for
-  keychain-held enclave keys in the signed app (round E).
+- ~~The user's call on the key storage~~: call 15, built below.
+
+### Signing slice, from round E (branch `feat/mac-app`, call 15)
+
+Built:
+
+- Signing: `apps/macos/Config/Base.xcconfig` signs with the team
+  (`DEVELOPMENT_TEAM`, as the iOS app's does), Xcode's automatic
+  signing, "Apple Development"; `rlord.entitlements` has one key,
+  `keychain-access-groups` = `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`.
+  Xcode uses the team's wildcard "Mac Team Provisioning Profile: *"
+  (it covers the group) and adds `application-identifier` and
+  `team-identifier`. `app mac` and `app test-mac` (both builds,
+  `--unit` too) pass `-allowProvisioningUpdates
+  -allowProvisioningDeviceRegistration`; a failed build says to sign in
+  to Xcode (Settings, Accounts) or set a team in `Local.xcconfig`. The
+  first such build needed the user to add the team's Apple ID in Xcode
+  (it had none: "No Accounts"); it then registered this Mac and made
+  the profile with no portal step.
+- Keys (`MacKeys.swift`): the phone's shape. `SecKeyCreateRandomKey` in
+  the enclave (`privateKeyUsage`, `AfterFirstUnlockThisDeviceOnly`),
+  permanent, `kSecUseDataProtectionKeychain`, the access group read
+  from the app's own signature (`SecTaskCopyValueForEntitlement`). Tags
+  carry the remote's folder path and the label; `kSecAttrLabel` is the
+  folder path, so `forget` removes a remote's keys (`wipe`), and
+  `Servers.launch` removes the keys of every folder that is gone
+  (`sweep`: a pairing never finished, a demo's or test's scratch
+  folder). The vault is the phone's ECIES
+  (`eciesEncryptionCofactorVariableIVX963SHA256AESGCM`), replacing the
+  CryptoKit format. No handle files, no `keys/` folder. A build without
+  the group shows "can't keep keys in the keychain" with how to build it.
+  Software keys (no enclave, debug only) go in the same keychain.
+- `app dev --mac` needs nothing: it runs the page in a browser over
+  `rlord-device bridge`, no Xcode build.
+- The UI test runner is still re-signed ad hoc without the App Sandbox;
+  the app it drives keeps the team's signature.
+
+Tests: `MacKeysTests` (enclave and software round trips through the
+keychain from fresh objects, no file in the folder, another remote's
+keys apart, `wipe`, `sweep`, the group is the app's), `LiveRemoteTests`
+(the paired remote's keys are in the keychain under its label, none in
+its folder; `forget` removes them), and the xtask flags and hint.
+
+Gates run: fmt, clippy, check-deps, `web check` (285), `cargo test
+--workspace` with tmux tests (1431), `app test-ios`, `app test-mac
+--ui`: 64 of 65 pass; `testTheHotkeyBringsTheWindowForward` failed once
+(Finder took 20 s to go idle after the key) and passes alone.
+
+Owed (round E): hardened runtime, Developer ID signing with a Developer
+ID profile carrying the same group (and `MACOS_APP_PROFILE` in CI),
+notarization, the `.dmg`, the cask, `rlord app install`, the icon.
 

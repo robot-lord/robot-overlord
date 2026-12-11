@@ -45,7 +45,7 @@ usage: cargo xtask app <task>
                         in Node (headless xterm.js), over the real relay, on the
                         demo's fake model (needs tmux and npm; no model calls)
   mac [--demo]          the Mac app (apps/macos): its remote page, bindings and engine, a
-                        Debug build signed ad hoc, opened for this Mac's rlord; --demo:
+                        Debug build signed by the team, opened for this Mac's rlord; --demo:
                         against a throwaway demo rlord instead (its own data, tmux socket
                         and plugin port) and the loopback host to pair with, until it quits
   test-mac [--unit | --ui] [--only CLASS/TEST]

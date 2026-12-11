@@ -325,8 +325,11 @@ get handled without the user looking. For each one:
   `Links.swift`), never into the web view. Its Info.plist's only App
   Transport Security key is `NSAllowsLocalNetworking`. `cargo xtask
   check-deps` checks each of these. The app has no updater and no other
-  network code: an update comes through Homebrew or `rlord`. Read
-  docs/working/mac-app.md first.
+  network code: an update comes through Homebrew or `rlord`. Remote
+  mode's keys are Secure Enclave keys in the app's keychain access group
+  (`MacKeys.swift`), as on the phone, so every build is signed by the
+  team with a profile (`app mac` provisions it); there is no ad hoc or
+  key-file fallback. Read docs/working/mac-app.md first.
 - Remote access keeps three crate rules, each a `check-deps` check: the
   `rlord` binary links none of the e2e, relay or crypto crates (the
   daemon holds no keys); `rlord-relay` (`crates/relay`) links no content

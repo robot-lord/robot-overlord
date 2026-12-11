@@ -101,13 +101,16 @@ final class Servers: NSObject, NSMenuDelegate {
 
     /// At launch: every paired computer's engine and page, then the chosen
     /// server in the window. A folder no listed remote owns (a pairing
-    /// never finished) is removed.
+    /// never finished) is removed, with its keys.
     func launch() {
         let known = Set(list.remotes.map(\.id))
         for name in (try? FileManager.default.contentsOfDirectory(atPath: AppData.remotes.path)) ?? []
         where !known.contains(name) {
             try? FileManager.default.removeItem(at: AppData.remotes.appendingPathComponent(name))
         }
+        // Keys whose remote's folder is gone (this one's, or a scratch
+        // folder's: a demo's, a test's).
+        MacKeys.sweep()
         for r in list.remotes { _ = remote(r.id) }
         show(shown)
     }

@@ -1,6 +1,6 @@
 // Remote mode's pure parts: the shell's share of the engine's bridge, what
 // it reads of the engine's `conn`, the servers it keeps, and the keys
-// (Secure Enclave on this Mac: CryptoKit's handles in the remote's folder).
+// (Secure Enclave keys in the app's keychain access group).
 
 import CryptoKit
 import WebKit
@@ -100,49 +100,67 @@ final class ServerListTests: XCTestCase {
 final class MacKeysTests: XCTestCase {
     var dir: URL!
 
-    override func setUp() {
+    override func setUpWithError() throws {
+        // The keychain group comes with the app's signature (the team's
+        // profile): without it there is nothing to test.
+        XCTAssertNotNil(MacKeys.group, MacKeys.unsigned)
+        try XCTSkipIf(MacKeys.group == nil)
         dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     override func tearDown() {
-        try? FileManager.default.removeItem(at: dir)
-    }
-
-    func testLabelsAreFileNames() {
-        XCTAssertEqual(MacKeys.fileName("relay-abababababababab"), "relay-abababababababab.key")
-        for bad in ["", "../x", "a/b", ".hidden", "a b", String(repeating: "a", count: 101)] {
-            XCTAssertNil(MacKeys.fileName(bad), bad)
+        if let dir {
+            MacKeys.wipe(scope: dir.path)
+            try? FileManager.default.removeItem(at: dir)
         }
     }
 
+    func testTheGroupIsTheAppsOwn() throws {
+        let group = try XCTUnwrap(MacKeys.group)
+        let id = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        XCTAssertTrue(group.hasSuffix("." + id), group)
+    }
+
     func check(hardware: Bool) throws {
-        let s = MacSigners(dir: dir, hardware: hardware)
+        let scope = dir.path
+        let s = MacSigners(scope: scope, hardware: hardware)
         XCTAssertEqual(s.hardware(), hardware)
         let pub = try s.create(label: "relay-01")
         XCTAssertEqual(pub.count, 65)
         XCTAssertEqual(try s.publicKey(label: "relay-01"), pub)
+        // A fresh object finds the same key: it lives in the keychain.
+        XCTAssertEqual(try MacSigners(scope: scope, hardware: hardware).publicKey(label: "relay-01"), pub)
         let msg = Data("transcript".utf8)
         let der = try s.sign(label: "relay-01", msg: msg)
         let key = try P256.Signing.PublicKey(x963Representation: pub)
         XCTAssertTrue(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
-        // Only this user reads the key's file.
-        let attrs = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("relay-01.key").path)
-        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        // No key file in the remote's folder.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: scope), [])
+        // Another remote has no such key.
+        XCTAssertThrowsError(try MacSigners(scope: scope + "-other", hardware: hardware).publicKey(label: "relay-01"))
         s.delete(label: "relay-01")
         XCTAssertThrowsError(try s.publicKey(label: "relay-01"))
 
-        let v = MacVault(dir: dir, hardware: hardware)
+        let v = MacVault(scope: scope, hardware: hardware)
         let sealed = try v.seal(plain: Data("record".utf8))
         XCTAssertFalse(sealed.range(of: Data("record".utf8)) != nil)
-        XCTAssertEqual(try v.unseal(sealed: sealed), Data("record".utf8))
-        // Two seals differ (a fresh ephemeral key each).
+        XCTAssertEqual(try MacVault(scope: scope, hardware: hardware).unseal(sealed: sealed), Data("record".utf8))
         XCTAssertNotEqual(try v.seal(plain: Data("record".utf8)), sealed)
         var bad = sealed
         bad[bad.count - 1] ^= 1
         XCTAssertThrowsError(try v.unseal(sealed: bad))
         // Another remote's vault can't open it.
-        let other = MacVault(dir: dir.appendingPathComponent("other"), hardware: hardware)
-        XCTAssertThrowsError(try other.unseal(sealed: sealed))
+        let otherScope = scope + "-other"
+        defer { MacKeys.wipe(scope: otherScope) }
+        XCTAssertThrowsError(try MacVault(scope: otherScope, hardware: hardware).unseal(sealed: sealed))
+
+        // Forgetting the remote removes its keys.
+        _ = try s.create(label: "relay-02")
+        XCTAssertTrue(MacKeys.scopes().contains(scope))
+        MacKeys.wipe(scope: scope)
+        XCTAssertFalse(MacKeys.scopes().contains(scope))
+        XCTAssertThrowsError(try s.publicKey(label: "relay-02"))
     }
 
     func testEnclaveKeys() throws {
@@ -152,5 +170,15 @@ final class MacKeysTests: XCTestCase {
 
     func testSoftwareKeysWithoutAnEnclave() throws {
         try check(hardware: false)
+    }
+
+    func testTheSweepRemovesKeysWhoseFolderIsGone() throws {
+        let gone = dir.appendingPathComponent("gone").path
+        defer { MacKeys.wipe(scope: gone) }
+        _ = try MacSigners(scope: gone, hardware: false).create(label: "relay-01")
+        _ = try MacSigners(scope: dir.path, hardware: false).create(label: "relay-01")
+        MacKeys.sweep()
+        XCTAssertFalse(MacKeys.scopes().contains(gone))
+        XCTAssertTrue(MacKeys.scopes().contains(dir.path))
     }
 }
