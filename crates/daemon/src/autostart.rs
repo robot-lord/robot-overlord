@@ -23,14 +23,41 @@ use crate::{build_id, client_call, exe_id, methods};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
-/// After our spawned daemon bows out (lost the lock), how long to wait for
-/// the lock holder to answer: long enough for a racing client's daemon to
-/// finish starting, short enough that a wedged one fails fast.
+/// After our spawned daemon bows out (lost the lock) to a holder that
+/// can't be confirmed as an rlord daemon still starting (`lock_holder`),
+/// how long to wait for something to answer anyway.
 const LOCK_HOLDER_GRACE: Duration = Duration::from_secs(3);
+
+/// The daemon holding the instance lock is a live `rlord daemon` for
+/// this data dir (`lock_holder`), but hasn't answered on the socket
+/// within `START_TIMEOUT`: stuck. `rlord reset` stops it and starts again
+/// (`reset_daemon`).
+#[derive(Debug)]
+pub struct HolderStuck {
+    pub pid: i32,
+    socket: PathBuf,
+}
+
+impl std::fmt::Display for HolderStuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the rlord daemon holding the lock (pid {}) started but hasn't answered on {} \
+             within {START_TIMEOUT:?}: it looks stuck (`rlord reset` stops it and starts \
+             a new one; see {})",
+            self.pid,
+            self.socket.display(),
+            log_path().display()
+        )
+    }
+}
+
+impl std::error::Error for HolderStuck {}
 
 /// Where the daemon logs (shared with the service units and `cargo xtask
 /// dev-daemon`, which mirrors this). macOS: `~/Library/Logs/rlordd.log`. Elsewhere:
 /// `$XDG_STATE_HOME/robot-overlord/rlordd.log` (default `~/.local/state`).
+/// With `XDG_DATA_HOME` set, beside that data instead (`log_place_in`).
 pub fn log_path() -> PathBuf {
     log_place().0
 }
@@ -44,12 +71,24 @@ fn log_place() -> (PathBuf, bool) {
             .filter(|x| !x.is_empty())
             .map(PathBuf::from)
     };
-    let place = if cfg!(target_os = "macos") {
+    log_place_in(&env, cfg!(target_os = "macos"))
+}
+
+/// `log_place`, given the environment. A data dir set elsewhere
+/// (`XDG_DATA_HOME`: a scratch or test rlord, a sandbox) takes its log
+/// with it, into its state dir if that is set too, else the data dir:
+/// never into the user's own log.
+fn log_place_in(env: &dyn Fn(&str) -> Option<PathBuf>, macos: bool) -> (PathBuf, bool) {
+    let own = |d: PathBuf| (d.join("robot-overlord/rlordd.log"), true);
+    if let Some(data) = env("XDG_DATA_HOME") {
+        return own(env("XDG_STATE_HOME").unwrap_or(data));
+    }
+    let place = if macos {
         env("HOME").map(|h| (h.join("Library/Logs/rlordd.log"), false))
     } else {
         env("XDG_STATE_HOME")
             .or_else(|| env("HOME").map(|h| h.join(".local/state")))
-            .map(|d| (d.join("robot-overlord/rlordd.log"), true))
+            .map(own)
     };
     place.unwrap_or_else(|| (std::env::temp_dir().join("rlordd.log"), false))
 }
@@ -98,15 +137,61 @@ pub fn restart_daemon(socket: &Path) -> Result<()> {
         // the instance lock until then, and a successor would bow out.
         // SAFETY: plain syscalls, no memory involved.
         unsafe { libc::kill(pid, libc::SIGTERM) };
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while unsafe { libc::kill(pid, 0) } == 0 && !is_zombie(pid) {
-            if Instant::now() > deadline {
-                bail!("old daemon (pid {pid}) did not exit within {STOP_TIMEOUT:?}");
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        if !wait_exit(pid, STOP_TIMEOUT) {
+            bail!("old daemon (pid {pid}) did not exit within {STOP_TIMEOUT:?}");
         }
     }
     start_daemon(socket, old)
+}
+
+/// `rlord reset`'s restart: `restart_daemon`, and when the daemon that
+/// holds the lock is stuck (`HolderStuck`), stop it (SIGTERM, then
+/// SIGKILL after `STOP_TIMEOUT`) and start again. It is signalled only
+/// while it is still that `rlord daemon` (`lock_holder`).
+pub fn reset_daemon(socket: &Path) -> Result<()> {
+    let e = match restart_daemon(socket) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    let Some(stuck) = e.downcast_ref::<HolderStuck>() else {
+        return Err(e);
+    };
+    let pid = stuck.pid;
+    eprintln!("rlord: the daemon holding the lock (pid {pid}) is stuck; stopping it");
+    stop_holder(pid)?;
+    start_daemon(socket, Some(pid))
+}
+
+/// Stop the stuck lock holder `pid`: SIGTERM, then SIGKILL if it hasn't
+/// exited after `STOP_TIMEOUT`. Each signal only while `lock_holder`
+/// still names it (a pid is never signalled once it may be another
+/// process's).
+fn stop_holder(pid: i32) -> Result<()> {
+    for (sig, name) in [(libc::SIGTERM, "SIGTERM"), (libc::SIGKILL, "SIGKILL")] {
+        if lock_holder() != Some(pid) {
+            return Ok(()); // gone, or no longer the holder
+        }
+        eprintln!("rlord: {name} to pid {pid}");
+        // SAFETY: plain syscall; `pid` was just confirmed as the holder.
+        unsafe { libc::kill(pid, sig) };
+        if wait_exit(pid, STOP_TIMEOUT) {
+            return Ok(());
+        }
+    }
+    bail!("the stuck daemon (pid {pid}) did not exit after SIGKILL")
+}
+
+/// Wait up to `limit` for `pid` to exit; true once it has.
+fn wait_exit(pid: i32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    // SAFETY: signal 0 only checks the pid exists.
+    while unsafe { libc::kill(pid, 0) } == 0 && !is_zombie(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 /// Start a daemon — via the service manager if its unit is installed, else
@@ -116,8 +201,7 @@ fn start_daemon(socket: &Path, old: Option<i32>) -> Result<()> {
         service::kick(false)?;
         wait_for_new(socket, old, None)
     } else {
-        let mut child = spawn_detached()?;
-        wait_for_new(socket, old, Some(&mut child))
+        wait_for_new(socket, old, Some(spawn_detached()?))
     }
 }
 
@@ -163,41 +247,126 @@ fn spawn_detached() -> Result<Child> {
 
 /// Wait until the pidfile names a daemon other than `old` and it answers
 /// (the old one may still answer while it exits). If `child` (the daemon we
-/// spawned) exits first, it lost the instance lock: some other daemon holds
-/// it, and we give that one only a short grace to answer.
-fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<&mut Child>) -> Result<()> {
+/// spawned) exits first, it lost the instance lock: another daemon holds
+/// it. One confirmed as a live `rlord daemon` that took this data dir's
+/// lock (`lock_holder`) is still starting: it gets `START_TIMEOUT` from
+/// then, and past that it is stuck (`HolderStuck`). A holder that can't be
+/// confirmed gets only `LOCK_HOLDER_GRACE`. A confirmed holder that exits
+/// meanwhile frees the lock: ours is spawned again (twice at most).
+fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Result<()> {
     let mut deadline = Instant::now() + START_TIMEOUT;
-    let mut bowed_out = false;
+    // Once ours bowed out: the lock's holder, if confirmed.
+    let mut bowed_out: Option<Option<i32>> = None;
+    let mut respawns = 0;
     loop {
         let pid = read_pid();
         if pid.is_some() && pid != old && client_call(socket, "ping", Value::Null).is_ok() {
             return Ok(());
         }
-        if !bowed_out
+        if bowed_out.is_none()
             && child
                 .as_mut()
                 .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
         {
-            bowed_out = true;
-            deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE);
+            let holder = lock_holder();
+            match holder {
+                Some(pid) => {
+                    eprintln!(
+                        "rlord: another rlord daemon (pid {pid}) holds the lock and is still \
+                         starting; waiting for it"
+                    );
+                    deadline = Instant::now() + START_TIMEOUT;
+                }
+                None => deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE),
+            }
+            bowed_out = Some(holder);
+        }
+        if let Some(Some(pid)) = bowed_out {
+            if !alive(pid) && respawns < 2 {
+                respawns += 1;
+                child = Some(spawn_detached()?);
+                bowed_out = None;
+                deadline = Instant::now() + START_TIMEOUT;
+                continue;
+            }
         }
         if Instant::now() > deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    if bowed_out {
-        bail!(
-            "another rlord daemon holds the lock but isn't answering on {} \
-             (`rlord reset` restarts it; see {})",
+    match bowed_out {
+        Some(Some(pid)) if lock_holder() == Some(pid) => Err(HolderStuck {
+            pid,
+            socket: socket.to_path_buf(),
+        }
+        .into()),
+        Some(_) => bail!(
+            "another process holds rlord's daemon lock ({}) but nothing answers on {}, and it \
+             isn't an rlord daemon that is starting; see {}",
+            lock_path().display(),
             socket.display(),
             log_path().display()
-        );
+        ),
+        None => bail!(
+            "daemon did not start within {START_TIMEOUT:?}; see {}",
+            log_path().display()
+        ),
     }
-    bail!(
-        "daemon did not start within {START_TIMEOUT:?}; see {}",
-        log_path().display()
-    )
+}
+
+/// Whether `pid` is running (an exited process its parent hasn't reaped
+/// is not).
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks the pid exists.
+    let exists = unsafe { libc::kill(pid, 0) == 0 };
+    exists && !is_zombie(pid)
+}
+
+/// The daemon holding the instance lock, when it can be confirmed: the
+/// pid it wrote into `daemon.lock` on taking it (`acquire_instance_lock`),
+/// a live `rlord daemon`, started before that was written (not a later
+/// process that got the same pid). The lock file lives in the data dir,
+/// so that daemon is this data dir's. None when any of it doesn't hold.
+pub fn lock_holder() -> Option<i32> {
+    let path = lock_path();
+    let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let pid: i32 = std::fs::read_to_string(&path).ok()?.trim().parse().ok()?;
+    if pid <= 0 || !alive(pid) || !is_rlord_daemon(pid) {
+        return None;
+    }
+    // (A second's slack: start times are read to the second.)
+    let started = process_started(pid)?;
+    (started <= written + Duration::from_secs(2)).then_some(pid)
+}
+
+/// When process `pid` started: `ps`'s elapsed time, taken from now.
+fn process_started(pid: i32) -> Option<std::time::SystemTime> {
+    let o = Command::new("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let secs = parse_etime(String::from_utf8_lossy(&o.stdout).trim())?;
+    std::time::SystemTime::now().checked_sub(Duration::from_secs(secs))
+}
+
+/// `ps -o etime`'s `[[dd-]hh:]mm:ss` in seconds.
+fn parse_etime(s: &str) -> Option<u64> {
+    let (days, rest) = match s.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, s),
+    };
+    let parts: Vec<u64> = rest
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, sec) = match parts[..] {
+        [m, s] => (0, m, s),
+        [h, m, s] => (h, m, s),
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + m) * 60 + sec)
 }
 
 /// Whether `pid` is a live `rlord daemon` process (by its argv).
@@ -400,11 +569,22 @@ mod service {
 /// It lives in the data dir, next to what it protects (the DB and hook
 /// spool), not the runtime dir: two daemons with different runtime dirs
 /// would otherwise both get "their" lock and share one state.db.
+/// Once taken, the lock file holds the daemon's pid, written before any
+/// of its start's work (`lock_holder`: a client whose own daemon lost the
+/// race tells a holder still starting from a stuck one).
 pub fn acquire_instance_lock() -> Result<Option<File>> {
-    let dir = paths::data_dir();
-    rlord_core::private::dir(&dir)?;
-    let path = dir.join("daemon.lock");
-    let f = File::create(&path).with_context(|| format!("opening {}", path.display()))?;
+    use std::io::Write;
+    rlord_core::private::dir(&paths::data_dir())?;
+    let path = lock_path();
+    // Not truncated on open: a daemon that loses the race must not wipe
+    // the holder's pid.
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
     // SAFETY: plain syscall on a valid fd we own.
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let e = std::io::Error::last_os_error();
@@ -413,12 +593,81 @@ pub fn acquire_instance_lock() -> Result<Option<File>> {
         }
         return Err(e).with_context(|| format!("locking {}", path.display()));
     }
+    f.set_len(0)
+        .and_then(|_| f.write_all(std::process::id().to_string().as_bytes()))
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(Some(f))
+}
+
+/// The daemon's instance lock: in the data dir, next to what it protects.
+fn lock_path() -> PathBuf {
+    paths::data_dir().join("daemon.lock")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scratch data dir keeps its log (in its state dir when that is set
+    /// too); otherwise the platform's place.
+    #[test]
+    fn the_log_follows_a_data_dir_set_elsewhere() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| PathBuf::from(v))
+            }
+        };
+        let home = env(&[("HOME", "/h")]);
+        assert_eq!(
+            log_place_in(&home, true),
+            (PathBuf::from("/h/Library/Logs/rlordd.log"), false)
+        );
+        assert_eq!(
+            log_place_in(&home, false),
+            (
+                PathBuf::from("/h/.local/state/robot-overlord/rlordd.log"),
+                true
+            )
+        );
+        let data = env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/s/data")]);
+        for macos in [true, false] {
+            assert_eq!(
+                log_place_in(&data, macos),
+                (PathBuf::from("/s/data/robot-overlord/rlordd.log"), true)
+            );
+        }
+        let both = env(&[
+            ("HOME", "/h"),
+            ("XDG_DATA_HOME", "/s/data"),
+            ("XDG_STATE_HOME", "/s/state"),
+        ]);
+        assert_eq!(
+            log_place_in(&both, true).0,
+            PathBuf::from("/s/state/robot-overlord/rlordd.log")
+        );
+        // A state dir alone on macOS: the user's own log stays put.
+        let state = env(&[("HOME", "/h"), ("XDG_STATE_HOME", "/s/state")]);
+        assert_eq!(
+            log_place_in(&state, true).0,
+            PathBuf::from("/h/Library/Logs/rlordd.log")
+        );
+    }
+
+    #[test]
+    fn reads_ps_elapsed_times() {
+        assert_eq!(parse_etime("00:07"), Some(7));
+        assert_eq!(parse_etime("12:34"), Some(754));
+        assert_eq!(parse_etime("01:02:03"), Some(3723));
+        assert_eq!(parse_etime("2-01:02:03"), Some(2 * 86400 + 3723));
+        assert_eq!(parse_etime(""), None);
+        assert_eq!(parse_etime("x:01"), None);
+        // This process started a moment ago.
+        let started = process_started(std::process::id() as i32).unwrap();
+        assert!(started <= std::time::SystemTime::now());
+    }
 
     #[test]
     fn reads_the_zombie_state_from_proc_stat() {

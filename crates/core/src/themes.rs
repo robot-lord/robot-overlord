@@ -396,6 +396,25 @@ pub fn resolve(theme: &str, dark: bool) -> &'static Palette {
 /// overrides. macOS: the global `AppleInterfaceStyle` (absent = light).
 /// Linux: GNOME's `color-scheme` setting (`prefer-dark`), read with
 /// `gsettings` when it's there. Otherwise, dark.
+/// `system_is_dark`, asked at most every few seconds: for a long-running
+/// process (the daemon) that needs it on a key press (opening the
+/// overlord), where asking spawns a process every time.
+pub fn system_is_dark_cached() -> bool {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    const FRESH: Duration = Duration::from_secs(10);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, dark)) if at.elapsed() < FRESH => dark,
+        _ => {
+            let dark = system_is_dark();
+            *last = Some((Instant::now(), dark));
+            dark
+        }
+    }
+}
+
 pub fn system_is_dark() -> bool {
     match std::env::var("RLORD_APPEARANCE").ok().as_deref() {
         Some("light") => return false,

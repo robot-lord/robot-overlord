@@ -110,20 +110,55 @@ pub fn profile_mode(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(json!({"mode": mode_name(mode), "why": why, "imported": tmux_profile::exists()}))
 }
 
-/// Bring one session's tmux in line: its profile, and its window named
-/// after the session. `refresh` re-applies a profile that is already on
-/// (after a re-import), dropping options the new one lacks.
+/// Bring one session's tmux in line: its profile, its bar, and its window
+/// named after the session. `refresh` re-applies a profile that is
+/// already on (after a re-import), dropping options the new one lacks,
+/// and sets the bar again even where it looks current. One tmux call to
+/// read the session, and one to write what changed (`plan`), besides a
+/// profile turned on or off.
 pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
-    let Some(name) = s.tmux_session.as_deref().filter(|n| tmux::has_session(n)) else {
+    let Some(name) = s.tmux_session.as_deref() else {
+        return Ok(());
+    };
+    let Some(now) = tmux::session_now(name)? else {
         return Ok(());
     };
     let want = wanted(db, cfg, s)?;
-    let on = tmux::profile_state(name);
-    if on != ProfileMode::Off && (on != want || refresh) {
+    let mut hints = None;
+    let mut batch = Vec::new();
+    let rebuilt = plan(cfg, s, name, want, &now, refresh, &mut hints, &mut batch)?;
+    tmux::run_batch(&batch)?;
+    if rebuilt {
+        crate::bar::forget(name);
+    }
+    Ok(())
+}
+
+/// What `sync` does for one session whose tmux is `now`, given what it
+/// wants: turns a profile on or off at once (rare: several tmux calls),
+/// and adds the rest to `batch`, skipping what is already as it should be
+/// (the window's name, a bar whose `tmux::bar_sig` matches) unless
+/// `refresh`. `hints`: the key hints, worked out on first need and kept
+/// for the next session. True when rlord's own bar goes in the batch
+/// (`bar::forget` it once the batch has run).
+#[allow(clippy::too_many_arguments)]
+fn plan(
+    cfg: &Config,
+    s: &Session,
+    name: &str,
+    want: ProfileMode,
+    now: &tmux::SessionNow,
+    refresh: bool,
+    hints: &mut Option<Vec<tmux_bar::Hint>>,
+    batch: &mut Vec<Vec<String>>,
+) -> Result<bool> {
+    let on = now.profile;
+    let changed = on != want || refresh;
+    if on != ProfileMode::Off && changed {
         tmux::set_profile(name, ProfileMode::Off)?;
     }
     let overlord = overlord::is_overlord_role(&s.role);
-    if want != ProfileMode::Off && (on != want || refresh) {
+    if want != ProfileMode::Off && changed {
         if overlord {
             // Only the user's prefix, copy-mode keys and key table.
             tmux::set_overlord_keys(name)?;
@@ -131,10 +166,19 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
             tmux::set_profile(name, want)?;
         }
     }
+    // (Turning the profile off unsets window options, the name's
+    // included: then named again whatever it looked like before.)
+    let window = |batch: &mut Vec<Vec<String>>| {
+        let mut now = now.clone();
+        if changed {
+            now.auto_rename = true;
+        }
+        batch.extend(tmux::name_window_cmds(&now, &s.name));
+    };
     // The overlord keeps its own bar (keys only never touches it).
     if overlord {
-        tmux::name_agent_window(name, &s.name)?;
-        return Ok(());
+        window(batch);
+        return Ok(false);
     }
     // The session's bar (after the profile: turning it on or off resets
     // the bar): rlord's own (`tmux_bar`), or with the whole profile
@@ -142,39 +186,56 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     // only on a bar that has none yet; when rlord's bar was (re)built,
     // `bar::forget` has the daemon's thread push the status the list
     // shows at once (`bar.rs`).
-    let hints = hints(cfg);
+    let hints = hints.get_or_insert_with(|| self::hints(cfg));
     let status = tmux_bar::status_value(s.status.as_str(), 0);
     let bar = tmux::AgentBar {
-        hints: &hints,
+        hints,
         agent: &s.agent,
         tint: tmux_bar::pick(cfg.tmux.bar_tint, &s.id),
         name: &s.name,
         status: &status,
     };
-    if tmux::set_hint_bar(name, &bar, want == ProfileMode::Full)? {
-        crate::bar::forget(name);
+    let full = want == ProfileMode::Full;
+    let mut rebuilt = false;
+    if changed || now.bar_sig != tmux::bar_sig(&bar, full) {
+        if full {
+            // (It reads the user's bar to put the keys in it: not batched.)
+            tmux::set_hint_bar(name, &bar, true)?;
+        } else {
+            batch.extend(tmux::own_bar(name, &bar).0);
+            rebuilt = true;
+        }
     }
     // Last: turning the profile off unsets window options, this included.
-    tmux::name_agent_window(name, &s.name)?;
-    Ok(())
+    window(batch);
+    Ok(rebuilt)
 }
 
 /// `⌥d list`, `⌥o overlord`: the configured keys rlord actually bound.
+/// One tmux call.
 fn hints(cfg: &Config) -> Vec<tmux_bar::Hint> {
-    [
+    let keys = [
         (&cfg.tmux.back, "home", "list"),
         (&cfg.tmux.overlord, "overlord", "overlord"),
-    ]
-    .into_iter()
-    .filter(|(k, _, _)| !k.trim().is_empty() && tmux::nav_key_bound(k))
-    // Each a status-line range: a click does what the key does
-    // (`tmux::bind_nav_keys`).
-    .map(|(k, verb, what)| tmux_bar::Hint {
-        key: tmux::key_label(k),
-        what,
-        range: tmux::hint_range(verb),
-    })
-    .collect()
+    ];
+    let wanted: Vec<_> = keys
+        .into_iter()
+        .filter(|(k, _, _)| !k.trim().is_empty())
+        .collect();
+    let names: Vec<&str> = wanted.iter().map(|(k, _, _)| k.as_str()).collect();
+    let bound = tmux::nav_keys_bound(&names);
+    wanted
+        .into_iter()
+        .zip(bound)
+        .filter(|(_, b)| *b)
+        // Each a status-line range: a click does what the key does
+        // (`tmux::bind_nav_keys`).
+        .map(|((k, verb, what), _)| tmux_bar::Hint {
+            key: tmux::key_label(k),
+            what,
+            range: tmux::hint_range(verb),
+        })
+        .collect()
 }
 
 pub fn sync_ref(d: &Daemon, r: &str) {
@@ -187,19 +248,68 @@ pub fn sync_ref(d: &Daemon, r: &str) {
     }
 }
 
+/// One `sync_all` at a time (daemon start's runs beside `rlord reset`'s).
+static SYNC_ALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `sync` for every session: read under the DB lock, then tmux without
+/// it. One tmux call reads every session (`tmux::sessions_now`), and the
+/// changes go in a few batched calls, so this costs about the same with
+/// 40 sessions as with one (besides profiles turned on or off).
 pub fn sync_all(d: &Daemon, refresh: bool) {
-    let db = d.db();
-    sync_theme(&db, &d.config(), refresh);
-    let all = db
-        .sessions(&SessionQuery {
+    let _one = SYNC_ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = d.config();
+    let (m, imported) = (mode(&cfg).0, tmux_profile::exists());
+    let plans: Vec<(Session, ProfileMode)> = {
+        let db = d.db();
+        db.sessions(&SessionQuery {
             include_overlord: true,
             ..Default::default()
         })
-        .unwrap_or_default();
-    for s in all {
-        if let Err(e) = sync(&db, &d.config(), &s, refresh) {
-            tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| match wanted_in(&db, &cfg, &s, m, imported) {
+            Ok(w) => Some((s, w)),
+            Err(e) => {
+                tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
+                None
+            }
+        })
+        .collect()
+    };
+    // Whether any agent session gets the whole profile (`any_full`).
+    let full = m == ProfileMode::Full
+        || plans.iter().any(|(s, w)| {
+            s.status != rlord_core::types::Status::Stopped
+                && !overlord::is_overlord_role(&s.role)
+                && *w == ProfileMode::Full
+        });
+    set_theme(full, refresh);
+    let now = match tmux::sessions_now() {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::warn!(error = %e, "reading rlord's tmux sessions");
+            return;
         }
+    };
+    let mut hints = None;
+    let mut batch = Vec::new();
+    let mut rebuilt = Vec::new();
+    for (s, want) in &plans {
+        let Some(name) = s.tmux_session.as_deref() else {
+            continue;
+        };
+        let Some(n) = now.get(name) else { continue };
+        match plan(&cfg, s, name, *want, n, refresh, &mut hints, &mut batch) {
+            Ok(true) => rebuilt.push(name),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(session = %s.id, error = %e, "applying tmux profile"),
+        }
+    }
+    if let Err(e) = tmux::run_batch(&batch) {
+        tracing::warn!(error = %e, "applying tmux profile");
+    }
+    for name in rebuilt {
+        crate::bar::forget(name);
     }
 }
 
@@ -209,14 +319,18 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
 /// itself (`rlord tmux profile on` with the config off). Never from tests:
 /// they must not touch rlord's own server.
 fn sync_theme(db: &Db, cfg: &Config, refresh: bool) {
+    set_theme(any_full(db, cfg), refresh);
+}
+
+/// `sync_theme`, knowing whether any session gets the whole profile.
+fn set_theme(full: bool, refresh: bool) {
     if cfg!(test) {
         return;
     }
-    if let Err(e) = tmux::set_profile_theme(any_full(db, cfg), refresh) {
+    if let Err(e) = tmux::set_profile_theme(full, refresh) {
         tracing::debug!(error = %e, "switching the tmux profile's theme hooks");
     }
 }
-
 /// Whether any agent session gets the whole profile: the mode, or a live
 /// session's own choice.
 fn any_full(db: &Db, cfg: &Config) -> bool {

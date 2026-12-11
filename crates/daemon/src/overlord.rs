@@ -643,25 +643,26 @@ pub fn roster_rows(db: &Db) -> Result<(Vec<Session>, Option<String>)> {
 
 /// The overlord's color in the current theme (tmux spelling).
 pub fn color(cfg: &Config) -> String {
-    themes::resolve(&cfg.theme, themes::system_is_dark())
+    themes::resolve(&cfg.theme, themes::system_is_dark_cached())
         .overlord
         .tmux()
 }
 
 /// Each overlord's tmux bar: viewed full screen it should be unmistakable,
 /// otherwise it looks like any session. Re-run when the theme changes
-/// (`overlord.style`).
+/// (`overlord.style`). Two tmux calls, however many overlords.
 pub fn style(db: &Db, cfg: &Config) {
+    let live = tmux::session_names_checked().unwrap_or_default();
     let names: Vec<String> = all(db)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|s| s.tmux_session)
-        .filter(|t| tmux::has_session(t))
+        .filter(|t| live.contains(t))
         .collect();
     if names.is_empty() {
         return;
     }
-    let p = themes::resolve(&cfg.theme, themes::system_is_dark());
+    let p = themes::resolve(&cfg.theme, themes::system_is_dark_cached());
     let back = if cfg.tmux.back.trim().is_empty() {
         "M-d"
     } else {
@@ -671,14 +672,13 @@ pub fn style(db: &Db, cfg: &Config) {
         "#[bold] ◆ OVERLORD #[nobold]· {} list  ",
         rlord_core::tmux::key_label(back)
     );
-    for name in names {
-        if let Err(e) = tmux::style_session(
-            &name,
-            &format!("bg={},fg={}", p.overlord.tmux(), p.on_accent.tmux()),
-            &label,
-        ) {
-            tracing::debug!(error = %e, "styling the overlord's session");
-        }
+    let bar = format!("bg={},fg={}", p.overlord.tmux(), p.on_accent.tmux());
+    let cmds: Vec<Vec<String>> = names
+        .iter()
+        .flat_map(|name| tmux::style_session_cmds(name, &bar, &label))
+        .collect();
+    if let Err(e) = tmux::run_batch(&cmds) {
+        tracing::debug!(error = %e, "styling the overlord's session");
     }
 }
 

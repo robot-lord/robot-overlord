@@ -174,12 +174,19 @@ pub fn session_rename(db: &Db, params: &Value) -> Result<Value> {
             tracing::warn!(session = %other.id, error = %e, "rewriting the background file");
         }
     }
-    if let Err(e) = sync_tmux_name(db, &s) {
+    // (Its tmux session as it is now: one tmux call.)
+    let mut live: std::collections::HashMap<String, tmux::SessionNow> = s
+        .tmux_session
+        .as_deref()
+        .and_then(|t| Some((t.to_string(), tmux::session_now(t).ok()??)))
+        .into_iter()
+        .collect();
+    if let Err(e) = sync_tmux_name(db, &s, &mut live) {
         tracing::warn!(error = %e, "renaming tmux session");
     }
     let s = db.resolve_ref(&s.id)?;
-    if let Some(t) = s.tmux_session.as_deref().filter(|t| tmux::has_session(t)) {
-        if let Err(e) = tmux::name_agent_window(t, name.trim()) {
+    if let Some(n) = s.tmux_session.as_deref().and_then(|t| live.get(t)) {
+        if let Err(e) = tmux::run_batch(&tmux::name_window_cmds(n, name.trim())) {
             tracing::debug!(error = %e, "renaming tmux window");
         }
     }
@@ -1344,8 +1351,13 @@ fn wanted_tmux_name(db: &Db, s: &rlord_core::types::Session) -> Option<String> {
 }
 
 /// Give a session the tmux name it should have, renaming its live tmux
-/// session in place.
-fn sync_tmux_name(db: &Db, s: &rlord_core::types::Session) -> Result<()> {
+/// session in place. `live`: rlord's tmux sessions (`tmux::sessions_now`),
+/// kept current here.
+fn sync_tmux_name(
+    db: &Db,
+    s: &rlord_core::types::Session,
+    live: &mut std::collections::HashMap<String, tmux::SessionNow>,
+) -> Result<()> {
     let Some(new) = wanted_tmux_name(db, s) else {
         return Ok(());
     };
@@ -1355,11 +1367,14 @@ fn sync_tmux_name(db: &Db, s: &rlord_core::types::Session) -> Result<()> {
     if old == new {
         return Ok(());
     }
-    if tmux::has_session(old) {
-        if tmux::has_session(&new) {
+    if live.contains_key(old) {
+        if live.contains_key(&new) || tmux::has_session(&new) {
             bail!("tmux session {new} already exists");
         }
         tmux::rename_session(old, &new)?;
+        if let Some(n) = live.remove(old) {
+            live.insert(new.clone(), n);
+        }
     }
     db.set_tmux_session(&s.id, &new)?;
     tracing::info!(session = %s.id, from = %old, to = %new, "renamed tmux session");
@@ -1367,8 +1382,19 @@ fn sync_tmux_name(db: &Db, s: &rlord_core::types::Session) -> Result<()> {
 }
 
 /// Name every session's tmux session after it (older ones had random or
-/// `rlord_<id>` names). Idempotent.
+/// `rlord_<id>` names), and keep only each agent's pane when its program
+/// exits (older rlord kept every pane in the window). Idempotent. One
+/// tmux call reads them all and a few batched ones write (renames aside).
 pub fn sync_tmux_names(db: &Db) -> Result<()> {
+    let mut live = match tmux::sessions_now() {
+        Ok(l) => l,
+        // (Renaming then waits for the next start: a tmux session not
+        // known to be up keeps its name.)
+        Err(e) => {
+            tracing::warn!(error = %e, "listing rlord's tmux sessions");
+            return Ok(());
+        }
+    };
     let all = db.sessions(&SessionQuery {
         archived: rlord_core::db::ArchivedMode::All,
         include_overlord: true,
@@ -1378,19 +1404,19 @@ pub fn sync_tmux_names(db: &Db) -> Result<()> {
     let (overlord, rest): (Vec<_>, Vec<_>) = all
         .into_iter()
         .partition(|s| crate::overlord::is_overlord_role(&s.role));
+    let mut keep = Vec::new();
     for s in overlord.into_iter().chain(rest) {
-        if let Err(e) = sync_tmux_name(db, &s) {
+        if let Err(e) = sync_tmux_name(db, &s, &mut live) {
             tracing::warn!(session = %s.id, error = %e, "renaming tmux session");
         }
-        // Only the agent's pane stays when its program exits (older rlord
-        // kept every pane in the window).
         if let Ok(s) = db.resolve_ref(&s.id) {
-            if let Some(t) = s.tmux_session.as_deref().filter(|t| tmux::has_session(t)) {
-                if let Err(e) = tmux::keep_agent_pane_on_exit(t) {
-                    tracing::debug!(session = %s.id, error = %e, "remain-on-exit");
-                }
+            if let Some(n) = s.tmux_session.as_deref().and_then(|t| live.get(t)) {
+                keep.extend(tmux::keep_pane_cmds(n));
             }
         }
+    }
+    if let Err(e) = tmux::run_batch(&keep) {
+        tracing::debug!(error = %e, "remain-on-exit");
     }
     Ok(())
 }
@@ -2680,12 +2706,17 @@ pub fn reconcile(db: &Db) -> Result<()> {
     if closed > 0 {
         tracing::info!(closed, "closed sub-agents of stopped sessions");
     }
+    // Which tmux sessions are up: one tmux call for all. tmux failing
+    // (other than no server: none up) concludes nothing.
+    let live = match tmux::session_names_checked() {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(error = %e, "listing rlord's tmux sessions");
+            return Ok(());
+        }
+    };
     for s in db.running_sessions()? {
-        let alive = s
-            .tmux_session
-            .as_deref()
-            .map(tmux::has_session)
-            .unwrap_or(false);
+        let alive = s.tmux_session.as_deref().is_some_and(|t| live.contains(t));
         if !alive {
             let now = now_ms();
             db.set_status(&s.id, Status::Stopped, now)?;

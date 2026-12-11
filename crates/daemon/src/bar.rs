@@ -8,8 +8,9 @@
 //! pass) or a slow fallback, reads the shown status of the sessions on
 //! rlord's bar whose tmux session is up (not those on the user's whole
 //! profile; stopped ones too: an exited agent's pane stays), and
-//! makes one tmux call per session whose bar text differs from what it
-//! last pushed. A tmux error is logged and not retried until the value
+//! pushes the bar text of each session whose text differs from what it
+//! last pushed, all in one batched tmux call (`tmux::run_batch`). A tmux
+//! error is logged and not retried until the value
 //! changes again or the session is set up again (`forget`).
 
 use std::collections::HashMap;
@@ -158,11 +159,17 @@ fn pass(d: &Daemon) -> Result<()> {
         .collect();
     crate::annotate_shown(d, &mut rows);
     let want = wanted(&sessions, &rows);
-    for job in state(|s| s.due(&want)) {
-        let (t, (name, status), _) = &job;
-        if let Err(e) = tmux::set_bar_state(t, name, status) {
-            tracing::debug!(session = %t, error = %e, "updating an agent bar");
-        }
+    // Every push in one batch (`tmux::run_batch`): the first pass after
+    // the daemon starts pushes every session's.
+    let jobs = state(|s| s.due(&want));
+    let cmds: Vec<Vec<String>> = jobs
+        .iter()
+        .flat_map(|(t, (name, status), _)| tmux::bar_state_cmds(t, name, status))
+        .collect();
+    if let Err(e) = tmux::run_batch(&cmds) {
+        tracing::debug!(error = %e, "updating agent bars");
+    }
+    for job in jobs {
         state(|s| s.done(job));
     }
     Ok(())

@@ -374,6 +374,9 @@ impl Daemon {
 
     /// Startup housekeeping: drain spooled hook events, then reconcile
     /// DB state against the live tmux server.
+    /// The daemon's start, before its socket binds: only what must come
+    /// before the first request and touches no tmux (a slow or stuck tmux
+    /// must never keep the socket from answering). Then `startup_tmux`.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
         // The server config follows the `RLORD_TMUX_PROFILE` the list
@@ -386,7 +389,7 @@ impl Daemon {
         let db = self.db();
         // Read positions saved by the last run: transcripts are read forward
         // from there, not from the start.
-        {
+        timed("load transcript read positions", || {
             use rlord_core::agents::transcript::{seed_cursors, STATS_CURSOR_SEED};
             if let Err(e) = db.prune_transcript_cursors(5 * STATS_CURSOR_SEED) {
                 tracing::warn!(error = %e, "pruning transcript read positions");
@@ -395,25 +398,49 @@ impl Daemon {
                 Ok(saved) => seed_cursors(saved),
                 Err(e) => tracing::warn!(error = %e, "loading transcript read positions"),
             }
-        }
-        for params in drain_spool()? {
-            if let Err(e) = methods::hook_replay(&db, &params) {
-                tracing::warn!(error = %e, "spooled hook event failed");
+        });
+        // (Before the socket: these come before any hook event that
+        // arrives on it.)
+        timed("replay spooled hook events", || -> Result<()> {
+            for params in drain_spool()? {
+                if let Err(e) = methods::hook_replay(&db, &params) {
+                    tracing::warn!(error = %e, "spooled hook event failed");
+                }
             }
-        }
-        methods::save_cursors(&db);
+            methods::save_cursors(&db);
+            Ok(())
+        })?;
         // An overlord from when it was two sessions: now one.
-        if let Err(e) = overlord::migrate(&db) {
-            tracing::warn!(error = %e, "making the overlord one session");
-        }
-        if let Err(e) = methods::sync_tmux_names(&db) {
-            tracing::warn!(error = %e, "renaming legacy tmux sessions");
-        }
-        methods::reconcile(&db)?;
-        drop(db);
-        self.bind_nav_keys();
-        profile::sync_all(self, false);
+        timed("migrate the overlord", || {
+            if let Err(e) = overlord::migrate(&db) {
+                tracing::warn!(error = %e, "making the overlord one session");
+            }
+        });
         Ok(())
+    }
+
+    /// The tmux side of the daemon's start, run on its own thread once the
+    /// socket answers: name and reconcile sessions against tmux, bind the
+    /// keys, bring every session's tmux in line. Each step is a few tmux
+    /// calls whatever the number of sessions (`tmux::run_batch`); until
+    /// they are done the list may show a session as running whose tmux has
+    /// gone.
+    pub fn startup_tmux(&self) {
+        timed("name tmux sessions", || {
+            if let Err(e) = methods::sync_tmux_names(&self.db()) {
+                tracing::warn!(error = %e, "renaming legacy tmux sessions");
+            }
+        });
+        timed("reconcile sessions with tmux", || {
+            if let Err(e) = methods::reconcile(&self.db()) {
+                tracing::warn!(error = %e, "reconciling sessions with tmux");
+            }
+        });
+        timed("bind the nav keys", || self.bind_nav_keys());
+        timed("apply tmux profiles and bars", || {
+            profile::sync_all(self, false)
+        });
+        self.changed();
     }
 
     /// Before a restart of session `r`: where its conversation is
@@ -1559,6 +1586,21 @@ pub fn spool_hook_event(params: &Value) -> Result<()> {
     let mut f = rlord_core::private::append(&path)?;
     writeln!(f, "{params}")?;
     Ok(())
+}
+
+/// Run one step of the daemon's start and log how long it took: at debug
+/// level, or info when it took over a second (`RUST_LOG=rlord_daemon=debug`
+/// shows them all).
+pub fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let r = f();
+    let ms = t.elapsed().as_millis() as u64;
+    if ms > 1000 {
+        tracing::info!(step, ms, "start step slow");
+    } else {
+        tracing::debug!(step, ms, "start step");
+    }
+    r
 }
 
 fn drain_spool() -> Result<Vec<Value>> {
