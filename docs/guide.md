@@ -893,7 +893,8 @@ and one session's profile never affects another.
 - rlord tracks the agent's pane, so splits never confuse the preview or
   status.
 
-**When it gets stuck:** `rlord reset` restarts the daemon, closes overlays,
+**When it gets stuck:** `rlord reset` restarts the daemon (stopping one that
+is stuck, even mid-start), closes overlays,
 resyncs session state, reloads the tmux config and keys, and restarts the
 list. Agent sessions keep running. `rlord reset --hard` also kills rlord's
 whole tmux server. Every session stops, but no conversation is lost: `enter`
@@ -1113,6 +1114,9 @@ check = false
 You never start it by hand: like tmux, the first `rlord` command that finds
 no daemon starts one in the background (logging to
 `~/Library/Logs/rlordd.log` on macOS, `~/.local/state/robot-overlord/rlordd.log`
-on Linux), and a daemon from an older build is restarted on the current
+on Linux; with `XDG_DATA_HOME` set to anything but `~/.local/share`, beside
+that data instead: `$XDG_STATE_HOME/robot-overlord/rlordd.log` if that is set
+too, else `$XDG_DATA_HOME/robot-overlord/rlordd.log`), and a daemon from an
+older build is restarted on the current
 binary. To have the system own it instead (started at login):
 `scripts/install-launchd.sh` (macOS) or `scripts/install-systemd.sh` (Linux).

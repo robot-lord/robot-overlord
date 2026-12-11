@@ -392,6 +392,30 @@ pub fn resolve(theme: &str, dark: bool) -> &'static Palette {
         .unwrap_or_else(|| by_name(if dark { "rlord-dark" } else { "rlord-light" }).unwrap())
 }
 
+/// The last `system_is_dark_fresh` answer, and when it was read.
+static LAST_DARK: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// `system_is_dark`, asked at most every few seconds: only for the
+/// overlay-open path (a key press), where asking spawns a process every
+/// time. Anything that follows a light/dark flip (`overlord.style`) asks
+/// `system_is_dark_fresh`, which also refreshes this.
+pub fn system_is_dark_cached() -> bool {
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+    let last = *LAST_DARK.lock().unwrap_or_else(|e| e.into_inner());
+    match last {
+        Some((at, dark)) if at.elapsed() < FRESH => dark,
+        _ => system_is_dark_fresh(),
+    }
+}
+
+/// `system_is_dark`, asked now, and kept for `system_is_dark_cached`.
+pub fn system_is_dark_fresh() -> bool {
+    let dark = system_is_dark();
+    *LAST_DARK.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dark));
+    dark
+}
+
 /// Whether the system is in dark mode. `RLORD_APPEARANCE=light|dark`
 /// overrides. macOS: the global `AppleInterfaceStyle` (absent = light).
 /// Linux: GNOME's `color-scheme` setting (`prefer-dark`), read with

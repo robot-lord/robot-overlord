@@ -22,13 +22,94 @@ fn exact(name: &str) -> String {
     format!("={name}")
 }
 
-/// Socket name of rlord's private tmux server (`tmux -L <name>`). Tests
-/// override it with `RLORD_TMUX_SOCKET`.
+/// Socket name of rlord's private tmux server (`tmux -L <name>`):
+/// `RLORD_TMUX_SOCKET`, else `rlord`. Inside a test binary
+/// (`in_test_binary`) never `rlord`, the user's real server: a scratch
+/// `rlord-test-<pid>` unless the variable names another scratch socket.
+/// Every tmux rlord runs goes through here (`tmux_cmd`), so no test can
+/// reach the user's sessions, whatever it forgets to set.
 pub fn socket_name() -> String {
-    std::env::var("RLORD_TMUX_SOCKET")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "rlord".to_string())
+    let env = std::env::var("RLORD_TMUX_SOCKET").ok();
+    let name = resolve_socket(env.as_deref(), in_test_binary(), std::process::id());
+    if env.as_deref() != Some(name.as_str()) && name != REAL_SOCKET {
+        scratch_fallback(&name);
+    }
+    name
+}
+
+/// A test binary fell back to its scratch socket (`socket_name`): once,
+/// put it in the process's environment, so what the test spawns (an
+/// `rlord` it runs, a tmux job) uses it too, and kill that server when
+/// the test process exits.
+fn scratch_fallback(name: &str) {
+    static SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    extern "C" fn kill_scratch_server() {
+        if let Some(name) = SET.get() {
+            let _ = Command::new("tmux")
+                .args(["-L", name, "kill-server"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    SET.get_or_init(|| {
+        // (Test processes only: `resolve_socket` falls back nowhere else.)
+        std::env::set_var("RLORD_TMUX_SOCKET", name);
+        // SAFETY: registers a plain `extern "C"` function, run at exit.
+        unsafe { libc::atexit(kill_scratch_server) };
+        name.to_string()
+    });
+}
+
+/// `socket_name`, given `RLORD_TMUX_SOCKET`, whether this is a test
+/// binary, and the process id.
+fn resolve_socket(env: Option<&str>, test: bool, pid: u32) -> String {
+    let name = env.filter(|s| !s.is_empty()).unwrap_or(REAL_SOCKET);
+    if test && name == REAL_SOCKET {
+        return format!("rlord-test-{pid}");
+    }
+    name.to_string()
+}
+
+/// The user's real server.
+const REAL_SOCKET: &str = "rlord";
+
+/// Whether this process is a cargo test binary: this crate's own unit
+/// tests, or any other crate's (`target/<profile>/deps/<crate>-<hash>`,
+/// which no installed or `cargo run` rlord is). Asked once.
+pub fn in_test_binary() -> bool {
+    static TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TEST.get_or_init(|| {
+        cfg!(test)
+            || std::env::current_exe()
+                .ok()
+                .is_some_and(|p| is_test_exe_path(&p))
+    })
+}
+
+/// A cargo test binary's path: named `<crate>-<16 hex digits>`, in a
+/// `deps` folder (`target/debug/deps/`), or in cargo's newer build-dir
+/// layout `…/<hash>/out/` under the same hash.
+fn is_test_exe_path(p: &std::path::Path) -> bool {
+    fn name(p: Option<&std::path::Path>) -> Option<&str> {
+        p.and_then(|d| d.file_name()).and_then(|n| n.to_str())
+    }
+    let Some(hash) = name(Some(p))
+        .and_then(|n| n.rsplit_once('-'))
+        .filter(|(krate, hash)| {
+            !krate.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(|(_, hash)| hash)
+    else {
+        return false;
+    };
+    let dir = p.parent();
+    match name(dir) {
+        Some("deps") => true,
+        Some("out") => name(dir.and_then(|d| d.parent())) == Some(hash),
+        _ => false,
+    }
 }
 
 /// Config the private server starts with (written next to the database).
@@ -405,23 +486,6 @@ const AGENT_PANE: &str = "@rlord_pane";
 
 /// Resolve the session's agent window and pane to their unique tmux ids:
 /// the pinned pane if it is still there, else the first one.
-/// Name the agent's window after the session (`label`) and stop tmux from
-/// renaming it after the running program; Claude Code's process shows up
-/// as its version number (`2.1.322`).
-pub fn name_agent_window(name: &str, label: &str) -> Result<()> {
-    let (window_id, _) = window_pane_ids(name)?;
-    run(&["rename-window", "-t", &window_id, label])?;
-    run(&[
-        "set-option",
-        "-w",
-        "-t",
-        &window_id,
-        "automatic-rename",
-        "off",
-    ])?;
-    Ok(())
-}
-
 fn window_pane_ids(name: &str) -> Result<(String, String)> {
     let out = run(&[
         "list-panes",
@@ -705,19 +769,20 @@ pub fn set_presence_hooks(rlord_bin: &str) -> Result<()> {
         "run-shell -b {}",
         tmux_dq(&format!("{} attention poke", shell_quote(rlord_bin)))
     );
-    // Each on its own: one this tmux lacks doesn't stop the others.
-    let failed: Vec<String> = PRESENCE_HOOKS
+    // One call; a hook this tmux lacks doesn't stop the others
+    // (`run_batch` then sets them one by one).
+    let cmds: Vec<Vec<String>> = PRESENCE_HOOKS
         .iter()
-        .filter_map(|h| {
-            run(&["set-hook", "-g", &format!("{h}[90]"), &cmd])
-                .err()
-                .map(|e| format!("{h}: {e}"))
+        .map(|h| {
+            vec![
+                "set-hook".into(),
+                "-g".into(),
+                format!("{h}[90]"),
+                cmd.clone(),
+            ]
         })
         .collect();
-    if !failed.is_empty() {
-        bail!("presence hooks not set: {}", failed.join("; "));
-    }
-    Ok(())
+    run_batch(&cmds).context("presence hooks not set")
 }
 
 /// Point a specific client at a session.
@@ -726,20 +791,28 @@ pub fn switch_client_of(client: &str, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// Mark a session visually: its own status-bar style and left label
-/// (session-scoped options; other sessions keep the user's status bar).
-pub fn style_session(session: &str, status_style: &str, status_left: &str) -> Result<()> {
-    // `set-option -t =name` doesn't resolve on tmux 3.8; `=name:` does.
-    let t = format!("{}:", exact(session));
-    run(&["set-option", "-t", &t, "status", "on"])?;
-    run(&["set-option", "-t", &t, "status-style", status_style])?;
-    // Just the label: no window list, no clock/host on the right.
-    run(&["set-option", "-t", &t, "status-right", ""])?;
-    run(&["set-option", "-t", &t, "window-status-format", ""])?;
-    run(&["set-option", "-t", &t, "window-status-current-format", ""])?;
-    run(&["set-option", "-t", &t, "status-left", status_left])?;
-    run(&["set-option", "-t", &t, "status-left-length", "40"])?;
-    Ok(())
+/// The overlord's bar (`overlord::style`) on `session`, as commands for
+/// `run_batch`.
+pub fn style_session_cmds(
+    session: &str,
+    status_style: &str,
+    status_left: &str,
+) -> Vec<Vec<String>> {
+    // (`set-option -t =name` doesn't resolve on tmux 3.8; `=name:` does.)
+    session_option_cmds(
+        session,
+        &[
+            ("status", "on".into()),
+            ("status-style", status_style.into()),
+            // Just the label: no window list, no clock/host on the right.
+            ("status-right", String::new()),
+            ("window-status-format", String::new()),
+            ("window-status-current-format", String::new()),
+            ("status-left", status_left.into()),
+            ("status-left-length", "40".into()),
+        ],
+        &[],
+    )
 }
 
 /// Name of the client this process runs under (valid inside tmux / run-shell).
@@ -750,6 +823,21 @@ pub fn current_client() -> Option<String> {
     run(&["display-message", "-p", "#{client_name}"])
         .ok()
         .filter(|s| !s.is_empty())
+}
+
+/// The client this process runs under and the session it shows, in one
+/// tmux call (a nav key's job: where the key was pressed). Not
+/// `current_session`'s own-pane rule: a key binding's job has no pane of
+/// its own.
+pub fn current_client_session() -> (Option<String>, Option<String>) {
+    if !inside_rlord() {
+        return (None, None);
+    }
+    let out =
+        run(&["display-message", "-p", "#{client_name}\t#{session_name}"]).unwrap_or_default();
+    let mut f = out.splitn(2, '\t').map(|s| s.trim().to_string());
+    let some = |s: Option<String>| s.filter(|s| !s.is_empty());
+    (some(f.next()), some(f.next()))
 }
 
 /// Open a popup on `client` running `cmd`, without waiting for it to close
@@ -766,9 +854,15 @@ pub fn open_popup(
     style: &str,
     cmd: &str,
 ) -> Result<()> {
-    let _ = close_popup(client);
+    // (The close and the open in one tmux call: `-C` with no popup up
+    // succeeds.)
     let mut child = tmux_cmd()
         .args([
+            "display-popup",
+            "-C",
+            "-c",
+            client,
+            ";",
             "display-popup",
             "-c",
             client,
@@ -812,14 +906,64 @@ pub fn pane_id(session: &str) -> Result<String> {
     Ok(window_pane_ids(session)?.1)
 }
 
+/// What the overlord's overlay needs of the session it shows, in one tmux
+/// call: its agent window and pane (`window_pane_ids`), and its `prefix`,
+/// `mode-keys` and `key-table` (`session_option`'s values).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub window: String,
+    pub pane: String,
+    pub prefix: String,
+    pub mode_keys: String,
+    pub key_table: String,
+}
+
+pub fn shown(session: &str) -> Result<Shown> {
+    let out = run(&[
+        "list-panes",
+        "-s",
+        "-t",
+        &exact(session),
+        "-F",
+        &format!(
+            "#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t#{{prefix}}\t#{{mode-keys}}\t#{{key-table}}"
+        ),
+    ])?;
+    parse_shown(&out).context("session has no panes")
+}
+
+/// `shown`'s lines, one per pane: the pinned pane's, else the first.
+fn parse_shown(out: &str) -> Option<Shown> {
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.splitn(6, '\t').collect::<Vec<_>>())
+        .filter(|f| f.len() == 6)
+        .collect();
+    let row = rows
+        .iter()
+        .find(|f| f[1] == f[2])
+        .or_else(|| rows.first())?;
+    Some(Shown {
+        window: row[0].to_string(),
+        pane: row[1].to_string(),
+        prefix: row[3].to_string(),
+        mode_keys: row[4].to_string(),
+        key_table: row[5].to_string(),
+    })
+}
+
 /// Size the session's window to exactly `cols`×`rows` (the embedding view),
 /// so the agent lays itself out for the space it is shown in.
 pub fn resize_window(session: &str, cols: u16, rows: u16) -> Result<()> {
-    let (window_id, _) = window_pane_ids(session)?;
+    resize_window_id(&window_pane_ids(session)?.0, cols, rows)
+}
+
+/// `resize_window` by the window's id (`@3`): one tmux call.
+pub fn resize_window_id(window_id: &str, cols: u16, rows: u16) -> Result<()> {
     run(&[
         "resize-window",
         "-t",
-        &window_id,
+        window_id,
         "-x",
         &cols.to_string(),
         "-y",
@@ -1018,31 +1162,38 @@ pub fn buffer_to_clipboard(name: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// A key table's bindings as (key, command), as `list-keys` prints them
-/// (key unescaped: `\;` is `;`).
-pub fn bindings(table: &str) -> Vec<(String, String)> {
-    let Ok(out) = run(&["list-keys", "-T", table]) else {
-        return vec![];
-    };
-    out.lines()
-        .filter_map(|l| {
-            let rest = l.trim_start().strip_prefix("bind-key")?.trim_start();
-            let rest = rest.strip_prefix("-r").map(str::trim_start).unwrap_or(rest);
-            let rest = rest.strip_prefix("-T")?.trim_start();
-            let (_table, rest) = rest.split_once(char::is_whitespace)?;
-            let rest = rest.trim_start();
-            let (key, cmd) = rest.split_once(char::is_whitespace)?;
-            let key = key.strip_prefix('\\').unwrap_or(key);
-            Some((key.to_string(), cmd.trim().to_string()))
-        })
-        .collect()
+/// Every key table's bindings as (key, command), as `list-keys` prints
+/// them (key unescaped: `\;` is `;`), by table: one tmux call.
+pub fn all_bindings() -> std::collections::HashMap<String, Vec<(String, String)>> {
+    let mut all: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
+    for (table, key, cmd) in run(&["list-keys"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(binding_line)
+    {
+        all.entry(table).or_default().push((key, cmd));
+    }
+    all
+}
+
+/// One `list-keys` line as (table, key, command).
+fn binding_line(l: &str) -> Option<(String, String, String)> {
+    let rest = l.trim_start().strip_prefix("bind-key")?.trim_start();
+    let rest = rest.strip_prefix("-r").map(str::trim_start).unwrap_or(rest);
+    let rest = rest.strip_prefix("-T")?.trim_start();
+    let (table, rest) = rest.split_once(char::is_whitespace)?;
+    let rest = rest.trim_start();
+    let (key, cmd) = rest.split_once(char::is_whitespace)?;
+    let key = key.strip_prefix('\\').unwrap_or(key);
+    Some((table.to_string(), key.to_string(), cmd.trim().to_string()))
 }
 
 /// The keys a key table binds to entering copy mode (`copy-mode`, with
-/// at most `-u`/`-e`): (key, whether it scrolls up a page on entry). The
-/// user's own bindings, honoured by the overlay.
-pub fn copy_mode_bindings(table: &str) -> Vec<(String, bool)> {
-    bindings(table)
+/// at most `-u`/`-e`): (key, whether it scrolls up a page on entry), from
+/// that table's bindings (`all_bindings`). The user's own, honoured by
+/// the overlay.
+pub fn copy_mode_keys(bindings: Vec<(String, String)>) -> Vec<(String, bool)> {
+    bindings
         .into_iter()
         .filter_map(|(key, cmd)| {
             let mut t = cmd.split_whitespace();
@@ -1212,68 +1363,142 @@ pub struct AgentBar<'a> {
     pub status: &'a str,
 }
 
+/// Session option holding what the bar was last set from (`bar_sig`):
+/// while it matches, the bar is as rlord would set it and needn't be set
+/// again. Turning a session's profile on or off clears it.
+const BAR_SIG: &str = "@rlord-bar-sig";
+
 /// An agent session's status bar. With the user's whole profile on:
 /// rlord's keys lead the profile's status-right (re-applied after every
 /// re-import), and the rest is theirs. Otherwise rlord's own bar
 /// (`tmux_bar`): the agent, the session's name and status left, the keys
 /// right, on a band in the session's tint. True when it (re)built rlord's
-/// own bar.
+/// own bar. It always sets the bar; `bar_sig` tells when it needn't.
 pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool> {
+    if !profile_on {
+        run_batch(&own_bar(name, bar).0)?;
+        return Ok(true);
+    }
     let t = format!("{}:", exact(name));
+    let sig = bar_sig(bar, true);
     // No rlord keys bound (rlord doesn't start without its back key, so
     // only for a moment, e.g. a config changed while running): the
-    // user's bar gets none, rlord's own keeps its left side.
-    if bar.hints.is_empty() && profile_on {
+    // user's bar gets none.
+    if bar.hints.is_empty() {
         run(&["set-option", "-t", &t, HINTS_OPT, ""])?;
+        run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
         return Ok(false);
     }
+    // In the user's own bar: muted grey, whatever their colours.
+    let hints = crate::tmux_bar::inline_hints(bar.hints);
+    let styled = format!("#[fg=colour245] {hints} #[default]");
+    run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
+    // Their profile hides the bar: respect it, marked as done while it
+    // stays off (`bar_current`): turned on later, the keys go in then.
+    if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
+        run(&[
+            "set-option",
+            "-t",
+            &t,
+            BAR_SIG,
+            &format!("{sig}{STATUS_OFF}"),
+        ])?;
+        return Ok(false);
+    }
+    let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
+    let right = right.trim_end_matches('\n');
+    if !right.contains(HINTS_REF) {
+        run(&[
+            "set-option",
+            "-t",
+            &t,
+            "status-right",
+            &format!("{HINTS_REF}{right}"),
+        ])?;
+        let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
+            .trim()
+            .parse()
+            .unwrap_or(40);
+        let want = (len + visible_len(&hints) + 2).to_string();
+        run(&["set-option", "-t", &t, "status-right-length", &want])?;
+    }
+    // Marked done only once the keys are in the bar.
+    run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
+    Ok(false)
+}
+
+/// Added to a whole-profile bar's signature while that bar is off.
+const STATUS_OFF: &str = ":status-off";
+
+/// Whether session `now`'s bar is as `set_hint_bar` would set it from
+/// `bar` (`profile_on`: the whole profile): its signature matches, or,
+/// with the whole profile, its bar was off when marked and still is.
+pub fn bar_current(now: &SessionNow, bar: &AgentBar, profile_on: bool) -> bool {
+    let sig = bar_sig(bar, profile_on);
+    now.bar_sig == sig
+        || (profile_on && now.status_off && now.bar_sig == format!("{sig}{STATUS_OFF}"))
+}
+
+/// What `set_hint_bar` sets a session's bar from, as a short signature
+/// (`BAR_SIG`): the same while nothing that goes into the bar changed.
+/// `profile_on`: rlord's keys in the user's own bar; else rlord's bar.
+pub fn bar_sig(bar: &AgentBar, profile_on: bool) -> String {
     if profile_on {
-        // In the user's own bar: muted grey, whatever their colours.
         let hints = crate::tmux_bar::inline_hints(bar.hints);
-        let styled = format!("#[fg=colour245] {hints} #[default]");
-        run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
-        if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
-            return Ok(false); // their profile hides the bar: respect it
-        }
-        let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
-        let right = right.trim_end_matches('\n');
-        if !right.contains(HINTS_REF) {
-            run(&[
-                "set-option",
-                "-t",
-                &t,
-                "status-right",
-                &format!("{HINTS_REF}{right}"),
-            ])?;
-            let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
-                .trim()
-                .parse()
-                .unwrap_or(40);
-            let want = (len + visible_len(&hints) + 2).to_string();
-            run(&["set-option", "-t", &t, "status-right-length", &want])?;
-        }
-        return Ok(false);
+        return format!("full:{:016x}", fnv(&[&hints]));
     }
+    own_bar_parts(bar).1
+}
+
+/// rlord's own bar on `name` (`set_hint_bar` without the profile) as
+/// commands for `run_batch`, its signature (`bar_sig`) among them.
+pub fn own_bar(name: &str, bar: &AgentBar) -> (Vec<Vec<String>>, String) {
+    let (mut opts, sig) = own_bar_parts(bar);
+    opts.push((BAR_SIG, sig.clone()));
+    // The status only where it has none yet (a new tmux session): the
+    // daemon keeps the one the list shows (`daemon::bar`), and this one
+    // may be older.
+    let cmds = session_option_cmds(
+        name,
+        &opts,
+        &[(crate::tmux_bar::STATUS_OPT, bar.status.to_string())],
+    );
+    (cmds, sig)
+}
+
+/// rlord's own bar's options, and their signature.
+fn own_bar_parts(bar: &AgentBar) -> (Vec<(&'static str, String)>, String) {
     let mut opts = crate::tmux_bar::session_options(bar.agent, bar.tint, bar.hints);
     opts.push((
         crate::tmux_bar::NAME_OPT,
         crate::tmux_bar::name_value(bar.name),
     ));
-    // The status only where it has none yet (a new tmux session): the
-    // daemon keeps the one the list shows (`daemon::bar`), and this one
-    // may be older.
-    set_session_options(
-        name,
-        &opts,
-        &[(crate::tmux_bar::STATUS_OPT, bar.status.to_string())],
-    )?;
-    Ok(true)
+    let parts: Vec<&str> = opts.iter().flat_map(|(k, v)| [*k, v.as_str()]).collect();
+    let sig = format!("own:{:016x}", fnv(&parts));
+    (opts, sig)
+}
+
+/// FNV-1a over `parts`, each ended by a 0 byte: the same in every build.
+fn fnv(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for b in p.bytes().chain([0]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }
 
 /// Keep rlord's bar on an agent session current: its display name and
 /// status (`tmux_bar::name_value`, `status_value`). One tmux call.
 pub fn set_bar_state(name: &str, label: &str, status: &str) -> Result<()> {
-    set_session_options(
+    run_batch(&bar_state_cmds(name, label, status))
+}
+
+/// `set_bar_state` as commands for `run_batch`.
+pub fn bar_state_cmds(name: &str, label: &str, status: &str) -> Vec<Vec<String>> {
+    session_option_cmds(
         name,
         &[
             (
@@ -1287,38 +1512,269 @@ pub fn set_bar_state(name: &str, label: &str, status: &str) -> Result<()> {
 }
 
 /// Set session options on `name`, and `if_unset` where the session has
-/// none of its own yet, in one tmux call.
-fn set_session_options(
+/// none of its own yet: commands for `run_batch`.
+fn session_option_cmds(
     name: &str,
     opts: &[(&str, String)],
     if_unset: &[(&str, String)],
-) -> Result<()> {
+) -> Vec<Vec<String>> {
     let t = format!("{}:", exact(name));
-    let mut args: Vec<String> = Vec::new();
     let all = opts
         .iter()
         .map(|o| ("-t", o))
         .chain(if_unset.iter().map(|o| ("-oqt", o)));
-    for (flags, (opt, val)) in all {
-        if !args.is_empty() {
-            args.push(";".into());
-        }
-        // (An argument ending in `;` ends a command; `\;` is a `;`.)
-        let val = match val.strip_suffix(';') {
-            Some(v) => format!("{v}\\;"),
-            None => val.clone(),
-        };
-        args.extend([
+    all.map(|(flags, (opt, val))| {
+        vec![
             "set-option".into(),
             flags.into(),
             t.clone(),
             (*opt).into(),
-            val,
+            val.clone(),
+        ]
+    })
+    .collect()
+}
+
+/// About tmux's limit on one command message (`MAX_IMSGSIZE`, 16 KB),
+/// with room to spare: a batch is cut into chunks under it.
+const BATCH_BYTES: usize = 12 * 1024;
+
+/// Run tmux commands (each one's arguments) in as few tmux processes as
+/// they fit in, joined with `;`. Each tmux process is a spawn, which on
+/// some Macs costs tens of milliseconds: per-session work goes through
+/// here. tmux stops a chunk at its first failing command (a session gone
+/// meanwhile), so a chunk that fails runs again in halves, down to the
+/// failing commands alone (`bisect`): only commands that may run twice
+/// belong here (setting options, naming windows). The first error is
+/// returned.
+pub fn run_batch(cmds: &[Vec<String>]) -> Result<()> {
+    match run_batch_report(cmds).into_iter().next() {
+        Some((_, e)) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// `run_batch`, saying which commands failed: (index in `cmds`, error).
+/// (A chunk tmux refused as a whole, that one command, counts as that
+/// command failing.)
+pub fn run_batch_report(cmds: &[Vec<String>]) -> Vec<(usize, anyhow::Error)> {
+    let run_args = |cmds: &[Vec<String>]| {
+        let args = batch_args(cmds);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&refs).map(|_| ())
+    };
+    let mut failed = Vec::new();
+    let mut at = 0;
+    for chunk in batch_chunks(cmds, BATCH_BYTES) {
+        bisect(chunk, at, &run_args, &mut failed);
+        at += chunk.len();
+    }
+    failed
+}
+
+/// Run `cmds` (starting at index `at`) as one batch; if it fails, each
+/// half again as a batch, down to single commands: one failing command
+/// costs about two runs per halving, not one run per command.
+fn bisect(
+    cmds: &[Vec<String>],
+    at: usize,
+    run: &dyn Fn(&[Vec<String>]) -> Result<()>,
+    failed: &mut Vec<(usize, anyhow::Error)>,
+) {
+    if cmds.is_empty() {
+        return;
+    }
+    match run(cmds) {
+        Ok(()) => {}
+        Err(e) if cmds.len() == 1 => failed.push((at, e)),
+        Err(_) => {
+            let mid = cmds.len() / 2;
+            bisect(&cmds[..mid], at, run, failed);
+            bisect(&cmds[mid..], at + mid, run, failed);
+        }
+    }
+}
+
+/// `cmds` cut into runs whose arguments together stay under `max` bytes
+/// (a command bigger than that is a run of its own).
+fn batch_chunks(cmds: &[Vec<String>], max: usize) -> Vec<&[Vec<String>]> {
+    let mut out = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, c) in cmds.iter().enumerate() {
+        // (Each argument and its NUL, and the `;` before the command.)
+        let n: usize = c.iter().map(|a| a.len() + 1).sum::<usize>() + 2;
+        if i > start && size + n > max {
+            out.push(&cmds[start..i]);
+            (start, size) = (i, 0);
+        }
+        size += n;
+    }
+    if start < cmds.len() {
+        out.push(&cmds[start..]);
+    }
+    out
+}
+
+/// One tmux argument list for `cmds`, joined by `;`. An argument ending
+/// in `;` would end its command: written `\;`, tmux reads it as `;`.
+fn batch_args(cmds: &[Vec<String>]) -> Vec<String> {
+    let mut args = Vec::new();
+    for c in cmds {
+        if !args.is_empty() {
+            args.push(";".to_string());
+        }
+        args.extend(c.iter().map(|a| match a.strip_suffix(';') {
+            Some(v) => format!("{v}\\;"),
+            None => a.clone(),
+        }));
+    }
+    args
+}
+
+/// One agent session as tmux has it now, what the daemon's upkeep
+/// (`daemon::profile`) compares against: read for every session at once
+/// (`sessions_now`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionNow {
+    /// Its profile (`profile_state`).
+    pub profile: ProfileMode,
+    /// The agent's window and pane (as `window_pane_ids` picks them).
+    pub window: String,
+    pub pane: String,
+    /// That window's name, and whether tmux renames it.
+    pub window_name: String,
+    pub auto_rename: bool,
+    /// What its bar was last set from (`bar_sig`; empty: not since its
+    /// profile changed, or by an older rlord).
+    pub bar_sig: String,
+    /// Its bar is off (`status`, as in effect).
+    pub status_off: bool,
+}
+
+/// `sessions_now`' columns. The window's name last: the only one that
+/// could hold a tab.
+fn now_format() -> String {
+    format!(
+        "#{{session_name}}\t#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t\
+         #{{automatic-rename}}\t#{{{PROFILE_ON}}}\t#{{{BAR_SIG}}}\t#{{status}}\t#{{window_name}}"
+    )
+}
+
+/// Every session on rlord's server as `SessionNow`, by session name: one
+/// tmux call. No server: none.
+pub fn sessions_now() -> Result<std::collections::HashMap<String, SessionNow>> {
+    match run(&["list-panes", "-a", "-F", &now_format()]) {
+        Ok(out) => Ok(parse_now(&out)),
+        Err(e) if no_server(&e) => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// One session as `SessionNow` (one tmux call); None when it is gone.
+pub fn session_now(name: &str) -> Result<Option<SessionNow>> {
+    match run(&["list-panes", "-s", "-t", &exact(name), "-F", &now_format()]) {
+        Ok(out) => Ok(parse_now(&out).remove(name)),
+        Err(e) if no_server(&e) || format!("{e:#}").contains("can't find session") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `now_format` lines, one per pane, as one `SessionNow` per session: the
+/// agent's window is the pinned pane's (`@rlord_pane`), else that of the
+/// session's first pane.
+fn parse_now(out: &str) -> std::collections::HashMap<String, SessionNow> {
+    use std::collections::hash_map::Entry;
+    // Per session: whether the pane kept is the pinned one, and it.
+    let mut all: std::collections::HashMap<String, (bool, SessionNow)> = Default::default();
+    for l in out.lines() {
+        let f: Vec<&str> = l.splitn(9, '\t').collect();
+        let [session, window, pane, pin, auto, profile, sig, status, wname] = f[..] else {
+            continue;
+        };
+        let pinned = pane == pin;
+        let slot = match all.entry(session.to_string()) {
+            Entry::Occupied(o) if o.get().0 || !pinned => continue,
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(v) => v.insert((false, SessionNow::default())),
+        };
+        *slot = (
+            pinned,
+            SessionNow {
+                profile: profile_mark(profile),
+                window: window.to_string(),
+                pane: pane.to_string(),
+                window_name: wname.to_string(),
+                auto_rename: auto != "0" && auto != "off",
+                bar_sig: sig.to_string(),
+                status_off: status == "off",
+            },
+        );
+    }
+    all.into_iter().map(|(k, (_, v))| (k, v)).collect()
+}
+
+/// tmux failed because no server runs: nothing there, rather than an
+/// error, for a caller listing what is.
+fn no_server(e: &anyhow::Error) -> bool {
+    let m = format!("{e:#}");
+    m.contains("no server running") || m.contains("error connecting to")
+}
+
+/// The names of every session on rlord's server, telling no server (no
+/// sessions) from tmux failing (an error: conclude nothing from it). One
+/// tmux call.
+pub fn session_names_checked() -> Result<std::collections::HashSet<String>> {
+    match run(&["list-sessions", "-F", "#{session_name}"]) {
+        Ok(o) => Ok(o.lines().map(str::to_string).collect()),
+        Err(e) if no_server(&e) => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Name the agent's window after its session (and stop tmux renaming it), as
+/// commands for `run_batch`: none when it already is.
+pub fn name_window_cmds(now: &SessionNow, label: &str) -> Vec<Vec<String>> {
+    let mut cmds = Vec::new();
+    if now.window_name != label {
+        cmds.push(vec![
+            "rename-window".into(),
+            "-t".into(),
+            now.window.clone(),
+            label.into(),
         ]);
     }
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run(&refs)?;
-    Ok(())
+    if now.auto_rename || !cmds.is_empty() {
+        cmds.push(vec![
+            "set-option".into(),
+            "-w".into(),
+            "-t".into(),
+            now.window.clone(),
+            "automatic-rename".into(),
+            "off".into(),
+        ]);
+    }
+    cmds
+}
+
+/// `keep_agent_pane_on_exit` as commands for `run_batch`.
+pub fn keep_pane_cmds(now: &SessionNow) -> Vec<Vec<String>> {
+    vec![
+        vec![
+            "set-option".into(),
+            "-p".into(),
+            "-t".into(),
+            now.pane.clone(),
+            "remain-on-exit".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-wu".into(),
+            "-t".into(),
+            now.window.clone(),
+            "remain-on-exit".into(),
+        ],
+    ]
 }
 
 /// The lines behind the bar's band (`tmux_bar::THEME_OPT`).
@@ -1370,13 +1826,21 @@ const BAR_PICK: &str = "@rlord-bar-pick";
 
 /// Whether the running rlord server's tmux is 3.8 or later (a regex over
 /// its `#{version}`; one tmux call).
+#[cfg(test)]
 fn server_at_least_3_8() -> bool {
+    server_version_check().unwrap_or(false)
+}
+
+/// Whether the running rlord server's tmux is 3.8 or later; None when
+/// tmux didn't answer.
+fn server_version_check() -> Option<bool> {
     run(&[
         "display-message",
         "-p",
         r"#{m/r:^(next-)?(3[.]([89]|[1-9][0-9])|[4-9][.]|[1-9][0-9]+[.]),#{version}}",
     ])
-    .is_ok_and(|v| v.trim() == "1")
+    .ok()
+    .map(|v| v.trim() == "1")
 }
 
 /// A popup in the terminal's own colours, so what runs in it looks as it
@@ -1384,8 +1848,18 @@ fn server_at_least_3_8() -> bool {
 /// `popup-style` is a grey block (`bg=themedarkgrey`): `terminal` names
 /// the terminal's own colour there. Older tmux has no `terminal` colour
 /// and a plain default popup style.
+/// Asked of the server once per process (`server_version_check`; a
+/// popup's colours on a key press shouldn't cost a tmux call each time).
+/// A server restarted on another tmux meanwhile gets the old answer until
+/// the daemon restarts (`rlord reset --hard` does both).
 pub fn plain_popup_style() -> &'static str {
-    if server_at_least_3_8() {
+    // (Only an answer is kept: no server yet asks again next time.)
+    static NEW: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+    let mut new = NEW.lock().unwrap_or_else(|e| e.into_inner());
+    if new.is_none() {
+        *new = server_version_check();
+    }
+    if new.unwrap_or(false) {
         "bg=terminal,fg=terminal"
     } else {
         "bg=default,fg=default"
@@ -1418,6 +1892,17 @@ pub fn nav_key_bound(key: &str) -> bool {
     run(&["list-keys", "-T", "root", key])
         .map(|o| is_rlord_nav(&o))
         .unwrap_or(false)
+}
+
+/// `nav_key_bound` for each of `keys`, in one tmux call.
+pub fn nav_keys_bound(keys: &[&str]) -> Vec<bool> {
+    let root = table_bindings("root").unwrap_or_default();
+    keys.iter()
+        .map(|k| {
+            root.iter()
+                .any(|(t, c)| crate::keys::same_key(t, k) && is_rlord_nav(c))
+        })
+        .collect()
 }
 
 /// How a tmux key reads: `M-d` → `⌥d`, `C-x` → `⌃x` on a Mac; `Alt-d`,
@@ -1488,6 +1973,8 @@ fn apply_profile(
     if !crate::tmux_profile::exists() {
         bail!("no tmux profile imported — run `rlord tmux import`");
     }
+    // The bar is set again after this (`bar_sig` no longer holds).
+    run(&["set-option", "-qu", "-t", &t, BAR_SIG])?;
     // Pin the agent pane before the user can split around it.
     if run(&["show-options", "-qv", "-t", &t, AGENT_PANE])?.is_empty() {
         pin_agent_pane(name)?;
@@ -1555,6 +2042,8 @@ fn profile_off(name: &str) -> Result<()> {
     if was == ProfileMode::Off {
         return Ok(()); // never on: nothing of ours to undo
     }
+    // The bar is set again after this (`bar_sig` no longer holds).
+    run(&["set-option", "-qu", "-t", &t, BAR_SIG])?;
     let listed = |opt: &str| -> Result<Vec<String>> {
         Ok(run(&["show-options", "-qv", "-t", &t, opt])?
             .split_whitespace()
@@ -1620,6 +2109,250 @@ fn profile_off(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// One session's profile change for `change_profiles`.
+pub struct ProfileChange<'a> {
+    /// The tmux session.
+    pub name: &'a str,
+    /// What it gets: `set_profile`'s mode, or the overlord's keys
+    /// (`set_overlord_keys`) when `overlord` (any mode but Off).
+    pub to: ProfileMode,
+    pub overlord: bool,
+}
+
+/// `set_profile(Off)` where a profile is on, then `set_profile(to)` (or
+/// `set_overlord_keys`), for many sessions: one tmux call to read them
+/// all and a few batched ones to write, rather than about twenty calls a
+/// session. The same commands in the same order as those, so the result
+/// is the same. A session an older rlord turned on (no record of what it
+/// set) goes through `profile_off` on its own. Returns the sessions whose
+/// change failed, each with its first error (logged here); the others
+/// went through.
+pub fn change_profiles<'a>(changes: &[ProfileChange<'a>]) -> Vec<(&'a str, anyhow::Error)> {
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    // Each session's windows, its first pane, and what tmux has of it.
+    struct Now {
+        windows: Vec<String>,
+        first_pane: String,
+        pinned: String,
+        on: ProfileMode,
+        set: String,
+        wset: String,
+    }
+    let out = run(&[
+        "list-panes",
+        "-a",
+        "-F",
+        &format!(
+            "#{{session_name}}\t#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t\
+             #{{{PROFILE_ON}}}\t#{{{PROFILE_SET}}}\t#{{{PROFILE_WSET}}}"
+        ),
+    ]);
+    let out = match out {
+        Ok(o) => o,
+        // (Nothing read: every change failed.)
+        Err(e) => {
+            let m = format!("{e:#}");
+            tracing::warn!(error = %m, "reading rlord's tmux sessions");
+            return changes
+                .iter()
+                .map(|c| (c.name, anyhow::anyhow!("{m}")))
+                .collect();
+        }
+    };
+    let mut now: std::collections::HashMap<&str, Now> = Default::default();
+    for l in out.lines() {
+        let f: Vec<&str> = l.splitn(7, '\t').collect();
+        let [session, window, pane, pinned, on, set, wset] = f[..] else {
+            continue;
+        };
+        let n = now.entry(session).or_insert_with(|| Now {
+            windows: Vec::new(),
+            first_pane: pane.to_string(),
+            pinned: pinned.to_string(),
+            on: profile_mark(on),
+            set: set.to_string(),
+            wset: wset.to_string(),
+        });
+        if !n.windows.iter().any(|w| w == window) {
+            n.windows.push(window.to_string());
+        }
+    }
+    // The files for each kind of change, and the option names they set:
+    // read once.
+    let mut files: Vec<((ProfileMode, bool), ProfileFiles)> = Vec::new();
+    let mut failed: Vec<(&'a str, anyhow::Error)> = Vec::new();
+    fn fail<'a>(
+        failed: &mut Vec<(&'a str, anyhow::Error)>,
+        name: &'a str,
+        what: &str,
+        e: anyhow::Error,
+    ) {
+        tracing::warn!(session = name, error = %format!("{e:#}"), "{what}");
+        if !failed.iter().any(|(n, _)| *n == name) {
+            failed.push((name, e));
+        }
+    }
+    // The commands so far, and whose each is (a failure is that
+    // session's: `run_batch_report`).
+    let mut batch = Batch::default();
+    for c in changes {
+        let Some(n) = now.get(c.name) else { continue };
+        let t = format!("{}:", exact(c.name));
+        // Off, as `profile_off` does it.
+        if n.on != ProfileMode::Off {
+            let snames: Vec<&str> = n.set.split_whitespace().collect();
+            if snames.is_empty() {
+                // No record of what it set: an older rlord's. The old way,
+                // on its own, after what is batched so far (whose failures
+                // are those sessions', not this one's).
+                for (name, e) in batch.flush() {
+                    fail(&mut failed, name, "applying tmux profiles", e);
+                }
+                if let Err(e) = profile_off(c.name) {
+                    fail(&mut failed, c.name, "turning a tmux profile off", e);
+                    continue;
+                }
+            } else {
+                batch.push(c.name, &["set-option", "-qu", "-t", &t, BAR_SIG]);
+                for s in &snames {
+                    batch.push(c.name, &["set-option", "-qu", "-t", &t, s]);
+                }
+                for w in &n.windows {
+                    for s in n.wset.split_whitespace() {
+                        batch.push(c.name, &["set-option", "-qwu", "-t", w, s]);
+                    }
+                }
+                batch.push(c.name, &["set-hook", "-u", "-t", &t, "after-new-window"]);
+                for o in [PROFILE_SET, PROFILE_WSET, PROFILE_ON] {
+                    batch.push(c.name, &["set-option", "-qu", "-t", &t, o]);
+                }
+            }
+        }
+        if c.to == ProfileMode::Off {
+            continue;
+        }
+        // On, as `apply_profile` does it.
+        let mode = if c.overlord { ProfileMode::Keys } else { c.to };
+        let key = (c.to, c.overlord);
+        let i = match files.iter().position(|(k, _)| *k == key) {
+            Some(i) => i,
+            None => match ProfileFiles::read(c.to, c.overlord) {
+                Ok(f) => {
+                    files.push((key, f));
+                    files.len() - 1
+                }
+                Err(e) => {
+                    fail(&mut failed, c.name, "reading the tmux profile", e);
+                    continue;
+                }
+            },
+        };
+        let f = &files[i].1;
+        batch.push(c.name, &["set-option", "-qu", "-t", &t, BAR_SIG]);
+        if n.pinned.is_empty() {
+            batch.push(c.name, &["set-option", "-t", &t, AGENT_PANE, &n.first_pane]);
+        }
+        if mode == ProfileMode::Full {
+            for opt in crate::tmux_bar::BAR_OPTIONS {
+                batch.push(c.name, &["set-option", "-qu", "-t", &t, opt]);
+            }
+        }
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_SET, &f.snames]);
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_WSET, &f.wnames]);
+        let mark = if mode == ProfileMode::Keys {
+            "keys"
+        } else {
+            "full"
+        };
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_ON, mark]);
+        batch.push(c.name, &["source-file", "-t", &t, &f.session]);
+        for w in &n.windows {
+            batch.push(c.name, &["source-file", "-t", w, &f.window]);
+        }
+        if !c.overlord {
+            let hook = format!("source-file -q {}", shell_quote(&f.window));
+            batch.push(c.name, &["set-hook", "-t", &t, "after-new-window", &hook]);
+        }
+        batch.push(
+            c.name,
+            &["set-option", "-t", &t, "key-table", PROFILE_TABLE],
+        );
+    }
+    for (name, e) in batch.flush() {
+        fail(&mut failed, name, "applying tmux profiles", e);
+    }
+    failed
+}
+
+/// Commands for `run_batch_report`, each with the session it is for.
+#[derive(Default)]
+struct Batch<'a> {
+    cmds: Vec<Vec<String>>,
+    owners: Vec<&'a str>,
+}
+
+impl<'a> Batch<'a> {
+    fn push(&mut self, owner: &'a str, args: &[&str]) {
+        self.cmds.push(args.iter().map(|s| s.to_string()).collect());
+        self.owners.push(owner);
+    }
+
+    /// Run what is batched; the sessions whose commands failed.
+    fn flush(&mut self) -> Vec<(&'a str, anyhow::Error)> {
+        let cmds = std::mem::take(&mut self.cmds);
+        let owners = std::mem::take(&mut self.owners);
+        run_batch_report(&cmds)
+            .into_iter()
+            .map(|(i, e)| (owners[i], e))
+            .collect()
+    }
+}
+
+/// The profile files a kind of change sources, and the option names
+/// they set (`apply_profile`'s record of them).
+struct ProfileFiles {
+    session: String,
+    window: String,
+    snames: String,
+    wnames: String,
+}
+
+impl ProfileFiles {
+    fn read(mode: ProfileMode, overlord: bool) -> Result<ProfileFiles> {
+        if !crate::tmux_profile::exists() {
+            bail!("no tmux profile imported — run `rlord tmux import`");
+        }
+        let (session, window) = if overlord {
+            crate::tmux_profile::overlord_paths()?
+        } else if mode == ProfileMode::Keys {
+            crate::tmux_profile::keys_paths()?
+        } else {
+            (
+                crate::tmux_profile::session_path(),
+                crate::tmux_profile::window_path(),
+            )
+        };
+        let names = |p: &std::path::Path| -> Result<Vec<String>> {
+            Ok(
+                crate::tmux_profile::option_names(&std::fs::read_to_string(p)?)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        };
+        let mut snames = vec!["key-table".to_string()];
+        snames.extend(names(&session)?);
+        Ok(ProfileFiles {
+            snames: snames.join(" "),
+            wnames: names(&window)?.join(" "),
+            session: session.to_string_lossy().into_owned(),
+            window: window.to_string_lossy().into_owned(),
+        })
+    }
+}
+
 /// Which profile a session has on (per tmux, not the database).
 pub fn profile_state(name: &str) -> ProfileMode {
     let v = run(&[
@@ -1629,10 +2362,16 @@ pub fn profile_state(name: &str) -> ProfileMode {
         &format!("{}:", exact(name)),
         PROFILE_ON,
     ]);
-    match v.as_deref() {
-        Ok("keys") => ProfileMode::Keys,
-        Ok(v) if !v.is_empty() => ProfileMode::Full,
-        _ => ProfileMode::Off,
+    v.map(|v| profile_mark(&v)).unwrap_or(ProfileMode::Off)
+}
+
+/// A session's profile by its mark (`PROFILE_ON`): `keys`, none, or
+/// anything else (`full`; an older rlord's `1`) for the whole profile.
+fn profile_mark(mark: &str) -> ProfileMode {
+    match mark.trim() {
+        "keys" => ProfileMode::Keys,
+        "" => ProfileMode::Off,
+        _ => ProfileMode::Full,
     }
 }
 
@@ -1647,11 +2386,40 @@ pub const OPTION_CHAR_FLAG: &str = "--option-char";
 /// One nav binding, in the root table and the profile's: sessions with
 /// the user's profile use their own key table (it does not fall back to
 /// root), so rlord's keys must be there too.
-fn bind_nav(key: &str, cmd: &str) -> Result<()> {
-    run(&["bind-key", "-n", key, "run-shell", "-b", cmd])?;
-    run(&["bind-key", "-T", PROFILE_TABLE, key, "run-shell", "-b", cmd])?;
+/// Nothing to do where both tables (`tables`: root and the profile's, as
+/// bound now) already have it; otherwise one tmux call, and `tables`
+/// updated.
+fn bind_nav(key: &str, cmd: &str, tables: &mut (KeyTable, KeyTable)) -> Result<()> {
+    let args = ["run-shell", "-b", cmd];
+    // (By tmux's own spelling of the key only: a key written otherwise,
+    // `alt-d` that tmux refuses among them, is bound and so checked.)
+    if same_binding(tables.0.get(key), &args) && same_binding(tables.1.get(key), &args) {
+        return Ok(());
+    }
+    run(&[
+        "bind-key",
+        "-n",
+        key,
+        "run-shell",
+        "-b",
+        cmd,
+        ";",
+        "bind-key",
+        "-T",
+        PROFILE_TABLE,
+        key,
+        "run-shell",
+        "-b",
+        cmd,
+    ])?;
+    let now = args.join(" ");
+    tables.0.insert(key.to_string(), now.clone());
+    tables.1.insert(key.to_string(), now);
     Ok(())
 }
+
+/// A key table as `parse_bindings` reads it: key → command.
+type KeyTable = std::collections::HashMap<String, String>;
 
 /// A requested navigation key that rlord refused to take over, or that
 /// tmux refused to bind (`rejected`: not a key tmux knows; `bound_to`
@@ -1708,6 +2476,8 @@ pub fn bind_nav_keys(
     let prefix = run(&["show-options", "-gv", "prefix"]).unwrap_or_default();
     // The table of sessions on the user's profile: theirs, plus rlord's keys.
     let profile = table_bindings(PROFILE_TABLE).unwrap_or_default();
+    // Both tables as bound now (`bind_nav` skips what is already there).
+    let mut now = (root.clone(), profile.clone());
     // The user's binding on `k` in `table`, not rlord's.
     let theirs = |table: &std::collections::HashMap<String, String>, k: &str| {
         table
@@ -1738,7 +2508,7 @@ pub fn bind_nav_keys(
         }
         let cmd = format!("{} nav {verb}", shell_quote(bin));
         // (Rebinding a key that is already rlord's is in place: no gap.)
-        if let Err(e) = bind_nav(key, &cmd) {
+        if let Err(e) = bind_nav(key, &cmd, &mut now) {
             conflicts.push(KeyConflict {
                 key: key.to_string(),
                 bound_to: format!("{e:#}"),
@@ -1767,7 +2537,7 @@ pub fn bind_nav_keys(
                 tracing::debug!(key = %c, bound_to = %t,
                     "Option-character fallback skipped: your tmux binds it");
             } else {
-                match bind_nav(&c, &format!("{cmd} {OPTION_CHAR_FLAG}")) {
+                match bind_nav(&c, &format!("{cmd} {OPTION_CHAR_FLAG}"), &mut now) {
                     Ok(()) => fallbacks.push(c),
                     Err(e) => tracing::warn!(key = %c, error = %format!("{e:#}"),
                         "Option-character fallback not bound"),
@@ -1798,11 +2568,19 @@ pub fn bind_nav_keys(
     // A click on a hint (`hint_range`) does what its key does. Only with
     // `[tmux] mouse` on; otherwise the click rlord bound before (mouse on
     // then) goes back to tmux's own.
+    // (From the tables as read above: this changed neither table's click.)
+    let tables = [("root", &root), (PROFILE_TABLE, &profile)];
+    let listed = |t: &std::collections::HashMap<String, String>| {
+        t.get(STATUS_CLICK).cloned().unwrap_or_default()
+    };
     if mouse {
-        for table in ["root", PROFILE_TABLE] {
+        let want = status_click(&clickable);
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        for (table, cur) in tables {
+            let cur = listed(cur);
             // Only over tmux's own click or rlord's: one the user bound
             // themselves stays theirs, and the hints aren't clickable.
-            if matches!(click_binding(table), Click::User) {
+            if click_of(&cur) == Click::User {
                 if !USER_CLICK_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     tracing::info!(
                         table,
@@ -1811,13 +2589,19 @@ pub fn bind_nav_keys(
                 }
                 continue;
             }
+            if same_binding(Some(&cur), &want) {
+                continue; // already this
+            }
             let mut args = vec!["bind-key", "-T", table, STATUS_CLICK];
-            let cmd = status_click(&clickable);
-            args.extend(cmd.iter().map(String::as_str));
+            args.extend(&want);
             run(&args)?;
         }
     } else {
-        reset_status_click();
+        for (table, cur) in tables {
+            if click_of(&listed(cur)) == Click::Ours {
+                reset_click(table);
+            }
+        }
     }
     Ok(NavBind {
         conflicts,
@@ -1854,6 +2638,12 @@ fn click_binding(table: &str) -> Click {
                 .map(|i| l[i + STATUS_CLICK.len()..].trim())
         })
         .unwrap_or("");
+    click_of(cmd)
+}
+
+/// Whose a status click is, by its command as listed ("": unbound).
+fn click_of(cmd: &str) -> Click {
+    let cmd = cmd.trim();
     if cmd.is_empty() || cmd == STATUS_CLICK_DEFAULT {
         Click::Default
     } else if is_our_click(cmd) {
@@ -1875,14 +2665,34 @@ fn is_our_click(cmd: &str) -> bool {
 /// alone. Best effort: no server, nothing to undo.
 fn reset_status_click() {
     for table in ["root", PROFILE_TABLE] {
-        if click_binding(table) != Click::Ours {
-            continue;
+        if click_binding(table) == Click::Ours {
+            reset_click(table);
         }
-        let mut args = vec!["bind-key", "-T", table, STATUS_CLICK];
-        let cmd = status_click(&[]);
-        args.extend(cmd.iter().map(String::as_str));
-        let _ = run(&args);
     }
+}
+
+/// `table`'s status click back to tmux's default.
+fn reset_click(table: &str) {
+    let mut args = vec!["bind-key", "-T", table, STATUS_CLICK];
+    let cmd = status_click(&[]);
+    args.extend(cmd.iter().map(String::as_str));
+    let _ = run(&args);
+}
+
+/// Whether a binding's command as `list-keys` shows it (`parse_bindings`)
+/// is `args`, as far as tmux's quoting there lets us tell (quotes,
+/// backslashes and runs of spaces aside). When unsure it says no: the
+/// key is then bound again, which is harmless.
+fn same_binding(listed: Option<&String>, args: &[&str]) -> bool {
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    listed.is_some_and(|l| norm(l) == norm(&args.join(" ")))
 }
 
 /// The status-line mouse key rlord binds for its clickable hints.
@@ -2151,6 +2961,215 @@ mod tests {
     }
 
     use super::*;
+
+    fn cmd(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A test binary never resolves the user's real server, even when
+    /// told to; anywhere else the variable or `rlord` stands.
+    #[test]
+    fn a_test_binary_never_reaches_the_real_socket() {
+        assert!(in_test_binary());
+        assert_ne!(socket_name(), "rlord");
+        for env in [None, Some(""), Some("rlord")] {
+            assert_eq!(resolve_socket(env, true, 7), "rlord-test-7");
+            assert_eq!(resolve_socket(env, false, 7), "rlord");
+        }
+        assert_eq!(
+            resolve_socket(Some("rlord-demo-1"), true, 7),
+            "rlord-demo-1"
+        );
+        let p = std::path::Path::new;
+        assert!(is_test_exe_path(p(
+            "/w/target/debug/deps/rlord_daemon-0123456789abcdef"
+        )));
+        assert!(is_test_exe_path(p(
+            "/w/target/debug/build/robot-overlord/4ef1a1b2c83778e0/out/rlord-4ef1a1b2c83778e0"
+        )));
+        assert!(!is_test_exe_path(p(
+            "/w/target/debug/build/x/4ef1a1b2c83778e0/out/rlord-0000000000000000"
+        )));
+        for real in [
+            "/w/target/debug/rlord",
+            "/usr/local/bin/rlord",
+            "/w/target/debug/deps/rlord",
+            "/x/deps/my-tool",
+        ] {
+            assert!(!is_test_exe_path(p(real)), "{real}");
+        }
+    }
+
+    /// A batch joins commands with `;`, escapes an argument ending in
+    /// `;`, and is cut into chunks under the size limit, never mid-command.
+    #[test]
+    fn batches_join_commands_and_cut_under_the_limit() {
+        let cmds = vec![
+            cmd(&["set-option", "-t", "=a:", "@x", "one;"]),
+            cmd(&["rename-window", "-t", "@1", "b"]),
+        ];
+        assert_eq!(
+            batch_args(&cmds),
+            cmd(&[
+                "set-option",
+                "-t",
+                "=a:",
+                "@x",
+                "one\\;",
+                ";",
+                "rename-window",
+                "-t",
+                "@1",
+                "b"
+            ])
+        );
+        let many: Vec<Vec<String>> = (0..100)
+            .map(|i| cmd(&["set-option", "-t", "=s:", "@opt", &"x".repeat(i)]))
+            .collect();
+        let chunks = batch_chunks(&many, 1000);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 100);
+        for c in &chunks {
+            let size: usize = batch_args(c).iter().map(|a| a.len() + 1).sum();
+            assert!(size <= 1000 || c.len() == 1, "{size}");
+        }
+        // One command over the limit is a chunk by itself.
+        let big = vec![cmd(&["a", &"x".repeat(50)]), cmd(&["b"])];
+        assert_eq!(batch_chunks(&big, 10).len(), 2);
+        assert!(batch_chunks(&[], 10).is_empty());
+    }
+
+    /// A failing batch is halved down to its failing commands: their
+    /// indices come back, and one bad command among 64 costs a few runs.
+    #[test]
+    fn a_failing_batch_is_bisected_to_its_bad_commands() {
+        let cmds: Vec<Vec<String>> = (0..64)
+            .map(|i| cmd(&[if i == 37 || i == 50 { "bad" } else { "ok" }]))
+            .collect();
+        let runs = std::cell::Cell::new(0);
+        let run = |c: &[Vec<String>]| -> Result<()> {
+            runs.set(runs.get() + 1);
+            if c.iter().any(|c| c[0] == "bad") {
+                bail!("bad")
+            }
+            Ok(())
+        };
+        let mut failed = Vec::new();
+        bisect(&cmds, 100, &run, &mut failed);
+        let at: Vec<usize> = failed.iter().map(|(i, _)| *i).collect();
+        assert_eq!(at, [137, 150]);
+        assert!(runs.get() <= 2 * 2 * 7, "{}", runs.get());
+        // None failing: one run.
+        runs.set(0);
+        let mut none = Vec::new();
+        bisect(&cmds[..30], 0, &run, &mut none);
+        assert!(none.is_empty() && runs.get() == 1);
+    }
+
+    /// One row per pane: the session's agent window is the pinned pane's
+    /// when there is one, else the first pane's.
+    #[test]
+    fn reads_every_session_from_one_pane_listing() {
+        let out = "a-rlord\t@1\t%1\t\t1\t\t\ton\ta\n\
+                   b-rlord\t@2\t%2\t%3\t0\tkeys\town:12\ton\tlogs\n\
+                   b-rlord\t@3\t%3\t%3\t0\tkeys\town:12\toff\tb\tx\n\
+                   c-rlord\t@4\t%4\t\t0\t1\t\ton\tc\n\
+                   junk";
+        let now = parse_now(out);
+        assert_eq!(now.len(), 3);
+        let a = &now["a-rlord"];
+        assert_eq!((a.window.as_str(), a.pane.as_str()), ("@1", "%1"));
+        assert!(a.auto_rename && a.profile == ProfileMode::Off && a.bar_sig.is_empty());
+        let b = &now["b-rlord"];
+        assert_eq!((b.window.as_str(), b.window_name.as_str()), ("@3", "b\tx"));
+        assert_eq!(
+            (b.profile, b.bar_sig.as_str()),
+            (ProfileMode::Keys, "own:12")
+        );
+        assert!(!b.auto_rename && b.status_off && !a.status_off);
+        // An older rlord's mark: the whole profile.
+        assert_eq!(now["c-rlord"].profile, ProfileMode::Full);
+        // Named and not renamed by tmux: nothing to do; else both.
+        assert!(name_window_cmds(b, "b\tx").is_empty());
+        assert_eq!(name_window_cmds(a, "a").len(), 1);
+        assert_eq!(name_window_cmds(b, "new").len(), 2);
+    }
+
+    #[test]
+    fn the_overlay_reads_its_session_in_one_listing() {
+        let s = parse_shown("@1\t%1\t%2\tC-a\tvi\trlord-user\n@2\t%2\t%2\tC-a\temacs\trlord-user")
+            .unwrap();
+        assert_eq!(
+            (s.window.as_str(), s.pane.as_str(), s.mode_keys.as_str()),
+            ("@2", "%2", "emacs")
+        );
+        let s = parse_shown("@1\t%1\t\tC-b\tvi\troot").unwrap();
+        assert_eq!((s.pane.as_str(), s.prefix.as_str()), ("%1", "C-b"));
+        assert!(parse_shown("").is_none());
+    }
+
+    /// A binding is the same whatever quoting `list-keys` shows it in.
+    #[test]
+    fn bindings_compare_through_tmux_quoting() {
+        let listed = "run-shell -b \"/a b/rlord nav home\"".to_string();
+        assert!(same_binding(
+            Some(&listed),
+            &["run-shell", "-b", "/a b/rlord nav home"]
+        ));
+        assert!(!same_binding(
+            Some(&listed),
+            &["run-shell", "-b", "/a b/rlord nav overlord"]
+        ));
+        assert!(!same_binding(None, &["run-shell"]));
+    }
+
+    /// A bar's signature changes with anything shown in it, and is the
+    /// same in every build (stored in tmux across daemon versions).
+    #[test]
+    fn a_bar_signature_follows_what_the_bar_shows() {
+        let hints = [crate::tmux_bar::Hint {
+            key: "⌥d".into(),
+            what: "list",
+            range: None,
+        }];
+        let bar = |name: &'static str| AgentBar {
+            hints: &hints,
+            agent: "claude",
+            tint: &crate::tmux_bar::TINTS[0],
+            name,
+            status: "● working",
+        };
+        assert_eq!(bar_sig(&bar("a"), false), bar_sig(&bar("a"), false));
+        assert_ne!(bar_sig(&bar("a"), false), bar_sig(&bar("b"), false));
+        assert!(bar_sig(&bar("a"), true).starts_with("full:"));
+        // (The status is the daemon's to keep: not part of it.)
+        let mut other = bar("a");
+        other.status = "idle";
+        assert_eq!(bar_sig(&bar("a"), false), bar_sig(&other, false));
+        assert_eq!(fnv(&["a"]), 0x089b_e207_b544_f1e4);
+        // A whole-profile bar marked while off stays current while off.
+        let full = bar_sig(&bar("a"), true);
+        let mut now = SessionNow {
+            bar_sig: format!("{full}{STATUS_OFF}"),
+            status_off: true,
+            ..Default::default()
+        };
+        assert!(bar_current(&now, &bar("a"), true));
+        // (Its inputs changed: other keys.)
+        let no_keys = AgentBar {
+            hints: &[],
+            ..bar("a")
+        };
+        assert!(!bar_current(&now, &no_keys, true));
+        now.status_off = false;
+        assert!(!bar_current(&now, &bar("a"), true));
+        now.bar_sig = full;
+        assert!(bar_current(&now, &bar("a"), true));
+        let (cmds, sig) = own_bar("s-rlord", &bar("a"));
+        assert!(cmds
+            .iter()
+            .any(|c| c.contains(&BAR_SIG.to_string()) && c.contains(&sig)));
+    }
 
     /// A dead pane's report keeps its last lines, without the blank ones,
     /// and at most `REPORT_MAX` characters from the end.
@@ -2756,7 +3775,55 @@ mod tests {
         assert!(!hooks().contains("client-dark-theme[0]"), "{}", hooks());
         assert_eq!(ws(), "default");
         assert_eq!(run(&["show-options", "-gqv", PROFILE_THEME]).unwrap(), "");
-
         kill_session(name).unwrap();
+
+        // `change_profiles` (many sessions in a few calls) leaves a session
+        // as `set_profile` and `set_overlord_keys` do, one by one.
+        let (one, many) = ("rlord_profone", "rlord_profmany");
+        for n in [one, many] {
+            new_session(n, "/tmp", "sleep 30").unwrap();
+            set_hint_bar(n, &bar, false).unwrap();
+        }
+        let opts = |n: &str| {
+            let t = format!("={n}:");
+            let w = window_pane_ids(n).unwrap().0;
+            let all = [
+                run(&["show-options", "-t", &t]).unwrap(),
+                run(&["show-options", "-w", "-t", &w]).unwrap(),
+                run(&["show-hooks", "-t", &t]).unwrap(),
+            ]
+            .join("\n--\n");
+            // (Its own pane's id aside.)
+            all.lines()
+                .filter(|l| !l.starts_with(AGENT_PANE))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let steps = [
+            (ProfileMode::Keys, false),
+            (ProfileMode::Full, false),
+            (ProfileMode::Full, false),
+            (ProfileMode::Keys, true),
+            (ProfileMode::Off, false),
+        ];
+        for (to, overlord) in steps {
+            set_profile(one, ProfileMode::Off).unwrap();
+            match (to, overlord) {
+                (ProfileMode::Off, _) => {}
+                (_, true) => set_overlord_keys(one).unwrap(),
+                _ => set_profile(one, to).unwrap(),
+            }
+            let failed = change_profiles(&[ProfileChange {
+                name: many,
+                to,
+                overlord,
+            }]);
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(opts(one), opts(many), "{to:?} overlord={overlord}");
+            assert_eq!(profile_state(many), profile_state(one));
+        }
+        for n in [one, many] {
+            kill_session(n).unwrap();
+        }
     }
 }

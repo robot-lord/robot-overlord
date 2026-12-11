@@ -243,9 +243,16 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
     // `--option-chars`: the overlay honours the Option-character fallback
     // as the tmux bindings do (worked out here, once per daemon, so the
     // overlay never asks the keyboard layout itself).
+    // `--appearance`: the system's light or dark, as the daemon knows it
+    // (the overlay would otherwise spawn a process to ask, every open).
     let cmd = format!(
-        "exec {} overlay --token {token}{}{}",
+        "exec {} overlay --token {token} --appearance {}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if rlord_core::themes::system_is_dark_cached() {
+            "dark"
+        } else {
+            "light"
+        },
         if params["landing"] == true {
             " --outbox"
         } else {
@@ -299,6 +306,9 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
 /// commands, resync session state with tmux, re-apply rlord's tmux config and
 /// key bindings, and restart the list (if it's open) so it starts fresh.
 pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
+    // On a daemon just started (`rlord reset` restarts it first): after
+    // its own tmux pass, not beside it.
+    d.wait_started(std::time::Duration::from_secs(120));
     hide_overlord(d);
     // `--rescan`: forget every transcript read position and recount
     // sub-agent totals from the transcripts (after parsing changes, or if
@@ -308,7 +318,7 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         rlord_core::agents::transcript::clear_cursors();
     }
     *d.pending_ui.lock().expect("ui mutex") = None;
-    methods::reconcile(&d.db())?;
+    methods::reconcile(&|| d.db())?;
     let _ = tmux::source_conf();
     d.bind_nav_keys();
     crate::profile::sync_all(d, true);
@@ -316,14 +326,19 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         let cmd = format!("exec {} tui", tmux::shell_quote(&methods::rlord_bin()));
         let _ = tmux::respawn_plain(&home, &cmd);
     }
-    // (Bind first: a guard held in an `if let` scrutinee would still be
-    // locked inside the block, and std's Mutex isn't reentrant.)
-    let overlord_running = d
-        .db()
-        .overlord()?
-        .is_some_and(|o| o.tmux_session.as_deref().is_some_and(tmux::has_session));
-    if overlord_running {
-        let _ = overlord::ensure(&d.db(), &d.config(), &json!({})); // restyle
+    // Every overlord that is up: fresh folder and launch flags, as before
+    // (`ensure`), but not its bar and keys again: `sync_all` just did
+    // them, the appearance asked fresh once for the whole pass. (One that
+    // isn't running stays so, as it always has here.)
+    let up = tmux::session_names_checked().unwrap_or_default();
+    let overlords = overlord::all(&d.db()).unwrap_or_default();
+    let cfg = d.config();
+    for o in overlords {
+        if o.tmux_session.as_deref().is_some_and(|t| up.contains(t)) {
+            if let Err(e) = overlord::ensure_without_sync(&d.db(), &cfg, &o.id) {
+                tracing::debug!(error = %e, id = %o.id, "refreshing the overlord on reset");
+            }
+        }
     }
     d.changed();
     let all = d.db().sessions(&SessionQuery {

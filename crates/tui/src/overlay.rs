@@ -44,8 +44,9 @@ const FRAME_MS: u64 = 40;
 /// daemon opened the popup). `outbox`: a form just sent the overlord a
 /// request; its top row says so until it is delivered. `option_chars`:
 /// the Option-character fallback is on (the daemon worked it out once,
-/// `TmuxKeys::option_chars_on`).
-pub fn run(token: Option<u64>, outbox: bool, option_chars: bool) -> Result<()> {
+/// `TmuxKeys::option_chars_on`). `dark`: the system's appearance, as the
+/// daemon knows it (None: asked here).
+pub fn run(token: Option<u64>, outbox: bool, option_chars: bool, dark: Option<bool>) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
@@ -63,7 +64,7 @@ pub fn run(token: Option<u64>, outbox: bool, option_chars: bool) -> Result<()> {
     // overlord's colour.
     crate::theme::set(rlord_core::themes::resolve(
         &cfg.theme,
-        rlord_core::themes::system_is_dark(),
+        dark.unwrap_or_else(rlord_core::themes::system_is_dark),
     ));
     let outbox = outbox.then(watch_outbox);
     let r = show(&mut terminal, &keys, outbox.as_ref());
@@ -88,12 +89,12 @@ fn show(
     let mut notice: Option<String> = None;
     loop {
         let view = View::load(keys, notice.take());
-        let pane = tmux::pane_id(&view.tmux)?;
+        // Its pane, window and options: one tmux call.
+        let shown = tmux::shown(&view.tmux)?;
+        let pane = shown.pane.clone();
         // The user's tmux prefix there (prefix then `[` enters copy mode).
-        let prefix = tmux::session_option(&view.tmux, "prefix")
-            .ok()
-            .and_then(|p| parse_key(&p));
-        let exit = run_loop(terminal, &view, &pane, keys, prefix, outbox);
+        let prefix = parse_key(&shown.prefix);
+        let exit = run_loop(terminal, &view, &shown, keys, prefix, outbox);
         // Never leave the overlord in copy mode: what's sent to it next
         // would be taken by the mode's keys.
         let _ = tmux::cancel_mode(&pane);
@@ -443,12 +444,12 @@ fn hits_close(width: u16, column: u16) -> bool {
 fn run_loop(
     terminal: &mut ratatui::DefaultTerminal,
     view: &View,
-    pane: &str,
+    shown: &tmux::Shown,
     keys: &OverlayKeys,
     prefix: Option<(bool, bool, char)>,
     outbox_rx: Option<&mpsc::Receiver<Option<Notice>>>,
 ) -> Result<Exit> {
-    let target = view.tmux.as_str();
+    let pane = shown.pane.as_str();
     // The switcher takes the top row; the overlord's pane gets the rest.
     let mut switcher = view.bar.as_ref().map(|b| b.line());
     // tmux's copy mode on the overlord's pane: the overlay isn't a pane, so it
@@ -458,23 +459,25 @@ fn run_loop(
     let mut after_prefix = false;
     // vi copy mode's prompts (search, jump) draw on the client, under the
     // popup: the overlay reads them itself.
-    let vi = tmux::session_option(target, "mode-keys").is_ok_and(|m| m == "vi");
+    let vi = shown.mode_keys == "vi";
     let mut prompt: Option<Prompt> = None;
     // The user's own keys into copy mode: the session's key table (e.g.
-    // M-a) and after the prefix (e.g. a, PPage; `[` always).
-    let table = tmux::session_option(target, "key-table")
-        .ok()
+    // M-a) and after the prefix (e.g. a, PPage; `[` always). Every
+    // table's bindings in one tmux call.
+    let table = Some(shown.key_table.clone())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "root".into());
-    let direct_copy = tmux::copy_mode_bindings(&table);
-    let mut prefixed_copy = tmux::copy_mode_bindings("prefix");
+    let mut tables = tmux::all_bindings();
+    let mut take = |t: &str| tables.remove(t).unwrap_or_default();
+    let direct_copy = tmux::copy_mode_keys(take(&table));
+    let mut prefixed_copy = tmux::copy_mode_keys(take("prefix"));
     // `[` only when nothing in the user's config enters copy mode.
     if prefixed_copy.is_empty() && direct_copy.is_empty() {
         prefixed_copy.push(("[".into(), false));
     }
     // Copy mode's own table: its prompts (tmux draws them on the client,
     // under the popup, so the overlay reads them) and the hints in its bar.
-    let mode_keys = ModeKeys::read(if vi { "copy-mode-vi" } else { "copy-mode" });
+    let mode_keys = ModeKeys::from_bindings(&take(if vi { "copy-mode-vi" } else { "copy-mode" }));
     // A count typed through the repeat prompt, for the next key.
     let mut repeat: Option<u32> = None;
     // The newest paste buffer when copy mode began: a new one when it ends
@@ -558,7 +561,7 @@ fn run_loop(
                 history_at_entry = None;
             }
             let top = u16::from(has_top(size.1));
-            if let Err(e) = tmux::resize_window(target, size.0, size.1 - top) {
+            if let Err(e) = tmux::resize_window_id(&shown.window, size.0, size.1 - top) {
                 error = Some(format!("{e:#}"));
             }
             last = Instant::now() - Duration::from_secs(1);
@@ -995,11 +998,6 @@ fn arg_after(cmd: &str, flag: &str) -> Option<String> {
 }
 
 impl ModeKeys {
-    fn read(table: &str) -> ModeKeys {
-        let all = tmux::bindings(table);
-        ModeKeys::from_bindings(&all)
-    }
-
     fn from_bindings(all: &[(String, String)]) -> ModeKeys {
         let mut prompts = Vec::new();
         for (key, cmd) in all {

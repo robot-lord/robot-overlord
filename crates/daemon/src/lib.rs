@@ -89,6 +89,9 @@ pub struct Daemon {
     /// What `nav_problems` last logged and said in the list about
     /// rlord's keys: each again only when it changes.
     nav_state: Mutex<NavState>,
+    /// The tmux side of starting (`spawn_startup_tmux`) still running,
+    /// and how `admin.reset` waits for it (`wait_started`).
+    starting: (Mutex<bool>, std::sync::Condvar),
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -142,6 +145,7 @@ impl Daemon {
             ui_view: Mutex::new(Value::Null),
             pending_ui: Mutex::new(None),
             nav_state: Mutex::new(NavState::default()),
+            starting: (Mutex::new(false), std::sync::Condvar::new()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -241,8 +245,8 @@ impl Daemon {
             *c = cfg;
         });
         let report = self.bind_nav_keys();
+        // (The overlords' bars too: `sync_all` restyles them.)
         profile::sync_all(self, false);
-        overlord::style(&self.db(), &self.config());
         Ok(json!({
             "reloaded": true,
             "nav_problems": report.messages(),
@@ -372,8 +376,11 @@ impl Daemon {
         Ok(json!({"shown": db.kv_get(SHOWN)?.is_some()}))
     }
 
-    /// Startup housekeeping: drain spooled hook events, then reconcile
-    /// DB state against the live tmux server.
+    /// The daemon's start, before its socket binds: transcript read
+    /// positions, the spooled hook events, the overlord's migration. Only
+    /// what must come before the first request, and no tmux (a slow or
+    /// stuck tmux must never keep the socket from answering): reconciling
+    /// with tmux is `startup_tmux`'s, after the socket.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
         // The server config follows the `RLORD_TMUX_PROFILE` the list
@@ -386,7 +393,7 @@ impl Daemon {
         let db = self.db();
         // Read positions saved by the last run: transcripts are read forward
         // from there, not from the start.
-        {
+        timed("load transcript read positions", || {
             use rlord_core::agents::transcript::{seed_cursors, STATS_CURSOR_SEED};
             if let Err(e) = db.prune_transcript_cursors(5 * STATS_CURSOR_SEED) {
                 tracing::warn!(error = %e, "pruning transcript read positions");
@@ -395,25 +402,79 @@ impl Daemon {
                 Ok(saved) => seed_cursors(saved),
                 Err(e) => tracing::warn!(error = %e, "loading transcript read positions"),
             }
-        }
-        for params in drain_spool()? {
-            if let Err(e) = methods::hook_replay(&db, &params) {
-                tracing::warn!(error = %e, "spooled hook event failed");
+        });
+        // (Before the socket: these come before any hook event that
+        // arrives on it.)
+        timed("replay spooled hook events", || -> Result<()> {
+            for params in drain_spool()? {
+                if let Err(e) = methods::hook_replay(&db, &params) {
+                    tracing::warn!(error = %e, "spooled hook event failed");
+                }
+            }
+            methods::save_cursors(&db);
+            // (Only now: a daemon killed before this replays them again.)
+            spool_done();
+            Ok(())
+        })?;
+        // An overlord from when it was two sessions: now one.
+        timed("migrate the overlord", || {
+            if let Err(e) = overlord::migrate(&db) {
+                tracing::warn!(error = %e, "making the overlord one session");
+            }
+        });
+        Ok(())
+    }
+
+    /// The tmux side of the daemon's start, run on its own thread once the
+    /// socket answers: name and reconcile sessions against tmux, bind the
+    /// keys, bring every session's tmux in line. Each step is a few tmux
+    /// calls whatever the number of sessions (`tmux::run_batch`); until
+    /// they are done the list may show a session as running whose tmux has
+    /// gone.
+    /// Run `startup_tmux` on its own thread, marked as running until it
+    /// ends (however it ends) for `wait_started`.
+    pub fn spawn_startup_tmux(self: &Arc<Self>) -> std::io::Result<()> {
+        /// Marks the start done when dropped (a panic included).
+        struct Done(Arc<Daemon>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                let (lock, cv) = &self.0.starting;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                cv.notify_all();
             }
         }
-        methods::save_cursors(&db);
-        // An overlord from when it was two sessions: now one.
-        if let Err(e) = overlord::migrate(&db) {
-            tracing::warn!(error = %e, "making the overlord one session");
-        }
-        if let Err(e) = methods::sync_tmux_names(&db) {
-            tracing::warn!(error = %e, "renaming legacy tmux sessions");
-        }
-        methods::reconcile(&db)?;
-        drop(db);
-        self.bind_nav_keys();
-        profile::sync_all(self, false);
-        Ok(())
+        *self.starting.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let done = Done(Arc::clone(self));
+        std::thread::Builder::new()
+            .name("startup-tmux".into())
+            .spawn(move || timed("tmux side of starting", || done.0.startup_tmux()))
+            .map(|_| ())
+    }
+
+    /// Wait (up to `limit`) for the tmux side of starting to end: what
+    /// runs the same passes (`admin.reset`) runs after it, never beside it.
+    pub fn wait_started(&self, limit: std::time::Duration) {
+        let (lock, cv) = &self.starting;
+        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cv.wait_timeout_while(g, limit, |running| *running);
+    }
+
+    pub fn startup_tmux(&self) {
+        timed("name tmux sessions", || {
+            if let Err(e) = methods::sync_tmux_names(&|| self.db()) {
+                tracing::warn!(error = %e, "renaming legacy tmux sessions");
+            }
+        });
+        timed("reconcile sessions with tmux", || {
+            if let Err(e) = methods::reconcile(&|| self.db()) {
+                tracing::warn!(error = %e, "reconciling sessions with tmux");
+            }
+        });
+        timed("bind the nav keys", || self.bind_nav_keys());
+        timed("apply tmux profiles and bars", || {
+            profile::sync_all(self, false)
+        });
+        self.changed();
     }
 
     /// Before a restart of session `r`: where its conversation is
@@ -1561,11 +1622,53 @@ pub fn spool_hook_event(params: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Run one step of the daemon's start and log how long it took: at debug
+/// level, or info when it took over a second (`RUST_LOG=rlord_daemon=debug`
+/// shows them all).
+pub fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let r = f();
+    let ms = t.elapsed().as_millis() as u64;
+    if ms > 1000 {
+        tracing::info!(step, ms, "start step slow");
+    } else {
+        tracing::debug!(step, ms, "start step");
+    }
+    r
+}
+
+/// The spool's events, kept on disk until they are applied: the spool is
+/// moved aside to `hooks.replaying.jsonl` (new hook events start a fresh
+/// spool meanwhile), and `spool_done` removes that once every event is
+/// applied. A daemon killed while replaying leaves it, and the next start
+/// replays it first (at least once, never lost).
 fn drain_spool() -> Result<Vec<Value>> {
     let path = spool_path();
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    let replaying = replaying_path();
+    if path.exists() {
+        // Never fatal: a spool rlord can't move or read is logged and left,
+        // so the daemon still starts (it is only replayed hook events).
+        let moved = if replaying.exists() {
+            // (A replay cut short: this spool's events go after it.)
+            use std::io::Write;
+            std::fs::read(&path).and_then(|more| {
+                let mut f = rlord_core::private::append(&replaying)?;
+                f.write_all(&more)?;
+                f.sync_all()?;
+                std::fs::remove_file(&path)
+            })
+        } else {
+            std::fs::rename(&path, &replaying)
+        };
+        if let Err(e) = moved {
+            tracing::warn!(error = %e, spool = %path.display(), "couldn't move the hook spool for replay; left as is");
+        }
+    }
+    let Ok(raw) = std::fs::read(&replaying) else {
         return Ok(vec![]);
     };
+    // (A torn write may hold bytes that aren't UTF-8: those lines are skipped.)
+    let content = String::from_utf8_lossy(&raw);
     let events: Vec<Value> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -1574,8 +1677,17 @@ fn drain_spool() -> Result<Vec<Value>> {
     if !events.is_empty() {
         tracing::info!(count = events.len(), "draining spooled hook events");
     }
-    std::fs::remove_file(&path).ok();
     Ok(events)
+}
+
+/// The spooled events being replayed (`drain_spool`).
+fn replaying_path() -> PathBuf {
+    spool_path().with_file_name("hooks.replaying.jsonl")
+}
+
+/// Every spooled event is applied: the replayed spool goes.
+fn spool_done() {
+    let _ = std::fs::remove_file(replaying_path());
 }
 
 /// A status that isn't stored but laid over rows after the query.
@@ -1737,6 +1849,16 @@ fn refuse_blocked(v: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(tmux::in_test_binary());
+        let name = tmux::socket_name();
+        assert_ne!(name, "rlord");
+        // What the tests spawn inherits it.
+        assert_eq!(std::env::var("RLORD_TMUX_SOCKET").ok(), Some(name));
+    }
 
     /// A failed start shows as `error` (first in precedence) while it is
     /// stored stopped, and `status:error` finds it; `status:stopped` still
