@@ -115,6 +115,12 @@ impl Devices {
         self.list.iter().find(|d| d.id == id)
     }
 
+    /// Whether this device may type into panes. One we don't hold (revoked
+    /// since it linked) may not: view-only fails closed.
+    pub fn may_type(&self, id: &str) -> bool {
+        self.by_id(id).is_some_and(|d| d.input)
+    }
+
     /// Set a device's view-only switch and save. False: no such device.
     pub fn set_input(&mut self, id: &str, on: bool) -> Result<bool> {
         let Some(d) = self.list.iter_mut().find(|d| d.id == id) else {
@@ -208,6 +214,22 @@ mod tests {
         assert!(d.set_input("a", false).unwrap());
         assert!(!d.set_input("zz", false).unwrap());
         assert!(!Devices::load(tmp.path()).unwrap().list[0].input);
+    }
+
+    /// A device may type only if we hold it and its switch is on: one we
+    /// don't hold is view-only.
+    #[test]
+    fn an_unknown_device_may_not_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Devices::load(tmp.path()).unwrap();
+        assert!(!d.may_type("a"));
+        d.add(dev("a", 1)).unwrap();
+        assert!(d.may_type("a"));
+        d.set_input("a", false).unwrap();
+        assert!(!d.may_type("a"));
+        d.set_input("a", true).unwrap();
+        d.remove("a").unwrap();
+        assert!(!d.may_type("a"));
     }
 
     #[test]

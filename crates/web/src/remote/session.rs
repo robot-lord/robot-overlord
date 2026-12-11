@@ -224,7 +224,7 @@ impl Actor {
                     "device": device,
                     "mailbox": mailbox,
                     "panes": super::panes::hello_limits(),
-                    "input": known.is_none_or(|d| d.input),
+                    "input": self.devices.may_type(&device),
                     "expires_at": known.and_then(|d| d.expires_at),
                 });
                 if let Some(l) = self.links.get_mut(&id) {

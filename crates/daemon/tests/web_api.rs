@@ -1295,6 +1295,7 @@ fn not_allowed(got: &Value) -> String {
 #[test]
 fn a_device_reaches_only_the_remote_ops() {
     let r = start();
+    typing(&r.sock);
     // No `via`, another one, or a device without its id: refused.
     for params in [
         json!({"op": "session.get", "args": {"ref": "alpha"}}),
@@ -1367,11 +1368,10 @@ fn a_device_reaches_only_the_remote_ops() {
         "{snap}"
     );
     let snap = op(&r.sock, "snapshot", json!({}))["result"].clone();
-    assert_eq!(snap["relay"]["devices"], 0, "{snap}");
+    assert_eq!(snap["relay"]["devices"], 1, "{snap}");
 
     // A device is never a page: a page id passed along is ignored, and
-    // its ops don't count as use of that page (a device not paired, as
-    // here, isn't a surface at all).
+    // its ops don't count as use of that page.
     ok(
         &r.sock,
         "web.pages",
@@ -1809,6 +1809,40 @@ fn paired(sock: &Path, devices: Value) {
     ok(sock, "web.remote_state", json!({"devices": devices}));
 }
 
+/// The plugin reports the phone paired, typing allowed (a device it
+/// doesn't report may not type).
+fn typing(sock: &Path) {
+    paired(
+        sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": true}]),
+    );
+}
+
+/// A device the plugin hasn't reported (none yet, or no longer) is
+/// view-only: the daemon fails closed.
+#[test]
+fn an_unreported_device_may_not_type() {
+    let r = start();
+    let refused = |r: &Running| {
+        for (o, args) in [
+            ("overlord.ask", json!({"text": "hi"})),
+            ("session.fork", json!({"ref": "alpha", "prompt": "run this"})),
+            ("pane.take", json!({"target": "alpha", "cols": 54, "rows": 40})),
+        ] {
+            let m = not_allowed(&op_remote(&r.sock, PHONE, o, args));
+            assert!(m.contains("view-only"), "{o}: {m}");
+        }
+    };
+    refused(&r);
+    // Reported with typing allowed: past the gate.
+    typing(&r.sock);
+    let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
+    assert!(method_error(&got).contains("nothing to send"), "{got}");
+    // Another device (this one unpaired): refused again.
+    paired(&r.sock, json!([{"id": "cd56", "name": "tab", "input": true}]));
+    refused(&r);
+}
+
 /// Any session's conversation as text, as the overlord's is read: at most
 /// 50 messages of 4 KiB, paged back by `before`, from a page or a device.
 #[test]
@@ -2094,6 +2128,7 @@ fn device_leave_is_the_callers_own() {
 fn the_remote_api_only_grows_within_a_level() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/remote_api.json");
     let r = start();
+    typing(&r.sock);
     // Every pane held, so the fixture has `control`'s keys.
     for id in ["overlord-1", "alpha", "beta", "gamma"] {
         rlord_daemon::control::test_open(&r.daemon, id, id, &format!("device:{PHONE}"), 54, 40);
@@ -2282,6 +2317,7 @@ fn pane_open_is_refused_locally() {
 #[test]
 fn pane_take_from_a_device_and_a_page() {
     let r = start();
+    typing(&r.sock);
     let take = json!({"target": "alpha", "cols": 54, "rows": 40});
     let d = op_remote(&r.sock, PHONE, "pane.take", take.clone());
     assert!(
@@ -2320,6 +2356,7 @@ fn pane_take_from_a_device_and_a_page() {
 #[test]
 fn overlord_ask_from_a_device_unless_view_only() {
     let r = start();
+    typing(&r.sock);
     // Its own error (the text is blank), past the allow-list.
     let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
     assert!(method_error(&got).contains("nothing to send"), "{got}");
@@ -2345,6 +2382,7 @@ fn overlord_ask_from_a_device_unless_view_only() {
 #[test]
 fn overlord_requests_from_a_device_unless_view_only() {
     let r = start();
+    typing(&r.sock);
     let requests = [
         (
             "overlord.new_session",
@@ -2417,6 +2455,7 @@ fn session_fork_from_a_device_unless_view_only() {
 #[test]
 fn the_desktop_pages_ops_from_a_device() {
     let r = start();
+    typing(&r.sock);
     let from_device = |o: &str, args: Value| {
         let got = op_remote(&r.sock, PHONE, o, args);
         assert!(got["error"].is_null(), "{o}: {got}");

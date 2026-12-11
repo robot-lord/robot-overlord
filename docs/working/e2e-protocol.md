@@ -448,7 +448,9 @@ of the device's session (slice 5; the plan is in
   <device> off`) gets `"input": false` in its `hello` and `pane.open`
   answers; its view clients are read-only, and the daemon refuses it
   the ops that type: `overlord.ask`, `overlord.new_session`,
-  `overlord.setup_request` and `session.fork` (its `prompt`).
+  `overlord.setup_request` and `session.fork` (its `prompt`). Both fail
+  closed: a device the plugin doesn't hold, or the daemon's mirror
+  doesn't list, counts as view only.
 
 ## 4. Delivery and recovery
 
