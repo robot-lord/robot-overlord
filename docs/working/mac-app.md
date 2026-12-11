@@ -1237,15 +1237,18 @@ Gates run: fmt, clippy, `cargo test --workspace` with tmux tests
 (1430), check-deps, `web check` (285), `web e2e` (44), `web build
 --app`/`--mac` with `check-app`, `app test-e2e` (phone 6, Mac ops 4, Mac
 page in Chromium 4), `app test-ios`, `app test-mac --only rlordTests`
-(56 unit and live tests, `LiveRemoteTests` among them). The screen was
-locked, so `rlordUITests` (local and the new `RemoteModeUITests`) did
-not run, and the app's own screenshots (`mac-app-*.png`) weren't taken;
-the Chromium ones in `target/web-e2e/mac-shots` were refreshed.
+(56 unit and live tests, `LiveRemoteTests` among them). Then, with the
+screen unlocked, `app test-mac --ui`: 56 unit and live tests and 8 UI
+tests (`LocalModeUITests` 7, `RemoteModeUITests` 1) pass; the app's own
+screenshots are `mac-app-pair-code.png`, `mac-app-pair-name.png`,
+`mac-app-remote.png` and `mac-app-unpair.png` in
+`target/web-e2e/mac-shots`, beside the Chromium ones.
 
 Owed:
 
-- `app test-mac` with the screen unlocked: `RemoteModeUITests` and its
-  screenshots, and round C's owed UI run.
+- While a pairing is in progress the window's subtitle says "Another
+  computer" (the list's fallback name); "Pairing…" would match the
+  menu.
 - Two Macs by hand: pair, work, sleep, wake, unpair, view-only, revoke
   from the host.
 - The user's call on the key storage (risk 2's result): CryptoKit
