@@ -1,4 +1,4 @@
-**Status:** in progress (internal review written 2026-12-11 against `origin/feat/mac-app` at `a34c663`, PR #110; the fixes with no user-visible change applied on `review/e2e-crypto`, the rest wait for the maintainer's answers; a second, independent review and a paid external review are still owed)
+**Status:** in progress (internal review written 2026-12-11 against `origin/feat/mac-app` at `a34c663`, PR #110; on `review/e2e-crypto`: the fixes with no user-visible change, and H1, M1 and M2 as the maintainer decided them; M3 accepted as a risk; M4, L8, L9, L10 and the items under "Owed" remain; a second, independent review and a paid external review are still owed)
 
 # Security review of rlord's remote-access encryption
 
@@ -23,7 +23,8 @@ much a device believes the relay.**
 - No critical finding. Nothing lets the relay or a network attacker read
   or forge content, pair a device, or bring a revoked device back.
 - One high finding: a device the user made view-only can still start an
-  agent on the host with its own prompt (H1).
+  agent on the host with its own prompt (H1). Fixed: such a device is
+  now read-only.
 - Revocation and expiry are enforced on the host by cryptography, not by
   the relay's allow-list. A relay that ignores the allow-list gains
   nothing: the host no longer has the device's key to run the handshake
@@ -71,9 +72,22 @@ the others wait for the maintainer's decision.
   by another name). Refusing stop, restart, resume, archive and the
   metadata edits changes what a view-only phone can do: **needs a
   decision** (recommended: look-ups only, as the docs already say).
-- **Fixed (part):** `session.fork` is refused from a view-only device,
-  and the fork form greys out its button there (`0b0fd96`). The other
-  ops above still fall through: they wait for the decision.
+- **Decision (the maintainer, 2026-12-11):** "View-only means read-only:
+  it can watch panes and lists, nothing else. Stop, restart, resume,
+  archive, rename, tag and pin are refused and greyed out on the
+  device."
+- **Fixed:** `session.fork` first (`0b0fd96`), then the rest
+  (`cc72484`). Each op in `web::OPS` says whether a view-only device may
+  call it (`.view_only()`), default deny: the look-ups, `overlord.ensure`
+  (it only starts the user's own overlord so its pane can be watched),
+  `page.report` (it delivers no text), `page.pending`, `pane.open` and
+  `device.leave`. Every other remote op is refused `not_allowed` ("this
+  device is view-only"), `pane.take` included. A unit test spells out
+  both sets, so a new op fails it until someone decides. The mailbox
+  path goes through the same `web.call`. The page greys out every
+  control that calls a refused op (session buttons, the actions menu,
+  the details panel's fields, the group edits, the overlord's agents),
+  with "View only" beside them. No API bump: no shape changed.
 
 ### Medium
 
@@ -99,8 +113,24 @@ the others wait for the maintainer's decision.
   fake it, so it raises the bar and no more). Tell every surface when a
   device is paired, so a pairing the user did not make is seen. Add an
   `overlord.md` rule never to pair, confirm or change a device's input.
-- **User experience:** **needs a decision**: a script can no longer
-  confirm a pairing, and every pairing raises a notice.
+- **Decision (the maintainer, 2026-12-11):** "Confirm works only from a
+  real terminal, the TUI or the local page; the no-terminal path is
+  refused. Every surface shows a notice when a device is paired. The
+  overlord is told never to pair or confirm. Scripts can no longer
+  confirm."
+- **Fixed** (`1b494e4`): `rlord relay confirm` without a terminal is
+  refused, naming the Devices screen and the local page; `pair` without
+  one leaves the device waiting and says where to confirm it; `reject`
+  still works anywhere. The daemon compares device ids across the
+  plugin's reports and puts "paired a device: <name>" on the terminal,
+  every page and the other paired devices (live only), whatever path
+  paired it; not on the first report after a start. `overlord.md`, the
+  sessions' rlord section and the session MCP server's instructions say
+  never to run `rlord relay pair`, `confirm`, `input` or `setup`. Limit,
+  stated in the code and the docs: a process running as the user can
+  still fake a terminal or call the daemon's socket; the notice makes
+  that visible. `cargo xtask app test-term` now confirms on the demo
+  daemon's socket.
 
 #### M2. Confirming a pairing does not require the code
 
@@ -118,8 +148,23 @@ the others wait for the maintainer's decision.
 - **Fix:** have the user type the code the device shows into the host
   (CLI, TUI, page) instead of answering yes. The attacker's device is
   not in the user's hand, so the user has no code to type.
-- **User experience:** **needs a decision**: six digits typed at every
-  pairing.
+- **User experience:** six digits typed at every pairing.
+- **Decision (the maintainer, 2026-12-11):** keep yes or no; "state
+  plainly that the code must match the device in hand, and say when
+  another device tried the same QR."
+- **Done** (`bbb0aee`): every host prompt (CLI, TUI, page, notice) says
+  the device in hand must show the same code, and that another code or
+  none means a different device scanned the QR: answer no
+  (`rlord_core::pair_words`; the page's copy in `Devices.tsx`). The
+  pending device carries `failed`: earlier links on the QR that ended
+  without proving the secret, shown as "1 earlier try with this code
+  failed." **Not seen by the host:** a device the relay refuses (4429)
+  because another holds the rendezvous, which is exactly this attack
+  (the attacker first, the user's phone refused). Seeing it needs a
+  relay change: the relay tells the host about pairing connections it
+  refused on an open rendezvous (an additive message or a count on the
+  host's `link`). Any such connection means someone has the QR: the
+  rendezvous id is only in it. Not done: it changes the relay protocol.
 
 #### M3. The relay can make a device delete its keys
 
@@ -137,8 +182,11 @@ the others wait for the maintainer's decision.
   `device.leave` answer, the stored `expires_at` passing, or the user's
   "forget this computer". A revoked device then shows "refused" until
   the user removes it.
-- **User experience:** **needs a decision**: a revoked phone no longer
-  returns to the unpaired screen by itself.
+- **User experience:** a revoked phone would no longer return to the
+  unpaired screen by itself.
+- **Decision (the maintainer, 2026-12-11): accepted risk, left as is.**
+  A hostile relay denying service is a low concern next to unauthorized
+  access. Not owed.
 
 #### M4. The Mac app ships without the hardened runtime
 
@@ -179,6 +227,10 @@ the others wait for the maintainer's decision.
 - **Fixed:** unwritten mailbox bytes are counted per connection and
   capped at twice the peer's queues (from the limits), and an ack above
   the highest seq handed out is refused `bad` (`c5534ae`, `4d233c7`).
+  Found then and fixed since: the sweep dropped an emptied queue, so its
+  next message was numbered from 1 again and both receivers' `(boot,
+  seq)` watermarks dropped it. A queue's numbers now never go back while
+  the relay runs (`307ca8e`).
 
 #### M6. The relay's limit on unauthenticated connections is per exact address
 
@@ -564,14 +616,18 @@ timing.
 - The `rlord` binary's tree has no e2e, relay, TLS or crypto crate; the
   relay's has no content crypto; `rlord_e2e` has no IO crates.
 
+## Decisions (2026-12-11)
+
+1. A view-only device does look-ups only: it watches panes and lists,
+   nothing else (H1).
+2. `rlord relay confirm` needs a terminal; the overlord never pairs,
+   confirms or changes a device (M1).
+3. The pairing prompt stays yes or no, with stronger wording (M2).
+4. A relay's 4403 may still delete a device's keys: an accepted risk
+   (M3).
+
 ## Open questions for the maintainer
 
-1. What may a view-only device do: look-ups only, or also stop, restart
-   and tidy sessions (H1)?
-2. Should `rlord relay confirm` work without a terminal at all, and may
-   the overlord ever pair or change a device when asked in words (M1)?
-3. Is typing the six-digit code at each pairing acceptable (M2)?
-4. Should a relay's 4403 alone ever delete a device's keys (M3)?
 5. Is the hardened runtime a blocker for the first Mac build anyone
    else runs (M4)? Should the Mac app lock (L8)?
 6. Are device relay identities always one per host? The relay keys its
@@ -620,9 +676,10 @@ timing.
 
 ## Owed
 
-- Waiting for the answers above: the rest of H1 (stop, restart, resume,
-  archive and the metadata edits from a view-only device), M1, M2, M3,
-  M4, L8, L9, L10.
+- Waiting for the answers above: M4, L8, L9, L10.
+- M2's relay half, if wanted: the relay telling the host about pairing
+  connections it refused on an open rendezvous, so the prompt can say
+  another device tried the QR (a relay protocol change).
 - No user-visible change, not yet done: M6's global cap on
   unauthenticated connections; L4's timeout for a link that never sends
   message 1 (it would cut the cheap check: needs another signal, such as
@@ -630,15 +687,13 @@ timing.
   and core dumps off; L7's wording; L11's bridge token; L12's check.
 - Their own piece of work: D1 (oracles and fuzzing), L1 and L2
   (re-keying the mailbox), D4 (a test-only feature for the WASM build).
-- Found while fixing M5, not yet confirmed by a test: the relay's
-  `sweep` drops an emptied mailbox queue, so the queue's next message is
-  numbered from 1 again, and both receivers keep a `(boot, seq)`
-  watermark (`mailbox.rs` `handled`, the engine's `mailbox_seen`) that
-  then takes it for one already handled: acknowledged and dropped. The
-  engine's `resend_pass` on the next live session likely sends the
-  request again (unchecked), so it would be late rather than lost.
-  Fix: keep `next_seq` per pair after the queue empties (or have the
-  receivers reset on a lower seq).
+- `cargo xtask ui-shots`' demo fleet has no view-only device and no
+  device waiting to pair, so the review page doesn't show H1's greyed
+  controls or M2's prompt. `cargo xtask app test-e2e` shoots the Mac
+  app's view-only page and its actions menu (`mac-view-only*.png`). A
+  waiting device could be shot from `review.spec.ts` by sending the demo
+  daemon a `web.remote_state` with a `pending`, once the spec can undo
+  it after the shot.
 - A second, independent review by another vendor's top model in its own
   rlord session, started only after this one, reporting its findings
   back to this session (the maintainer's request, 2026-12-11), so the
