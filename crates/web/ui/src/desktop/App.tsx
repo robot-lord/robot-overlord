@@ -14,6 +14,7 @@ import type { ComponentChildren } from "preact";
 import { FormHost } from "../components/FormHost";
 import { LocalForms } from "../components/LocalForms";
 import { Toast } from "../components/Toast";
+import { ViewOnly } from "../components/ViewOnly";
 import { tick } from "../components/time";
 import { runUi } from "../commands";
 import type { LinkFor } from "../paneLink";
@@ -222,9 +223,21 @@ export function DesktopApp({
                 {menu(caps).map((m) =>
                   m === "devices" ? (
                     <DevicesButton store={store} />
+                  ) : m === "setup" ? (
+                    <>
+                      <button
+                        type="button"
+                        class="dim"
+                        disabled={!store.input.value}
+                        onClick={() => openForm(store, m)}
+                      >
+                        Code folder
+                      </button>
+                      {!store.input.value && <ViewOnly />}
+                    </>
                   ) : (
                     <button type="button" class="dim" onClick={() => openForm(store, m)}>
-                      {m === "setup" ? "Code folder" : "Keys"}
+                      Keys
                     </button>
                   ),
                 )}

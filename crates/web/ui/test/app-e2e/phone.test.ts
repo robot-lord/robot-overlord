@@ -9,7 +9,8 @@
 // The steps run in order on one pairing: pair, list, type into the
 // overlord's pane (a stream over the bridge, `RemotePaneLink`, drawn into
 // a stand-in screen), the relay restarted, the plugin stopped and started
-// (the pane reopens; a described new session waits in the outbox), unpair.
+// (the pane reopens; a described new session waits in the outbox), made
+// view-only and back, unpair.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -311,6 +312,29 @@ describe("the phone page over the bridge", () => {
     await until("the answer after the restart", () =>
       screen.has('Fake overlord here: you said "back again".'),
     );
+  });
+
+  it("made view-only on the host: told at once, its new session refused", async () => {
+    const device = phone.hello.value?.device;
+    expect(device).toBeTruthy();
+    const input = (on: boolean) =>
+      stack(
+        `rpc web.call ${JSON.stringify({ op: "device.input", args: { device, input: on }, via: "local", page: "p0-phone" })}`,
+      );
+    const seen = hellos;
+    await input(false);
+    // The page greys out New session (`store.input`) without a reconnect.
+    await until("view only", () => !store.input.value);
+    expect(hellos).toBe(seen);
+    const refused = await t
+      .request("overlord.new_session", { description: "view only", chosen: [], resolved: [] })
+      .then(
+        () => "ok",
+        (e: unknown) => (e instanceof ApiError ? e.code : String(e)),
+      );
+    expect(refused).toBe("not_allowed");
+    await input(true);
+    await until("typing again", () => store.input.value);
   });
 
   it("unpairs, on both sides", async () => {

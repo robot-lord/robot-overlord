@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LocalTransport } from "../src/api";
 import { RemoteTransport } from "../src/remote";
-import { LOCAL_CAPS, MAC_REMOTE_CAPS, menu, REMOTE_CAPS, tells } from "../src/transport";
+import { LOCAL_CAPS, MAC_REMOTE_CAPS, menu, REMOTE_CAPS } from "../src/transport";
 import { FakeSock } from "./fake";
 
 describe("caps", () => {
@@ -68,13 +68,5 @@ describe("caps", () => {
     const on = { state: () => {}, hello: () => {}, changed: () => {}, app: () => {} };
     expect(new RemoteTransport(bridge, on).caps).toBe(REMOTE_CAPS);
     expect(new RemoteTransport(bridge, on, 1, MAC_REMOTE_CAPS).caps).toBe(MAC_REMOTE_CAPS);
-  });
-
-  it("the overlord box shows only where the screen may type", () => {
-    expect(tells(LOCAL_CAPS, true)).toBe(true);
-    expect(tells(MAC_REMOTE_CAPS, true)).toBe(true);
-    // A view-only device (`hello.input: false`).
-    expect(tells(MAC_REMOTE_CAPS, false)).toBe(false);
-    expect(tells(REMOTE_CAPS, true)).toBe(false);
   });
 });

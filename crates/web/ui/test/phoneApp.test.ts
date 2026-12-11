@@ -7,8 +7,8 @@ import { Phone } from "../src/phone";
 import { wirePhone } from "../src/phoneApp";
 import type { UiCmd } from "../src/proto";
 import { Store } from "../src/store";
-import { decide } from "../src/ui";
-import { type Caps, MAC_REMOTE_CAPS, REMOTE_CAPS, tells } from "../src/transport";
+import { decide, mayOpen } from "../src/ui";
+import { type Caps, MAC_REMOTE_CAPS, REMOTE_CAPS } from "../src/transport";
 import cmds from "./fixtures/ui_cmds.json";
 import { FakeBridge } from "./fake";
 
@@ -116,16 +116,33 @@ describe("the phone entry", () => {
     expect(h.store.conn.value).toBe("closed");
   });
 
-  it("the Mac's remote page hides the overlord box on a view-only device", () => {
+  it("the Mac's remote page greys out what a view-only device can't send", () => {
     const h = harness(MAC_REMOTE_CAPS);
     h.bridge.push(HELLO);
     expect(h.store.input.value).toBe(true);
-    expect(tells(h.t.caps, h.store.input.value)).toBe(true);
+    expect(mayOpen("describe", h.store.input.value)).toBe(true);
     // The user made this Mac view-only on the host: the next hello says so.
+    // The box and forms stay (caps), disabled by `store.input`.
     h.bridge.push({ ...HELLO, input: false });
     expect(h.store.input.value).toBe(false);
-    expect(tells(h.t.caps, h.store.input.value)).toBe(false);
+    expect(h.t.caps.tell && h.t.caps.setup).toBe(true);
+    expect(mayOpen("describe", h.store.input.value)).toBe(false);
+    expect(mayOpen("setup", h.store.input.value)).toBe(false);
+    expect(mayOpen("keys", h.store.input.value)).toBe(true);
     h.bridge.push({ ...HELLO, input: true });
-    expect(tells(h.t.caps, h.store.input.value)).toBe(true);
+    expect(mayOpen("setup", h.store.input.value)).toBe(true);
+    // Switched on the host while connected: the event, no new hello.
+    h.bridge.push({ event: "input", input: false });
+    expect(h.store.input.value).toBe(false);
+    h.bridge.push({ event: "input", input: true });
+    expect(h.store.input.value).toBe(true);
+  });
+
+  it("the phone's new session is greyed out on a view-only device", () => {
+    const h = harness();
+    h.bridge.push({ ...HELLO, input: false });
+    expect(h.store.input.value).toBe(false);
+    expect(mayOpen("describe", h.store.input.value)).toBe(false);
+    expect(mayOpen("fork", h.store.input.value)).toBe(true);
   });
 });

@@ -10,6 +10,7 @@ import { render } from "preact";
 import { FormHost } from "./components/FormHost";
 import { Icon, ICON } from "./components/icons";
 import { Toast } from "./components/Toast";
+import { ViewOnly } from "./components/ViewOnly";
 import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
 import {
@@ -236,11 +237,13 @@ function App({ t }: { t: RemoteTransport }) {
           <span class="err">{store.error.value}</span>
         )}
         <OverlordLink />
+        {!store.input.value && <ViewOnly />}
         <button
           type="button"
           class="new-button"
           aria-label="New session"
           title="describe it; the overlord sets it up"
+          disabled={!store.input.value}
           onClick={() => openForm(store, "describe")}
         >
           <Icon d={ICON.plus} size={20} />

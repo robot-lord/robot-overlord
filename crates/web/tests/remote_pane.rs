@@ -468,6 +468,23 @@ async fn a_view_only_device_cannot_type_or_take() {
         .find(|l| l.contains(&format!("{} pane open alpha ", dev.id())))
         .unwrap_or_else(|| panic!("{log}"));
     assert!(line.ends_with(" ro"), "{line}");
+    // Switched back while live: the device is told at once, no reconnect.
+    rpc("relay.input", json!({"device": dev.id(), "input": true}))
+        .await
+        .unwrap();
+    let ev = l
+        .event(&mut c, "input", Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(ev["input"], true, "{ev}");
+    rpc("relay.input", json!({"device": dev.id(), "input": false}))
+        .await
+        .unwrap();
+    let ev = l
+        .event(&mut c, "input", Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(ev["input"], false, "{ev}");
 }
 
 /// A view session's own `mouse` option ("" when it isn't set there).

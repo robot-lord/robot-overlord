@@ -306,6 +306,9 @@ export class RemoteTransport implements Transport, PaneBridge {
         case "ui":
           this.on.ui?.(m.cmd);
           return;
+        case "input":
+          this.on.input?.(m.input);
+          return;
         case "conn": {
           const s = connState(m.state);
           if (s) {

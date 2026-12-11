@@ -1013,6 +1013,17 @@ impl Actor {
                     },
                 );
                 self.pane_input_changed(id);
+                // Its pages learn at once (as `hello.input`), so what it
+                // may no longer send greys out without a reconnect.
+                let live: Vec<u32> = self
+                    .links
+                    .iter()
+                    .filter(|(_, l)| l.live_device().as_deref() == Some(id))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for l in live {
+                    self.send_control(l, &json!({"event": "input", "input": on}));
+                }
                 Ok(json!({}))
             }
             "disable" => {

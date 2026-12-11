@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
+import { ViewOnly } from "../components/ViewOnly";
 import type { FormSetup } from "../proto";
 import { href } from "../route";
 import type { Store } from "../store";
@@ -47,7 +48,10 @@ export function CodeFolder({ store }: { store: Store }) {
     const open = store.form.value;
     if (open && !open.touched) store.form.value = { ...open, touched: true };
   };
+  // Made view-only while open: it stays, and can't send.
+  const viewOnly = !store.input.value;
   const send = async () => {
+    if (viewOnly) return;
     const c = saveCall(f);
     if ("error" in c) {
       setError(c.error);
@@ -135,12 +139,13 @@ export function CodeFolder({ store }: { store: Store }) {
         </label>
         {error && <p class="err">{error}</p>}
         <div class="buttons">
-          <button type="submit" class="primary" disabled={busy}>
+          <button type="submit" class="primary" disabled={viewOnly || busy}>
             {busy ? "sending…" : "Send to the overlord"}
           </button>
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
+          {viewOnly && <ViewOnly />}
         </div>
       </form>
     </Modal>

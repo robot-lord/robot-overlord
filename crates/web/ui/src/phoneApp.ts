@@ -46,6 +46,9 @@ export function wirePhone(w: Wiring): RemoteTransport {
           .catch(() => {});
       },
       changed: (rev) => store.changed(rev),
+      input: (on) => {
+        store.input.value = on;
+      },
       ui: (cmd) => {
         ui(cmd);
         // "Got it": the daemon won't hand it to another screen.

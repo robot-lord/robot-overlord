@@ -40,6 +40,15 @@ export interface Changed {
   rev: string;
 }
 
+/**
+ * The user switched this device's typing on the host (`device.input`): as
+ * `hello.input`, at once (a device's only).
+ */
+export interface InputEvent {
+  event: "input";
+  input: boolean;
+}
+
 export type ErrorCode = "not_allowed" | "failed" | "bad_request" | "daemon_unavailable";
 
 export interface Reply {
@@ -824,4 +833,4 @@ export type AppMessage =
 export type HapticKind = "warning" | "error";
 
 /** Everything the native side sends the page. */
-export type BridgeMessage = ControlMessage | RemoteReply | AppEvent | PaneEvent;
+export type BridgeMessage = ControlMessage | InputEvent | RemoteReply | AppEvent | PaneEvent;

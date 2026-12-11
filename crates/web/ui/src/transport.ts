@@ -115,6 +115,8 @@ export interface TransportEvents {
   changed(rev: string): void;
   /** A UI command from the overlord, for this page. */
   ui?(cmd: UiCmd): void;
+  /** A device's typing switched on the host (as `hello.input`, live). */
+  input?(on: boolean): void;
 }
 
 export interface Transport {
@@ -122,16 +124,6 @@ export interface Transport {
   /** Ask the daemon (an op on its allow-list). */
   request<T = unknown>(op: PageOp, args?: object): Promise<T>;
   stop(): void;
-}
-
-/**
- * Whether the "tell the overlord" box shows: the connection has it and
- * this screen may type (`store.input`, from the device's `hello.input`
- * on the phone and the Mac app's remote page). A view-only device is
- * refused `overlord.ask`, so it never sees the box.
- */
-export function tells(caps: Caps, input: boolean): boolean {
-  return caps.tell && input;
 }
 
 /**

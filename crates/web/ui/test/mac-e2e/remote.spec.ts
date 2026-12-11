@@ -7,7 +7,8 @@
 // pairings by itself. A stand-in for the app's shell (`rlordShell`) is
 // there, so the page looks as it does in the app. One page through the
 // steps: pair, the list with the host's keys and theme, a session's
-// details, a group renamed, the overlord's pane typed into. Screenshots
+// details, a group renamed, the overlord's pane typed into, made
+// view-only on the host and back. Screenshots
 // into target/web-e2e/mac-shots.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -210,4 +211,41 @@ test("the overlord's pane: drawn under the page's policy, typed into", async () 
     () => (window as unknown as { refused?: string[] }).refused ?? [],
   );
   expect(refused.filter((r) => r !== "style-src-elem inline")).toEqual([]);
+});
+
+test("made view-only on the host: what it can't send is greyed out, not hidden", async () => {
+  await page.evaluate(() => {
+    location.hash = "#/";
+  });
+  const ev = await stack("status");
+  const devices = (ev.status as { devices?: { id: string; name: string }[] }).devices ?? [];
+  const me = devices.filter((d) => d.name === "e2e mac browser").map((d) => d.id);
+  expect(me.length).toBeGreaterThan(0);
+  const input = async (on: boolean) => {
+    for (const device of me) await op("device.input", { device, input: on });
+  };
+  const tell = page.getByRole("textbox", { name: "tell the overlord" });
+  const fresh = page.getByRole("button", { name: "+ New session" });
+  const folder = page.locator(".side .bar .menu").getByRole("button", { name: "Code folder" });
+  await expect(tell).toBeEnabled();
+  await input(false);
+  try {
+    // The box, New session and the code folder stay, disabled, each with
+    // the same words beside it.
+    await expect(tell).toBeDisabled({ timeout: 30_000 });
+    await expect(fresh).toBeDisabled();
+    await expect(folder).toBeDisabled();
+    await expect(page.locator(".side .view-only")).toHaveCount(3);
+    await expect(page.locator(".side .view-only").first()).toHaveText("View only");
+    // The key for a new session says so rather than opening the form.
+    await page.locator("body").press("n");
+    await expect(page.locator(".toast")).toContainText("View only");
+    await expect(page.getByRole("dialog", { name: "New session" })).toHaveCount(0);
+    await shot(page, "mac-view-only");
+  } finally {
+    await input(true);
+  }
+  await expect(tell).toBeEnabled({ timeout: 30_000 });
+  await expect(fresh).toBeEnabled();
+  await expect(page.locator(".side .view-only")).toHaveCount(0);
 });
