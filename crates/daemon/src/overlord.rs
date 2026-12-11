@@ -512,6 +512,18 @@ pub fn ensure_session(db: &Db, cfg: &Config, id: &str) -> Result<Value> {
     ensure_one(db, cfg, Some(s), &json!({}))
 }
 
+/// `ensure_session` without its tmux pass (keys, window name, bar): for a
+/// caller that has just run `profile::sync_all`, which did that for every
+/// overlord (`rlord reset`). Fresh folder and launch flags, and a restart
+/// if it isn't running.
+pub fn ensure_without_sync(db: &Db, cfg: &Config, id: &str) -> Result<Value> {
+    let s = db.resolve_ref(id)?;
+    if !is_overlord_role(&s.role) {
+        bail!("{} is not an overlord", s.name);
+    }
+    ensure_running(db, cfg, Some(s), &json!({}))
+}
+
 /// `ensure` for one overlord: `cur`, or (None) a new one from `params`.
 fn ensure_one(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -> Result<Value> {
     let v = ensure_running(db, cfg, cur, params)?;

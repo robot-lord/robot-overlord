@@ -79,7 +79,8 @@ daemon is `rlord daemon` (started on demand by the first client that needs it, o
   answer) for the daemon's answer, which may carry output for the agent
   (a session's background, "Session background" below), printed to
   stdout and then acknowledged (`hook.ack`). If the daemon is down, it appends to a spool file that the
-  daemon drains on startup, so hook evidence is never lost; slow or down,
+  daemon drains on startup (moved aside and removed only once applied, so
+  a daemon killed mid-replay replays it again), so hook evidence is never lost; slow or down,
   it prints nothing.
 
 ## State model
@@ -2471,7 +2472,9 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
   waits for the holder when it can confirm it is a live `rlord daemon`
   that started before that was written (`autostart::lock_holder`) and
   serves the client's socket, up to the start timeout; past that the
-  holder is stuck, and `rlord reset` stops it (SIGTERM, then SIGKILL, each
+  holder (if it predates the waiting client: never the daemon that client
+  just started, which may be replaying the hook spool) is stuck, and
+  `rlord reset` stops it (SIGTERM, then SIGKILL, each
   only while it still holds the lock for that socket and doesn't answer)
   and starts again. A holder serving another socket (another
   `XDG_RUNTIME_DIR`, same data dir) is reported and never stopped. With a

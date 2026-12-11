@@ -62,8 +62,40 @@ impl std::error::Error for HolderStuck {}
 /// dev-daemon`, which mirrors this). macOS: `~/Library/Logs/rlordd.log`. Elsewhere:
 /// `$XDG_STATE_HOME/robot-overlord/rlordd.log` (default `~/.local/state`).
 /// With `XDG_DATA_HOME` set, beside that data instead (`log_place_in`).
+/// With a launchd or systemd unit serving this client, the file that unit
+/// logs to (its plist's `StandardErrorPath`, its unit's `StandardError`).
 pub fn log_path() -> PathBuf {
+    if service::installed() {
+        if let Some(p) = service::log() {
+            return p;
+        }
+    }
     log_place().0
+}
+
+/// A launchd plist's `StandardErrorPath`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plist_log(plist: &str) -> Option<PathBuf> {
+    let (_, rest) = plist.split_once("<key>StandardErrorPath</key>")?;
+    let (_, rest) = rest.split_once("<string>")?;
+    let (path, _) = rest.split_once("</string>")?;
+    Some(PathBuf::from(path.trim()))
+}
+
+/// A systemd unit's `StandardError=` (or `StandardOutput=`) file:
+/// `append:`, `file:` or `truncate:` and its path.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn unit_log(unit: &str) -> Option<PathBuf> {
+    let file = |key: &str| {
+        unit.lines().find_map(|l| {
+            let v = l.trim().strip_prefix(key)?;
+            ["append:", "file:", "truncate:"]
+                .iter()
+                .find_map(|p| v.strip_prefix(p))
+                .map(|p| PathBuf::from(p.trim()))
+        })
+    };
+    file("StandardError=").or_else(|| file("StandardOutput="))
 }
 
 /// `log_path`, and whether its folder is rlord's own (Linux:
@@ -287,6 +319,7 @@ fn spawn_detached() -> Result<Child> {
 /// daemon), the holder is looked for each second: one serving our socket
 /// and still starting at the deadline is stuck too.
 fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Result<()> {
+    let began = std::time::SystemTime::now();
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut bowed_out: Option<BowOut> = None;
     let mut respawns = 0;
@@ -361,7 +394,11 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
             }
         }
         if let Some(BowOut::LostTo(Some(h))) = &bowed_out {
-            if h.serves(socket) && !alive(h.pid) && respawns < 2 {
+            if h.serves(socket) && !alive(h.pid) {
+                // Respawns used up: it failed, said at once.
+                if respawns >= 2 {
+                    break;
+                }
                 respawns += 1;
                 child = Some(spawn_detached()?);
                 bowed_out = None;
@@ -375,7 +412,14 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
         std::thread::sleep(Duration::from_millis(50));
     }
     let log = log_path();
-    match verdict(bowed_out.as_ref(), lock_holder().as_ref(), old, socket) {
+    let holder = lock_holder();
+    // Only a holder older than this wait can be stuck: never the daemon
+    // this call started (it may be replaying the hook spool).
+    let mine = child.as_ref().map(|c| c.id() as i32);
+    let predates = holder
+        .as_ref()
+        .is_some_and(|h| Some(h.pid) != mine && process_started(h.pid).is_some_and(|t| t < began));
+    match verdict(bowed_out.as_ref(), holder.as_ref(), old, socket, predates) {
         Verdict::Stuck(pid) => Err(HolderStuck {
             pid,
             socket: socket.to_path_buf(),
@@ -387,6 +431,10 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
                 client_call_within(&theirs, "ping", Value::Null, Some(PING_TIMEOUT)).is_ok();
             bail!("{}", elsewhere_text(&h, &theirs, socket, answers, &log))
         }
+        Verdict::Starting(pid) => bail!(
+            "the daemon (pid {pid}) is still starting after {START_TIMEOUT:?}; see {}",
+            log.display()
+        ),
         Verdict::Failed(pid) => bail!(
             "the rlord daemon (pid {pid}) took the lock and exited while starting, before \
              answering on {}; see {}",
@@ -446,6 +494,9 @@ enum Verdict {
     Stuck(i32),
     /// A confirmed rlord daemon holds it for another socket.
     Elsewhere(Holder),
+    /// A confirmed rlord daemon on our socket, started since this wait
+    /// began (ours among them), hasn't answered yet: never stopped.
+    Starting(i32),
     /// The rlord daemon that took the lock (ours, or the one ours lost to)
     /// exited while starting.
     Failed(i32),
@@ -457,17 +508,25 @@ enum Verdict {
 
 /// `wait_for_new`'s verdict at its deadline: `bowed_out` (how ours
 /// exited, if it did), `holder` (`lock_holder` now), `old` (the daemon
-/// being replaced: never the one that is stuck), `ours` (our socket).
-/// Stuck only ever means a confirmed holder serving our socket.
+/// being replaced), `ours` (our socket), `predates` (the holder started
+/// before this wait began, and isn't the daemon this call started). Stuck
+/// only ever means a confirmed holder serving our socket that predates
+/// this call: one started since (ours, the service's for this restart, a
+/// racing client's) is still starting, never stuck.
 fn verdict(
     bowed_out: Option<&BowOut>,
     holder: Option<&Holder>,
     old: Option<i32>,
     ours: &Path,
+    predates: bool,
 ) -> Verdict {
     let judge = |h: &Holder, otherwise: Verdict| {
         if h.serves(ours) {
-            Verdict::Stuck(h.pid)
+            if predates {
+                Verdict::Stuck(h.pid)
+            } else {
+                Verdict::Starting(h.pid)
+            }
         } else if h.socket.is_some() {
             Verdict::Elsewhere(h.clone())
         } else {
@@ -476,13 +535,15 @@ fn verdict(
     };
     match bowed_out {
         Some(BowOut::OursFailed(pid)) => Verdict::Failed(*pid),
-        Some(BowOut::LostTo(Some(h))) => match holder {
-            Some(n) if n.pid == h.pid => judge(n, Verdict::Foreign),
+        // (The one ours lost to, or another confirmed daemon since.)
+        Some(BowOut::LostTo(lost)) => match holder {
+            Some(n) => judge(n, Verdict::Foreign),
             // (It exited, and the respawns are used up.)
-            None if h.serves(ours) => Verdict::Failed(h.pid),
-            _ => Verdict::Foreign,
+            None => match lost {
+                Some(h) if h.serves(ours) => Verdict::Failed(h.pid),
+                _ => Verdict::Foreign,
+            },
         },
-        Some(BowOut::LostTo(None)) => Verdict::Foreign,
         None => match holder {
             Some(h) if Some(h.pid) != old => judge(h, Verdict::NotStarted),
             _ => Verdict::NotStarted,
@@ -704,6 +765,16 @@ mod service {
             .find_map(|l| l.trim().strip_prefix("pid = ")?.parse().ok())
     }
 
+    /// The file the agent logs to: its plist's `StandardErrorPath`
+    /// (read only; the job is never touched).
+    pub fn log() -> Option<std::path::PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        let plist = std::path::Path::new(&home)
+            .join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist"));
+        super::plist_log(&std::fs::read_to_string(plist).ok()?)
+    }
+
     /// Start the daemon (`restart`: kill the running one first).
     pub fn kick(restart: bool) -> Result<()> {
         let target = target();
@@ -787,6 +858,14 @@ mod service {
         }
         let p = show("MainPID");
         prop(&p, "MainPID")?.parse().ok().filter(|&n: &i32| n > 0)
+    }
+
+    /// The file the unit logs to (its `StandardError=`, read from the
+    /// unit file systemd loaded).
+    pub fn log() -> Option<std::path::PathBuf> {
+        let p = show("FragmentPath");
+        let unit = prop(&p, "FragmentPath")?;
+        super::unit_log(&std::fs::read_to_string(unit).ok()?)
     }
 
     /// Start the daemon (`restart`: restart the running one).
@@ -916,10 +995,12 @@ mod tests {
     }
 
     /// Who is stuck when the wait gives up: only ever a confirmed holder
-    /// serving our socket. One on another socket is reported, never
-    /// stuck; our own daemon dying while starting is a failed start.
+    /// serving our socket that predates this call. One started since (our
+    /// own child, the service's for this restart) is still starting; one
+    /// on another socket is reported; a daemon that took the lock and
+    /// died is a failed start.
     #[test]
-    fn a_wait_that_gives_up_names_only_a_holder_on_our_socket() {
+    fn a_wait_that_gives_up_names_only_an_older_holder_on_our_socket() {
         use Verdict::*;
         let ours = Path::new("/run/a/daemon.sock");
         let on = |pid: i32, s: &str| Holder {
@@ -929,45 +1010,46 @@ mod tests {
         let here = |pid| on(pid, "/run/a/daemon.sock");
         let there = |pid| on(pid, "/run/b/daemon.sock");
         let lost = |h: Holder| Some(BowOut::LostTo(Some(h)));
-        // Ours lost the lock.
+        let v = |b: Option<BowOut>, h: Option<Holder>, old, predates| {
+            verdict(b.as_ref(), h.as_ref(), old, ours, predates)
+        };
+        // Ours lost the lock: to an older holder (stuck), or to one
+        // started since (starting).
+        assert_eq!(v(lost(here(7)), Some(here(7)), None, true), Stuck(7));
+        assert_eq!(v(lost(here(7)), Some(here(7)), None, false), Starting(7));
+        // ...which since gave way to another confirmed daemon: starting.
+        assert_eq!(v(lost(here(7)), Some(here(8)), None, false), Starting(8));
         assert_eq!(
-            verdict(lost(here(7)).as_ref(), Some(&here(7)), None, ours),
-            Stuck(7)
+            v(Some(BowOut::LostTo(None)), Some(here(8)), None, false),
+            Starting(8)
         );
         assert_eq!(
-            verdict(lost(there(7)).as_ref(), Some(&there(7)), None, ours),
+            v(lost(there(7)), Some(there(7)), None, true),
             Elsewhere(there(7))
         );
         // (The holder exited: it failed to start, respawns used up.)
-        assert_eq!(verdict(lost(here(7)).as_ref(), None, None, ours), Failed(7));
-        assert_eq!(verdict(lost(there(7)).as_ref(), None, None, ours), Foreign);
-        assert_eq!(
-            verdict(Some(&BowOut::LostTo(None)), Some(&here(9)), None, ours),
-            Foreign
-        );
+        assert_eq!(v(lost(here(7)), None, None, false), Failed(7));
+        assert_eq!(v(lost(there(7)), None, None, false), Foreign);
+        assert_eq!(v(Some(BowOut::LostTo(None)), None, None, false), Foreign);
         // A record without its socket (not ours to judge): never stuck.
         let unknown = Holder {
             pid: 7,
             socket: None,
         };
         assert_eq!(
-            verdict(lost(unknown.clone()).as_ref(), Some(&unknown), None, ours),
+            v(lost(unknown.clone()), Some(unknown.clone()), None, true),
             Foreign
         );
-        assert_eq!(verdict(None, Some(&unknown), None, ours), NotStarted);
+        assert_eq!(v(None, Some(unknown), None, true), NotStarted);
         // Ours took the lock and died.
-        assert_eq!(
-            verdict(Some(&BowOut::OursFailed(5)), None, None, ours),
-            Failed(5)
-        );
-        // The service manager's daemon (no child of ours).
-        assert_eq!(verdict(None, Some(&here(9)), Some(3), ours), Stuck(9));
-        assert_eq!(
-            verdict(None, Some(&there(9)), Some(3), ours),
-            Elsewhere(there(9))
-        );
-        assert_eq!(verdict(None, Some(&here(3)), Some(3), ours), NotStarted);
-        assert_eq!(verdict(None, None, Some(3), ours), NotStarted);
+        assert_eq!(v(Some(BowOut::OursFailed(5)), None, None, false), Failed(5));
+        // No bow-out: our own child, or the service's daemon for this
+        // restart, still starting (never stuck); an older one is.
+        assert_eq!(v(None, Some(here(9)), Some(3), false), Starting(9));
+        assert_eq!(v(None, Some(here(9)), Some(3), true), Stuck(9));
+        assert_eq!(v(None, Some(there(9)), Some(3), true), Elsewhere(there(9)));
+        assert_eq!(v(None, Some(here(3)), Some(3), true), NotStarted);
+        assert_eq!(v(None, None, Some(3), false), NotStarted);
     }
 
     /// Signalled only as the confirmed holder, on our socket, silent.
@@ -1056,6 +1138,31 @@ mod tests {
             Some(1_700_000_000)
         );
         assert_eq!(parse_btime("cpu 1"), None);
+    }
+
+    /// With a service unit, the log is the one it names.
+    #[test]
+    fn reads_the_log_a_service_unit_names() {
+        let plist = "<dict>\n  <key>StandardOutPath</key>\n  <string>/o</string>\n  \
+                     <key>StandardErrorPath</key>\n  <string>/Users/u/Library/Logs/rlordd.log</string>\n</dict>";
+        assert_eq!(
+            plist_log(plist),
+            Some(PathBuf::from("/Users/u/Library/Logs/rlordd.log"))
+        );
+        assert_eq!(plist_log("<dict></dict>"), None);
+        let unit = "[Service]\nExecStart=/bin/rlord daemon\nStandardOutput=append:/o.log\n\
+                    StandardError=append:/home/u/.local/state/robot-overlord/rlordd.log\n";
+        assert_eq!(
+            unit_log(unit),
+            Some(PathBuf::from(
+                "/home/u/.local/state/robot-overlord/rlordd.log"
+            ))
+        );
+        assert_eq!(
+            unit_log("StandardOutput=file:/x\n"),
+            Some(PathBuf::from("/x"))
+        );
+        assert_eq!(unit_log("StandardError=journal\n"), None);
     }
 
     #[test]

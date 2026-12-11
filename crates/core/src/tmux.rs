@@ -1393,9 +1393,16 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     let hints = crate::tmux_bar::inline_hints(bar.hints);
     let styled = format!("#[fg=colour245] {hints} #[default]");
     run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
-    // Their profile hides the bar: respect it, and leave it unmarked
-    // (`BAR_SIG`), so the keys go in if the bar is turned on later.
+    // Their profile hides the bar: respect it, marked as done while it
+    // stays off (`bar_current`): turned on later, the keys go in then.
     if run(&["show-options", "-v", "-t", &t, "status"])?.trim() == "off" {
+        run(&[
+            "set-option",
+            "-t",
+            &t,
+            BAR_SIG,
+            &format!("{sig}{STATUS_OFF}"),
+        ])?;
         return Ok(false);
     }
     let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
@@ -1418,6 +1425,18 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     // Marked done only once the keys are in the bar.
     run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
     Ok(false)
+}
+
+/// Added to a whole-profile bar's signature while that bar is off.
+const STATUS_OFF: &str = ":status-off";
+
+/// Whether session `now`'s bar is as `set_hint_bar` would set it from
+/// `bar` (`profile_on`: the whole profile): its signature matches, or,
+/// with the whole profile, its bar was off when marked and still is.
+pub fn bar_current(now: &SessionNow, bar: &AgentBar, profile_on: bool) -> bool {
+    let sig = bar_sig(bar, profile_on);
+    now.bar_sig == sig
+        || (profile_on && now.status_off && now.bar_sig == format!("{sig}{STATUS_OFF}"))
 }
 
 /// What `set_hint_bar` sets a session's bar from, as a short signature
@@ -1524,9 +1543,10 @@ const BATCH_BYTES: usize = 12 * 1024;
 /// they fit in, joined with `;`. Each tmux process is a spawn, which on
 /// some Macs costs tens of milliseconds: per-session work goes through
 /// here. tmux stops a chunk at its first failing command (a session gone
-/// meanwhile), so a chunk that fails runs again one command at a time:
-/// only commands that may run twice belong here (setting options, naming
-/// windows). The first error is returned.
+/// meanwhile), so a chunk that fails runs again in halves, down to the
+/// failing commands alone (`bisect`): only commands that may run twice
+/// belong here (setting options, naming windows). The first error is
+/// returned.
 pub fn run_batch(cmds: &[Vec<String>]) -> Result<()> {
     match run_batch_report(cmds).into_iter().next() {
         Some((_, e)) => Err(e),
@@ -1546,20 +1566,33 @@ pub fn run_batch_report(cmds: &[Vec<String>]) -> Vec<(usize, anyhow::Error)> {
     let mut failed = Vec::new();
     let mut at = 0;
     for chunk in batch_chunks(cmds, BATCH_BYTES) {
-        match run_args(chunk) {
-            Ok(()) => {}
-            Err(e) if chunk.len() == 1 => failed.push((at, e)),
-            Err(_) => {
-                for (i, c) in chunk.iter().enumerate() {
-                    if let Err(e) = run_args(std::slice::from_ref(c)) {
-                        failed.push((at + i, e));
-                    }
-                }
-            }
-        }
+        bisect(chunk, at, &run_args, &mut failed);
         at += chunk.len();
     }
     failed
+}
+
+/// Run `cmds` (starting at index `at`) as one batch; if it fails, each
+/// half again as a batch, down to single commands: one failing command
+/// costs about two runs per halving, not one run per command.
+fn bisect(
+    cmds: &[Vec<String>],
+    at: usize,
+    run: &dyn Fn(&[Vec<String>]) -> Result<()>,
+    failed: &mut Vec<(usize, anyhow::Error)>,
+) {
+    if cmds.is_empty() {
+        return;
+    }
+    match run(cmds) {
+        Ok(()) => {}
+        Err(e) if cmds.len() == 1 => failed.push((at, e)),
+        Err(_) => {
+            let mid = cmds.len() / 2;
+            bisect(&cmds[..mid], at, run, failed);
+            bisect(&cmds[mid..], at + mid, run, failed);
+        }
+    }
 }
 
 /// `cmds` cut into runs whose arguments together stay under `max` bytes
@@ -1614,6 +1647,8 @@ pub struct SessionNow {
     /// What its bar was last set from (`bar_sig`; empty: not since its
     /// profile changed, or by an older rlord).
     pub bar_sig: String,
+    /// Its bar is off (`status`, as in effect).
+    pub status_off: bool,
 }
 
 /// `sessions_now`' columns. The window's name last: the only one that
@@ -1621,7 +1656,7 @@ pub struct SessionNow {
 fn now_format() -> String {
     format!(
         "#{{session_name}}\t#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t\
-         #{{automatic-rename}}\t#{{{PROFILE_ON}}}\t#{{{BAR_SIG}}}\t#{{window_name}}"
+         #{{automatic-rename}}\t#{{{PROFILE_ON}}}\t#{{{BAR_SIG}}}\t#{{status}}\t#{{window_name}}"
     )
 }
 
@@ -1652,8 +1687,8 @@ fn parse_now(out: &str) -> std::collections::HashMap<String, SessionNow> {
     // Per session: whether the pane kept is the pinned one, and it.
     let mut all: std::collections::HashMap<String, (bool, SessionNow)> = Default::default();
     for l in out.lines() {
-        let f: Vec<&str> = l.splitn(8, '\t').collect();
-        let [session, window, pane, pin, auto, profile, sig, wname] = f[..] else {
+        let f: Vec<&str> = l.splitn(9, '\t').collect();
+        let [session, window, pane, pin, auto, profile, sig, status, wname] = f[..] else {
             continue;
         };
         let pinned = pane == pin;
@@ -1671,6 +1706,7 @@ fn parse_now(out: &str) -> std::collections::HashMap<String, SessionNow> {
                 window_name: wname.to_string(),
                 auto_rename: auto != "0" && auto != "off",
                 bar_sig: sig.to_string(),
+                status_off: status == "off",
             },
         );
     }
@@ -3003,14 +3039,41 @@ mod tests {
         assert!(batch_chunks(&[], 10).is_empty());
     }
 
+    /// A failing batch is halved down to its failing commands: their
+    /// indices come back, and one bad command among 64 costs a few runs.
+    #[test]
+    fn a_failing_batch_is_bisected_to_its_bad_commands() {
+        let cmds: Vec<Vec<String>> = (0..64)
+            .map(|i| cmd(&[if i == 37 || i == 50 { "bad" } else { "ok" }]))
+            .collect();
+        let runs = std::cell::Cell::new(0);
+        let run = |c: &[Vec<String>]| -> Result<()> {
+            runs.set(runs.get() + 1);
+            if c.iter().any(|c| c[0] == "bad") {
+                bail!("bad")
+            }
+            Ok(())
+        };
+        let mut failed = Vec::new();
+        bisect(&cmds, 100, &run, &mut failed);
+        let at: Vec<usize> = failed.iter().map(|(i, _)| *i).collect();
+        assert_eq!(at, [137, 150]);
+        assert!(runs.get() <= 2 * 2 * 7, "{}", runs.get());
+        // None failing: one run.
+        runs.set(0);
+        let mut none = Vec::new();
+        bisect(&cmds[..30], 0, &run, &mut none);
+        assert!(none.is_empty() && runs.get() == 1);
+    }
+
     /// One row per pane: the session's agent window is the pinned pane's
     /// when there is one, else the first pane's.
     #[test]
     fn reads_every_session_from_one_pane_listing() {
-        let out = "a-rlord\t@1\t%1\t\t1\t\t\ta\n\
-                   b-rlord\t@2\t%2\t%3\t0\tkeys\town:12\tlogs\n\
-                   b-rlord\t@3\t%3\t%3\t0\tkeys\town:12\tb\tx\n\
-                   c-rlord\t@4\t%4\t\t0\t1\t\tc\n\
+        let out = "a-rlord\t@1\t%1\t\t1\t\t\ton\ta\n\
+                   b-rlord\t@2\t%2\t%3\t0\tkeys\town:12\ton\tlogs\n\
+                   b-rlord\t@3\t%3\t%3\t0\tkeys\town:12\toff\tb\tx\n\
+                   c-rlord\t@4\t%4\t\t0\t1\t\ton\tc\n\
                    junk";
         let now = parse_now(out);
         assert_eq!(now.len(), 3);
@@ -3023,7 +3086,7 @@ mod tests {
             (b.profile, b.bar_sig.as_str()),
             (ProfileMode::Keys, "own:12")
         );
-        assert!(!b.auto_rename);
+        assert!(!b.auto_rename && b.status_off && !a.status_off);
         // An older rlord's mark: the whole profile.
         assert_eq!(now["c-rlord"].profile, ProfileMode::Full);
         // Named and not renamed by tmux: nothing to do; else both.
@@ -3084,6 +3147,24 @@ mod tests {
         other.status = "idle";
         assert_eq!(bar_sig(&bar("a"), false), bar_sig(&other, false));
         assert_eq!(fnv(&["a"]), 0x089b_e207_b544_f1e4);
+        // A whole-profile bar marked while off stays current while off.
+        let full = bar_sig(&bar("a"), true);
+        let mut now = SessionNow {
+            bar_sig: format!("{full}{STATUS_OFF}"),
+            status_off: true,
+            ..Default::default()
+        };
+        assert!(bar_current(&now, &bar("a"), true));
+        // (Its inputs changed: other keys.)
+        let no_keys = AgentBar {
+            hints: &[],
+            ..bar("a")
+        };
+        assert!(!bar_current(&now, &no_keys, true));
+        now.status_off = false;
+        assert!(!bar_current(&now, &bar("a"), true));
+        now.bar_sig = full;
+        assert!(bar_current(&now, &bar("a"), true));
         let (cmds, sig) = own_bar("s-rlord", &bar("a"));
         assert!(cmds
             .iter()

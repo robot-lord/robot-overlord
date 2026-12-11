@@ -199,7 +199,7 @@ impl<'a> Work<'a> {
         let status = tmux_bar::status_value(s.status.as_str(), 0);
         let bar = agent_bar(cfg, s, hints, &status);
         let full = want == ProfileMode::Full;
-        if changed || now.bar_sig != tmux::bar_sig(&bar, full) {
+        if changed || !tmux::bar_current(now, &bar, full) {
             if full {
                 self.full_bars.push((name, s));
             } else {

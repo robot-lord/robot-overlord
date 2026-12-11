@@ -1367,10 +1367,14 @@ fn sync_tmux_name(
     if old == new {
         return Ok(());
     }
-    if live.contains_key(old) {
+    // Up now? (`live` may be older than the DB lock held here: one not in
+    // it is asked of tmux again, so a session started since is renamed in
+    // tmux too, never only in the DB.)
+    if live.contains_key(old) || tmux::has_session(old) {
         if live.contains_key(&new) || tmux::has_session(&new) {
             bail!("tmux session {new} already exists");
         }
+        // (Its DB name changes only once tmux's has: `?` returns first.)
         tmux::rename_session(old, &new)?;
         if let Some(n) = live.remove(old) {
             live.insert(new.clone(), n);
@@ -2708,32 +2712,73 @@ pub fn reconcile<'a>(db: &dyn Fn() -> std::sync::MutexGuard<'a, Db>) -> Result<(
     // Which tmux sessions are up: one tmux call for all, before the DB
     // lock (never held while tmux runs). tmux failing (other than no
     // server: none up) concludes nothing.
+    let since = now_ms();
     let live = tmux::session_names_checked();
-    let db = db();
-    // Sub-agents left "running" in sessions that have stopped (Claude didn't
-    // record their end): close them.
-    let closed = db.close_open_subagents(None, now_ms())?;
-    if closed > 0 {
-        tracing::info!(closed, "closed sub-agents of stopped sessions");
+    // The sessions that look gone, by (id, tmux name).
+    let gone: Vec<(String, String)> = {
+        let db = db();
+        // Sub-agents left "running" in sessions that have stopped (Claude
+        // didn't record their end): close them.
+        let closed = db.close_open_subagents(None, now_ms())?;
+        if closed > 0 {
+            tracing::info!(closed, "closed sub-agents of stopped sessions");
+        }
+        let live = match &live {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(error = %e, "listing rlord's tmux sessions");
+                return Ok(());
+            }
+        };
+        db.running_sessions()?
+            .into_iter()
+            .filter(|s| !s.tmux_session.as_deref().is_some_and(|t| live.contains(t)))
+            .map(|s| (s.id, s.tmux_session.unwrap_or_default()))
+            .collect()
+    };
+    if gone.is_empty() {
+        return Ok(());
     }
-    let live = match live {
+    // Asked again for those few (one more call, still outside the lock):
+    // one started since the first look is up now.
+    let up = match tmux::session_names_checked() {
         Ok(l) => l,
         Err(e) => {
             tracing::warn!(error = %e, "listing rlord's tmux sessions");
             return Ok(());
         }
     };
-    for s in db.running_sessions()? {
-        let alive = s.tmux_session.as_deref().is_some_and(|t| live.contains(t));
-        if !alive {
-            let now = now_ms();
-            db.set_status(&s.id, Status::Stopped, now)?;
-            db.kv_delete(&rlord_core::db::overlay_end_key(&s.id))?;
-            db.insert_event(&s.id, now, "reconciled_dead", "{}")?;
-            tracing::info!(session = %s.id, "tmux gone; marked stopped (resumable)");
+    let db = db();
+    for (id, tmux_name) in gone {
+        let Ok(s) = db.resolve_ref(&id) else { continue };
+        if !still_gone(&s, &tmux_name, &up, since) {
+            continue;
         }
+        let now = now_ms();
+        db.set_status(&s.id, Status::Stopped, now)?;
+        db.kv_delete(&rlord_core::db::overlay_end_key(&s.id))?;
+        db.insert_event(&s.id, now, "reconciled_dead", "{}")?;
+        tracing::info!(session = %s.id, "tmux gone; marked stopped (resumable)");
     }
     Ok(())
+}
+
+/// Whether session `s`, gone from tmux at the first look (its tmux
+/// session then `tmux_name`), is still to be marked stopped: still
+/// running, on the same tmux session, absent from the second look (`up`),
+/// and neither created nor changed state since the first look (`since`):
+/// one a request started meanwhile is left alone.
+fn still_gone(
+    s: &rlord_core::types::Session,
+    tmux_name: &str,
+    up: &std::collections::HashSet<String>,
+    since: i64,
+) -> bool {
+    s.status != Status::Stopped
+        && s.tmux_session.as_deref().unwrap_or_default() == tmux_name
+        && !up.contains(tmux_name)
+        && s.created_at < since
+        && s.last_state_change_at.is_none_or(|t| t < since)
 }
 
 /// kv key: when a session whose agent assigns its own conversation id was
@@ -2767,6 +2812,50 @@ pub(crate) fn clear_bind_keys(db: &Db, id: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Reconcile marks a session stopped only if it is still gone at the
+    /// second look and nothing started it since the first.
+    #[test]
+    fn reconcile_leaves_a_session_started_meanwhile_alone() {
+        use rlord_core::db::NewSession;
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&NewSession {
+            id: "s1",
+            name: "s1",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/p",
+            tmux_session: Some("s1-rlord"),
+            launch_spec: "{}",
+            created_at: 100,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        db.set_status("s1", Status::Idle, 200).unwrap();
+        let s = db.resolve_ref("s1").unwrap();
+        let none = std::collections::HashSet::new();
+        assert!(still_gone(&s, "s1-rlord", &none, 1000));
+        // Up at the second look.
+        let up: std::collections::HashSet<String> = ["s1-rlord".to_string()].into();
+        assert!(!still_gone(&s, "s1-rlord", &up, 1000));
+        // Restarted (state changed) or created since the first look.
+        let mut later = s.clone();
+        later.last_state_change_at = Some(1500);
+        assert!(!still_gone(&later, "s1-rlord", &none, 1000));
+        let mut new = s.clone();
+        new.created_at = 1500;
+        assert!(!still_gone(&new, "s1-rlord", &none, 1000));
+        // On another tmux session now, or already stopped.
+        let mut moved = s.clone();
+        moved.tmux_session = Some("s1b-rlord".into());
+        assert!(!still_gone(&moved, "s1-rlord", &none, 1000));
+        let mut stopped = s;
+        stopped.status = Status::Stopped;
+        assert!(!still_gone(&stopped, "s1-rlord", &none, 1000));
+    }
 
     #[test]
     fn remote_control_flags_follow_the_spec() {

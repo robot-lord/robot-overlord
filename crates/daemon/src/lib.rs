@@ -412,6 +412,8 @@ impl Daemon {
                 }
             }
             methods::save_cursors(&db);
+            // (Only now: a daemon killed before this replays them again.)
+            spool_done();
             Ok(())
         })?;
         // An overlord from when it was two sessions: now one.
@@ -1635,9 +1637,28 @@ pub fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// The spool's events, kept on disk until they are applied: the spool is
+/// moved aside to `hooks.replaying.jsonl` (new hook events start a fresh
+/// spool meanwhile), and `spool_done` removes that once every event is
+/// applied. A daemon killed while replaying leaves it, and the next start
+/// replays it first (at least once, never lost).
 fn drain_spool() -> Result<Vec<Value>> {
     let path = spool_path();
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    let replaying = replaying_path();
+    if path.exists() {
+        if replaying.exists() {
+            // (A replay cut short: this spool's events go after it.)
+            use std::io::Write;
+            let more = std::fs::read_to_string(&path)?;
+            let mut f = rlord_core::private::append(&replaying)?;
+            f.write_all(more.as_bytes())?;
+            f.sync_all()?;
+            std::fs::remove_file(&path)?;
+        } else {
+            std::fs::rename(&path, &replaying)?;
+        }
+    }
+    let Ok(content) = std::fs::read_to_string(&replaying) else {
         return Ok(vec![]);
     };
     let events: Vec<Value> = content
@@ -1648,8 +1669,17 @@ fn drain_spool() -> Result<Vec<Value>> {
     if !events.is_empty() {
         tracing::info!(count = events.len(), "draining spooled hook events");
     }
-    std::fs::remove_file(&path).ok();
     Ok(events)
+}
+
+/// The spooled events being replayed (`drain_spool`).
+fn replaying_path() -> PathBuf {
+    spool_path().with_file_name("hooks.replaying.jsonl")
+}
+
+/// Every spooled event is applied: the replayed spool goes.
+fn spool_done() {
+    let _ = std::fs::remove_file(replaying_path());
 }
 
 /// A status that isn't stored but laid over rows after the query.

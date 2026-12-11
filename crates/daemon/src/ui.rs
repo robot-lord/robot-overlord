@@ -326,8 +326,20 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         let cmd = format!("exec {} tui", tmux::shell_quote(&methods::rlord_bin()));
         let _ = tmux::respawn_plain(&home, &cmd);
     }
-    // (The overlords' bars were restyled by `sync_all`, the appearance
-    // asked fresh once for the whole pass.)
+    // Every overlord that is up: fresh folder and launch flags, as before
+    // (`ensure`), but not its bar and keys again: `sync_all` just did
+    // them, the appearance asked fresh once for the whole pass. (One that
+    // isn't running stays so, as it always has here.)
+    let up = tmux::session_names_checked().unwrap_or_default();
+    let overlords = overlord::all(&d.db()).unwrap_or_default();
+    let cfg = d.config();
+    for o in overlords {
+        if o.tmux_session.as_deref().is_some_and(|t| up.contains(t)) {
+            if let Err(e) = overlord::ensure_without_sync(&d.db(), &cfg, &o.id) {
+                tracing::debug!(error = %e, id = %o.id, "refreshing the overlord on reset");
+            }
+        }
+    }
     d.changed();
     let all = d.db().sessions(&SessionQuery {
         include_overlord: true,

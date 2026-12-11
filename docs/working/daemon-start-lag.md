@@ -61,9 +61,15 @@ every profile off and on, about 21 calls a session).
   `sync_all` reads under the DB lock and runs tmux without it, one at a
   time (`SYNC_ALL`).
 - `reconcile`: one `list-sessions`, read before the DB lock is taken;
-  tmux failing (not "no server") marks nothing stopped.
+  tmux failing (not "no server") marks nothing stopped. The sessions that
+  look gone are asked again (one more `list-sessions`, outside the lock)
+  and marked stopped only if still gone, on the same tmux session, and
+  neither created nor changed state since the first look (`still_gone`):
+  one a request started meanwhile is left alone. Same for `admin.reset`.
   `sync_tmux_names`: one read before the lock, batched remain-on-exit
   after it (only a legacy session needing a rename runs tmux under it).
+  A rename writes the DB only once tmux's rename succeeded; a session not
+  in the snapshot is asked of tmux again first.
 - `bind_nav_keys`: a key or status click already bound the same is not
   bound again (both tables in one call when it is); presence hooks in one
   call. The bar thread's pushes and the overlord's style are batched.
@@ -80,7 +86,12 @@ every profile off and on, about 21 calls a session).
   `START_TIMEOUT` (said on stderr after 1 s), is respawned after if it
   exits, and otherwise fails with `HolderStuck`. One serving another
   socket is reported (pinged there: running, or not answering) and never
-  waited on or stopped. Our own daemon taking the lock and dying while
+  waited on or stopped. Only a holder that predates the wait can be
+  stuck: the daemon this call started (our child, or one the service
+  started since) is "still starting after 15s", never signalled (it may be
+  replaying the hook spool). A holder that changed to another confirmed
+  daemon is starting too; respawns used up report the failed start at
+  once. Our own daemon taking the lock and dying while
   starting is said as a failed start, with the log. Pings are bounded
   (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
   `STOP_TIMEOUT`), each signal only while it is still the holder, serves
@@ -114,6 +125,18 @@ every profile off and on, about 21 calls a session).
   user's with rlord's keys. The whole-profile bar is marked
   (`@rlord-bar-sig`) only once the keys are in it, and never while the
   bar is off.
+- The hook spool is moved aside (`hooks.replaying.jsonl`) and removed
+  only once its events are applied: a daemon killed mid-replay loses
+  nothing (the next start replays it, then newer events).
+- `admin.reset` runs `ensure` (fresh folder and launch flags) for every
+  overlord that is up, without its tmux pass (`ensure_without_sync`):
+  `sync_all` just did that. A stopped overlord stays stopped, as on main.
+- A failed batch chunk is halved down to its failing commands
+  (`bisect`), not rerun one command at a time.
+- A whole-profile bar marked while its status is off (`:status-off`) is
+  skipped while it stays off and its inputs are unchanged (`bar_current`).
+- With a launchd or systemd unit installed, `log_path` names the file the
+  unit logs to (plist `StandardErrorPath`, unit `StandardError=`).
 - One appearance read per pass: `sync_all` asks it fresh once and
   restyles the overlords; `reload_config` and `admin.reset` no longer
   restyle after it.
@@ -137,6 +160,8 @@ Error texts:
   there either; it is left running; see LOG`
 - failed start: `the rlord daemon (pid N) took the lock and exited while
   starting, before answering on SOCK; see LOG`
+- our own (or a newer) daemon at the deadline: `the daemon (pid N) is
+  still starting after 15s; see LOG`
 
 Checked on the scratch setup: a holder SIGSTOPped then continued after
 5 s (reset waits, succeeds); one left stopped (reset stops it after 15 s,
@@ -165,11 +190,9 @@ race under "Failure model"; the log path; the bar thread's batch).
   matches: `rlord reset` (refresh) repairs it.
 - `rlord reset` waits the full `START_TIMEOUT` before stopping a stuck
   holder.
-- `ProfileFiles::read` repeats `apply_profile`'s file and option-name
-  logic, and `change_profiles` runs its own `list-panes` beside
-  `sessions_now`'s: fold both together.
-- A session on the whole profile with its bar off is checked again (three
-  tmux calls) on every sync, since it is never marked.
+- `change_profiles` repeats `apply_profile` and `profile_off` (and
+  `ProfileFiles::read` their file and option-name logic): have those
+  return command lists, and share one `list-panes` with `sessions_now`.
 - With 70 ms spawns `rlord reset` is 4.4 s rather than 3.1 s: it now
   waits for the start's pass instead of running beside it.
 - The pinned-pane choice (pinned, else first) is written in
@@ -177,5 +200,7 @@ race under "Failure model"; the log path; the bar thread's batch).
   one helper.
 - `sync_all` repeats `any_full` inline (from its plan, sparing a DB
   read): share it.
+- A daemon killed mid-replay replays its spooled events again (at least
+  once): a hook event applied twice must stay harmless.
 - `sync_tmux_names` still runs tmux under the DB lock for a legacy session
   that needs renaming (`tmux_name_for`'s has-session).
