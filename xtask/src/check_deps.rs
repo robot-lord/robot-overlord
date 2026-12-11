@@ -22,7 +22,9 @@
 //!    and ChaCha20-Poly1305 crates and their parts) and no rlord package
 //!    but its own and `relay-proto`: it routes ciphertext and never needs
 //!    to read it.
-//! 3. `rlord_e2e` is sans-IO: no async runtime, sockets or TLS.
+//! 3. `rlord_e2e` is sans-IO: no async runtime, sockets or TLS. It has no
+//!    P-256 either: the approval and bound keys' bytes are built there,
+//!    signed and checked by their callers (docs/working/pairing-approval.md).
 //! 4. The web plugin's one listener stays the loopback one in `main.rs`:
 //!    no other file under `crates/web/src/` names `TcpListener`.
 //! 5. `crates/relay` is the only crate that may bind a non-loopback
@@ -191,7 +193,8 @@ pub const RELAY_DENIED: &[&str] = &[
     "robot-overlord-e2e-wasm",
 ];
 
-/// The crypto core's package, and what keeps it sans-IO.
+/// The crypto core's package, and what keeps it sans-IO and free of
+/// P-256 (it builds the approval and bound keys' bytes only).
 const E2E: &str = "robot-overlord-e2e";
 pub const E2E_DENIED: &[&str] = &[
     "tokio",
@@ -201,6 +204,7 @@ pub const E2E_DENIED: &[&str] = &[
     "tungstenite",
     "rustls",
     "socket2",
+    "p256",
 ];
 
 /// The device engine's package, and what it must never depend on: rlord
@@ -297,7 +301,7 @@ pub fn check() -> Result<()> {
     let e2e = denied_in_tree(&tree(E2E)?, E2E_DENIED);
     if !e2e.is_empty() {
         bail!(
-            "rlord_e2e depends on {} (the crypto core is sans-IO)",
+            "rlord_e2e depends on {} (the crypto core is sans-IO and has no P-256)",
             e2e.join(", ")
         );
     }
@@ -359,7 +363,7 @@ pub fn check() -> Result<()> {
     }
     println!(
         "check-deps: rlord has no network dependency; rlord-relay no content crypto; \
-         rlord_e2e no IO; the device engine no rlord and no relay; no TLS 1.2; the \
+         rlord_e2e no IO and no P-256; the device engine no rlord and no relay; no TLS 1.2; the \
          phone app no network API; the Mac app loopback only"
     );
     Ok(())

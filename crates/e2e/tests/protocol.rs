@@ -178,7 +178,7 @@ fn vectors_match_committed() {
     let o: Outputs = serde_json::from_value(v["outputs"].clone()).unwrap();
     assert_eq!(i, vectors::default_inputs());
     assert_eq!(vectors::run(&i).unwrap(), o);
-    for (case, result) in &o.failures {
+    for (case, result) in o.failures.iter().chain(&o.approval_failures) {
         assert_ne!(result, "ok", "{case} must fail");
     }
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/v1.json");
