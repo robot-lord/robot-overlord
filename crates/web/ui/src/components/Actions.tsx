@@ -1,7 +1,9 @@
 // The buttons that change things: a session's (resume, restart, stop,
 // archive, pin, edit), the overlord's, and the "tell the overlord" box.
 // Each sends ops on the daemon's allow-list; the list redraws from the
-// `changed` that follows.
+// `changed` that follows. On a view-only device they stay, greyed out
+// with "View only" beside them: the host refuses such a device every op
+// that changes something.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -25,6 +27,8 @@ export interface Runner {
   error: string | null;
   /** Send `reqs` in order; stop at the first failure. True when all went. */
   run: (label: string, reqs: Request[]) => Promise<boolean>;
+  /** A view-only device: the buttons that change things are greyed out. */
+  viewOnly: boolean;
 }
 
 /** Send requests one at a time, saying what is going on. */
@@ -45,7 +49,7 @@ export function useRunner(store: Store, done?: () => void): Runner {
       done?.();
     }
   };
-  return { busy, error, run };
+  return { busy, error, run, viewOnly: !store.input.value };
 }
 
 /** A button that asks once more before doing something hard to undo. */
@@ -103,31 +107,37 @@ export function RunnerNote({ r }: { r: Runner }) {
   return null;
 }
 
-/** Resume a stopped session (or unarchive an archived one). */
-export function ResumeButton({ s, r }: { s: SessionBase; r: Runner }) {
-  if (s.archived_at) {
-    return (
-      <button
-        type="button"
-        class="tinted"
-        disabled={r.busy !== null}
-        onClick={() =>
-          void r.run("unarchiving…", [{ op: "session.unarchive", args: { ref: s.id } }])
-        }
-      >
-        Unarchive
-      </button>
-    );
-  }
-  return (
+/**
+ * Resume a stopped session (or unarchive an archived one). `note`: say
+ * "View only" beside it on a view-only device (a row of buttons says it
+ * once instead).
+ */
+export function ResumeButton({ s, r, note = true }: { s: SessionBase; r: Runner; note?: boolean }) {
+  const disabled = r.busy !== null || r.viewOnly;
+  const button = s.archived_at ? (
     <button
       type="button"
       class="tinted"
-      disabled={r.busy !== null}
+      disabled={disabled}
+      onClick={() => void r.run("unarchiving…", [{ op: "session.unarchive", args: { ref: s.id } }])}
+    >
+      Unarchive
+    </button>
+  ) : (
+    <button
+      type="button"
+      class="tinted"
+      disabled={disabled}
       onClick={() => void r.run("resuming…", [{ op: "session.resume", args: { ref: s.id } }])}
     >
       Resume
     </button>
+  );
+  return (
+    <>
+      {button}
+      {note && r.viewOnly && <ViewOnly />}
+    </>
   );
 }
 
@@ -158,7 +168,8 @@ export function SessionActions({
     setFocusField(edit);
   }, [edit?.n]);
   const ref = s.id;
-  const busy = r.busy !== null;
+  // (A view-only device: every button but Fork, whose form says so itself.)
+  const busy = r.busy !== null || r.viewOnly;
   const one = (label: string, op: Request["op"], args: Record<string, unknown> = {}) =>
     void r.run(label, [{ op, args: { ref, ...args } }]);
   let buttons: ComponentChildren;
@@ -183,7 +194,7 @@ export function SessionActions({
             />
           </>
         ) : (
-          <ResumeButton s={s} r={r} />
+          <ResumeButton s={s} r={r} note={false} />
         )}
         <ConfirmButton
           label="Archive"
@@ -202,19 +213,25 @@ export function SessionActions({
         >
           {s.pinned ? "Unpin" : "Pin"}
         </button>
-        <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+        <button
+          type="button"
+          aria-expanded={editing}
+          disabled={r.viewOnly}
+          onClick={() => setEditing(!editing)}
+        >
           Edit
         </button>
         {onFork && (
           <button
             type="button"
-            disabled={busy}
+            disabled={r.busy !== null}
             title="a new session from a copy of its conversation (f)"
             onClick={onFork}
           >
             Fork
           </button>
         )}
+        {r.viewOnly && <ViewOnly />}
       </>
     );
   }
@@ -226,7 +243,7 @@ export function SessionActions({
           <RunnerNote r={r} />
         </div>
       )}
-      {editing && !s.archived_at && (
+      {editing && !s.archived_at && !r.viewOnly && (
         <EditForm
           key={s.id}
           s={s}
@@ -335,7 +352,7 @@ function EditForm({
  * the desktop modal's chips), then Restart and Stop.
  */
 export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
-  const busy = r.busy !== null;
+  const busy = r.busy !== null || r.viewOnly;
   const ref = o.id;
   return (
     <>
@@ -387,6 +404,7 @@ export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
             />
           </>
         )}
+        {r.viewOnly && <ViewOnly />}
         <RunnerNote r={r} />
       </div>
     </>

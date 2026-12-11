@@ -136,8 +136,8 @@ impl Devices {
             KeyCode::Char('x') if self.offer.is_some() => Some(Act::CancelPair),
             KeyCode::Char('y') if self.pending().is_some() => Some(Act::Confirm),
             KeyCode::Char('n') if self.pending().is_some() => Some(Act::Reject),
-            // A view-only device watches sessions and can't type or take
-            // one over; new devices may type.
+            // A view-only device is read-only: it watches sessions and
+            // changes nothing. New devices may type.
             KeyCode::Char('v') => {
                 let d = self.devices().get(self.sel)?;
                 let id = d["id"].as_str()?.to_string();
@@ -355,9 +355,7 @@ impl App {
                 )),
                 "relay.reject" => s.say("turned the device away"),
                 "relay.input" if typing => s.say("it may type into sessions again"),
-                "relay.input" => {
-                    s.say("view-only: it watches sessions, and can't type or take one over")
-                }
+                "relay.input" => s.say("view-only: it can watch sessions and change nothing"),
                 _ => s.say("unpaired"),
             },
             Err(e) => s.say(format!("{e:#}")),

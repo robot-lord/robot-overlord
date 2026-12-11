@@ -407,7 +407,9 @@ fn group_ops_reach_the_group_methods() {
         json!({"from": "site", "to": "two words"}),
     );
     assert!(method_error(&got).contains("one word"), "{got}");
-    // From a paired device (the Mac app's remote page): the same edits.
+    // From a paired device (the Mac app's remote page) with typing
+    // allowed: the same edits.
+    typing(&r.sock);
     let got = op_remote(&r.sock, PHONE, "tag.order", json!({"order": ["wip"]}));
     assert_eq!(got["result"]["order"], json!(["wip"]), "{got}");
     let got = op_remote(
@@ -1915,18 +1917,20 @@ fn session_messages_are_bounded() {
 fn a_paired_phone_is_a_surface() {
     let r = start();
     let mut stream = WebStream::open(&r.sock);
-    // Not listed as paired by the plugin: no surface.
-    op_remote(
-        &r.sock,
-        PHONE,
-        "session.pin",
-        json!({"ref": "gamma", "pinned": true}),
-    );
+    // Not listed as paired by the plugin: no surface (and, unknown, it
+    // may only look).
+    let pin = || {
+        op_remote(
+            &r.sock,
+            PHONE,
+            "session.pin",
+            json!({"ref": "gamma", "pinned": true}),
+        )
+    };
+    assert!(not_allowed(&pin()).contains("view-only"));
     assert_eq!(ui_state(&r.sock)["target"], "none");
-    paired(
-        &r.sock,
-        json!([{"id": PHONE, "name": "pocket", "linked": true}]),
-    );
+    typing(&r.sock);
+    assert!(pin()["error"].is_null());
     let s = ui_state(&r.sock);
     assert_eq!(s["target"], "device", "{s}");
     assert_eq!(s["device"]["open"], true);
@@ -2455,6 +2459,76 @@ fn session_fork_from_a_device_unless_view_only() {
     let got = op(&r.sock, "session.fork", fork);
     assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
     method_error(&got);
+}
+
+/// View-only means read-only: a device the user made view-only reaches
+/// only the ops marked `view_only` (look-ups, its own reports, watching
+/// panes, unpairing itself). Stop, restart, resume, archive, the metadata
+/// edits, the group edits and the overlord switch are refused before
+/// anything runs; a device with typing allowed and a page still reach
+/// them.
+#[test]
+fn a_view_only_device_only_looks() {
+    let r = start();
+    let changes = [
+        ("session.resume", json!({"ref": "alpha"})),
+        ("session.restart", json!({"ref": "alpha"})),
+        ("session.stop", json!({"ref": "alpha"})),
+        ("session.archive", json!({"ref": "alpha"})),
+        ("session.unarchive", json!({"ref": "alpha"})),
+        ("session.rename", json!({"ref": "alpha", "name": "x"})),
+        (
+            "session.describe",
+            json!({"ref": "alpha", "description": "x"}),
+        ),
+        ("session.notes", json!({"ref": "alpha", "notes": "x"})),
+        ("session.tag", json!({"ref": "alpha", "add": ["x"]})),
+        ("session.pin", json!({"ref": "alpha", "pinned": true})),
+        ("tag.order", json!({"order": ["x"]})),
+        ("tag.rename", json!({"from": "x", "to": "y"})),
+        ("overlord.switch", json!({"agent": "claude"})),
+    ];
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    for (o, args) in &changes {
+        let m = not_allowed(&op_remote(&r.sock, PHONE, o, args.clone()));
+        assert!(m.contains("view-only"), "{o}: {m}");
+    }
+    // Every remote op not marked `view_only` is refused, whatever its
+    // arguments; every one marked is past the gate.
+    for o in rlord_daemon::web::OPS.iter().filter(|o| o.remote) {
+        let got = op_remote(&r.sock, PHONE, o.op, json!({}));
+        if o.view_only {
+            assert_ne!(
+                got["error"]["code"],
+                plugin::RPC_ERR_NOT_ALLOWED,
+                "{}: {got}",
+                o.op
+            );
+        } else {
+            assert!(not_allowed(&got).contains("view-only"), "{}: {got}", o.op);
+        }
+    }
+    // Nothing changed: alpha is still there, unarchived, its name its own.
+    let s = ok(&r.sock, "session.get", json!({"ref": "alpha"}));
+    assert_eq!(s["name"], "alpha", "{s}");
+    // With typing allowed, and from a page: past the gate (no arguments:
+    // each fails at its method, so nothing runs here).
+    typing(&r.sock);
+    for (o, _) in &changes {
+        for got in [
+            op_remote(&r.sock, PHONE, o, json!({})),
+            op(&r.sock, o, json!({})),
+        ] {
+            assert_ne!(
+                got["error"]["code"],
+                plugin::RPC_ERR_NOT_ALLOWED,
+                "{o}: {got}"
+            );
+        }
+    }
 }
 
 /// The desktop page's look-ups and the code-folder form, from a paired

@@ -55,8 +55,8 @@ pub enum RelayCmd {
     Devices,
     /// Unpair a device (by its id, or its name)
     Revoke { device: String },
-    /// Whether a device may type into sessions (`on`, as new devices do)
-    /// or only watch them (`off`: view-only)
+    /// Whether a device may type and change sessions (`on`, as new
+    /// devices do) or is read-only (`off`: view-only, it only watches)
     Input {
         /// Its id, or its name
         device: String,
@@ -129,9 +129,9 @@ pub fn run(cmd: RelayCmd, call: fn(&str, Value) -> Result<Value>) -> Result<()> 
             let on = state == "on";
             call("relay.input", json!({"device": id, "input": on}))?;
             if on {
-                println!("{id} may type into sessions");
+                println!("{id} may type into sessions and change them");
             } else {
-                println!("{id} is view-only: it watches sessions and can't type or take one over");
+                println!("{id} is view-only: it can watch sessions and change nothing");
             }
             Ok(())
         }

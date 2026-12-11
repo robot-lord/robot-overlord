@@ -129,8 +129,9 @@ pub const API: u32 = 4;
 /// here), the only arguments passed on (any others are dropped, so a
 /// browser can't set what a method takes from its trusted callers, such
 /// as `session.stop`'s `interrupt` or `session.restart`'s `hooks_work`),
-/// whether a paired device may call it through the relay (`remote`), and
-/// whether running it twice is the same as once (`idempotent`).
+/// whether a paired device may call it through the relay (`remote`),
+/// whether running it twice is the same as once (`idempotent`), and
+/// whether a device the user made view-only may call it (`view_only`).
 pub struct Op {
     pub op: &'static str,
     pub method: &'static str,
@@ -142,6 +143,12 @@ pub struct Op {
     /// (`docs/working/e2e-protocol.md`, "Delivery and recovery"). Told to
     /// the plugin in `web.hello`'s answer.
     pub idempotent: bool,
+    /// A device the user made view-only may call it: it only reads, or
+    /// keeps the device's own link going. View-only means read-only, so
+    /// every other remote op is refused for such a device, a new one
+    /// included until someone marks it (`docs/architecture.md`, "View
+    /// only").
+    pub view_only: bool,
 }
 
 /// An op for local pages and paired devices alike.
@@ -152,6 +159,7 @@ const fn op(op: &'static str, method: &'static str, args: &'static [&'static str
         args,
         remote: true,
         idempotent: false,
+        view_only: false,
     }
 }
 
@@ -164,6 +172,7 @@ const fn local(op: &'static str, method: &'static str, args: &'static [&'static 
         args,
         remote: false,
         idempotent: false,
+        view_only: false,
     }
 }
 
@@ -175,17 +184,37 @@ impl Op {
             ..self
         }
     }
+
+    /// Marks an op a view-only device may call: it changes nothing the
+    /// user would call a change.
+    const fn view_only(self) -> Op {
+        Op {
+            view_only: true,
+            ..self
+        }
+    }
 }
 
 /// The browser's ops. Each new op comes with a test
 /// (`crates/daemon/tests/web_api.rs`). A new op is local (`local`) unless
 /// a paired device has a reason to call it: then `op`, and a test that it
-/// reaches its method from a device.
+/// reaches its method from a device. A remote op is refused for a
+/// view-only device unless marked `view_only`.
 pub const OPS: &[Op] = &[
-    op("snapshot", "", &["view", "rev"]).idempotent(),
-    op("session.get", "session.get", &["ref"]).idempotent(),
+    op("snapshot", "", &["view", "rev"])
+        .idempotent()
+        .view_only(),
+    op("session.get", "session.get", &["ref"])
+        .idempotent()
+        .view_only(),
     // Opening the overlord's pane when the user asks (never by itself).
-    op("overlord.ensure", "overlord.ensure", &[]).idempotent(),
+    // Allowed for a view-only device: it takes no arguments and only makes
+    // sure the user's own overlord runs (on its conversation, with rlord's
+    // settings) so its pane can be watched. The device chooses nothing
+    // that runs.
+    op("overlord.ensure", "overlord.ensure", &[])
+        .idempotent()
+        .view_only(),
     // A stopped session's Resume: started on its conversation (an
     // overlord is ensured), as Enter in the list does.
     op("session.resume", "", &["ref"]),
@@ -209,7 +238,7 @@ pub const OPS: &[Op] = &[
     // The desktop page's details panel: a session's card in rlord's words
     // (`session_details`), its sub-agents, its event log and the tags in
     // use.
-    op("session.details", "", &["ref"]).idempotent(),
+    op("session.details", "", &["ref"]).idempotent().view_only(),
     // The Groups tab's group edits (the TUI's `p`, `J`/`K`, `R` on the
     // group column): the favourite groups in order (the whole list), and
     // a group renamed on every session.
@@ -218,28 +247,34 @@ pub const OPS: &[Op] = &[
     // Make another agent's overlord the active one.
     op("overlord.switch", "overlord.switch", &["agent"]),
     // What the page (or the device) shows (answered here; see `WebUi`).
-    // Setting it twice is the same as once.
+    // Setting it twice is the same as once. Allowed for a view-only
+    // device: it records what the device shows (where the overlord's UI
+    // commands go) and delivers no text anywhere; `input` only stamps the
+    // device's last use.
     op(
         "page.report",
         "",
         &["route", "view", "visible", "form", "input"],
     )
-    .idempotent(),
+    .idempotent()
+    .view_only(),
     // A UI command that never reached its page or device (asked on
     // connecting).
-    op("page.pending", "", &[]),
+    op("page.pending", "", &[]).view_only(),
     // The list view a page with none of its own starts from.
-    op("view.default", "", &[]).idempotent(),
+    op("view.default", "", &[]).idempotent().view_only(),
     // The key screen, read-only (keys change only in a terminal).
-    op("keys.list", "keys.list", &[]).idempotent(),
+    op("keys.list", "keys.list", &[]).idempotent().view_only(),
     // The terminal's colours in rlord's `theme` (the desktop page's
     // xterm.js), both variants of a theme that follows the system.
-    op("term.theme", "", &[]).idempotent(),
+    op("term.theme", "", &[]).idempotent().view_only(),
     // The forms' look-ups: agents, models and defaults; the repo finder;
     // the code folder as set now and rlord's suggestion.
-    op("form.defaults", "session.defaults", &[]).idempotent(),
-    op("form.repos", "repo.find", &[]).idempotent(),
-    op("form.setup", "", &[]).idempotent(),
+    op("form.defaults", "session.defaults", &[])
+        .idempotent()
+        .view_only(),
+    op("form.repos", "repo.find", &[]).idempotent().view_only(),
+    op("form.setup", "", &[]).idempotent().view_only(),
     // The describe-a-session form: a request to the overlord.
     op(
         "overlord.new_session",
@@ -288,10 +323,12 @@ pub const OPS: &[Op] = &[
     local("device.revoke", "", &["device"]),
     // A session's (or, by its id, the overlord's) recent conversation as
     // text: its transcript, read-only, beside its pane.
-    op("session.messages", "", &["ref", "before", "limit"]).idempotent(),
+    op("session.messages", "", &["ref", "before", "limit"])
+        .idempotent()
+        .view_only(),
     // A paired device unpairs itself (the plugin removes it once the
     // answer is on its way). From a local page: `bad_request`.
-    op("device.leave", "", &[]),
+    op("device.leave", "", &[]).view_only(),
     // A device opens a live pane on a stream of its link: the daemon
     // resolves the target and says who holds it (control.rs), the plugin
     // attaches the view client. "Idempotent" stretches the word here: it
@@ -300,9 +337,13 @@ pub const OPS: &[Op] = &[
     // way). It keeps the op out of the request store and the outbox, which
     // is what is wanted: a pane is never opened late. A local page opens
     // panes on its pane socket (`web.pane_open`): refused from one.
-    op("pane.open", "", &["stream", "target", "cols", "rows"]).idempotent(),
+    // A view-only device opens panes to watch them (control.rs never
+    // makes it a holder).
+    op("pane.open", "", &["stream", "target", "cols", "rows"])
+        .idempotent()
+        .view_only(),
     // Take a pane over: this page or device holds it now (twice is once).
-    // Refused for a view-only device.
+    // Refused for a view-only device (here, and in control.rs).
     op("pane.take", "", &["target", "cols", "rows"]).idempotent(),
     // Whether a paired device may type into panes (false: view-only).
     local("device.input", "", &["device", "input"]),
@@ -425,6 +466,14 @@ pub fn call(d: &Daemon, params: &Value) -> Result<Value> {
         Via::Remote(_) if !found.remote => {
             return Err(NotAllowed(format!("{op}: not available to a remote device")).into());
         }
+        // View-only means read-only: a device the user made view-only may
+        // call only the ops marked `view_only` (look-ups, its own reports,
+        // watching panes, unpairing itself), whatever else is remote.
+        Via::Remote(device)
+            if !found.view_only && !control::who(d, Surface::Device(device.into())).input =>
+        {
+            return Err(NotAllowed(format!("{op}: this device is view-only")).into());
+        }
         Via::Remote(device) => {
             if !PASSIVE.contains(&op) {
                 d.web_ui().device_used(device);
@@ -447,17 +496,6 @@ pub fn call(d: &Daemon, params: &Value) -> Result<Value> {
         ("pane.open", Via::Local(_)) => Err(BadRequest(
             "pane.open is a paired device's: a page opens a pane on its pane socket".into(),
         )
-        .into()),
-        // The "tell the overlord" box types into its pane, the two forms'
-        // requests are text delivered to it (`ask::deliver`), and a fork
-        // hands the device's `prompt` to a new agent as its first prompt:
-        // all typing, so not for a device the user made view-only.
-        (
-            "overlord.ask" | "overlord.new_session" | "overlord.setup_request" | "session.fork",
-            Via::Remote(device),
-        ) if !control::who(d, Surface::Device(device.into())).input => Err(NotAllowed(format!(
-            "{op}: this device is view-only: it can't type to the overlord or an agent"
-        ))
         .into()),
         ("pane.take", Via::Remote(device)) => {
             control::take(d, control::who(d, Surface::Device(device.into())), &args)
@@ -1752,6 +1790,69 @@ mod tests {
             told.contains(&"snapshot") && !told.contains(&"device.list"),
             "{told:?}"
         );
+    }
+
+    /// View-only means read-only. Every remote op is either one a view-only
+    /// device may call (spelled out here) or refused for one: a new remote
+    /// op fails this test until someone decides which.
+    #[test]
+    fn a_view_only_device_calls_only_look_ups() {
+        let allowed: Vec<&str> = OPS
+            .iter()
+            .filter(|o| o.remote && o.view_only)
+            .map(|o| o.op)
+            .collect();
+        assert_eq!(
+            allowed,
+            [
+                "snapshot",
+                "session.get",
+                "overlord.ensure",
+                "session.details",
+                "page.report",
+                "page.pending",
+                "view.default",
+                "keys.list",
+                "term.theme",
+                "form.defaults",
+                "form.repos",
+                "form.setup",
+                "session.messages",
+                "device.leave",
+                "pane.open",
+            ]
+        );
+        let refused: Vec<&str> = OPS
+            .iter()
+            .filter(|o| o.remote && !o.view_only)
+            .map(|o| o.op)
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                "session.resume",
+                "session.restart",
+                "session.stop",
+                "overlord.ask",
+                "session.archive",
+                "session.unarchive",
+                "session.rename",
+                "session.describe",
+                "session.notes",
+                "session.tag",
+                "session.pin",
+                "tag.order",
+                "tag.rename",
+                "overlord.switch",
+                "overlord.new_session",
+                "overlord.setup_request",
+                "session.fork",
+                "pane.take",
+            ]
+        );
+        // A local-only op is never reached from a device, so it is never
+        // marked.
+        assert!(OPS.iter().all(|o| o.remote || !o.view_only));
     }
 
     /// A browser can't set what only trusted callers set: a fork's

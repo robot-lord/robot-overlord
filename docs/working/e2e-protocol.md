@@ -459,11 +459,19 @@ of the device's session (slice 5; the plan is in
   the snapshot carries `control` (`null` or `{"holder","by","name",
   "away","cols","rows"}`); a change moves `rev`.
 - **View only**: a device the user set to view only (`rlord relay input
-  <device> off`) gets `"input": false` in its `hello` and `pane.open`
-  answers; its view clients are read-only, and the daemon refuses it
-  the ops that type: `overlord.ask`, `overlord.new_session`,
-  `overlord.setup_request` and `session.fork` (its `prompt`). Both fail
-  closed: a device the plugin doesn't hold, or the daemon's mirror
+  <device> off`) is read-only: it watches panes and lists, nothing
+  else. It gets `"input": false` in its `hello` and `pane.open`
+  answers, its view clients are read-only, and the daemon refuses it
+  (`not_allowed`) every op not marked `view_only` in `web::OPS`. Allowed:
+  the look-ups (`snapshot`, `session.get`, `session.details`,
+  `session.messages`, `view.default`, `keys.list`, `term.theme`, the
+  forms' look-ups), `overlord.ensure` (it only starts the user's own
+  overlord so its pane can be watched), `page.report`, `page.pending`,
+  `pane.open` and `device.leave`. Refused: everything else, including
+  stop, restart, resume, archive, rename, tags, pin, the group edits,
+  `overlord.switch`, `overlord.ask`, both forms' requests, `session.fork`
+  and `pane.take`. A new op is refused until it is marked. Both checks
+  fail closed: a device the plugin doesn't hold, or the daemon's mirror
   doesn't list, counts as view only.
 
 ## 4. Delivery and recovery

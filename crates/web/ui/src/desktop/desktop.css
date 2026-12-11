@@ -401,6 +401,13 @@ html.dragging * {
 .menu-item.danger span {
   color: var(--bad);
 }
+/* An item a view-only device can't use: there, greyed out (Menu.tsx). */
+.menu-item.off {
+  cursor: default;
+}
+.menu-item.off span {
+  color: var(--dim);
+}
 .menu-item kbd,
 .switch-key {
   font-family: ui-monospace, monospace;

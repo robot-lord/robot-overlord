@@ -4,10 +4,12 @@
 // key does (nav.ts `rowAction`); the overlord's restart, stop and agents;
 // a group's (its right-click on the Groups tab: nav.ts `groupAction`).
 // Arrows (or j/k) move, Enter picks, an item's own key picks it, Escape
-// closes and focus goes back to what opened it.
+// closes and focus goes back to what opened it. On a view-only device the
+// items that change something stay, greyed out, with "View only" below.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { isRunning } from "../actions";
+import { ViewOnly } from "../components/ViewOnly";
 import type { Group, SessionBase } from "../proto";
 import { href, route } from "../route";
 import type { Store } from "../store";
@@ -21,6 +23,8 @@ interface Item {
   /** A fixed key to show (one the config doesn't hold, such as K and J on a group). */
   kbd?: string;
   danger?: boolean;
+  /** It changes something: greyed out on a view-only device (picking it does nothing). */
+  changes?: boolean;
   run: () => void;
 }
 
@@ -31,6 +35,7 @@ function sessionItems(nav: Nav, store: Store, given: SessionBase): Item[] {
     label,
     action,
     danger,
+    changes: a !== "fork",
     run: () => nav.rowAction(a, s),
   });
   const out: Item[] = [];
@@ -84,16 +89,22 @@ function groupItems(nav: Nav, g: Group): Item[] {
     {
       label: g.favourite ? "Not a favourite" : "Favourite",
       action: "pin",
+      changes: true,
       run: () => void nav.groupAction("favourite", g),
     },
   ];
   if (g.favourite) {
     out.push(
-      { label: "Move up", kbd: "K", run: () => void nav.groupAction("up", g) },
-      { label: "Move down", kbd: "J", run: () => void nav.groupAction("down", g) },
+      { label: "Move up", kbd: "K", changes: true, run: () => void nav.groupAction("up", g) },
+      { label: "Move down", kbd: "J", changes: true, run: () => void nav.groupAction("down", g) },
     );
   }
-  out.push({ label: "Rename…", action: "rename", run: () => void nav.groupAction("rename", g) });
+  out.push({
+    label: "Rename…",
+    action: "rename",
+    changes: true,
+    run: () => void nav.groupAction("rename", g),
+  });
   return out;
 }
 
@@ -110,8 +121,8 @@ function overlordItems(nav: Nav, store: Store): Item[] {
   const out: Item[] = [];
   if (isRunning(o)) {
     out.push(
-      { label: "Restart…", run: op("restarted", "session.restart") },
-      { label: "Stop…", run: op("stopped", "session.stop") },
+      { label: "Restart…", changes: true, run: op("restarted", "session.restart") },
+      { label: "Stop…", changes: true, run: op("stopped", "session.stop") },
     );
   } else {
     out.push({
@@ -127,6 +138,7 @@ function overlordItems(nav: Nav, store: Store): Item[] {
     if (a.active || !a.installed) continue;
     out.push({
       label: `Switch to ${a.label}`,
+      changes: true,
       run: () => {
         store.request("overlord.switch", { agent: a.agent }).catch((e: unknown) => {
           store.toast.value = e instanceof Error ? e.message : String(e);
@@ -149,6 +161,8 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
         : overlordItems(nav, store);
   const box = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState(0);
+  const viewOnly = !store.input.value;
+  const off = (it: Item): boolean => viewOnly && it.changes === true;
 
   // Placed at the point, kept on screen (a CSSOM write: the phone's CSP
   // rule for shared code, kept here too), with the keyboard before the
@@ -175,7 +189,7 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
 
   const pick = (i: number): void => {
     const it = items[i];
-    if (!it) return;
+    if (!it || off(it)) return;
     nav.closeMenu();
     it.run();
   };
@@ -261,7 +275,8 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
             type="button"
             role="menuitem"
             tabIndex={i === sel ? 0 : -1}
-            class={`menu-item${it.danger ? " danger" : ""}`}
+            class={`menu-item${it.danger ? " danger" : ""}${off(it) ? " off" : ""}`}
+            aria-disabled={off(it) || undefined}
             onMouseEnter={() => setSel(i)}
             onClick={() => pick(i)}
           >
@@ -269,6 +284,11 @@ export function Menu({ at, nav, store }: { at: MenuAt; nav: Nav; store: Store })
             {(binding(it.action) || it.kbd) && <kbd>{binding(it.action)?.label ?? it.kbd}</kbd>}
           </button>
         ))}
+        {items.some(off) && (
+          <p class="menu-empty">
+            <ViewOnly />
+          </p>
+        )}
       </div>
     </div>
   );

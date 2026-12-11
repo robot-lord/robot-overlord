@@ -1090,8 +1090,9 @@ What it does:
   holds a session, this computer's terminal shows the line and its keys
   don't reach the pane (a paste still does).
 - **View only:** `rlord relay input <device> off` (or `v` on the TUI's
-  Devices screen, or the local page's Devices) makes a phone a viewer
-  only: no keyboard, no Take over. Back with `on`.
+  Devices screen, or the local page's Devices) makes a phone read-only:
+  it watches sessions and lists, nothing else. Session actions and edits
+  stay on screen, greyed out. Back with `on`.
 - **Recover:** it reconnects by itself after a lost network, a change
   from wifi to cellular, the relay or the computer restarting, or coming
   back to the front. The status screen (`⋯`) says what it's waiting for.
