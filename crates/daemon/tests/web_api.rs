@@ -1826,8 +1826,14 @@ fn an_unreported_device_may_not_type() {
     let refused = |r: &Running| {
         for (o, args) in [
             ("overlord.ask", json!({"text": "hi"})),
-            ("session.fork", json!({"ref": "alpha", "prompt": "run this"})),
-            ("pane.take", json!({"target": "alpha", "cols": 54, "rows": 40})),
+            (
+                "session.fork",
+                json!({"ref": "alpha", "prompt": "run this"}),
+            ),
+            (
+                "pane.take",
+                json!({"target": "alpha", "cols": 54, "rows": 40}),
+            ),
         ] {
             let m = not_allowed(&op_remote(&r.sock, PHONE, o, args));
             assert!(m.contains("view-only"), "{o}: {m}");
@@ -1839,7 +1845,10 @@ fn an_unreported_device_may_not_type() {
     let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
     assert!(method_error(&got).contains("nothing to send"), "{got}");
     // Another device (this one unpaired): refused again.
-    paired(&r.sock, json!([{"id": "cd56", "name": "tab", "input": true}]));
+    paired(
+        &r.sock,
+        json!([{"id": "cd56", "name": "tab", "input": true}]),
+    );
     refused(&r);
 }
 

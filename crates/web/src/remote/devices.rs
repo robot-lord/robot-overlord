@@ -92,7 +92,9 @@ impl Devices {
         if let Some(dir) = self.path.parent() {
             private::dir(dir)?;
         }
-        private::write(&self.path, &serde_json::to_vec_pretty(&self.list)?)?;
+        // Synced: a device confirmed, revoked or switched to view only
+        // must stay so after a power cut.
+        private::write_synced(&self.path, &serde_json::to_vec_pretty(&self.list)?)?;
         Ok(())
     }
 
@@ -391,7 +393,10 @@ mod tests {
             assert_eq!(clean_name(kept), kept);
         }
         // A ZWJ sequence keeps its parts.
-        assert_eq!(clean_name("\u{1F468}\u{200D}\u{1F469}"), "\u{1F468}\u{1F469}");
+        assert_eq!(
+            clean_name("\u{1F468}\u{200D}\u{1F469}"),
+            "\u{1F468}\u{1F469}"
+        );
         // Clipping counts what is kept.
         let long = format!("{}{}", "\u{200B}".repeat(50), "x".repeat(50));
         assert_eq!(clean_name(&long), "x".repeat(40));
