@@ -5,6 +5,7 @@
 // own rlord: no test here shows local mode.
 
 import AppKit
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -38,7 +39,10 @@ final class FakeRemote: RemoteTarget {
     func scan(_ code: String) { scanned.append(code) }
     func unpair() { unpairs += 1 }
     func forget() { forgotten = true }
-    func showUnpaired(_ name: String) { screen = .unpaired(name) }
+    func showUnpaired(_ name: String) {
+        screen = .unpaired(name)
+        onChange?()
+    }
 
     /// The engine's `conn`.
     func say(_ state: String, host: String? = nil) { onConn?(ConnInfo(state: state, host: host)) }
@@ -206,6 +210,27 @@ final class ServersTests: XCTestCase {
         // A plain pairing is still named "Pairing…" until it is paired.
         s.pairNew()
         XCTAssertEqual(s.name(.remote(try XCTUnwrap(s.pairing))), "Pairing…")
+    }
+
+    /// The window shows the unpaired screen; it is rendered off screen (no
+    /// UI automation needed) into the shots folder when there is one.
+    func testTheUnpairedScreenIsDrawn() throws {
+        let s = servers()
+        s.show(.remote(a))
+        let ra = try XCTUnwrap(made[a])
+        ra.say("live", host: "studio")
+        ra.say("revoked")
+        XCTAssertEqual(ra.screen, .unpaired("studio"))
+        guard let dir = ProcessInfo.processInfo.environment["RLORD_SHOTS"], !dir.isEmpty else { return }
+        let none = ScreenActions(retry: {}, choose: {}, installPlugin: {}, pair: {}, pairAgain: {}, remove: {})
+        let r = ImageRenderer(
+            content: ScreenView(screen: ra.screen, actions: none)
+                .frame(width: 900, height: 560)
+                .background(Color(nsColor: .windowBackgroundColor)))
+        r.scale = 2
+        let image = try XCTUnwrap(r.cgImage)
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mac-app-unpaired-screen.png"))
     }
 
     /// "Remove": it goes as the user's Unpair does, with no engine to ask.

@@ -902,6 +902,20 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
     the icon and the cask stay in round E. No fallback: an unsigned build
     fails clearly with how to fix it. Paired test state is discarded (no
     migration). Built: "Signing slice" in Progress.
+16. A computer that unpairs or revokes this Mac from its side (the
+    engine's `unpaired` or `revoked`) is not dropped: it stays listed,
+    marked unpaired across launches, and the window shows one plain
+    line ("<name> no longer accepts this Mac.") with "Pair again" (a
+    pairing by code under its name; once paired it replaces the old
+    entry and its keys) and "Remove" (files, keys and data store, as
+    Unpair). The Server menu marks it. The user's own Unpair still
+    removes it after the confirm. Reverses the auto-drop of the review
+    fixes. Built: "The user's calls 16 and 17" in Progress.
+17. View-only devices get greyed-out controls, not hidden ones: on the
+    Mac's remote page and the phone's, the overlord box, "+ New session"
+    and the code-folder form stay visible, disabled, with "View only".
+    Reverts the hiding of the review fixes; the host's refusals stay.
+    Built: below.
 
 ## Progress
 
@@ -1210,8 +1224,8 @@ Built:
   `servers.json` keeps the list and the choice. A pairing left before
   it finishes is dropped when the user picks another server in the menu
   (a notification's click keeps it); a computer is dropped only when the
-  user unpairs it, the host removes it while it is known paired, or the
-  host revokes it (`revoked`). The
+  user unpairs or removes it (one the host unpaired or revoked stays,
+  marked: call 16). The
   "no rlord" screen also offers "Pair with another computer…".
 - `pane.open` takes `history` (lines): the answer carries the pane's
   inline history (newest whole lines within 128 KiB), and the view
@@ -1323,9 +1337,8 @@ notarization, the `.dmg`, the cask, `rlord app install`, the icon.
 
 - A view-only device is refused `overlord.new_session` and
   `overlord.setup_request` as it is `overlord.ask` (`web.rs`; tested in
-  `web_api.rs`). The desktop page shows the overlord box only where the
-  screen may type (`tells`: `caps.tell` and `store.input`, which
-  `wirePhone` sets from `hello.input` for the phone and the Mac page).
+  `web_api.rs`). The desktop page showed the overlord box only where the
+  screen may type (since replaced: call 17 greys it out instead).
 - A notification's route waits for its page (`RouteHold`, per mode)
   until the page's first `settings` since it loaded, then goes once: a
   cold launch, or this Mac's page while a remote is shown.
@@ -1333,6 +1346,7 @@ notarization, the `.dmg`, the cask, `rlord app install`, the icon.
   click for another server keeps it under "Pairing…".
 - A computer that reports `revoked` is dropped as an unpaired one is
   (files, keys, data store). No notice: the unpaired path has none.
+  (Since replaced: call 16 keeps it, marked unpaired.)
 - The unpair sheet says to revoke this Mac on that computer if it is
   offline.
 - A remote whose id isn't a UUID is refused (a failure screen), never
@@ -1347,8 +1361,71 @@ fixes too), `app test-e2e`, `app test-ios`, `app test-mac --ui`: 64 unit
 and live tests and 8 UI tests, `testTheHotkeyBringsTheWindowForward`
 failing once and passing alone (as before).
 
-Owed: a view-only device still sees "+ New session" and the code-folder
-form (the phone's new-session form too); the host now refuses their
-requests, so a view-only screen could hide them as it hides the box.
-Whether a dropped (unpaired or revoked) computer should leave a notice
-is the user's call.
+Owed: ~~a view-only device still sees "+ New session" and the
+code-folder form~~ and ~~whether a dropped computer leaves a notice~~:
+the user's calls 16 and 17, built below.
+
+### The user's calls 16 and 17 (branch `feat/mac-app`)
+
+Built:
+
+- Call 16 (`Servers.swift`, `RemoteMode.swift`, `Window.swift`): an
+  engine's `revoked`, or `unpaired` for a computer seen paired this run,
+  marks the entry `unpaired` in `servers.json` (`RemoteInfo.unpaired`,
+  read as false when absent) and calls `showUnpaired`: the engine and
+  page stop and the window shows `Screen.unpaired` ("<name> no longer
+  accepts this Mac.", "Pair again", "Remove"). At launch an unpaired
+  entry gets that screen and no engine. "Pair again" (`pairAgain`) is a
+  new pairing (new id, folder, keys, data store) shown under the old
+  name (`Servers.name`; a plain pairing's subtitle is now "Pairing…");
+  once paired it takes the old entry's place and the old one is
+  forgotten. Left for another server in the menu, it goes and the
+  entry stays unpaired. "Remove" (`remove`) forgets it as Unpair does,
+  without asking the engine. The menu says "<name> (unpaired)" and has
+  no Unpair item for it. The user's Unpair (`unpairConfirmed`, after the
+  sheet) is told apart by `leaving` and still drops it.
+- Call 17 (`crates/web/ui`): `components/ViewOnly.tsx` (muted "View
+  only", `VIEW_ONLY` in `ui.ts`, the pane bar's words too) beside each
+  disabled control: the overlord box (`Tell`), "+ New session" (the
+  desktop list's and the phone's title bar), "Code folder" in the
+  desktop header, and the New session and code-folder forms' Send (for
+  a form open when the switch flips). `List.open` refuses those two
+  forms on a view-only device (`mayOpen`) with a "View only" toast, so
+  `n` and the palette match the disabled buttons. `tells` is gone.
+  Inline words rather than a tooltip: the phone has no hover.
+- The switch reaches a connected device at once: the plugin sends
+  `{"event":"input","input"}` to its live links on `device.input`
+  (`remote/mod.rs`); the engine passes unknown events to the page, and
+  `wirePhone` sets `store.input`. Without it the page only learned on
+  the next hello (a reconnect). Additive within API 4.
+
+Tests: `ServersTests` (kept unpaired for `revoked` and `unpaired`,
+across a relaunch with no engine started; an `unpaired` never seen
+paired marks nothing; the user's Unpair removes; Pair again replaces,
+or leaves the entry when abandoned; Remove), `LiveRemoteTests`
+(`testARevokedComputerStaysUntilPairedAgain`: the host revokes, the
+entry stays with the unpaired screen, Pair again by a new code replaces
+it and the old folder and keys go, then the user's Unpair),
+`RemoteModeUITests` (revoked on the host, the screen and menu, Pair
+again by paste), vitest (`mayOpen`, `VIEW_ONLY`, the live `input`
+event in `phoneApp.test.ts`), `remote_pane.rs` (the event reaches a
+live device both ways), app-e2e phone (made view-only: told without a
+reconnect, its new session refused), mac-e2e (made view-only: the box,
+New session and Code folder disabled with "View only", `n` toasts).
+`ServersTests.testTheUnpairedScreenIsDrawn` renders the unpaired screen
+off screen (`ImageRenderer`) into the shots folder.
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1432), `web check` (289), `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 7, Mac ops 4,
+Mac page in Chromium 5), `app test-ios`, `app test-mac --only
+rlordTests` (70, the live ones among them). The screen was locked, so
+`app test-mac --ui` didn't run: `RemoteModeUITests`' revoke and Pair
+again steps and the real window's `mac-app-unpaired.png` are owed.
+Shots in `target/web-e2e/mac-shots`: `mac-view-only.png` (Chromium),
+`mac-app-unpaired-screen.png` (rendered), the other Chromium `mac-*.png`
+refreshed; the `mac-app-*.png` window shots are from the last UI run.
+
+Owed: the UI test run above (`app test-mac --ui`, screen unlocked). A
+phone in the background misses the live `input` event and learns at
+its next hello.

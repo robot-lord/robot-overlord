@@ -314,7 +314,8 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
    when it holds none; see step 4), and after that
    `{"event":"changed","rev"}` on every change of the daemon's state, and
    `{"event":"ui","cmd"}` for each overlord UI command that lands on this
-   device (§5).
+   device (§5), and `{"event":"input","input"}` when the user switches
+   the device's typing on the host (as the hello's `input`).
 3. Requests are the local control socket's: `{"id","op","args"}`,
    answered `{"id","ok"}` or `{"id","error":{"code","message"}}`. The host
    passes each to the daemon as `web.call {op, args, via: "remote",

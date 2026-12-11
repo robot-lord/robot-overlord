@@ -1759,7 +1759,12 @@ credit), and its view client leaves the mouse to the page. 3 panes per
 device (two shown at once, one of slack while switching), 8 remote in
 all. A view-only device (`rlord
 relay input <device> off`, the Devices screens; never an MCP tool or a
-remote op) gets read-only clients and never holds a pane. The audit log
+remote op) gets read-only clients and never holds a pane. A switch
+while it is connected reaches its pages at once as
+`{"event":"input","input"}` (as `hello.input`). Its pages keep what it
+can't use (the overlord box, New session, the code folder) visible but
+disabled, with "View only" beside each (`components/ViewOnly.tsx`; the
+user's call: greyed out, not hidden). The audit log
 names opens, takes, the first input and closes, never bytes.
 
 **Pairing is user-only and confirmed.** `rlord relay pair` (or the TUI's
@@ -1893,7 +1898,12 @@ is still to come and needs nothing new from the engine or the page.
   Secure Enclave keys in the data protection keychain under the app's
   keychain access group, as on the phone, labelled with that folder
   (`MacKeys.swift`): forgetting a remote removes them, and at launch the
-  keys of a folder that is gone are removed. The access group needs the
+  keys of a folder that is gone are removed. A computer that unpairs or
+  revokes the Mac from its side stays listed, marked unpaired in
+  `servers.json`, with one line in place of its page and "Pair again"
+  (a new pairing by code, which replaces the entry and its keys once
+  paired) or "Remove" (the user's call); the Mac's own Unpair removes
+  it. The access group needs the
   team's signature and profile; a build without it refuses remote mode
   and says how to build it. Views take a `LinkFor` (a pane
   link per target), so neither app page's bundle holds a websocket;
