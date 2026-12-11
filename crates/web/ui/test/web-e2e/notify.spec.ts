@@ -150,9 +150,12 @@ test("notifications: opt-in, one per change, none for what is on screen", async 
     w.fakeNotes[0]?.click();
   });
   await expect(page.locator(`${VIEW} .line h1`)).toHaveText(A);
+  // (Its pane, once up, takes the keyboard: let it before the switcher.)
+  await expect(page.locator(`${VIEW} .pane .xterm-helper-textarea`)).toBeFocused();
 
   // Turned off from the switcher: none any more.
   await page.keyboard.press("Alt+k");
+  await expect(page.locator(".switcher .switch-input")).toBeFocused();
   await page.keyboard.type("notifications off");
   await page.keyboard.press("Enter");
   await expect(page.locator(".toast")).toContainText("notifications off");
