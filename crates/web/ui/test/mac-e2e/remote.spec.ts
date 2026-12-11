@@ -140,8 +140,8 @@ test("a session's details panel", async () => {
   // What the pane says while it isn't running sits left of the panel.
   const note = page.locator(".main .pane-note .not-running");
   if (await note.isVisible()) {
-    const [n, p] = [await note.boundingBox(), await panel.boundingBox()];
-    expect(n && p && n.x + n.width <= p.x).toBe(true);
+    const [box, side] = [await note.boundingBox(), await panel.boundingBox()];
+    expect(box && side && box.x + box.width <= side.x).toBe(true);
   }
   await shot(page, "mac-details");
   // Its events, then Escape inside it closes it.

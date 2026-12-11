@@ -209,9 +209,15 @@ final class LiveLocalModeTests: XCTestCase {
         try await until("the page connects") { try await self.connected() }
         // (The list: the page may open on the last session an earlier test left.)
         _ = try await js("location.hash = '#/'; return 1")
-        try await until("the page says what the app keeps") {
-            let kept = try await self.js("return document.querySelector('.calls .kept')?.textContent") as? String
-            return kept?.contains("This app keeps Cmd-Q, Cmd-W") ?? false
+        // In the app the empty screen's block is the notifications switch
+        // alone: no browser wording, no line about kept keys (the user's
+        // call, 2026-12-10).
+        try await until("the app's block, without the browser's lines") {
+            try await self.js("""
+                const c = document.querySelector('.calls')
+                return !!c?.querySelector('button') && !c.querySelector('.kept')
+                  && !c.textContent.includes('This page')
+                """) as? Bool == true
         }
         let lock = try await js("return document.querySelector('.calls .lock-keys') === null") as? Bool
         XCTAssertEqual(lock, true)

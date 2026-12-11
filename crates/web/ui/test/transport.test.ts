@@ -49,7 +49,7 @@ describe("caps", () => {
     expect(menu({ ...LOCAL_CAPS, keys: false })).toEqual(["setup", "devices"]);
   });
 
-  it("the Mac app's remote page has the desktop page's, but devices and pane history", () => {
+  it("the Mac app's remote page has the desktop page's, but devices", () => {
     expect(MAC_REMOTE_CAPS).toEqual({
       panes: true,
       tell: true,
@@ -60,7 +60,7 @@ describe("caps", () => {
       details: true,
       groups: true,
       theme: true,
-      history: false,
+      history: true,
     });
     expect(menu(MAC_REMOTE_CAPS)).toEqual(["setup", "keys"]);
     // The transport carries the caps it was made with (the phone's by default).

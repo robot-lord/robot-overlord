@@ -112,8 +112,8 @@ function CodeStep({ reason, send }: { reason: string | null; send: Send }) {
       }}
     >
       <p>
-        On the computer you want to reach, run <code>rlord relay pair --text</code> (or open
-        Devices in rlord there), and paste the code it shows.
+        On the computer you want to reach, run <code>rlord relay pair --text</code> (or open Devices
+        in rlord there), and paste the code it shows.
       </p>
       {reason && <p class="err">{reason}</p>}
       <label class="field">

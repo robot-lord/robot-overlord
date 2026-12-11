@@ -90,9 +90,7 @@ pub fn mac(root: &Path, args: &[String]) -> Result<()> {
         return Ok(());
     }
     let demo = Demo::start(root, DEMO, &[], &[])?;
-    let mut env = app_env(&demo)?;
-    let data = demo.dir.join("app-data");
-    env.insert("RLORD_MAC_DATA".into(), data.display().to_string());
+    let env = app_env(&demo)?;
     let mut stack = crate::app::Stack::start(root, true)?;
     let qr = stack.pairing_code()?;
     println!(
@@ -117,6 +115,12 @@ fn app_env(demo: &Demo) -> Result<BTreeMap<String, String>> {
     env.insert(
         "RLORD_BIN".into(),
         demo.dir.join("bin/rlord").display().to_string(),
+    );
+    // The app's own files (its server list, each paired computer's
+    // engine and keys) in the demo's folder too.
+    env.insert(
+        "RLORD_MAC_DATA".into(),
+        demo.dir.join("app-data").display().to_string(),
     );
     if let Ok(home) = std::env::var("HOME") {
         env.entry("HOME".into()).or_insert(home);

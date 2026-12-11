@@ -2,8 +2,9 @@
 
 **Status:** in progress
 
-A macOS app around the desktop web page. Rounds A (local mode) and B
-(native integration, trimmed to the user's calls) are built; see
+A macOS app around the desktop web page. Rounds A (local mode), B
+(native integration, trimmed to the user's calls), C (the desktop page
+over the relay) and D (remote mode in the app) are built; see
 "Progress" at the end, which also records where the build departs
 from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
@@ -771,6 +772,14 @@ sooner.
    fallback is software keys sealed under a keychain item, which is
    weaker than the phone and a decision for the user. Proven in a spike
    at the start of round D, before the pairing screen is built.
+   *Result (round D):* an ad hoc build gets `errSecMissingEntitlement`
+   (-34018) for a permanent enclave key, with or without the data
+   protection keychain. CryptoKit's `SecureEnclave.P256` keys work with
+   no entitlement: the private key never leaves the enclave, and the app
+   keeps its handle (`dataRepresentation`) in a 0600 file. Weaker than
+   the phone's keychain item: another process of the same user can use
+   the handle on this Mac (not copy the key off it). Built that way; the
+   user's call below.
 3. **Loopback loads under App Transport Security.** The plan relies on
    `NSAllowsLocalNetworking` alone covering `http://127.0.0.1` and its
    `ws://`. If WebKit wants more, the carve-out's wording changes; it
@@ -1147,3 +1156,99 @@ Owed:
   phone"); the Mac page shows them.
 - The phone app against an `api` 4 host is covered by `app test-e2e`
   and `app test-ios`; not by hand on a device.
+
+### Round D: remote mode in the app (branch `feat/mac-app`)
+
+Built:
+
+- The engine's macOS slice: `cargo xtask app core-mac` (an
+  `aarch64-apple-darwin` static library in
+  `apps/macos/Frameworks/RlordCore.xcframework`, macOS 15), the UniFFI
+  Swift bindings copied to `apps/macos/Generated/Swift`, the remote page
+  (`web build --mac`) to `apps/macos/Generated/page` (a bundle
+  resource). `app mac` and `app test-mac` make all three first
+  (`app::prepare_mac`); none is committed.
+- Keys (`MacKeys.swift`): CryptoKit Secure Enclave signing keys and a
+  vault (an enclave key-agreement key; each seal is an ephemeral P-256
+  ECDH, HKDF-SHA256, AES-GCM), their handles in the remote's `keys/`.
+  Software keys only where there is no enclave, and a release build
+  refuses remote mode there.
+- Remote mode (`RemoteMode.swift`, `RemotePage.swift`): one engine, one
+  bundled page and one folder per paired computer
+  (`<app data>/remotes/<id>/`; app data is Application Support's
+  `com.robot-lord.rlord.mac`, or `RLORD_MAC_DATA` in debug builds). The
+  page is the phone's policy: `rlord-app://page/`, `connect-src 'none'`,
+  content rules (plus the `popup` exemption of call 12), first load and
+  same-document only, links to the browser. `rlord` carries the engine
+  bridge, `rlordShell` the badge, notifications and clipboard (shared
+  with local mode, `serveShell`). The shell serves `pair_code`,
+  `settings`, `paste` and `copy` and drops the phone's camera,
+  dictation and haptics. `lifecycle(true)` from start to quit, the
+  network from `NWPathMonitor`.
+- Pairing by paste: the page's pairing screen is a "Pairing code" field;
+  `pair_code` scans it with this Mac's name (`Host.current()`) as the
+  default device name. `rlord-device bridge` serves `pair_code` too.
+- The Server menu (`Servers.swift`, no key equivalents): This Mac, each
+  paired computer by its host's name, "Pair with Another Computer…",
+  "Unpair <name>…" (after an alert). The window's subtitle names the
+  server. Every paired computer's engine runs while the app does; this
+  Mac's starts when first shown. The Dock's badge sums every server's;
+  a notification carries its server and its click goes back there.
+  `servers.json` keeps the list and the choice. A pairing left before
+  it finishes is dropped; a computer is dropped only when the user
+  unpairs it or the host removes it while it is known paired. The
+  "no rlord" screen also offers "Pair with another computer…".
+- `pane.open` takes `history` (lines): the answer carries the pane's
+  inline history (newest whole lines within 128 KiB), and the view
+  client leaves the mouse to the page. The Mac page asks for it
+  (`MAC_REMOTE_CAPS.history`). Three panes per device (was two): the
+  desktop page shows two, and a switch opens the next before the old
+  one's close lands. Additive within API 4 (no bump; vectors
+  unaffected).
+- The user's review of round C (2026-12-10): the "This page" block is
+  the notifications switch alone inside the app; the "isn't running"
+  note centres left of the details panel; pairing offers this Mac's
+  name; connection and pairing messages say "this device" (page and
+  engine).
+- Tests: `RemoteTests` (the shell's message table, `conn`, the remote
+  page's rules, the server list, the Server menu has no keys, enclave
+  and software keys), `LiveRemoteTests` (in-process against the
+  loopback host: pair by paste, the name, the list, typing into the
+  overlord, a relay restart, unpair), `RemoteModeUITests` (Server menu,
+  paste, the name, switching, unpair, with the real window's
+  screenshots `mac-app-*.png`). `test-mac` starts the loopback host
+  beside the demo; `app mac --demo` does too and prints a code to paste.
+
+Deviations:
+
+- No device kind at pairing (as round C): nothing needs it.
+- Keys are CryptoKit enclave keys with file handles, not keychain items
+  (risk 2's result).
+- The menu is "Server", not "Connect to"; no mode chooser beyond it
+  (call 7).
+- The bridge's message table and the engine start stay in each app
+  (`Shell.swift`, `RemoteMode.swift`) rather than moving to
+  `apps/shared`: the Mac's table differs (paste flow, no camera or
+  dictation, the desktop shell's own channel).
+- The engine's own count notifications are dropped on the Mac: the
+  page's (`rlordShell` `notify`) cover them while the app runs.
+
+Gates run: fmt, clippy, `cargo test --workspace` with tmux tests
+(1430), check-deps, `web check` (285), `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 6, Mac ops 4, Mac
+page in Chromium 4), `app test-ios`, `app test-mac --only rlordTests`
+(56 unit and live tests, `LiveRemoteTests` among them). The screen was
+locked, so `rlordUITests` (local and the new `RemoteModeUITests`) did
+not run, and the app's own screenshots (`mac-app-*.png`) weren't taken;
+the Chromium ones in `target/web-e2e/mac-shots` were refreshed.
+
+Owed:
+
+- `app test-mac` with the screen unlocked: `RemoteModeUITests` and its
+  screenshots, and round C's owed UI run.
+- Two Macs by hand: pair, work, sleep, wake, unpair, view-only, revoke
+  from the host.
+- The user's call on the key storage (risk 2's result): CryptoKit
+  enclave keys with handles in files, or a provisioning profile for
+  keychain-held enclave keys in the signed app (round E).
+

@@ -129,15 +129,20 @@ anyway.
 ### The Mac app
 
 The Mac app (`apps/macos`, in progress: docs/working/mac-app.md) shows
-the desktop page in a window of its own. Today it has local mode: this
-Mac's rlord, through `rlord web url --json` and the plugin on 127.0.0.1.
-Local builds are signed ad hoc (no team, no notarization). It shares
-`apps/shared` with the iOS app.
+the desktop page in a window of its own, for this Mac's rlord (local
+mode: `rlord web url --json` and the plugin on 127.0.0.1) or a paired
+computer's (remote mode: the device engine and the bundled page, as on
+the phone), chosen in the Server menu. Local builds are signed ad hoc
+(no team, no notarization). It shares `apps/shared` with the iOS app.
+`app mac` and `app test-mac` first build what Xcode consumes: the
+remote page (`web build --mac`), the UniFFI bindings and the engine's
+macOS slice (`cargo xtask app core-mac`, an xcframework in
+`apps/macos/Frameworks`); generated files are not committed.
 
 ```sh
-cargo xtask app mac --demo          # build it and run it against a throwaway demo rlord (Cmd-Q stops both)
+cargo xtask app mac --demo          # build it and run it against a throwaway demo rlord and a loopback host to pair with (Cmd-Q stops them)
 cargo xtask app mac                 # build it and open it for this Mac's own rlord
-cargo xtask app test-mac            # XCTest (unit and live) and XCUITest against a demo rlord
+cargo xtask app test-mac            # XCTest (unit and live) and XCUITest against a demo rlord and a loopback host
 cargo xtask app test-mac --unit     # the unit tests alone (no demo)
 ```
 

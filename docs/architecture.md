@@ -1882,8 +1882,14 @@ is still to come and needs nothing new from the engine or the page.
   `dist-mac/`, `mac.html` and `macApp.tsx`) is the desktop page over the
   same bridge: `desktop/App.tsx` behind `RemoteTransport` and
   `RemotePaneLink`, with `MAC_REMOTE_CAPS` (forms, keys, details, group
-  edits, theme; no device management, no pane history yet). It needs
-  `api` 4 and says so to an older host. Views take a `LinkFor` (a pane
+  edits, theme, pane history; no device management). It needs
+  `api` 4 and says so to an older host. Pairing takes a pasted code
+  (`rlord relay pair --text`): the page sends the shell `pair_code`,
+  which scans it with the Mac's name as the default device name. In the
+  Mac app each paired computer has its own engine, page and folder
+  (`apps/macos/rlord/RemoteMode.swift`, `Servers.swift`); its keys are
+  CryptoKit Secure Enclave keys whose handles sit in that folder
+  (`MacKeys.swift`). Views take a `LinkFor` (a pane
   link per target), so neither app page's bundle holds a websocket;
   `check-app --mac` holds it to the phone page's rules. `cargo xtask app
   dev --mac` serves its dev build over `rlord-device bridge`, and `app
@@ -1894,7 +1900,7 @@ a local page, and `app` messages (`ready`, which replays `conn`,
 `pairing`, `outbox` and the last `hello` so a reload restores
 everything; `pair_continue`, `pair_cancel`, `unpair`, `cancel`,
 `status`), and `pane` messages (`input` with base64 bytes, `resize`,
-`ack`, `close`). The shell answers `scan`, `settings`, `paste` (the
+`ack`, `close`). The shell answers `scan` (the Mac's `pair_code`), `settings`, `paste` (the
 pasteboard's text, read only then), `copy` and `dictate_start`,
 `dictate_stop`, `dictate_cancel` and `dictate_warm` (on-device
 dictation, a test build: `dictation` events back, each with the speech
