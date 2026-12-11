@@ -1,4 +1,4 @@
-**Status:** in progress (internal review written 2026-12-11 against `origin/feat/mac-app` at `a34c663`, PR #110; fixes not yet applied; a second, independent review and a paid external review are still owed)
+**Status:** in progress (internal review written 2026-12-11 against `origin/feat/mac-app` at `a34c663`, PR #110; the fixes with no user-visible change applied on `review/e2e-crypto`, the rest wait for the maintainer's answers; a second, independent review and a paid external review are still owed)
 
 # Security review of rlord's remote-access encryption
 
@@ -71,6 +71,9 @@ the others wait for the maintainer's decision.
   by another name). Refusing stop, restart, resume, archive and the
   metadata edits changes what a view-only phone can do: **needs a
   decision** (recommended: look-ups only, as the docs already say).
+- **Fixed (part):** `session.fork` is refused from a view-only device,
+  and the fork form greys out its button there (`0b0fd96`). The other
+  ops above still fall through: they wait for the decision.
 
 ### Medium
 
@@ -173,6 +176,9 @@ the others wait for the maintainer's decision.
   close the connection past a cap; refuse an `ack` above the highest
   `seq` delivered.
 - **User experience:** **none**.
+- **Fixed:** unwritten mailbox bytes are counted per connection and
+  capped at twice the peer's queues (from the limits), and an ack above
+  the highest seq handed out is refused `bad` (`c5534ae`, `4d233c7`).
 
 #### M6. The relay's limit on unauthenticated connections is per exact address
 
@@ -183,6 +189,9 @@ the others wait for the maintainer's decision.
 - **Fix:** count IPv6 by /64; keep a cap on unauthenticated connections
   below `max_connections`.
 - **User experience:** **none**.
+- **Fixed (part):** counted by /64, an IPv4-mapped address as its IPv4
+  one (`5e95127`). A global cap on unauthenticated connections below
+  `max_connections` is not done.
 
 #### M7. A device's name may carry bidirectional and invisible characters
 
@@ -195,6 +204,8 @@ the others wait for the maintainer's decision.
 - **Fix:** also drop format, line and paragraph separators and private
   use characters.
 - **User experience:** **none**.
+- **Fixed:** `clean_name` drops Cf, Zl, Zp, private use and
+  noncharacters from an explicit table (`13bf1a2`).
 
 #### M8. View-only fails open when the device is not in the daemon's mirror
 
@@ -209,6 +220,10 @@ the others wait for the maintainer's decision.
 - **User experience:** **none** expected (a device unknown to the
   plugin is revoked; one unknown to the daemon is reported within a
   moment).
+- **Fixed:** the daemon's `who`, the hello and `pane.open` fail closed
+  (`c93cc41`). Checked: the plugin reports its state as it starts and
+  exits with the daemon, so a live device is never missing from the
+  mirror for longer than one local report.
 
 ### Low
 
@@ -239,11 +254,18 @@ the others wait for the maintainer's decision.
   ask for unlimited ML-KEM and X25519 work. Fix: cap links per device
   and in all, time out unfinished ones, count `mailbox_key` against the
   bucket. User experience: none.
+  **Fixed (part):** `mailbox_key` costs a token (past the limit the link
+  is dropped), 4 links per device and 64 in all, and a link whose
+  `hello` hasn't come 30 s after message 2 is dropped (`4d23a9f`). A
+  link that never sends message 1 is not timed: a device may sit linked
+  without a session (the cheap check).
 - **L5. "At most once" does not survive a power loss.**
   `crates/core/src/private.rs:71-80`: `write` does not sync and
   `write_synced` is test-only; `devices.json` and `mailbox-*.json` go
   through `write`. A request recorded as running may be lost and run
   again. Fix: sync those files and their folder. User experience: none.
+  **Fixed:** `write_synced` (file and folder) for `devices.json` and
+  `mailbox-*.json` (`8bf3251`).
 - **L6. Secrets are not wiped outside `crates/e2e`.**
   `crates/e2e-client/src/store.rs:31,44`: `Record` holds the X25519
   private key as a string and derives `Debug`; the crate has no
@@ -251,6 +273,9 @@ the others wait for the maintainer's decision.
   through plain arrays. `crates/e2e/src/session.rs:98`: the scratch
   buffer keeps the last plaintext. No log prints any of them today.
   Fix: a redacting `Debug`, `Zeroizing` holders. User experience: none.
+  **Fixed (part):** `Record`'s `Debug` redacts the key and the mailbox
+  (`63328f1`). `Zeroizing` holders in `keys.rs`, the engine and the
+  scratch buffer are not done.
 - **L7. The device's X25519 key is software-held.** It is sealed by a
   Secure Enclave key at rest (`apps/ios/rlord/Keys.swift:38-44`,
   `AfterFirstUnlockThisDeviceOnly`, `.privateKeyUsage` only) and in
@@ -302,6 +327,8 @@ the others wait for the maintainer's decision.
   `machine/mod.rs:1360,1581,2141`, `e2e-device/src/lib.rs:118,163,178`,
   `e2e-wasm/src/lib.rs:177-278`). A caller passing `Some` would reuse
   an ephemeral key. Move it behind the `vectors` feature.
+  **Fixed:** the public handshakes take no randomness; `*_fixed`
+  variants and `FixedRandom` exist only under `vectors` (`05fb0e0`).
 - **snow does not reject an all-zero X25519 output**
   (`snow-0.10.3/src/resolvers/default.rs:261-268`). Harmless here: both
   static keys are known in advance or bound by the pairing secret, and
@@ -317,7 +344,7 @@ the others wait for the maintainer's decision.
   `hub.rs:575-577`); `e2e-crypto.md:466-481` describes optional mTLS
   and "no accounts" (neither is so); `e2e-crypto.md:411-427` describes
   browser key storage that is not built (nothing in `crates/web/ui/src`
-  uses the WASM build outside tests).
+  uses the WASM build outside tests). **Fixed:** reworded (`fa6ac9d`).
 
 ## Checked and found sound
 
@@ -495,6 +522,9 @@ timing.
   core's own `Zeroizing` suggests more cover than there is. Fix: wipe
   `DecapKey` on drop; record the rest as a known limit of snow; turn
   core dumps off in the plugin and the engine.
+  **Fixed (part):** `DecapKey` is zeroed on drop through libcrux's
+  `IndexMut`, no unsafe (`63328f1`). snow's copies and core dumps are
+  not done.
 - **D3 (low). `check-deps` holds the crate rules only partly.**
   `xtask/src/check_deps.rs:162-173`: the relay's denied list names
   `robot-overlord-e2e`, `core`, `daemon` and `web` but not the `rlord`
@@ -502,6 +532,9 @@ timing.
   `chacha20`, `poly1305` or the other `libcrux-*` crates; and the tree
   is read with default features only (`:376-391`). The rules hold
   today. Fix: complete the list and check with `--all-features` too.
+  **Fixed:** the list is complete and every tree is read with default
+  and with all features; the stale `RUSTSEC-2024-0436` ignore is gone
+  (`bc9ebba`).
 - **D4 (low). The WASM build always turns the `vectors` feature on**
   (`crates/e2e-wasm/Cargo.toml:19`) and exports `run_vectors`
   (`lib.rs:458`). It runs on its own state and no shipped page loads
@@ -587,12 +620,25 @@ timing.
 
 ## Owed
 
-- Apply the fixes whose user experience impact is none (M5, M6, M7, M8,
-  `session.fork` for view-only from H1, L4, L5, L6, D2's `DecapKey`,
-  D3, gating `FixedRandom`, and the wording fixes); the rest wait for
-  the answers above. Larger and without user-visible change, but their
-  own piece of work: D1 (oracles and fuzzing), L1 and L2 (re-keying the
-  mailbox).
+- Waiting for the answers above: the rest of H1 (stop, restart, resume,
+  archive and the metadata edits from a view-only device), M1, M2, M3,
+  M4, L8, L9, L10.
+- No user-visible change, not yet done: M6's global cap on
+  unauthenticated connections; L4's timeout for a link that never sends
+  message 1 (it would cut the cheap check: needs another signal, such as
+  a cap on idle links); L6's `Zeroizing` holders; D2's snow limit noted
+  and core dumps off; L7's wording; L11's bridge token; L12's check.
+- Their own piece of work: D1 (oracles and fuzzing), L1 and L2
+  (re-keying the mailbox), D4 (a test-only feature for the WASM build).
+- Found while fixing M5, not yet confirmed by a test: the relay's
+  `sweep` drops an emptied mailbox queue, so the queue's next message is
+  numbered from 1 again, and both receivers keep a `(boot, seq)`
+  watermark (`mailbox.rs` `handled`, the engine's `mailbox_seen`) that
+  then takes it for one already handled: acknowledged and dropped. The
+  engine's `resend_pass` on the next live session likely sends the
+  request again (unchecked), so it would be late rather than lost.
+  Fix: keep `next_seq` per pair after the queue empties (or have the
+  receivers reset on a lower seq).
 - A second, independent review by another vendor's top model in its own
   rlord session, started only after this one, reporting its findings
   back to this session (the maintainer's request, 2026-12-11), so the
