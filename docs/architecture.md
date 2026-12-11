@@ -60,7 +60,8 @@ daemon is `rlord daemon` (started on demand by the first client that needs it, o
   many sessions never makes a tmux call per session: it reads them all in
   one call (`tmux::sessions_now`, a `list-panes -a` format) and writes
   through `tmux::run_batch` (commands joined with `;`, chunked under
-  tmux's 16 KB message limit, a failed chunk rerun one command at a time),
+  tmux's 16 KB message limit, a failed chunk halved and rerun down to the
+  failing commands),
   skipping what is already set (a bar's `@rlord-bar-sig`, a window's
   name, a nav key bound the same). Profiles turned on or off go through
   `tmux::change_profiles` the same way.

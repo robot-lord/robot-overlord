@@ -92,10 +92,20 @@ fn unit_log(unit: &str) -> Option<PathBuf> {
             ["append:", "file:", "truncate:"]
                 .iter()
                 .find_map(|p| v.strip_prefix(p))
-                .map(|p| PathBuf::from(p.trim()))
+                .map(|p| expand_specifiers(p.trim()))
         })
     };
     file("StandardError=").or_else(|| file("StandardOutput="))
+}
+
+/// A systemd unit path with its `%h` (home) and `%%` specifiers expanded.
+fn expand_specifiers(p: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(
+        p.replace("%%", "\0")
+            .replace("%h", &home)
+            .replace('\0', "%"),
+    )
 }
 
 /// `log_path`, and whether its folder is rlord's own (Linux:
@@ -173,8 +183,9 @@ fn restart(socket: &Path, force: bool) -> Result<()> {
     if managed.is_some() && managed == old {
         // The service manager owns the daemon serving our socket: let it do
         // the restart.
+        let began = std::time::SystemTime::now();
         service::kick(true)?;
-        return wait_for_new(socket, old, None);
+        return wait_for_new(socket, old, None, began);
     }
     if let Some(pid) = old {
         // Wait for the process itself to exit, not just its socket: it holds
@@ -257,11 +268,14 @@ fn wait_exit(pid: i32, limit: Duration) -> bool {
 /// Start a daemon — via the service manager if its unit is installed, else
 /// detached — and wait until one other than `old` answers.
 fn start_daemon(socket: &Path, old: Option<i32>) -> Result<()> {
+    // Before the daemon is started: it must never count as older than
+    // this call (`wait_for_new`'s `predates`).
+    let began = std::time::SystemTime::now();
     if service::installed() {
         service::kick(false)?;
-        wait_for_new(socket, old, None)
+        wait_for_new(socket, old, None, began)
     } else {
-        wait_for_new(socket, old, Some(spawn_detached()?))
+        wait_for_new(socket, old, Some(spawn_detached()?), began)
     }
 }
 
@@ -318,8 +332,12 @@ fn spawn_detached() -> Result<Child> {
 /// again (twice at most). With no child (the service manager starts the
 /// daemon), the holder is looked for each second: one serving our socket
 /// and still starting at the deadline is stuck too.
-fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Result<()> {
-    let began = std::time::SystemTime::now();
+fn wait_for_new(
+    socket: &Path,
+    old: Option<i32>,
+    mut child: Option<Child>,
+    began: std::time::SystemTime,
+) -> Result<()> {
     let mut deadline = Instant::now() + START_TIMEOUT;
     let mut bowed_out: Option<BowOut> = None;
     let mut respawns = 0;
@@ -352,8 +370,17 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
                 // Nothing to wait for: it is gone, or not on our socket.
                 BowOut::OursFailed(_) => deadline = Instant::now(),
                 BowOut::LostTo(Some(h)) if h.serves(socket) => {
-                    deadline = Instant::now() + START_TIMEOUT;
-                    say_at = Some(Instant::now() + SAY_WAITING);
+                    // A holder already running far longer than a start takes
+                    // isn't starting: only the short grace.
+                    let long_up = process_started(h.pid)
+                        .and_then(|t| began.duration_since(t).ok())
+                        .is_some_and(|age| age > START_TIMEOUT);
+                    if long_up {
+                        deadline = Instant::now() + LOCK_HOLDER_GRACE;
+                    } else {
+                        deadline = Instant::now() + START_TIMEOUT;
+                        say_at = Some(Instant::now() + SAY_WAITING);
+                    }
                 }
                 BowOut::LostTo(Some(h)) if h.socket.is_some() => deadline = Instant::now(),
                 BowOut::LostTo(_) => deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE),
@@ -416,9 +443,12 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
     // Only a holder older than this wait can be stuck: never the daemon
     // this call started (it may be replaying the hook spool).
     let mine = child.as_ref().map(|c| c.id() as i32);
-    let predates = holder
-        .as_ref()
-        .is_some_and(|h| Some(h.pid) != mine && process_started(h.pid).is_some_and(|t| t < began));
+    // (Start times can be whole seconds (`ps -o etime`): a margin, so a
+    // daemon started just after `began` never reads as older.)
+    let predates = holder.as_ref().is_some_and(|h| {
+        Some(h.pid) != mine
+            && process_started(h.pid).is_some_and(|t| t + Duration::from_secs(2) < began)
+    });
     match verdict(bowed_out.as_ref(), holder.as_ref(), old, socket, predates) {
         Verdict::Stuck(pid) => Err(HolderStuck {
             pid,
@@ -1163,6 +1193,13 @@ mod tests {
             Some(PathBuf::from("/x"))
         );
         assert_eq!(unit_log("StandardError=journal\n"), None);
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert_eq!(
+            unit_log("StandardError=append:%h/.local/state/a%%b/rlordd.log\n"),
+            Some(std::path::PathBuf::from(format!(
+                "{home}/.local/state/a%b/rlordd.log"
+            )))
+        );
     }
 
     #[test]

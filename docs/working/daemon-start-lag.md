@@ -204,3 +204,16 @@ race under "Failure model"; the log path; the bar thread's batch).
   once): a hook event applied twice must stay harmless.
 - `sync_tmux_names` still runs tmux under the DB lock for a legacy session
   that needs renaming (`tmux_name_for`'s has-session).
+
+## Final review (fixed before merge, by the main session)
+- `began` is taken before the service kick or spawn, with a 2 s margin for whole-second start times, so a daemon this call started never counts as stuck.
+- `drain_spool` never fails startup: a spool it can't move or read is logged and left, and non-UTF-8 bytes are read lossily.
+- A holder running far longer than START_TIMEOUT gets only the 3 s grace, not a fresh 15 s.
+- The systemd unit's `%h` and `%%` are expanded in `log_path`.
+- The architecture doc's run_batch failure text now says "bisect".
+
+Owed (final review):
+- overlord::migrate still runs `has-session`/`kill-session` before the socket binds.
+- After a profile change, the window rename compares against the pre-change name, so a tmux auto-rename can slip through until the next refresh.
+- Gated tests: socket_name/env race with the send test's set_var.
+- `session_names_checked().unwrap_or_default()` duplicates `session_names()`; `keep_pane_cmds` and `nav_keys_bound` duplicate their single-call versions.

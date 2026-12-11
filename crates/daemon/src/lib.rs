@@ -1646,21 +1646,29 @@ fn drain_spool() -> Result<Vec<Value>> {
     let path = spool_path();
     let replaying = replaying_path();
     if path.exists() {
-        if replaying.exists() {
+        // Never fatal: a spool rlord can't move or read is logged and left,
+        // so the daemon still starts (it is only replayed hook events).
+        let moved = if replaying.exists() {
             // (A replay cut short: this spool's events go after it.)
             use std::io::Write;
-            let more = std::fs::read_to_string(&path)?;
-            let mut f = rlord_core::private::append(&replaying)?;
-            f.write_all(more.as_bytes())?;
-            f.sync_all()?;
-            std::fs::remove_file(&path)?;
+            std::fs::read(&path).and_then(|more| {
+                let mut f = rlord_core::private::append(&replaying)?;
+                f.write_all(&more)?;
+                f.sync_all()?;
+                std::fs::remove_file(&path)
+            })
         } else {
-            std::fs::rename(&path, &replaying)?;
+            std::fs::rename(&path, &replaying)
+        };
+        if let Err(e) = moved {
+            tracing::warn!(error = %e, spool = %path.display(), "couldn't move the hook spool for replay; left as is");
         }
     }
-    let Ok(content) = std::fs::read_to_string(&replaying) else {
+    let Ok(raw) = std::fs::read(&replaying) else {
         return Ok(vec![]);
     };
+    // (A torn write may hold bytes that aren't UTF-8: those lines are skipped.)
+    let content = String::from_utf8_lossy(&raw);
     let events: Vec<Value> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
