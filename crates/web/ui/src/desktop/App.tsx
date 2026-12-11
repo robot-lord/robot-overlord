@@ -235,7 +235,11 @@ export function DesktopApp({
           <List store={store} route={r} caps={caps} usageSwitch />
         </aside>
         <Grip nav={nav} />
-        <main class="main">
+        <main
+          class={
+            at.kind === "session" && nav.details.value?.id === at.id ? "main with-details" : "main"
+          }
+        >
           {!links ? (
             <p class="hint">{hint}</p>
           ) : at.kind !== "session" ? (

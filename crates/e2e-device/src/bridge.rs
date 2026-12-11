@@ -11,7 +11,9 @@
 //!   `{"app":"settings",…}` (answered with a `settings` event, kept in
 //!   memory), `{"app":"scan"}` (there is no camera: it says
 //!   `{"event":"scan"}` on stdout, and whoever runs the bridge answers
-//!   with a `qr` line on stdin), and the pasteboard's `{"app":"copy",
+//!   with a `qr` line on stdin), `{"app":"pair_code","code"}` (the Mac
+//!   app's pasted code: given to the engine as a scan, with `--name` as
+//!   the default device name), and the pasteboard's `{"app":"copy",
 //!   "text"}` and `{"app":"paste"}` (answered `{"event":"paste","text"}`;
 //!   a clipboard of its own, in memory, never the desktop's); and
 //!   `{"app":"haptic"}`, dropped (no haptics here; the page sends it only
@@ -131,6 +133,8 @@ enum ShellMessage {
     },
     Copy(String),
     Paste,
+    /// The Mac app's pasted pairing code (a scan without a camera).
+    PairCode(String),
     /// The iOS shell's haptics: nothing to play here, dropped.
     Haptic,
 }
@@ -145,6 +149,9 @@ fn shell_message(text: &str) -> Option<ShellMessage> {
         }),
         "copy" => Some(ShellMessage::Copy(v["text"].as_str()?.to_string())),
         "paste" => Some(ShellMessage::Paste),
+        "pair_code" => Some(ShellMessage::PairCode(
+            v["code"].as_str()?.trim().to_string(),
+        )),
         "haptic" => Some(ShellMessage::Haptic),
         _ => None,
     }
@@ -245,6 +252,7 @@ impl Bridge {
             settings: Arc::default(),
             clipboard: Arc::default(),
             origins: Arc::new(o.origins.clone()),
+            name: Arc::new(o.name.clone()),
             events: ev_tx,
             next: Arc::default(),
         };
@@ -308,6 +316,8 @@ struct Shared {
     /// The pasteboard's stand-in.
     clipboard: Arc<Mutex<String>>,
     origins: Arc<Vec<String>>,
+    /// The device name a pasted code is offered with.
+    name: Arc<String>,
     events: mpsc::UnboundedSender<Value>,
     next: Arc<Mutex<u64>>,
 }
@@ -422,6 +432,7 @@ impl Shared {
                 let text = self.clipboard.lock().unwrap().clone();
                 self.reply(json!({"event": "paste", "text": text}).to_string());
             }
+            Some(ShellMessage::PairCode(code)) => self.engine.scanned(code, self.name.to_string()),
             Some(ShellMessage::Haptic) => {}
             None => self.engine.page_message(text.to_string()),
         }
@@ -491,6 +502,11 @@ mod tests {
             shell_message(r#"{"app":"copy","text":"hi"}"#),
             Some(ShellMessage::Copy("hi".into()))
         );
+        assert_eq!(
+            shell_message(r#"{"app":"pair_code","code":" RLORD1:abc\n"}"#),
+            Some(ShellMessage::PairCode("RLORD1:abc".into()))
+        );
+        assert_eq!(shell_message(r#"{"app":"pair_code"}"#), None);
         assert_eq!(
             shell_message(r#"{"app":"paste"}"#),
             Some(ShellMessage::Paste)

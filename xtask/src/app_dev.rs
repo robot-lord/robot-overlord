@@ -99,7 +99,16 @@ pub fn dev(root: &Path, args: &[String]) -> Result<()> {
     };
     let page = page_url(page_port);
     let state = cmd::TempDir::new_in(&root.join("target"), "app-device")?;
-    let mut bridge = DeviceBridge::start(root, state.path(), &qr, Some(&page_origin(page_port)))?;
+    // The Mac page offers this computer's name for the device, as the app
+    // offers the Mac's.
+    let name = (which == Page::Mac).then(computer_name);
+    let mut bridge = DeviceBridge::start(
+        root,
+        state.path(),
+        Some(&qr),
+        name.as_deref(),
+        Some(&page_origin(page_port)),
+    )?;
 
     // The page, built once (and checked), then rebuilt on change.
     let _servers = serve(&ui, which, bridge.port, page_port, true)?;
@@ -287,7 +296,7 @@ pub fn test_e2e(root: &Path, args: &[String]) -> Result<()> {
 fn node_run(root: &Path, ui: &Path, stack: &mut Stack, file: &str) -> Result<()> {
     let qr = stack.pairing_code()?;
     let state = cmd::TempDir::new_in(&root.join("target"), "app-device")?;
-    let mut bridge = DeviceBridge::start(root, state.path(), &qr, None)?;
+    let mut bridge = DeviceBridge::start(root, state.path(), Some(&qr), None, None)?;
     let mut c = web::tool(ui, "vitest")?;
     c.args([
         "run",
@@ -304,12 +313,20 @@ fn node_run(root: &Path, ui: &Path, stack: &mut Stack, file: &str) -> Result<()>
 }
 
 /// The Mac app's remote page in headless Chromium (`playwright.mac.config.ts`)
-/// over a newly paired bridge that takes only that page's origin.
+/// over a bridge that takes only that page's origin. The bridge isn't given
+/// the pairing code: the page pastes it (`RLORD_MAC_QR`), as in the app.
 fn browser_run(root: &Path, ui: &Path, stack: &mut Stack) -> Result<()> {
     let qr = stack.pairing_code()?;
     let page_port = free_port()?;
     let state = cmd::TempDir::new_in(&root.join("target"), "app-device")?;
-    let mut bridge = DeviceBridge::start(root, state.path(), &qr, Some(&page_origin(page_port)))?;
+    let name = computer_name();
+    let mut bridge = DeviceBridge::start(
+        root,
+        state.path(),
+        None,
+        Some(&name),
+        Some(&page_origin(page_port)),
+    )?;
     let result = (|| {
         let _servers = serve(ui, Page::Mac, bridge.port, page_port, false)?;
         wait_listening(page_port)?;
@@ -320,6 +337,8 @@ fn browser_run(root: &Path, ui: &Path, stack: &mut Stack) -> Result<()> {
             format!("{}{}", page_url(page_port), Page::Mac.html()),
         )
         .env("RLORD_STACK_CONTROL", &stack.control)
+        .env("RLORD_MAC_QR", &qr)
+        .env("RLORD_MAC_NAME", &name)
         .env("RLORD_MAC_SHOTS", root.join("target/web-e2e/mac-shots"));
         run(&mut c).context("the Mac app's remote page's browser tests failed")
     })();
@@ -373,12 +392,13 @@ impl DeviceBridge {
     pub(crate) fn start(
         root: &Path,
         state: &Path,
-        qr: &str,
+        qr: Option<&str>,
+        name: Option<&str>,
         origin: Option<&str>,
     ) -> Result<DeviceBridge> {
         let bin = root.join("target/debug/rlord-device");
         let mut child = Command::new(&bin)
-            .args(bridge_args(state, qr, origin))
+            .args(bridge_args(state, qr, name, origin))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -461,20 +481,43 @@ impl Drop for Reaped {
     }
 }
 
-fn bridge_args(state: &Path, qr: &str, origin: Option<&str>) -> Vec<String> {
+fn bridge_args(
+    state: &Path,
+    qr: Option<&str>,
+    name: Option<&str>,
+    origin: Option<&str>,
+) -> Vec<String> {
     let mut a = vec![
         "bridge".to_string(),
         "--state".into(),
         state.to_string_lossy().into_owned(),
         "--port".into(),
         "0".into(),
-        "--qr".into(),
-        qr.to_string(),
     ];
+    if let Some(q) = qr {
+        a.extend(["--qr".into(), q.to_string()]);
+    }
+    if let Some(n) = name {
+        a.extend(["--name".into(), n.to_string()]);
+    }
     if let Some(o) = origin {
         a.extend(["--origin".into(), o.to_string()]);
     }
     a
+}
+
+/// This computer's name, as the Mac app offers it for the device (macOS's
+/// computer name; else the host name; else a plain word).
+fn computer_name() -> String {
+    let said = |c: &mut Command| {
+        cmd::output(c)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    said(Command::new("scutil").args(["--get", "ComputerName"]))
+        .or_else(|| said(&mut Command::new("hostname")))
+        .unwrap_or_else(|| "this computer".to_string())
 }
 
 /// The bridge's `ready` line: its URL and port.
@@ -522,7 +565,12 @@ mod tests {
 
     #[test]
     fn the_bridge_is_started_with_the_code_and_the_page_origin() {
-        let a = bridge_args(Path::new("/s"), "RLORD1:q", Some("http://127.0.0.1:5"));
+        let a = bridge_args(
+            Path::new("/s"),
+            Some("RLORD1:q"),
+            Some("my Mac"),
+            Some("http://127.0.0.1:5"),
+        );
         assert_eq!(
             a,
             [
@@ -533,11 +581,16 @@ mod tests {
                 "0",
                 "--qr",
                 "RLORD1:q",
+                "--name",
+                "my Mac",
                 "--origin",
                 "http://127.0.0.1:5"
             ]
         );
-        assert!(!bridge_args(Path::new("/s"), "q", None).contains(&"--origin".to_string()));
+        let bare = bridge_args(Path::new("/s"), None, None, None);
+        for flag in ["--qr", "--name", "--origin"] {
+            assert!(!bare.contains(&flag.to_string()), "{flag}");
+        }
     }
 
     #[test]

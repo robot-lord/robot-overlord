@@ -175,7 +175,7 @@ async fn a_phone_leaves_by_itself() {
     assert!(
         c["detail"]
             .as_str()
-            .is_some_and(|d| d.contains("has removed this phone")),
+            .is_some_and(|d| d.contains("has removed this device")),
         "the host's answer came: {c}"
     );
     assert!(rlord_e2e_client::store::host_files(dir.path()).is_empty());

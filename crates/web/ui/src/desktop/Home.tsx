@@ -38,11 +38,33 @@ function Waiting({ title, rows, store }: { title: string; rows: Row[]; store: St
   );
 }
 
-/** This page: notifications, and the keys the browser keeps (round 4). */
+/**
+ * This page: notifications, and the keys the browser keeps (round 4). In
+ * the Mac app only the notifications' switch, in the app's words: the app
+ * keeps no browser keys, and its notifications are macOS's.
+ */
 function Calls({ nav }: { nav: Nav }) {
   const a = nav.alerts;
   const on = a.notifyOn.value;
   const denied = a.permission.value === "denied";
+  if (a.inApp) {
+    return (
+      <section class="calls">
+        <p>
+          <button type="button" class="notify" onClick={() => void nav.toggleNotify()}>
+            {on ? "Notifications on: turn off" : "Notify me when a session needs you"}
+          </button>{" "}
+          <span class="dim">
+            {denied
+              ? "macOS blocks them: allow rlord in System Settings, Notifications."
+              : on
+                ? "While the window is closed or behind another, once per session that starts needing you."
+                : "Off unless you turn them on."}
+          </span>
+        </p>
+      </section>
+    );
+  }
   return (
     <section class="calls">
       <h2>This page</h2>
@@ -56,9 +78,7 @@ function Calls({ nav }: { nav: Nav }) {
             </button>{" "}
             <span class="dim">
               {denied
-                ? a.inApp
-                  ? "macOS blocks them: allow rlord in System Settings, Notifications."
-                  : "The browser blocks them for this page: allow them in its site settings."
+                ? "The browser blocks them for this page: allow them in its site settings."
                 : on
                   ? "While the page is away, once per session that starts needing you."
                   : "Off unless you turn them on."}

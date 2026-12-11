@@ -2,10 +2,13 @@
 // device's bridge) in headless Chromium, under the app page's policy
 // (`style-src 'self'`, `connect-src` the dev bridge only), against the
 // loopback host through the real relay. `cargo xtask app test-e2e` starts
-// the host and a bridge handed a fresh pairing code; the host confirms
-// pairings by itself. One page through the steps: pair, the list with the
-// host's keys and theme, a session's details, a group renamed, the
-// overlord's pane typed into. Screenshots into target/web-e2e/mac-shots.
+// the host and a bridge, and hands the test a fresh pairing code
+// (`RLORD_MAC_QR`) to paste, as the app's user does; the host confirms
+// pairings by itself. A stand-in for the app's shell (`rlordShell`) is
+// there, so the page looks as it does in the app. One page through the
+// steps: pair, the list with the host's keys and theme, a session's
+// details, a group renamed, the overlord's pane typed into. Screenshots
+// into target/web-e2e/mac-shots.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,6 +58,25 @@ let page: Page;
 
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage();
+  // The app's shell (desktop/shell.ts): settings answered, the rest kept.
+  await page.addInitScript(() => {
+    const w = window as unknown as { webkit?: { messageHandlers?: Record<string, unknown> } };
+    w.webkit = {
+      ...w.webkit,
+      messageHandlers: {
+        ...w.webkit?.messageHandlers,
+        rlordShell: {
+          postMessage(text: string) {
+            const m = JSON.parse(text) as { type: string };
+            if (m.type === "settings" || m.type === "notify.ask") {
+              return Promise.resolve({ platform: "macos", keys: "all", notify: "default" });
+            }
+            return Promise.resolve(null);
+          },
+        },
+      },
+    };
+  });
   // What the page's policy refuses (`style-src-elem`: a <style> element;
   // `style-src-attr`: a style attribute).
   await page.addInitScript(() => {
@@ -72,10 +94,18 @@ test.afterAll(async () => {
 
 test("pairs, then shows the host's list in its keys and theme", async () => {
   await page.goto(env("RLORD_MAC_URL"));
-  // The bridge was handed the code: the page asks for a name.
+  // The code, pasted (`rlord relay pair --text` on the host printed it).
   await expect(page.getByRole("heading", { name: "Pair with another computer" })).toBeVisible();
+  const code = page.getByRole("textbox", { name: "Pairing code" });
+  await expect(code).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pair" })).toBeDisabled();
+  await shot(page, "mac-pair-code");
+  await code.fill(env("RLORD_MAC_QR"));
+  await page.getByRole("button", { name: "Pair" }).click();
+  // The name offered is this computer's, as the app offers the Mac's.
   const name = page.getByRole("textbox", { name: "A name for this Mac" });
   await expect(name).toBeVisible();
+  await expect(name).toHaveValue(env("RLORD_MAC_NAME"));
   await shot(page, "mac-pair-name");
   await name.fill("e2e mac browser");
   await page.getByRole("button", { name: "Continue" }).click();
@@ -94,6 +124,8 @@ test("pairs, then shows the host's list in its keys and theme", async () => {
   await expect(menu.getByRole("button", { name: "Code folder" })).toBeVisible();
   await expect(menu.getByRole("button", { name: "Keys" })).toBeVisible();
   await expect(menu.getByRole("button", { name: /Devices/ })).toHaveCount(0);
+  // In the app, the empty screen's block is the notifications switch alone.
+  await expect(page.locator(".calls")).not.toContainText("This page");
   await shot(page, "mac-list");
 });
 
@@ -105,6 +137,12 @@ test("a session's details panel", async () => {
   await expect(panel).toBeVisible();
   await expect(panel.locator(".card-status")).not.toBeEmpty();
   await expect(panel.locator(".card")).toContainText("#tui");
+  // What the pane says while it isn't running sits left of the panel.
+  const note = page.locator(".main .pane-note .not-running");
+  if (await note.isVisible()) {
+    const [n, p] = [await note.boundingBox(), await panel.boundingBox()];
+    expect(n && p && n.x + n.width <= p.x).toBe(true);
+  }
   await shot(page, "mac-details");
   // Its events, then Escape inside it closes it.
   await panel.getByRole("tab", { name: "Events" }).click();

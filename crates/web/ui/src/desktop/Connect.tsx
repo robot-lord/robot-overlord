@@ -4,9 +4,10 @@
 // that computer), and a host too old for this page. Desktop-styled; the
 // phone's screens are views/Phone.tsx's.
 //
-// How a code reaches the engine is the shell's (`scan`): the Mac app takes
-// it pasted (round D of docs/working/mac-app.md), the dev bridge asks the
-// host stack for a fresh one.
+// The code is pasted (`rlord relay pair --text` on the host prints it):
+// the page hands it to the shell (`pair_code`), which gives it to the
+// engine with this Mac's name as the default device name. The Mac has no
+// camera to scan with (docs/working/mac-app.md, call 5).
 
 import { useState } from "preact/hooks";
 import { deviceName, NAME_MAX, type Phone, relayName, spaced } from "../phone";
@@ -57,20 +58,7 @@ export function Pairing({ phone, send }: { phone: Phone; send: Send }) {
   switch (p.kind) {
     case "start":
     case "done":
-      body = (
-        <>
-          <p>
-            On the computer you want to reach, run <code>rlord relay pair --text</code> (or open
-            Devices in rlord there), then pair with the code it shows.
-          </p>
-          {p.kind === "start" && p.reason && <p class="err">{p.reason}</p>}
-          <div class="buttons">
-            <button type="button" class="primary" onClick={() => send({ app: "scan" })}>
-              Pair
-            </button>
-          </div>
-        </>
-      );
+      body = <CodeStep reason={p.kind === "start" ? p.reason : null} send={send} />;
       break;
     case "scanned":
       body = <NameStep relay={p.relay} name={p.name} send={send} cancel={cancel} />;
@@ -109,6 +97,42 @@ export function Pairing({ phone, send }: { phone: Phone; send: Send }) {
       <h1>Pair with another computer</h1>
       {body}
     </section>
+  );
+}
+
+/** A code (`RLORD1:…`) pasted in: the first step. */
+function CodeStep({ reason, send }: { reason: string | null; send: Send }) {
+  const [code, setCode] = useState("");
+  const c = code.trim();
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (c) send({ app: "pair_code", code: c });
+      }}
+    >
+      <p>
+        On the computer you want to reach, run <code>rlord relay pair --text</code> (or open
+        Devices in rlord there), and paste the code it shows.
+      </p>
+      {reason && <p class="err">{reason}</p>}
+      <label class="field">
+        <span class="field-name">Pairing code</span>
+        <input
+          type="text"
+          value={code}
+          placeholder="RLORD1:…"
+          spellcheck={false}
+          autocomplete="off"
+          onInput={(e) => setCode(e.currentTarget.value)}
+        />
+      </label>
+      <div class="buttons">
+        <button type="submit" class="primary" disabled={!c}>
+          Pair
+        </button>
+      </div>
+    </form>
   );
 }
 

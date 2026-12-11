@@ -1036,7 +1036,7 @@ impl Machine {
         self.forget();
         self.stop = Some(Stop::Revoked);
         self.stop_detail = Some(format!(
-            "this phone is no longer paired with {}; pair again to use it",
+            "this device is no longer paired with {}; pair again to use it",
             name.as_deref().unwrap_or("that computer")
         ));
         if self.bg.is_some() {
@@ -2040,7 +2040,7 @@ impl Machine {
         if self.rec.is_some() {
             return self.pairing_ev(json!({
                 "event": "pairing", "state": "failed",
-                "reason": "this phone is paired already; unpair it first",
+                "reason": "this device is paired already; unpair it first",
             }));
         }
         let Ok(qr) = QrPayload::decode(&qr) else {
@@ -2151,7 +2151,7 @@ impl Machine {
                 self.pairing_ev(json!({"event": "pairing", "state": "waiting", "code": code}));
             }
             Some("done") => self.pair_done(&v),
-            _ => self.fail_pairing("rejected", "the computer did not confirm this phone"),
+            _ => self.fail_pairing("rejected", "the computer did not confirm this device"),
         }
     }
 
@@ -2241,11 +2241,11 @@ impl Machine {
         self.stop = None;
         self.stop_detail = Some(if left {
             format!(
-                "unpaired: {} has removed this phone",
+                "unpaired: {} has removed this device",
                 name.as_deref().unwrap_or("the computer")
             )
         } else {
-            "unpaired here; also revoke this phone on the computer (Devices)".into()
+            "unpaired here; also revoke this device on the computer (Devices)".into()
         });
         // (The detail stays until a pairing starts.)
         self.emit_conn(true);

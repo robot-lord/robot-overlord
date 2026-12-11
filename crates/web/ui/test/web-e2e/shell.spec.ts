@@ -78,9 +78,14 @@ test("the badge, notifications through the shell, and a click that opens the ses
   await expect.poll(async () => (await sent(page, "settings")).length).toBeGreaterThan(0);
   await expect.poll(() => lastBadge(page)).toBe(0);
 
-  // Every key is the page's: no Keyboard Lock, a line on what the app keeps.
+  // Every key is the page's: no Keyboard Lock. The empty screen's block is
+  // the app's notifications switch alone: no "This page", no browser keys.
   const calls = page.locator(".calls");
-  await expect(calls.locator(".kept")).toContainText("This app keeps Cmd-Q, Cmd-W");
+  await expect(
+    calls.getByRole("button", { name: "Notify me when a session needs you" }),
+  ).toBeVisible();
+  await expect(calls).not.toContainText("This page");
+  await expect(calls.locator(".kept")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Keys to the agent" })).toHaveCount(0);
   await page.keyboard.press("Alt+k");
   await page.keyboard.type("keys to the agent");

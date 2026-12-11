@@ -76,7 +76,7 @@ describe("pairing", () => {
     expect(shown(rejected)).toBe("pair");
     expect(rejected.pairing.value).toEqual({
       kind: "start",
-      reason: "Your computer turned this phone down.",
+      reason: "Your computer turned this device down.",
     });
     const failed = run([
       { event: "conn", state: "unpaired" },
@@ -97,7 +97,7 @@ describe("pairing", () => {
     expect(shown(p)).toBe("pair");
     expect(p.pairing.value).toEqual({
       kind: "start",
-      reason: "This phone is no longer paired with laptop. Pair it again to use it.",
+      reason: "This device is no longer paired with laptop. Pair it again to use it.",
     });
   });
 
