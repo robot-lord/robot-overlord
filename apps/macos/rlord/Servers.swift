@@ -5,7 +5,8 @@
 // while the app does, so the Dock's badge and notifications cover all of
 // them; this Mac's starts when first shown (looking it up starts its
 // plugin). What the app keeps: `servers.json` in its own folder (the
-// chosen server, each remote's id and name).
+// chosen server, each remote's id and name, and whether that computer
+// unpaired this Mac).
 
 import AppKit
 
@@ -28,6 +29,23 @@ enum AppData {
 struct RemoteInfo: Codable, Equatable {
     var id: String
     var name: String
+    /// That computer unpaired or revoked this Mac from its side: kept,
+    /// with "Pair again" and "Remove" in place of its page (the user's
+    /// call), until the user picks one.
+    var unpaired = false
+
+    init(id: String, name: String, unpaired: Bool = false) {
+        self.id = id
+        self.name = name
+        self.unpaired = unpaired
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        unpaired = try c.decodeIfPresent(Bool.self, forKey: .unpaired) ?? false
+    }
 }
 
 /// What `servers.json` keeps.
@@ -81,6 +99,9 @@ protocol RemoteTarget: TargetMode {
     func scan(_ code: String)
     /// Ask the computer to forget this Mac; its `conn` then says `unpaired`.
     func unpair()
+    /// That computer no longer accepts this Mac: the engine and page stop,
+    /// and the window shows the unpaired screen (`Screen.unpaired`).
+    func showUnpaired(_ name: String)
     /// Everything of this remote goes: its engine, files, keys and data store.
     func forget()
 }
@@ -96,10 +117,15 @@ final class Servers: NSObject, NSMenuDelegate {
     private var remotes: [String: RemoteTarget] = [:]
     /// A remote being paired: not in the list until its engine says it is.
     private(set) var pairing: String?
-    /// Remotes seen paired since launch, or unpaired by the user: only
-    /// these are dropped when their engine says `unpaired` (never one whose
-    /// files merely failed to open).
+    /// The unpaired remote that pairing replaces once it succeeds ("Pair
+    /// again"): it takes that one's place in the list.
+    private(set) var replacing: String?
+    /// Remotes seen paired since launch: only these are marked unpaired
+    /// when their engine says `unpaired` (never one whose files merely
+    /// failed to open).
     private var known: Set<String> = []
+    /// Remotes the user unpaired from the menu: dropped, not kept.
+    private var leaving: Set<String> = []
     /// `[mac] hotkey` from local mode's look-up.
     var onHotkey: ((String?) -> Void)?
     /// The environment local mode runs rlord with (nil: the login shell's).
@@ -169,19 +195,38 @@ final class Servers: NSObject, NSMenuDelegate {
             self.conn(r, c)
         }
         remotes[id] = r
-        r.start()
+        // One unpaired from its side stays so (no engine, no page) until
+        // the user pairs again or removes it.
+        if let info = list.remotes.first(where: { $0.id == id }), info.unpaired {
+            r.showUnpaired(info.name)
+        } else {
+            r.start()
+        }
         return r
+    }
+
+    /// The window's and menu's name for a server: a pairing in progress is
+    /// "Pairing…", or the name of the computer it pairs again.
+    func name(_ t: Target) -> String {
+        if let p = pairing, t == .remote(p) {
+            return replacing.flatMap { r in list.remotes.first { $0.id == r }?.name } ?? "Pairing…"
+        }
+        return list.name(t)
     }
 
     /// The user's choice in the Server menu: the one way a pairing left
     /// before it finished is dropped (a notification's click, or another
     /// remote going, keeps it, under "Pairing…").
     func choose(_ t: Target) {
-        if let p = pairing, t != .remote(p) {
-            pairing = nil
-            remotes.removeValue(forKey: p)?.forget()
-        }
+        if let p = pairing, t != .remote(p) { dropPairing(p) }
         show(t)
+    }
+
+    /// A pairing left before it finished goes, its files with it.
+    private func dropPairing(_ p: String) {
+        pairing = nil
+        replacing = nil
+        remotes.removeValue(forKey: p)?.forget()
     }
 
     func show(_ t: Target) {
@@ -190,17 +235,42 @@ final class Servers: NSObject, NSMenuDelegate {
             list.chosen = t.key
             list.save(listFile)
         }
-        window.show(mode(t), server: list.name(t))
+        window.show(mode(t), server: name(t))
     }
 
     /// "Pair with Another Computer…": a new remote's page, which asks for
     /// the code (`code`: given at once, a test's launch argument).
     func pairNew(code: String? = nil) {
+        if let p = pairing, replacing != nil { dropPairing(p) }
         if let p = pairing, let r = remotes[p] {
             show(.remote(p))
             if let code { r.scan(code) }
             return
         }
+        startPairing(code: code)
+    }
+
+    /// The unpaired screen's "Pair again": a new pairing by code, under
+    /// that computer's name; once paired it replaces the old entry, whose
+    /// files, keys and data store go.
+    func pairAgain(_ id: String) {
+        guard list.remotes.contains(where: { $0.id == id && $0.unpaired }) else { return }
+        if let p = pairing {
+            if replacing == id, remotes[p] != nil { return show(.remote(p)) }
+            dropPairing(p)
+        }
+        replacing = id
+        startPairing(code: nil)
+    }
+
+    /// The unpaired screen's "Remove": it goes, as an unpaired one does.
+    func remove(_ id: String) {
+        guard list.remotes.contains(where: { $0.id == id && $0.unpaired }) else { return }
+        if replacing == id, let p = pairing { dropPairing(p) }
+        drop(id)
+    }
+
+    private func startPairing(code: String?) {
         let id = UUID().uuidString
         pairing = id
         let r = remote(id)
@@ -210,7 +280,7 @@ final class Servers: NSObject, NSMenuDelegate {
 
     /// "Unpair …": the shown computer, after the user confirms.
     func unpairShown() {
-        guard case .remote(let id) = shown, let r = remotes[id] else { return }
+        guard case .remote(let id) = shown, remotes[id] != nil else { return }
         let alert = NSAlert()
         alert.messageText = "Unpair \(list.name(shown))?"
         alert.informativeText = "This Mac forgets that computer and asks it to forget this Mac. If that computer is offline, revoke this Mac there too. To use it again, pair again."
@@ -218,15 +288,20 @@ final class Servers: NSObject, NSMenuDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window.window) { [weak self] resp in
             guard resp == .alertFirstButtonReturn else { return }
-            MainActor.assumeIsolated {
-                self?.known.insert(id)
-                r.unpair()
-                // The engine says `unpaired` once the computer answered (or
-                // at once when it isn't reachable); a few seconds at most.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                    MainActor.assumeIsolated { self?.drop(id) }
-                }
-            }
+            MainActor.assumeIsolated { self?.unpairConfirmed(id) }
+        }
+    }
+
+    /// The user confirmed Unpair: the computer is asked to forget this Mac,
+    /// and it goes from the list (never kept as unpaired).
+    func unpairConfirmed(_ id: String) {
+        guard let r = remotes[id] else { return }
+        leaving.insert(id)
+        r.unpair()
+        // The engine says `unpaired` once the computer answered (or at
+        // once when it isn't reachable); a few seconds at most.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            MainActor.assumeIsolated { self?.drop(id) }
         }
     }
 
@@ -234,6 +309,7 @@ final class Servers: NSObject, NSMenuDelegate {
     private func drop(_ id: String) {
         guard let r = remotes.removeValue(forKey: id) else { return }
         r.forget()
+        leaving.remove(id)
         list.remotes.removeAll { $0.id == id }
         if pairing == id { pairing = nil }
         if shown == .remote(id) {
@@ -248,11 +324,18 @@ final class Servers: NSObject, NSMenuDelegate {
     /// What a remote's engine said about its computer.
     private func conn(_ r: RemoteTarget, _ c: ConnInfo) {
         let listed = list.remotes.firstIndex { $0.id == r.id }
-        if c.state == "revoked", listed != nil {
-            // The computer removed this Mac (`rlord relay revoke`): the
-            // engine has already forgotten it, so it goes as an unpaired
-            // one does.
+        let gone = c.state == "revoked" || (c.state == "unpaired" && known.contains(r.id))
+        if gone, listed != nil, leaving.contains(r.id) {
+            // The user's Unpair: it goes.
             drop(r.id)
+        } else if gone, let i = listed {
+            // That computer revoked or unpaired this Mac from its side (the
+            // engine has forgotten it): kept, marked, until the user pairs
+            // again or removes it.
+            known.remove(r.id)
+            list.remotes[i].unpaired = true
+            list.save(listFile)
+            r.showUnpaired(list.remotes[i].name)
         } else if c.paired, let host = c.host {
             known.insert(r.id)
             if let i = listed {
@@ -260,17 +343,27 @@ final class Servers: NSObject, NSMenuDelegate {
                     list.remotes[i].name = host
                     list.save(listFile)
                 }
+            } else if pairing == r.id, let old = replacing,
+                      let i = list.remotes.firstIndex(where: { $0.id == old })
+            {
+                // Paired again: in the old entry's place, which goes.
+                pairing = nil
+                replacing = nil
+                remotes.removeValue(forKey: old)?.forget()
+                list.remotes[i] = RemoteInfo(id: r.id, name: host)
+                if shown == .remote(r.id) || list.chosen == old { list.chosen = r.id }
+                list.save(listFile)
             } else {
                 // Paired just now.
                 list.remotes.append(RemoteInfo(id: r.id, name: host))
-                if pairing == r.id { pairing = nil }
+                if pairing == r.id {
+                    pairing = nil
+                    replacing = nil
+                }
                 if shown == .remote(r.id) { list.chosen = r.id }
                 list.save(listFile)
             }
             if shown == .remote(r.id) { window.server = host }
-        } else if c.state == "unpaired", listed != nil, known.contains(r.id) {
-            // Unpaired (here, or the computer removed it as it left).
-            drop(r.id)
         }
     }
 
@@ -295,13 +388,13 @@ final class Servers: NSObject, NSMenuDelegate {
             menu.addItem(i)
         }
         add("This Mac", .local)
-        for r in list.remotes { add(r.name, .remote(r.id)) }
+        for r in list.remotes { add(r.unpaired ? "\(r.name) (unpaired)" : r.name, .remote(r.id)) }
         if let p = pairing { add("Pairing…", .remote(p)) }
         menu.addItem(.separator())
         let pair = NSMenuItem(title: "Pair with Another Computer…", action: #selector(pairItem), keyEquivalent: "")
         pair.target = self
         menu.addItem(pair)
-        if case .remote(let id) = shown, list.remotes.contains(where: { $0.id == id }) {
+        if case .remote(let id) = shown, list.remotes.contains(where: { $0.id == id && !$0.unpaired }) {
             let un = NSMenuItem(
                 title: "Unpair \(list.name(shown))…", action: #selector(unpairItem), keyEquivalent: "")
             un.target = self

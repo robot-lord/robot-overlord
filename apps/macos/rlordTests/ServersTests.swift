@@ -1,6 +1,7 @@
 // The server list's choices with stand-in remotes (no engine, no page):
-// which pairing survives what, what a revoked computer leaves, and a
-// notification's route held until the page listens. Never this Mac's
+// which pairing survives what, a computer that unpaired this Mac kept
+// with "Pair again" and "Remove", and a notification's route held until
+// the page listens. Never this Mac's
 // own rlord: no test here shows local mode.
 
 import AppKit
@@ -23,19 +24,21 @@ final class FakeRemote: RemoteTarget {
     var scanned: [String] = []
     var unpairs = 0
     var forgotten = false
+    var started = false
 
     init(id: String, dir: URL) {
         self.id = id
         self.dir = dir
     }
 
-    func start() {}
+    func start() { started = true }
     func stop() {}
     func retry() {}
     func open(route: String) { routes.append(route) }
     func scan(_ code: String) { scanned.append(code) }
     func unpair() { unpairs += 1 }
     func forget() { forgotten = true }
+    func showUnpaired(_ name: String) { screen = .unpaired(name) }
 
     /// The engine's `conn`.
     func say(_ state: String, host: String? = nil) { onConn?(ConnInfo(state: state, host: host)) }
@@ -101,26 +104,127 @@ final class ServersTests: XCTestCase {
         XCTAssertFalse(menuTitles(s).contains("Pairing…"))
     }
 
-    /// A computer that revoked this Mac goes from the list as an unpaired
-    /// one does, its files with it, and the window moves on.
-    func testARevokedComputerIsDropped() throws {
+    /// A computer that revoked or unpaired this Mac from its side stays
+    /// listed, marked unpaired (kept across launches), its page replaced
+    /// by the unpaired screen; nothing of it is wiped.
+    func testAComputerThatUnpairedThisMacIsKept() throws {
+        for state in ["revoked", "unpaired"] {
+            made = [:]
+            let s = servers()
+            s.show(.remote(b))
+            s.show(.remote(a))
+            let ra = try XCTUnwrap(made[a])
+            ra.say("live", host: "studio")
+            XCTAssertTrue(menuTitles(s).contains("Unpair studio…"))
+
+            ra.say(state, host: "studio")
+            XCTAssertFalse(ra.forgotten, state)
+            XCTAssertEqual(ra.screen, .unpaired("studio"), state)
+            XCTAssertEqual(s.list.remotes.map(\.id), [a, b])
+            XCTAssertEqual(s.list.remotes.map(\.unpaired), [true, false])
+            XCTAssertEqual(s.shown, .remote(a))
+            let titles = menuTitles(s)
+            XCTAssertTrue(titles.contains("studio (unpaired)"), "\(titles)")
+            XCTAssertFalse(titles.contains { $0.hasPrefix("Unpair") }, "\(titles)")
+            let saved = ServerList.load(dir.appendingPathComponent("servers.json"))
+            XCTAssertEqual(saved.remotes.map(\.unpaired), [true, false])
+
+            // The next launch: still unpaired, its engine never started.
+            made = [:]
+            let again = Servers(window: MainWindow(), data: dir) { [unowned self] id, folder in
+                let r = FakeRemote(id: id, dir: folder)
+                made[id] = r
+                return r
+            }
+            _ = again.mode(.remote(a))
+            _ = again.mode(.remote(b))
+            XCTAssertEqual(made[a]?.screen, .unpaired("studio"))
+            XCTAssertEqual(made[a]?.started, false)
+            XCTAssertEqual(made[b]?.started, true)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        // Revoked is never paired, whatever host it names.
+        XCTAssertFalse(ConnInfo(state: "revoked", host: "studio").paired)
+    }
+
+    /// An unpaired `conn` before this run saw it paired (its files failed
+    /// to open) marks nothing.
+    func testAnUnpairedEngineNeverSeenPairedIsLeft() throws {
         let s = servers()
-        s.show(.remote(b))
+        s.show(.remote(a))
+        made[a]?.say("unpaired")
+        XCTAssertEqual(s.list.remotes.map(\.unpaired), [false, false])
+        XCTAssertNotEqual(made[a]?.screen, .unpaired("studio"))
+    }
+
+    /// The user's own Unpair (after the confirm) still removes it.
+    func testTheUsersUnpairRemovesIt() throws {
+        let s = servers()
         s.show(.remote(a))
         let ra = try XCTUnwrap(made[a])
         ra.say("live", host: "studio")
-        XCTAssertEqual(s.list.remotes.map(\.id), [a, b])
-
-        ra.say("revoked", host: "studio")
+        s.unpairConfirmed(a)
+        XCTAssertEqual(ra.unpairs, 1)
+        ra.say("unpaired")
         XCTAssertTrue(ra.forgotten)
         XCTAssertEqual(s.list.remotes.map(\.id), [b])
+        XCTAssertFalse(menuTitles(s).contains { $0.hasPrefix("studio") })
+    }
+
+    /// "Pair again": a new pairing under the computer's name; once paired
+    /// it takes the old entry's place, and the old one's files go. Left
+    /// before it finished, the old entry stays unpaired.
+    func testPairAgainReplacesTheEntry() throws {
+        let s = servers()
+        s.show(.remote(a))
+        let ra = try XCTUnwrap(made[a])
+        ra.say("live", host: "studio")
+        ra.say("revoked")
+
+        s.pairAgain(a)
+        let p = try XCTUnwrap(s.pairing)
+        XCTAssertEqual(s.replacing, a)
+        XCTAssertEqual(s.shown, .remote(p))
+        XCTAssertEqual(s.name(.remote(p)), "studio")
+        XCTAssertEqual(s.window.server, "studio")
+        // Left for another server: the pairing goes, the entry stays.
+        s.choose(.remote(b))
+        XCTAssertEqual(made[p]?.forgotten, true)
+        XCTAssertNil(s.replacing)
+        XCTAssertEqual(s.list.remotes.map(\.id), [a, b])
+        XCTAssertFalse(ra.forgotten)
+
+        s.pairAgain(a)
+        let q = try XCTUnwrap(s.pairing)
+        made[q]?.say("live", host: "studio")
+        XCTAssertNil(s.pairing)
+        XCTAssertNil(s.replacing)
+        XCTAssertTrue(ra.forgotten)
+        XCTAssertEqual(s.list.remotes, [RemoteInfo(id: q, name: "studio"), RemoteInfo(id: b, name: "attic")])
+        XCTAssertEqual(s.list.chosen, q)
+        XCTAssertEqual(menuTitles(s).filter { $0.hasPrefix("studio") }, ["studio"])
+        // A plain pairing is still named "Pairing…" until it is paired.
+        s.pairNew()
+        XCTAssertEqual(s.name(.remote(try XCTUnwrap(s.pairing))), "Pairing…")
+    }
+
+    /// "Remove": it goes as the user's Unpair does, with no engine to ask.
+    func testRemoveWipesIt() throws {
+        let s = servers()
+        s.show(.remote(a))
+        let ra = try XCTUnwrap(made[a])
+        ra.say("live", host: "studio")
+        // Only an unpaired one is removed this way.
+        s.remove(a)
+        XCTAssertFalse(ra.forgotten)
+        ra.say("revoked")
+        s.remove(a)
+        XCTAssertTrue(ra.forgotten)
+        XCTAssertEqual(ra.unpairs, 0)
+        XCTAssertEqual(s.list.remotes.map(\.id), [b])
         XCTAssertEqual(s.shown, .remote(b))
-        XCTAssertFalse(menuTitles(s).contains("studio"))
         let saved = ServerList.load(dir.appendingPathComponent("servers.json"))
         XCTAssertEqual(saved.remotes.map(\.id), [b])
-
-        // Revoked is never paired, whatever host it names.
-        XCTAssertFalse(ConnInfo(state: "revoked", host: "studio").paired)
     }
 
     /// A pairing that is refused (`revoked` before it is listed) isn't

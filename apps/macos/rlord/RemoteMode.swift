@@ -130,7 +130,7 @@ final class RemoteMode: TargetMode {
     var keyScope: String { dir.standardizedFileURL.path }
 
     func start() {
-        guard engine == nil else { return }
+        guard engine == nil, !unpaired else { return }
         // The id names the page's data store: the app makes only UUIDs
         // (`ServerList.load` drops any other), so anything else is refused.
         guard let storeID = UUID(uuidString: id) else {
@@ -178,6 +178,7 @@ final class RemoteMode: TargetMode {
     }
 
     func retry() {
+        guard !unpaired else { return }
         stop()
         screen = .looking
         start()
@@ -199,6 +200,19 @@ final class RemoteMode: TargetMode {
     /// `unpaired`.
     func unpair() {
         engine?.pageMessage(json: #"{"app":"unpair"}"#)
+    }
+
+    /// That computer no longer accepts this Mac (it unpaired or revoked it;
+    /// the engine has forgotten it): no engine or page until the user
+    /// pairs again or removes it, which the window's screen offers.
+    func showUnpaired(_ name: String) {
+        stop()
+        show(.unpaired(name))
+    }
+
+    private var unpaired: Bool {
+        if case .unpaired = screen { return true }
+        return false
     }
 
     /// Everything of this remote goes: the engine, its files and keys, the

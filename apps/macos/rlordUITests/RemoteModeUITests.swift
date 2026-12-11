@@ -1,7 +1,8 @@
 // Remote mode end to end as a user drives it, against the loopback host
 // `cargo xtask app test-mac` starts beside the demo (it confirms pairings
 // by itself): Server, Pair with Another Computer, a pasted code, this
-// Mac's name offered, the host's list, switching servers, and unpairing
+// Mac's name offered, the host's list, switching servers, the host
+// revoking this Mac (kept, unpaired, with "Pair again"), and unpairing
 // after the confirm. The app's files go to a fresh folder per test
 // (`RLORD_MAC_DATA`). Screenshots of the real window go to
 // `target/web-e2e/mac-shots` (`RLORD_SHOTS`).
@@ -86,6 +87,24 @@ final class RemoteModeUITests: XCTestCase {
         XCTAssertTrue(e.waitForExistence(timeout: timeout), what)
     }
 
+    /// Pairing by paste on the page: the code, Pair, the name offered,
+    /// Continue, then the host's list.
+    func pairByPaste(_ name: String) throws {
+        let code = web.textFields.firstMatch
+        wait(code, "the pairing code field")
+        let qr = try XCTUnwrap(try host("pair")["qr"] as? String)
+        code.click()
+        code.typeText(qr)
+        web.buttons["Pair"].click()
+        let field = web.textFields.firstMatch
+        let offered = NSPredicate(format: "value == %@", name)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: offered, evaluatedWith: field)], timeout: 30), .completed,
+            "the name offered isn't this Mac's (\(name))")
+        web.buttons["Continue"].click()
+        wait(web.staticTexts["fixture session 0"].firstMatch, "the host's list", 60)
+    }
+
     func testPairByPasteSwitchAndUnpair() throws {
         launch()
         // This Mac first: its own list.
@@ -125,6 +144,28 @@ final class RemoteModeUITests: XCTestCase {
         wait(web.staticTexts["flaky-login-test"].firstMatch, "this Mac's list again")
         server(remote)
         wait(web.staticTexts["fixture session 0"].firstMatch, "the host's list again")
+
+        // The host revokes this Mac: kept, marked unpaired, its screen in
+        // place of the page.
+        let devices = ((try host("status")["status"] as? [String: Any])?["devices"] as? [[String: Any]]) ?? []
+        for d in devices where d["name"] as? String == name {
+            let id = try XCTUnwrap(d["id"] as? String)
+            _ = try host("rpc relay.revoke {\"device\":\"\(id)\"}")
+        }
+        let gone = app.staticTexts["screen.unpaired"]
+        wait(gone, "the unpaired screen", 60)
+        XCTAssertEqual(gone.value as? String ?? gone.label, "\(remote) no longer accepts this Mac.")
+        shot("mac-app-unpaired")
+        let marked = serverItems()
+        XCTAssertTrue(marked.contains("\(remote) (unpaired)"), "\(marked)")
+        XCTAssertFalse(marked.contains("Unpair \(remote)…"), "\(marked)")
+
+        // Pair again, by a new code: it takes the old one's place.
+        app.buttons["screen.pairAgain"].click()
+        try pairByPaste(name)
+        let again = serverItems()
+        XCTAssertTrue(again.contains(remote), "\(again)")
+        XCTAssertFalse(again.contains("\(remote) (unpaired)"), "\(again)")
 
         // Unpair, after the confirm: the menu forgets it, this Mac shows.
         server("Unpair \(remote)…")

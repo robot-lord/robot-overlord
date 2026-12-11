@@ -4,8 +4,10 @@
 // overlord; it confirms pairings by itself): the engine with this Mac's
 // enclave keys, the bundled page, a code pasted into it, the name offered
 // as this Mac's, the host's list, the overlord's pane, a relay restart,
-// and unpairing. The same flow as rlordUITests' remote test, without the
-// accessibility automation, so it runs on every `test-mac`.
+// and unpairing; then, through the server list, the host revoking this
+// Mac (kept, unpaired) and "Pair again" replacing it. The same flows as
+// rlordUITests' remote test, without the accessibility automation, so
+// they run on every `test-mac`.
 
 import AppKit
 import WebKit
@@ -212,5 +214,85 @@ final class LiveRemoteTests: XCTestCase {
         // Forgotten here: its keys leave the keychain.
         mode.forget()
         XCTAssertFalse(MacKeys.scopes().contains(scope))
+    }
+
+    /// The page's pairing by paste: a fresh code, Pair, then Continue on
+    /// the name offered.
+    func pairThroughPage() async throws {
+        try await until("the pairing screen") {
+            try await self.js("return !!document.querySelector('input[placeholder^=\"RLORD1\"]')") as? Bool == true
+        }
+        try await fill("Pairing code", try await HostStack.pairingCode())
+        try await click("Pair")
+        try await until("the name step") {
+            try await self.js("""
+                return !![...document.querySelectorAll('label.field')]
+                  .find((l) => l.textContent.includes('A name for this Mac'))
+                """) as? Bool == true
+        }
+        try await click("Continue")
+    }
+
+    /// The host revokes this Mac: the server list keeps it, marked
+    /// unpaired, its page replaced by the unpaired screen. "Pair again"
+    /// pairs by code under its name and takes its place; the old one's
+    /// folder and keys go.
+    func testARevokedComputerStaysUntilPairedAgain() async throws {
+        _ = try HostStack.require()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("rlord-servers-\(UUID().uuidString)")
+        window = MainWindow()
+        let name = "live servers mac \(Int.random(in: 1000...9999))"
+        let native = self.native
+        let s = Servers(window: window, data: dir) { id, folder in
+            RemoteMode(id: id, dir: folder, deviceName: name, native: native)
+        }
+        defer {
+            for r in s.list.remotes { (s.mode(.remote(r.id)) as? RemoteMode)?.forget() }
+            if let p = s.pairing { (s.mode(.remote(p)) as? RemoteMode)?.forget() }
+        }
+        window.bringForward()
+
+        s.pairNew()
+        mode = try XCTUnwrap(s.mode(s.shown) as? RemoteMode)
+        try await pairThroughPage()
+        try await until("listed") { s.list.remotes.count == 1 && s.pairing == nil }
+        let old = try XCTUnwrap(s.list.remotes.first)
+        let oldMode = try XCTUnwrap(mode)
+        let oldScope = oldMode.keyScope
+        try await until("connected") { try await self.connected() }
+
+        // Revoked on the host (`rlord relay revoke`).
+        let st = try await HostStack.call("status")
+        let devices = ((st["status"] as? [String: Any])?["devices"] as? [[String: Any]]) ?? []
+        let mine = devices.filter { $0["name"] as? String == name }.compactMap { $0["id"] as? String }
+        XCTAssertFalse(mine.isEmpty, "\(devices)")
+        for d in mine {
+            let args = String(data: try JSONSerialization.data(withJSONObject: ["device": d]), encoding: .utf8)!
+            _ = try await HostStack.call("rpc relay.revoke \(args)")
+        }
+        try await until("kept, unpaired", 60) { s.list.remotes.first?.unpaired == true }
+        XCTAssertEqual(oldMode.screen, .unpaired(old.name))
+        XCTAssertNil(oldMode.webView)
+        XCTAssertEqual(s.list.remotes.map(\.id), [old.id])
+        XCTAssertEqual(ServerList.load(dir.appendingPathComponent("servers.json")).remotes.first?.unpaired, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldMode.dir.path))
+
+        // Pair again: a new pairing under its name, which replaces it.
+        s.pairAgain(old.id)
+        let p = try XCTUnwrap(s.pairing)
+        XCTAssertEqual(window.server, old.name)
+        mode = try XCTUnwrap(s.mode(.remote(p)) as? RemoteMode)
+        try await pairThroughPage()
+        try await until("paired again") { s.list.remotes.map(\.id) == [p] && s.pairing == nil }
+        XCTAssertEqual(s.list.remotes.first?.unpaired, false)
+        XCTAssertEqual(s.list.chosen, p)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldMode.dir.path))
+        XCTAssertFalse(MacKeys.scopes().contains(oldScope))
+        try await until("connected again") { try await self.connected() }
+
+        // The user's Unpair still removes it.
+        s.unpairConfirmed(p)
+        try await until("unpaired by the user", 20) { s.list.remotes.isEmpty }
+        mode = nil
     }
 }

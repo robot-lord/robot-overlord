@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             installHotkey(w)
             s.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
             w.onPair = { [weak s] in s?.pairNew() }
+            w.onPairAgain = { [weak s] t in if case .remote(let id) = t { s?.pairAgain(id) } }
+            w.onRemove = { [weak s] t in if case .remote(let id) = t { s?.remove(id) } }
             s.launch()
             #if DEBUG
             // A pairing code as a launch argument (`-rlordQR RLORD1:…`):

@@ -20,6 +20,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
     /// The screens' "Pair with another computer…" (Servers.swift).
     var onPair: (() -> Void)?
+    /// The unpaired screen's "Pair again" and "Remove", for its server.
+    var onPairAgain: ((Target) -> Void)?
+    var onRemove: ((Target) -> Void)?
 
     override init() {
         window = NSWindow(
@@ -79,7 +82,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
             retry: { mode.retry() },
             choose: { [weak self] in self?.chooseRlord(mode) },
             installPlugin: { (mode as? LocalMode)?.installPlugin() },
-            pair: { [weak self] in self?.onPair?() })
+            pair: { [weak self] in self?.onPair?() },
+            pairAgain: { [weak self] in self?.onPairAgain?(mode.target) },
+            remove: { [weak self] in self?.onRemove?(mode.target) })
     }
 
     private func chooseRlord(_ mode: TargetMode) {
@@ -102,6 +107,8 @@ struct ScreenActions {
     var choose: () -> Void
     var installPlugin: () -> Void
     var pair: () -> Void
+    var pairAgain: () -> Void
+    var remove: () -> Void
 }
 
 /// The shell's own screens: what's wrong, and the one step that fixes it.
@@ -152,6 +159,12 @@ struct ScreenView: View {
             title("Installing the web plugin…")
             ProgressView().controlSize(.small)
             if !out.isEmpty { detail(out) }
+        case .unpaired(let name):
+            Text("\(name) no longer accepts this Mac.").accessibilityIdentifier("screen.unpaired")
+            HStack {
+                Button("Pair again", action: actions.pairAgain).accessibilityIdentifier("screen.pairAgain")
+                Button("Remove", action: actions.remove).accessibilityIdentifier("screen.remove")
+            }
         case .failed(let why, let status):
             title("rlord's page isn't available")
             Text(why).textSelection(.enabled).accessibilityIdentifier("screen.why")
