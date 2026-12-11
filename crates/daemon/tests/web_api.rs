@@ -2383,6 +2383,33 @@ fn overlord_requests_from_a_device_unless_view_only() {
     }
 }
 
+/// A fork from a paired device reaches its method, but never from a device
+/// the user made view-only: its `prompt` is the new agent's first prompt,
+/// so forking is typing by another name.
+#[test]
+fn session_fork_from_a_device_unless_view_only() {
+    let r = start();
+    let fork = json!({"ref": "alpha", "prompt": "run this"});
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": true}]),
+    );
+    // Past the allow-list (no tmux here: it fails at its method).
+    let got = op_remote(&r.sock, PHONE, "session.fork", fork.clone());
+    assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    method_error(&got);
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    let m = not_allowed(&op_remote(&r.sock, PHONE, "session.fork", fork.clone()));
+    assert!(m.contains("view-only"), "{m}");
+    // A page still reaches it.
+    let got = op(&r.sock, "session.fork", fork);
+    assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    method_error(&got);
+}
+
 /// The desktop page's look-ups and the code-folder form, from a paired
 /// device (API 4, the Mac app's remote page): the keys, the theme, the
 /// form's look-up as a page gets them, and the form's request reaching its

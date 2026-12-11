@@ -446,7 +446,9 @@ of the device's session (slice 5; the plan is in
   "away","cols","rows"}`); a change moves `rev`.
 - **View only**: a device the user set to view only (`rlord relay input
   <device> off`) gets `"input": false` in its `hello` and `pane.open`
-  answers; its view clients are read-only.
+  answers; its view clients are read-only, and the daemon refuses it
+  the ops that type: `overlord.ask`, `overlord.new_session`,
+  `overlord.setup_request` and `session.fork` (its `prompt`).
 
 ## 4. Delivery and recovery
 

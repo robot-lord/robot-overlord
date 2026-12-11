@@ -1759,10 +1759,11 @@ credit), and its view client leaves the mouse to the page. 3 panes per
 device (two shown at once, one of slack while switching), 8 remote in
 all. A view-only device (`rlord
 relay input <device> off`, the Devices screens; never an MCP tool or a
-remote op) gets read-only clients and never holds a pane. A switch
+remote op) gets read-only clients, never holds a pane, and is refused
+`session.fork` (its `prompt` is typing). A switch
 while it is connected reaches its pages at once as
 `{"event":"input","input"}` (as `hello.input`). Its pages keep what it
-can't use (the overlord box, New session, the code folder) visible but
+can't use (the overlord box, New session, the code folder, Fork) visible but
 disabled, with "View only" beside each (`components/ViewOnly.tsx`; the
 user's call: greyed out, not hidden). The audit log
 names opens, takes, the first input and closes, never bytes.
@@ -1812,7 +1813,7 @@ messages of 4 KiB), for the phone's Transcript tab. `overlord.ask` is
 remote again from `api` 4 (the Mac app's page sends forms with it); a
 view-only device is refused it (`not_allowed`), as its keys are, and so
 are `overlord.new_session` and `overlord.setup_request` (text for the
-overlord too). A device's `hello` carries `api`, the
+overlord too) and `session.fork` (its `prompt` is the new agent's). A device's `hello` carries `api`, the
 remote API level (`web::API`, from `web.hello`'s answer): the ops, the
 snapshot and the `ui` commands as a device sees them. Within a level
 they only grow; `web_api.rs` pins the remote ops and snapshot keys
