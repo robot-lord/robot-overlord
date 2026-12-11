@@ -120,20 +120,20 @@ pub enum Target {
     Terminal(tmux::Client),
     /// The web page with this id.
     Web(String),
-    /// The paired device with this id (the phone).
+    /// The paired device with this id (a phone, or a Mac in remote mode).
     Device(String),
     /// Nowhere to show anything.
     None,
 }
 
 impl Target {
-    /// `"terminal"`, `"web"`, `"phone"` or `"none"`: the `on` in tool
-    /// answers.
+    /// `"terminal"`, `"web"`, `"device"` or `"none"`: the `on` in tool
+    /// answers (`ui.state`'s `device` names which).
     pub fn name(&self) -> &'static str {
         match self {
             Target::Terminal(_) => "terminal",
             Target::Web(_) => "web",
-            Target::Device(_) => "phone",
+            Target::Device(_) => "device",
             Target::None => "none",
         }
     }
@@ -199,8 +199,8 @@ pub fn target(d: &Daemon) -> Target {
 }
 
 /// `target`, for a tool whose screen needs this computer (a terminal or a
-/// local page: the code-folder form, the key screen): a phone is never
-/// chosen.
+/// local page: the code-folder form, the key screen): a paired device is
+/// never chosen.
 pub fn target_local(d: &Daemon) -> Target {
     target_among(d, false)
 }
@@ -233,10 +233,10 @@ fn no_screen() -> anyhow::Error {
 }
 
 /// The error when `what` has no screen on this computer to open on (it
-/// never opens on a phone).
+/// never opens on a paired device).
 pub(crate) fn no_local_screen(what: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "{what} opens only on this computer, never on a phone, and the user has no rlord screen open here: they need to run `rlord` in a terminal, or open the web UI (`rlord web`)"
+        "{what} opens only on this computer, never on a paired device (a phone or another computer), and the user has no rlord screen open here: they need to run `rlord` in a terminal, or open the web UI (`rlord web`)"
     )
 }
 
@@ -244,7 +244,7 @@ pub(crate) fn no_local_screen(what: &str) -> anyhow::Error {
 fn where_(t: &Target) -> &'static str {
     match t {
         Target::Web(_) => "in the web UI",
-        Target::Device(_) => "on the phone",
+        Target::Device(_) => "on a paired device",
         _ => "in the terminal",
     }
 }
@@ -359,10 +359,10 @@ fn web_state(d: &Daemon, target: &Target) -> Value {
     })
 }
 
-/// The phone part of `ui.state`, shaped like `web`: the target device, or
+/// The device part of `ui.state`, shaped like `web`: the target device, or
 /// the most recently used one (null: no device has used rlord). `open`:
 /// it has a live session now; `devices`: how many paired devices have.
-fn phone_state(d: &Daemon, target: &Target) -> Value {
+fn device_state(d: &Daemon, target: &Target) -> Value {
     let id = match target {
         Target::Device(id) => Some(id.clone()),
         _ => latest_device(d),
@@ -428,12 +428,12 @@ pub fn state(d: &Daemon) -> Result<Value> {
         }
     };
     let web = web_state(d, &target);
-    let phone = phone_state(d, &target);
+    let device = device_state(d, &target);
     Ok(json!({
         "target": target.name(),
         "terminal": terminal,
         "web": web,
-        "phone": phone,
+        "device": device,
         "tui_running": d.tui_count() > 0,
         "overlord_overlay_open": d.overlay.lock().expect("ui mutex").is_some(),
         "current_view": current_view(d, &target)?,
@@ -922,7 +922,8 @@ pub fn keys_list(d: &Daemon) -> Result<Value> {
 /// Open the key screen (at one key, if given) and show it. Keys are
 /// changed only in a terminal (the screen tests that a key reaches rlord
 /// there), so it goes to the terminal whenever one is attached; with only
-/// a web page, the page shows the keys read-only. Never on a phone.
+/// a web page, the page shows the keys read-only. Never on a paired
+/// device.
 pub fn keys_open(d: &Daemon, params: &Value) -> Result<Value> {
     let row = params.get("key").and_then(Value::as_str).unwrap_or("");
     if !row.is_empty() && rlord_core::keys::slot(row).is_none() {

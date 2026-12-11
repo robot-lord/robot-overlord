@@ -502,7 +502,12 @@ enum Command {
 #[derive(Subcommand)]
 enum WebCmd {
     /// Start it if needed and print its URL (with the token: keep it private)
-    Url,
+    Url {
+        /// One JSON object: `{"url", "port", "version"}`, or `{"error",
+        /// "installed"}` and a failing exit (the Mac app reads this)
+        #[arg(long)]
+        json: bool,
+    },
     /// Installed or not, running or not, its port, why not
     Status,
     /// Start it (for this daemon run; `[web] enabled = true` starts it
@@ -2168,8 +2173,16 @@ fn web_cmd(cmd: Option<WebCmd>) -> Result<()> {
             }
             Ok(())
         }
-        Some(WebCmd::Url) => {
+        Some(WebCmd::Url { json: false }) => {
             println!("{}", web_url()?);
+            Ok(())
+        }
+        Some(WebCmd::Url { json: true }) => {
+            let (answer, ok) = web_url_json();
+            println!("{answer}");
+            if !ok {
+                std::process::exit(1);
+            }
             Ok(())
         }
         Some(WebCmd::Status) => {
@@ -2214,6 +2227,38 @@ fn web_cmd(cmd: Option<WebCmd>) -> Result<()> {
 /// Start the plugin if needed; its URL with the token (in the fragment,
 /// which the browser never sends anywhere).
 fn web_url() -> Result<String> {
+    Ok(web_url_port()?.0)
+}
+
+/// `rlord web url --json`'s answer, and whether it is a URL. The Mac app's
+/// local mode reads it (docs/working/mac-app.md, "Local mode"): it tells
+/// "the plugin isn't installed" (`installed: false`) from other failures.
+fn web_url_json() -> (Value, bool) {
+    let installed = call("web.status", json!({}))
+        .ok()
+        .map(|st| st["installed"] == true || st["state"] == "running");
+    match web_url_port() {
+        Ok((url, port)) => {
+            // (A config that doesn't load leaves the app its default.)
+            let hotkey = Config::load().ok().map(|c| c.mac.hotkey);
+            (url_answer(&url, port, hotkey.as_deref()), true)
+        }
+        Err(e) => (
+            json!({"error": format!("{e:#}"), "installed": installed}),
+            false,
+        ),
+    }
+}
+
+/// `{"url", "port", "version", "hotkey"}` (this rlord's version: the
+/// plugin is always the same one; `[mac] hotkey`, null when the config
+/// doesn't load).
+fn url_answer(url: &str, port: u64, hotkey: Option<&str>) -> Value {
+    json!({"url": url, "port": port, "version": env!("CARGO_PKG_VERSION"), "hotkey": hotkey})
+}
+
+/// The URL and its port.
+fn web_url_port() -> Result<(String, u64)> {
     let st = call("web.status", json!({}))?;
     let st = if st["state"] == "running" {
         st
@@ -2231,7 +2276,7 @@ fn web_url() -> Result<String> {
     let port = st["port"]
         .as_u64()
         .context("the web plugin is running but reported no port")?;
-    rlord_core::plugin::page_url(port)
+    Ok((rlord_core::plugin::page_url(port)?, port))
 }
 
 fn print_web_status(st: &Value) {
@@ -3350,6 +3395,28 @@ fn lineage_lines(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `rlord web url --json`: the shape the Mac app parses, and a URL of
+    /// the one form it accepts (`http://127.0.0.1:<port>/#t=<64 hex>`,
+    /// `LocalPage.swift`'s `LocalURL.parse`).
+    #[test]
+    fn web_url_json_is_the_shape_the_mac_app_reads() {
+        let token = "0123456789abcdef".repeat(4);
+        let url = format!("http://127.0.0.1:7400/#t={token}");
+        let v = super::url_answer(&url, 7400, Some("ctrl+opt+o"));
+        assert_eq!(v["hotkey"], "ctrl+opt+o");
+        assert!(super::url_answer(&url, 7400, None)["hotkey"].is_null());
+        assert_eq!(v["url"], url.as_str());
+        assert_eq!(v["port"], 7400);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        let rest = v["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("http://127.0.0.1:7400/#t=")
+            .unwrap();
+        assert_eq!(rest.len(), 64);
+        assert!(rest.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
     #[test]
     fn import_lists_a_conversations_name_and_group_in_another_manager() {
         use serde_json::json;

@@ -123,7 +123,7 @@ fn playwright(ui: &Path, demo: &Demo, shots: &Path) -> Result<Command> {
 
 /// Playwright's Chromium, if it isn't cached yet (`--with-deps` on CI,
 /// whose runner may lack the libraries; it uses sudo there).
-fn install_browser(ui: &Path) -> Result<()> {
+pub(crate) fn install_browser(ui: &Path) -> Result<()> {
     let mut c = web::tool(ui, "playwright")?;
     c.arg("install");
     if std::env::var_os("CI").is_some() {

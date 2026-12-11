@@ -33,6 +33,9 @@ pub(crate) struct Pairing {
     /// The pairing link now (one at a time).
     pub link: Option<u32>,
     pub pending: Option<Pending>,
+    /// How long the device it pairs stays paired, in seconds (the user's
+    /// choice); None: never expires.
+    pub lifetime: Option<u64>,
 }
 
 /// A device waiting for the user.
@@ -47,8 +50,10 @@ pub(crate) struct Pending {
 }
 
 impl Actor {
-    /// `relay.pair`: a new pairing (replacing any open one).
-    pub(crate) fn pair(&mut self) -> Result<Value, String> {
+    /// `relay.pair`: a new pairing (replacing any open one). The device
+    /// it pairs stays paired for `lifetime` seconds from the user's
+    /// confirmation (None: never expires).
+    pub(crate) fn pair(&mut self, lifetime: Option<u64>) -> Result<Value, String> {
         if !self.cfg.enabled {
             return Err("remote access is off: run `rlord relay setup <relay address>`".into());
         }
@@ -63,14 +68,21 @@ impl Actor {
             attempts: 0,
             link: None,
             pending: None,
+            lifetime,
         });
-        self.audit.log("", "pairing opened");
+        self.audit.log(
+            "",
+            &match lifetime {
+                Some(s) => format!("pairing opened (the device expires {s} s after it is paired)"),
+                None => "pairing opened".into(),
+            },
+        );
         // Connected already: open the rendezvous now; else the connection
         // this pairing wants opens it (`pairing_connected`).
         if self.connected_now() {
             self.open_rendezvous();
         }
-        Ok(json!({"qr": encoded, "expires": expires}))
+        Ok(json!({"qr": encoded, "expires": expires, "lifetime": lifetime}))
     }
 
     fn open_rendezvous(&mut self) {
@@ -276,19 +288,23 @@ impl Actor {
 
     /// `relay.confirm`: store the waiting device and tell it.
     pub(crate) fn confirm(&mut self) -> Result<Value, String> {
+        let lifetime = self.pairing.as_ref().and_then(|p| p.lifetime);
         let Some(w) = self.pairing.as_mut().and_then(|p| p.pending.take()) else {
             return Err("no device is waiting for confirmation".into());
         };
         let id = device_id(&w.static_key);
+        let paired_at = now();
+        let expires_at = lifetime.map(|s| paired_at.saturating_add(s));
         let device = Device {
             id: id.clone(),
             name: w.name.clone(),
             static_key: B64(w.static_key.to_vec()),
             relay_fp: B64(w.relay_fp.to_vec()),
-            paired_at: now(),
+            paired_at,
             last_seen: None,
             // New devices may type (slice 5 answer 2).
             input: true,
+            expires_at,
         };
         if let Err(e) = self.devices.add(device) {
             // Not stored: the device still waits, so confirming can be
@@ -317,7 +333,7 @@ impl Actor {
         self.links.remove(&w.link);
         let link = w.link;
         self.send_relay(|n| ToRelay::Drop { n, link });
-        Ok(json!({"device": {"id": id, "name": w.name}}))
+        Ok(json!({"device": {"id": id, "name": w.name, "expires_at": expires_at}}))
     }
 
     /// `relay.reject` (or the timeout): nothing stored; start again.

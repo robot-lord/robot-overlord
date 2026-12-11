@@ -616,6 +616,13 @@ html.dragging * {
   border-left: 1px solid var(--line);
   box-shadow: -12px 0 40px var(--shadow-c);
 }
+/* What a pane says while it isn't open (not running, Resume) is centred
+   in what the panel leaves visible, not under the panel. Its padding is the
+   panel's width (percentages of the same width: the pane fills .main). */
+.main.with-details .pane-note {
+  box-sizing: border-box;
+  padding-right: max(min(46%, 560px), min(360px, 100%));
+}
 .details-head .tabs button {
   font-size: 12px;
   padding: 1px 10px;
@@ -870,4 +877,36 @@ html.dragging * {
 }
 .app .faint {
   color: var(--faint);
+}
+
+/* The Mac app's remote page before the list (Connect.tsx): starting,
+   pairing with another computer, a host too old. */
+.connect {
+  max-width: 34rem;
+  margin: 12vh auto 0;
+  padding: 0 1.5rem;
+}
+.connect h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0 0 1rem;
+}
+.connect p {
+  line-height: 1.5;
+}
+.connect .buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.connect .field {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+}
+.connect .pair-code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 2rem;
+  letter-spacing: 0.1em;
+  margin: 0.5rem 0;
 }

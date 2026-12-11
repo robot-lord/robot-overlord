@@ -302,12 +302,34 @@ get handled without the user looking. For each one:
 - The phone app (`apps/ios`, on the dark feature branch) has one network
   path: the device engine's relay link (`crates/e2e-client`). Its page
   has `connect-src 'none'`, and `cargo xtask check-deps` fails if `apps/`
-  names a network API. A page feature reaches the phone as a remote op
+  names a network API, or if `apps/ios` or `apps/shared` names a URL to
+  load. A page feature reaches the phone as a remote op
   (`remote: true` on its `Op`, tested from a device in `web_api.rs`) and
   a `caps` check in `transport.ts`; the engine and the shell don't
   change. The remote API only grows within its `api` level
   (`remote_api.json` pins it); a removal or a changed shape bumps
   `web::API`. Read "The phone app" in docs/architecture.md first.
+- The Mac app (`apps/macos`, dark like the phone app) shows the desktop
+  page in one of two modes, each with one network path. **Remote** is
+  the phone app's rule unchanged: the engine's relay link, and a bundled
+  page under `connect-src 'none'`. **Local** loads the plugin's page
+  from `http://127.0.0.1:<port>` in its web view and opens nothing else:
+  only loopback (`127.0.0.1`, `[::1]`), never the relay host, never a
+  name. The engine isn't started in local mode, and the local page gets
+  the shell's bridge only (`rlordShell`: reauth now; badge,
+  notifications, clipboard, keys later), never the engine's. The shell
+  builds that URL in one file (`apps/macos/rlord/LocalPage.swift`),
+  takes it from `rlord web url --json`, and its navigation policy and
+  content rules refuse every other origin; a web link the user opens
+  (http or https only) goes to the default browser (`NSWorkspace`,
+  `Links.swift`), never into the web view. Its Info.plist's only App
+  Transport Security key is `NSAllowsLocalNetworking`. `cargo xtask
+  check-deps` checks each of these. The app has no updater and no other
+  network code: an update comes through Homebrew or `rlord`. Remote
+  mode's keys are Secure Enclave keys in the app's keychain access group
+  (`MacKeys.swift`), as on the phone, so every build is signed by the
+  team with a profile (`app mac` provisions it); there is no ad hoc or
+  key-file fallback. Read docs/working/mac-app.md first.
 - Remote access keeps three crate rules, each a `check-deps` check: the
   `rlord` binary links none of the e2e, relay or crypto crates (the
   daemon holds no keys); `rlord-relay` (`crates/relay`) links no content

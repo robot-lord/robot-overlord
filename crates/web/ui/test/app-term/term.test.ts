@@ -52,6 +52,20 @@ async function until<T>(what: string, f: () => Maybe<T> | Promise<Maybe<T>>, ms 
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Waits (up to `ms`) for two screens to show the same text: a fresh open
+ * draws a moment after its answer. The caller then compares them.
+ */
+async function settle(a: HeadlessScreen, b: HeadlessScreen, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  for (;;) {
+    await a.flush();
+    await b.flush();
+    if (a.text() === b.text() || Date.now() > end) return;
+    await sleep(100);
+  }
+}
+
 /** A headless xterm.js as the pane link's screen; its text as the user sees it. */
 class HeadlessScreen implements Screen {
   readonly term: Terminal;
@@ -87,6 +101,17 @@ class HeadlessScreen implements Screen {
   /** Whether the screen shows `s` (white space ignored: wrapping). */
   has(s: string): boolean {
     return this.text().replaceAll(/\s+/g, "").includes(s.replaceAll(/\s+/g, ""));
+  }
+  /**
+   * Claude Code idle at its prompt in the default mode. Its footer says so
+   * with "? for shortcuts" or, in some runs (a footer Claude Code turns on
+   * by itself), with "manual mode on", which crowds the hint out at the
+   * phone's width.
+   */
+  atPrompt(): boolean {
+    return (
+      (this.has("? for shortcuts") || this.has("manual mode on")) && !this.has("esc to interrupt")
+    );
   }
   /** The longest row's length. */
   widest(): number {
@@ -218,7 +243,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     // out for the phone.
     expect(st.control).toBe(true);
     await until("the window at the phone's size", () => windowSize(MAIN) === `${COLS}x${ROWS}`);
-    await until("Claude Code's prompt", () => screen.has("? for shortcuts"));
+    await until("Claude Code's prompt", () => screen.atPrompt());
     await screen.flush();
     expect(screen.widest()).toBeLessThanOrEqual(COLS);
     // Its rule spans the phone's width.
@@ -228,7 +253,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("types a line and sees the fake model's answer", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     link.input("hello from the phone");
     await until("the typed line", () => screen.has("hello from the phone"));
     link.input(keyBytes("enter", keys));
@@ -240,7 +265,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("accepts a tool's permission dialog with the key row's keys", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     const file = join(DIR, "src", MAIN, "fake-model-hello.txt");
     expect(existsSync(file)).toBe(false);
     link.input("please run a tool");
@@ -258,7 +283,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("switches the mode with ⇧Tab", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     const before = screen
       .text()
       .split("\n")
@@ -275,17 +300,17 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     });
     expect(after).not.toBe(before);
     // Round the modes back to the default for what follows.
-    for (let i = 0; i < 6 && !screen.has("? for shortcuts"); i++) {
+    for (let i = 0; i < 6 && !screen.atPrompt(); i++) {
       link.input(keyBytes("backtab", keys));
       await sleep(700);
     }
-    await until("the default mode again", () => screen.has("? for shortcuts"));
+    await until("the default mode again", () => screen.atPrompt());
   });
 
   it("stops a slow answer with Esc", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     link.input("a long question so the answer streams for a while");
     link.input(keyBytes("enter", keys));
     await until("the answer streaming", () => screen.has("esc to interrupt"));
@@ -297,15 +322,14 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("shows the same screen after a resize and on a fresh open", async () => {
     const a = await open(MAIN);
     t = a.link;
-    await until("the prompt", () => a.screen.has("? for shortcuts"));
+    await until("the prompt", () => a.screen.atPrompt());
     a.screen.term.resize(48, 26);
     a.link.resize(48, 26);
     await until("relaid at 48", () => windowSize(MAIN) === "48x26");
     await sleep(1500);
     await a.screen.flush();
     const b = await open(MAIN, 48, 26);
-    await sleep(1500);
-    await b.screen.flush();
+    await settle(a.screen, b.screen);
     expect(b.screen.text()).toBe(a.screen.text());
     b.link.stop();
     // Back to the phone's size for what follows.
@@ -317,7 +341,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("reopens after the link is cut mid-answer, to the same screen as a fresh open", async () => {
     const a = await open(MAIN);
     t = a.link;
-    await until("the prompt", () => a.screen.has("? for shortcuts"));
+    await until("the prompt", () => a.screen.atPrompt());
     a.link.input("another question to cut in the middle of");
     a.link.input(keyBytes("enter", keys));
     await until("the answer streaming", () => a.screen.has("esc to interrupt"));
@@ -327,15 +351,11 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     await bridgeCmd("network up");
     await until("a new session", () => hellos > seen);
     await until("reopened", () => a.link.state.kind === "open");
-    await until(
-      "the answer ended",
-      () => !a.screen.has("esc to interrupt") && a.screen.has("? for shortcuts"),
-    );
+    await until("the answer ended", () => a.screen.atPrompt());
     await sleep(1000);
     await a.screen.flush();
     const b = await open(MAIN);
-    await sleep(1500);
-    await b.screen.flush();
+    await settle(a.screen, b.screen);
     expect(a.screen.text()).toBe(b.screen.text());
     b.link.stop();
   });
@@ -343,7 +363,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("sends the compose line as one bracketed paste", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     await until("bracketed paste asked for", () => screen.term.modes.bracketedPasteMode);
     // What the compose line does: one paste (two lines), then Enter. As
     // xterm.js's own paste sends it: newlines as CR, in brackets when the
@@ -363,7 +383,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("sends a compose draft as the dock does, sees it arrive, and gets one turn", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     await until("the last answer ended", () => !screen.has("esc to interrupt"));
     const text = "compose check two\nwith a second line";
     // What the compose card's Send does (term/compose.ts): one paste (as
@@ -394,7 +414,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("isn't sure of a paste that sits in the input box unsubmitted", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     await until("the last answer ended", () => !screen.has("esc to interrupt"));
     // The Enter is lost: the echo in the input box alone isn't arrival.
     const r = await deliver(
@@ -420,7 +440,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
   it("sends a long compose draft (Claude Code's placeholder) and sees it arrive", async () => {
     const { link, screen } = await open(MAIN);
     t = link;
-    await until("the prompt", () => screen.has("? for shortcuts"));
+    await until("the prompt", () => screen.atPrompt());
     await until("the last answer ended", () => !screen.has("esc to interrupt"));
     const text = Array.from({ length: 40 }, (_, i) => `long draft line ${i} with some words`).join(
       "\n",
@@ -465,7 +485,8 @@ describe("Claude Code's terminal on the phone's pane link", () => {
         SOCKET,
         tmuxSession(HELD),
       ],
-      { stdio: "ignore" },
+      // A terminal sets TERM; without one (CI) tmux refuses to attach.
+      { stdio: "ignore", env: { ...process.env, TERM: "xterm-256color" } },
     );
     await until("the terminal attached", () =>
       tmux(["list-clients", "-F", "#{client_session}"]).includes(tmuxSession(HELD)),
@@ -480,7 +501,7 @@ describe("Claude Code's terminal on the phone's pane link", () => {
     if (st.kind !== "open") throw new Error("not open");
     expect(st.control).toBe(false);
     expect(`${st.cols}x${st.rows}`).toBe(win);
-    await until("Claude Code drawn for the terminal", () => screen.has("? for shortcuts"));
+    await until("Claude Code drawn for the terminal", () => screen.atPrompt());
     // Taking over lays Claude Code out for the phone, and typing works.
     await tr.request("pane.take", { target: st.id, cols: COLS, rows: ROWS });
     await until("the window at the phone's size", () => windowSize(HELD) === `${COLS}x${ROWS}`);

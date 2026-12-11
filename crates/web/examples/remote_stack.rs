@@ -10,6 +10,8 @@
 //! test runner writes those; the stack answers `<name>.done`):
 //!
 //! - `pair`: a new pairing code (`{"event":"qr","qr":"RLORD1:…"}`);
+//!   `pair-for SECS` pairs a device that expires SECS seconds after it
+//!   is confirmed (`relay.pair {lifetime}`);
 //! - `restart-relay`: stop the relay and start it on the same port with the
 //!   same key (a new `boot`, an empty queue);
 //! - `stop-plugin`, `start-plugin`: stop or start `rlord-web`;
@@ -405,10 +407,17 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
             tokio::task::spawn_blocking(move || rlord_daemon::ui::test_notice(&d, &text)).await?;
         return Ok(Some(say(json!({"event": "notice", "sent": sent}))));
     }
+    let lifetime = match line.trim().strip_prefix("pair-for ") {
+        Some(n) => Some(n.trim().parse::<u64>().context("pair-for SECS")?),
+        None => None,
+    };
     Ok(Some(match line.trim() {
         "" => json!({}),
-        "pair" => {
-            let p = tokio::task::spawn_blocking(|| rpc("relay.pair", json!({}))).await??;
+        l if l == "pair" || lifetime.is_some() => {
+            let p = tokio::task::spawn_blocking(move || {
+                rpc("relay.pair", json!({"lifetime": lifetime}))
+            })
+            .await??;
             // The code works once the plugin is linked to the relay (its
             // rendezvous is open there): only then is it handed out.
             connected().await?;

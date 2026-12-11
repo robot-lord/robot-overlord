@@ -211,6 +211,10 @@ impl Actor {
                 // none), so a device holding another one (we discarded or
                 // lost it) keys a new one instead of sending into nothing.
                 let mailbox = self.mailboxes.get(&device).map(|m| b64(&m.id()));
+                // `expires_at`: when its pairing ends (Unix seconds, null for
+                // never), kept by the device so the 4403 that follows can say
+                // it expired.
+                let known = self.devices.by_id(&device);
                 let ev = json!({
                     "event": "hello",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -220,7 +224,8 @@ impl Actor {
                     "device": device,
                     "mailbox": mailbox,
                     "panes": super::panes::hello_limits(),
-                    "input": self.devices.by_id(&device).is_none_or(|d| d.input),
+                    "input": known.is_none_or(|d| d.input),
+                    "expires_at": known.and_then(|d| d.expires_at),
                 });
                 if let Some(l) = self.links.get_mut(&id) {
                     l.phase = Phase::Live(Box::new(Live::new(session, device)));

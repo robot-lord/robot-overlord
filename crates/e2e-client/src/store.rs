@@ -68,6 +68,10 @@ pub struct Record {
     /// The sessions waiting for input when a notification was last made.
     #[serde(default)]
     pub notified: Vec<String>,
+    /// When the host's pairing of this device ends (Unix seconds, from its
+    /// `hello`; None: never).
+    #[serde(default)]
+    pub expires_at: Option<u64>,
 }
 
 impl Record {
@@ -170,6 +174,7 @@ mod tests {
             rev: None,
             outbox: Outbox::default(),
             notified: vec![],
+            expires_at: Some(1_900_000_000),
         };
         assert_eq!(r.label, "relay-abababababababab");
         assert_eq!(r.file(), "host-abababababababab.sealed");

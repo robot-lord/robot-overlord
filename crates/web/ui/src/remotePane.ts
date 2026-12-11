@@ -5,7 +5,9 @@
 //
 // - `pane.open {stream, target, cols, rows}` is an ordinary request; its
 //   answer comes before the stream's first byte, so the screen is reset
-//   there (tmux draws the whole screen for a new view client).
+//   there (tmux draws the whole screen for a new view client). The Mac
+//   app's page asks for `history` lines too: the answer carries the pane's
+//   history, written into the fresh screen ahead of the live one.
 // - Bytes come as `{"event":"pane","stream","type":"data","b"}` (one per
 //   host frame), base64. The page acknowledges what xterm.js has parsed
 //   (its write callback), cumulative bytes and frames, every 16 KiB or
@@ -137,17 +139,21 @@ export class RemotePaneLink implements PaneLink {
   private readonly target: string;
   private readonly screen: Screen;
   private readonly onState: (s: PaneState) => void;
+  private readonly history: number;
 
   constructor(opts: {
     bridge: PaneBridge;
     target: string;
     screen: Screen;
     onState: (s: PaneState) => void;
+    /** Ask for this many lines of the pane's history (the Mac app's desktop page). */
+    history?: number;
   }) {
     this.bridge = opts.bridge;
     this.target = opts.target;
     this.screen = opts.screen;
     this.onState = opts.onState;
+    this.history = opts.history ?? 0;
     // A new session: whatever was open lived in the old one. Open anew.
     this.unHello = this.bridge.onHello(() => {
       this.stream = null;
@@ -191,6 +197,7 @@ export class RemotePaneLink implements PaneLink {
         target: this.target,
         cols: this.screen.cols,
         rows: this.screen.rows,
+        ...(this.history > 0 ? { history: this.history } : {}),
       })
       .then((ok) => this.answered(gen, stream, ok))
       .catch((e: unknown) => this.refused(gen, stream, e));
@@ -239,8 +246,12 @@ export class RemotePaneLink implements PaneLink {
     this.parsedBytes = 0;
     this.parsedFrames = 0;
     this.ackedBytes = 0;
-    // A fresh screen for each open: tmux draws it whole.
+    // A fresh screen for each open: tmux draws it whole, below the
+    // history when there is one.
     this.screen.reset();
+    if (this.history > 0 && typeof ok.history === "string" && ok.history) {
+      this.screen.history?.(ok.history);
+    }
     this.set({
       kind: "open",
       id: ok.id ?? null,
@@ -297,7 +308,7 @@ export class RemotePaneLink implements PaneLink {
         this.later("it ended");
         return;
       case "gone":
-        this.set({ kind: "not_found", message: ev.message || "this phone was revoked" });
+        this.set({ kind: "not_found", message: ev.message || "this device was revoked" });
         return;
       case "retry":
         if (ev.reason === "closed") return;

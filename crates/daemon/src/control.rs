@@ -96,12 +96,12 @@ impl Surface {
         }
     }
 
-    /// `terminal`, `web` or `phone`.
+    /// `terminal`, `web` or `device` (a paired phone or Mac).
     pub fn by(&self) -> &'static str {
         match self {
             Surface::Terminal => "terminal",
             Surface::Page(_) => "web",
-            Surface::Device(_) => "phone",
+            Surface::Device(_) => "device",
         }
     }
 }
@@ -676,7 +676,7 @@ pub(crate) fn who(d: &Daemon, surface: Surface) -> Who {
                     .as_ref()
                     .map(|p| p.name.clone())
                     .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "a phone".into()),
+                    .unwrap_or_else(|| "a paired device".into()),
                 // Only the user makes a device view-only, and the plugin
                 // reports it: one it doesn't list (no report yet) may type,
                 // as new devices may.

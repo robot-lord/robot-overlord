@@ -22,6 +22,11 @@ export interface Hello {
   panes?: PaneLimits;
   /** This device may type into panes (false: view only; a device's hello only). */
   input?: boolean;
+  /**
+   * When this device's pairing ends, Unix seconds (null: never; a device's
+   * hello only). The engine keeps it, to mark a later `revoked` `expired`.
+   */
+  expires_at?: number | null;
 }
 
 /** What a device's hello says of pane streams (credit is the host's to keep). */
@@ -38,6 +43,15 @@ export interface PaneLimits {
 export interface Changed {
   event: "changed";
   rev: string;
+}
+
+/**
+ * The user switched this device's typing on the host (`device.input`): as
+ * `hello.input`, at once (a device's only).
+ */
+export interface InputEvent {
+  event: "input";
+  input: boolean;
 }
 
 export type ErrorCode = "not_allowed" | "failed" | "bad_request" | "daemon_unavailable";
@@ -225,7 +239,8 @@ export interface Mail {
 export interface Control {
   /** `terminal`, `page:<id>` or `device:<id>`: compare with this page's surface. */
   holder: string;
-  by: "terminal" | "web" | "phone";
+  /** (`device` a paired phone or Mac: `phone` from a host at API 3.) */
+  by: "terminal" | "web" | "device" | "phone";
   /** How other screens name it ("laptop's terminal", "a browser on laptop", the phone's name). */
   name: string;
   /** It left; it keeps control a while (30 s) before passing it on. */
@@ -537,6 +552,12 @@ export interface Device {
   last_seen: number | null;
   /** Connected through the relay now. */
   linked: boolean;
+  /** May type into panes (false: view only). */
+  input: boolean;
+  /** When its lifetime ends (chosen when it was paired); null: never. */
+  expires_at: number | null;
+  /** Its lifetime has ended: the computer refuses it until it pairs again. */
+  expired: boolean;
 }
 
 /** Remote access as it is now (op `device.list`). */
@@ -561,6 +582,8 @@ export interface PairOffer {
   qr: string;
   /** Unix seconds. */
   expires: number;
+  /** Seconds the device stays paired once confirmed; null: never. */
+  lifetime: number | null;
   /** Rows of "1" (dark) and "0" (light), square, without the quiet zone. */
   qr_rows: string[];
 }
@@ -631,6 +654,8 @@ export interface ConnEvent {
   relay?: string;
   /** One line more. */
   detail?: string;
+  /** `revoked` because the pairing's lifetime ended (the hello's `expires_at`). */
+  expired?: boolean;
 }
 
 export interface PairingEvent {
@@ -747,6 +772,12 @@ export interface PaneOpened {
   cols: number;
   rows: number;
   window: { cols: number; rows: number };
+  /**
+   * The pane's inline history (oldest first, at most 128 KiB, the newest
+   * lines kept), when the open asked for `history` lines: the desktop
+   * page's scrollback, written ahead of the live screen.
+   */
+  history?: string;
 }
 
 /** `pane.take {target, cols, rows}`'s answer. */
@@ -782,6 +813,12 @@ export type AppMessage =
   | { app: "cancel"; request: string }
   /** The shell's: opens the native scanner. */
   | { app: "scan" }
+  /**
+   * The shell's (the Mac app, which has no scanner): a pairing code the
+   * user pasted (`rlord relay pair --text` on the host), handed to the
+   * engine as a scan with the shell's default device name.
+   */
+  | { app: "pair_code"; code: string }
   /** The shell's: sets what is given, answers `settings` either way. */
   | {
       app: "settings";
@@ -811,4 +848,4 @@ export type AppMessage =
 export type HapticKind = "warning" | "error";
 
 /** Everything the native side sends the page. */
-export type BridgeMessage = ControlMessage | RemoteReply | AppEvent | PaneEvent;
+export type BridgeMessage = ControlMessage | InputEvent | RemoteReply | AppEvent | PaneEvent;

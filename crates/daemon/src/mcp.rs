@@ -343,7 +343,7 @@ pub fn tools() -> Value {
     create_props["prefer"] = json!({"type": "string", "enum": ["local", "remote"],
         "description": "Only with `base`, after a launch refused because that branch's local and remote sides have diverged: the side the user chose"});
     create_props["base"] = s("Where a new branch starts. Omit: the user's configured default ([session] base: the latest default branch, or \"head\"). \"latest\": the latest default branch, fetched, whatever the config says. A branch name, or <remote>/<branch> for the remote's: its newest commit, to build on it (refused if the local and remote branch have diverged: ask the user, then pass `prefer`). \"head\": whatever the repo's main checkout has now. Ignored when `branch` already exists or there is no worktree. The answer's `base` says which commit was used.");
-    create_props["go"] = b("Show the new session on the user's screen (their terminal, the web UI or their phone: the one they used last; default false)");
+    create_props["go"] = b("Show the new session on the user's screen (their terminal, the web UI or a paired device: the one they used last; default false)");
     create_props["remote_control"] = b("Turn on Remote Control (continue it from the Claude app) once launched; only when the user asks. Claude Code sessions only.");
     json!([
         tool("list_sessions",
@@ -363,13 +363,13 @@ pub fn tools() -> Value {
             json!({"session": s(SESSION_REF), "lines": {"type": "integer", "description": "default 60"}}),
             &["session"]),
         tool("get_ui_state",
-            "What the user is looking at. `target`: the screen your UI tools land on (terminal, web, phone, or none: the one they used last). `terminal`: which session their terminal shows; `web`: what the web UI's most recent page shows (session or list, an open form), null when none is open; `phone`: the same for their paired phone (`open`: connected now), null when it hasn't been used; whether your overlay is open; the list's current view (on the target screen) and default view.",
+            "What the user is looking at. `target`: the screen your UI tools land on (terminal, web, device, or none: the one they used last). `terminal`: which session their terminal shows; `web`: what the web UI's most recent page shows (session or list, an open form), null when none is open; `device`: the same for their paired device, a phone or the Mac app on another computer (`name`: what it is called; `open`: connected now), null when none has been used; whether your overlay is open; the list's current view (on the target screen) and default view.",
             json!({}), &[]),
         tool("goto_session",
-            "Show a session on the user's screen (their terminal, the web UI or their phone: the one they used last; in a terminal, hides your overlay). Stopped sessions are resumed first. The answer's `on` says which screen.",
+            "Show a session on the user's screen (their terminal, the web UI or a paired device: the one they used last; in a terminal, hides your overlay). Stopped sessions are resumed first. The answer's `on` says which screen.",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("show_list",
-            "Show the user the rlord session list on their screen (their terminal, the web UI or their phone: the one they used last; in a terminal, hides your overlay).",
+            "Show the user the rlord session list on their screen (their terminal, the web UI or a paired device: the one they used last; in a terminal, hides your overlay).",
             json!({}), &[]),
         tool("search_history",
             "Search what sessions said and did: their summaries, descriptions, notes and full transcripts (archived ones too). Returns matching sessions, best first, each with a few short snippets and the transcript line of each. Bounded; plain text search, every word must appear. Not your own conversations: those are `recall`.",
@@ -398,10 +398,10 @@ pub fn tools() -> Value {
             "Every key rlord binds (global keys, the list's keys) as set now, each with what stands in its way: taken (won't work as set) or shadows (rlord takes it from Claude Code, the shell or the user's tmux).",
             json!({}), &[]),
         tool("open_keys",
-            "Open the key screen, optionally at one key: in the user's terminal when one is attached (in a terminal, hides your overlay). The user presses the new key there: rlord tests it reaches rlord, checks it, and saves it to config.toml when they confirm. With only the web UI open, it shows the keys read-only (changing one needs a terminal: the answer's `on` and note say so). Never on their phone.",
+            "Open the key screen, optionally at one key: in the user's terminal when one is attached (in a terminal, hides your overlay). The user presses the new key there: rlord tests it reaches rlord, checks it, and saves it to config.toml when they confirm. With only the web UI open, it shows the keys read-only (changing one needs a terminal: the answer's `on` and note say so). Never on a paired device.",
             json!({"key": s("Key id from keys_list (e.g. tmux.back, keys.quit); omit for the whole list")}), &[]),
         tool("set_list_view",
-            "Set the session list's tab, filter and sort on the user's screen (their terminal, the web UI or their phone: the one they used last), optionally save it as the default view, and show it to the user. The list has two tabs: 'sessions' (flat) and 'groups' (sessions by tag: tags are the groups).",
+            "Set the session list's tab, filter and sort on the user's screen (their terminal, the web UI or a paired device: the one they used last), optionally save it as the default view, and show it to the user. The list has two tabs: 'sessions' (flat) and 'groups' (sessions by tag: tags are the groups).",
             json!({
                 "tab": {"type": "string", "enum": ["sessions", "groups"], "description": "Which tab to show"},
                 "group": s("On the groups tab, the group (tag) to open; \"\" = untagged. Implies tab groups."),
@@ -464,7 +464,7 @@ pub fn tools() -> Value {
                 "model": s("Another model than the original's, one of that agent's (default: the original's)"),
                 "worktree": b("Work in a new git worktree branched from the original's last commit instead of its folder (default false). Claude Code and Codex only; uncommitted changes don't come along. Only when the user asks, or the two must not touch the same files."),
                 "branch": s("The new worktree's branch, with worktree only (default: derived from the name)"),
-                "go": b("Show the fork on the user's screen (their terminal, the web UI or their phone: the one they used last; default false)"),
+                "go": b("Show the fork on the user's screen (their terminal, the web UI or a paired device: the one they used last; default false)"),
             }), &["session"]),
         tool("update_session",
             "Edit a session's meta-context. Only the fields given change.",

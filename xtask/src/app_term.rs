@@ -99,7 +99,7 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     let state = cmd::TempDir::new_in(&root.join("target"), "term-device")?;
-    let mut bridge = DeviceBridge::start(root, state.path(), &qr, None)?;
+    let mut bridge = DeviceBridge::start(root, state.path(), Some(&qr), None, None)?;
     // Control files for the tests (the bridge's network).
     let control = demo.dir.join("term-control");
     std::fs::create_dir_all(&control)?;

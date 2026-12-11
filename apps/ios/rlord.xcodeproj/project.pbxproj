@@ -31,6 +31,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		29A9DC2AFDC673F3E3AE144B /* rlord */ = {isa = PBXFileSystemSynchronizedRootGroup; path = rlord; sourceTree = "<group>"; };
+		5A11ED0000000000000A0001 /* shared */ = {isa = PBXFileSystemSynchronizedRootGroup; name = shared; path = ../shared; sourceTree = SOURCE_ROOT; };
 		B24D5A7292B13564285FA53D /* Swift */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Swift; sourceTree = "<group>"; };
 		B99C0D39E49DAA6669880AA3 /* rlordTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = rlordTests; sourceTree = "<group>"; };
 		CBDF05BA7AFA8948C8A65735 /* rlordUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = rlordUITests; sourceTree = "<group>"; };
@@ -43,7 +44,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		BDA2399C64C9EE4B698B9ACB = {isa = PBXGroup; children = (29A9DC2AFDC673F3E3AE144B /* rlord */, B99C0D39E49DAA6669880AA3 /* rlordTests */, CBDF05BA7AFA8948C8A65735 /* rlordUITests */, 5B96CD8BA450CF56FAD8D7E5 /* Config */, 950544BDAD347304D0ED1A29 /* Generated */, DFA327DDA60F05524E85E7FA /* Frameworks */, EFA1190013D40ACD392A95D5 /* Products */, ); sourceTree = "<group>"; };
+		BDA2399C64C9EE4B698B9ACB = {isa = PBXGroup; children = (29A9DC2AFDC673F3E3AE144B /* rlord */, 5A11ED0000000000000A0001 /* shared */, B99C0D39E49DAA6669880AA3 /* rlordTests */, CBDF05BA7AFA8948C8A65735 /* rlordUITests */, 5B96CD8BA450CF56FAD8D7E5 /* Config */, 950544BDAD347304D0ED1A29 /* Generated */, DFA327DDA60F05524E85E7FA /* Frameworks */, EFA1190013D40ACD392A95D5 /* Products */, ); sourceTree = "<group>"; };
 		5B96CD8BA450CF56FAD8D7E5 /* Config */ = {isa = PBXGroup; children = (C4D5501256FF0FE770D39E08 /* Base.xcconfig */, B267DB4068C25FEB5891A88D /* Info.plist */, ); path = Config; sourceTree = "<group>"; };
 		950544BDAD347304D0ED1A29 /* Generated */ = {isa = PBXGroup; children = (B24D5A7292B13564285FA53D /* Swift */, 3449FD999DA2066F6AAB2E6E /* page */, 8E3F405162738495C6D7E8F9 /* dictation */, ); path = Generated; sourceTree = "<group>"; };
 		DFA327DDA60F05524E85E7FA /* Frameworks */ = {isa = PBXGroup; children = (7CA2BF245ACBED94684AE4A6 /* RlordCore.xcframework */, ); path = Frameworks; sourceTree = "<group>"; };
@@ -51,7 +52,7 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		288CBD4CC567D21AC63D96DF /* rlord */ = {isa = PBXNativeTarget; buildConfigurationList = 4387DF536D0502FF6BCEEBC5; buildPhases = (131372EA5B76563559A96C3A /* Sources */, 5CA782E14CAFA8CB950E6B66 /* Frameworks */, B60D3547D9A8DCD6B677E610 /* Resources */, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (29A9DC2AFDC673F3E3AE144B /* rlord */, B24D5A7292B13564285FA53D /* Swift */, ); name = rlord; packageProductDependencies = (A05162738495A6B7E8F90A1B /* RlordDictation */, ); productName = rlord; productReference = BC5FB01DBF1F64DDDC07E014; productType = "com.apple.product-type.application"; };
+		288CBD4CC567D21AC63D96DF /* rlord */ = {isa = PBXNativeTarget; buildConfigurationList = 4387DF536D0502FF6BCEEBC5; buildPhases = (131372EA5B76563559A96C3A /* Sources */, 5CA782E14CAFA8CB950E6B66 /* Frameworks */, B60D3547D9A8DCD6B677E610 /* Resources */, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (29A9DC2AFDC673F3E3AE144B /* rlord */, 5A11ED0000000000000A0001 /* shared */, B24D5A7292B13564285FA53D /* Swift */, ); name = rlord; packageProductDependencies = (A05162738495A6B7E8F90A1B /* RlordDictation */, ); productName = rlord; productReference = BC5FB01DBF1F64DDDC07E014; productType = "com.apple.product-type.application"; };
 		273905DCC6387A6AC06CEC8D /* rlordTests */ = {isa = PBXNativeTarget; buildConfigurationList = D9762795C3499752921C8C52; buildPhases = (8BE9E545166424FB4A2219E0 /* Sources */, A2EE9A84889548BD452EDF5E /* Frameworks */, 645EF0D11526F7F68A8A94CB /* Resources */, ); buildRules = (); dependencies = (807A55BA4AFCA91420EB8CAD /* PBXTargetDependency */, ); fileSystemSynchronizedGroups = (B99C0D39E49DAA6669880AA3 /* rlordTests */, ); name = rlordTests; packageProductDependencies = (); productName = rlordTests; productReference = E90F92E0BB95B42EB2EAC308; productType = "com.apple.product-type.bundle.unit-test"; };
 		5FD0C36C08BCE2D0F58FFFC9 /* rlordUITests */ = {isa = PBXNativeTarget; buildConfigurationList = 5C0BD06342A68ADFFF66CDA7; buildPhases = (DFB10FB88D3E20EE8CF2CF43 /* Sources */, AADD3571946E9AD22A1721DB /* Frameworks */, FD77F57817C7755B2D2BF1AF /* Resources */, ); buildRules = (); dependencies = (2DBD6B09E762177929595319 /* PBXTargetDependency */, ); fileSystemSynchronizedGroups = (CBDF05BA7AFA8948C8A65735 /* rlordUITests */, ); name = rlordUITests; packageProductDependencies = (); productName = rlordUITests; productReference = 5E97EAA9B874F187E8D3BB1C; productType = "com.apple.product-type.bundle.ui-testing"; };
 /* End PBXNativeTarget section */

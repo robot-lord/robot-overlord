@@ -564,16 +564,18 @@ async fn a_relay_that_never_answers_queued_is_given_up() {
     let id = device_id(&mut phone).await;
     keyed(&id, 1).await;
     host_away(&w, &mut phone).await;
-    let silent = Arc::new(AtomicBool::new(true));
-    let s2 = silent.clone();
+    // Silent on the link the request goes out on only: the new link's
+    // answer can come before the test sees that link.
+    let silent_on: Arc<Mutex<Option<u64>>> = Arc::default();
+    let s2 = silent_on.clone();
     w.tamper.set_filter(Box::new(move |p, dir, m| {
         if p.role == Role::Device
             && dir == Dir::Down
-            && s2.load(Ordering::SeqCst)
             && matches!(
                 relay_msg(&m),
                 Some(FromRelay::Queued { .. } | FromRelay::Refused { .. })
             )
+            && *s2.lock().unwrap().get_or_insert(p.conn) == p.conn
         {
             return vec![];
         }
@@ -583,7 +585,6 @@ async fn a_relay_that_never_answers_queued_is_given_up() {
     let t = Instant::now();
     phone.send("overlord.new_session", json!({"description": "hello?"}));
     device_conns(&w, n + 1).await;
-    silent.store(false, Ordering::SeqCst);
     let waited = w.tamper.connections(Role::Device)[n] - t;
     assert!(waited >= Duration::from_secs(9), "{waited:?}");
     // On the new link it goes again and is queued.

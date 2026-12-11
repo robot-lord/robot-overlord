@@ -308,13 +308,16 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
    the device's stored static key, so a revoked or swapped device fails.
 2. The device's first frame: `{"event":"hello"}`. The host answers
    `{"event":"hello","version","api","rev","page":"<id>","device":"<id>",
-   "mailbox":"<id>"|null}` (`api`: the remote API level; `page`: the
-   device's id, the one its `page.report`s are kept under; `mailbox`: the
-   base64url 8-byte id of the mailbox the host holds for this device, null
-   when it holds none; see step 4), and after that
+   "mailbox":"<id>"|null,"expires_at":<s>|null}` (`api`: the remote API
+   level; `page`: the device's id, the one its `page.report`s are kept
+   under; `mailbox`: the base64url 8-byte id of the mailbox the host holds
+   for this device, null when it holds none; see step 4; `expires_at`:
+   when the host's pairing of this device ends, Unix seconds, null for
+   never; see "Expiry" in §5), and after that
    `{"event":"changed","rev"}` on every change of the daemon's state, and
    `{"event":"ui","cmd"}` for each overlord UI command that lands on this
-   device (§5).
+   device (§5), and `{"event":"input","input"}` when the user switches
+   the device's typing on the host (as the hello's `input`).
 3. Requests are the local control socket's: `{"id","op","args"}`,
    answered `{"id","ok"}` or `{"id","error":{"code","message"}}`. The host
    passes each to the daemon as `web.call {op, args, via: "remote",
@@ -349,7 +352,7 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 ### Requests by mailbox
 
 Only `overlord.new_session` travels by the mailbox (`overlord.ask` left
-the remote API at `api` 2), one frame each, when the device finds its host offline or has no live
+the remote API at `api` 2 and came back at `api` 4, live only), one frame each, when the device finds its host offline or has no live
 session. The host, for each lane-2 frame: acknowledges and ignores a
 frame whose relay `boot` and `seq` it has handled already (delivered
 again after a crash); drops (and acknowledges) a frame whose id is not
@@ -384,15 +387,33 @@ of the device's session (slice 5; the plan is in
 `docs/working/web-ui-remote.md`, "Slice 5 plan" and "Slice 5 build").
 
 - **Open**: the op `{"id","op":"pane.open","args":{"stream","target",
-  "cols","rows"}}` (stream 1 to 250 and not open on this session; sizes
-  2 to 1000). The host refuses a bad one (`bad_request`) and one past its
-  limits (2 per device, 8 remote panes in all: `too_many`), asks the
+  "cols","rows","history"?}}` (stream 1 to 250 and not open on this
+  session; sizes 2 to 1000; `history`, optional, a count of lines). The
+  host refuses a bad one (`bad_request`, a `history` that isn't a
+  non-negative integer too) and one past its limits (3 per device: the
+  desktop page shows two at once and opens the next before the old
+  one's close lands; 8 remote panes in all: `too_many`), asks the
   daemon (`web.call`, which resolves the target, refuses `not_found`, says
   `running` and applies control, below), attaches a view client and
   answers `{"stream","id","name","overlord","input","control","cols",
-  "rows","window":{"cols","rows"}}` (`not_running` when it isn't).
-  Opening never starts anything. It counts as an op against the rate
-  limit; it is never kept in the request store or the outbox.
+  "rows","window":{"cols","rows"},"history"?}` (`not_running` when it
+  isn't). Opening never starts anything. It counts as an op against the
+  rate limit; it is never kept in the request store or the outbox.
+- **History** (the desktop page): an open with `history` of 1 or more
+  gets the pane's inline history (`web.pane_history`: the lines above
+  its screen, oldest first, with colour escapes, at most that many and
+  the daemon's 10,000) as the answer's `history` text, always there when
+  asked (`""` when there is none or the daemon can't read it) and absent
+  when not (no `history`, or 0). The host keeps the newest whole lines
+  within 128 KiB (`panes::HISTORY_BYTES`; a newest line longer than that
+  by itself is dropped, leaving `""`): the answer goes on the control
+  stream, ahead of the stream's first byte and outside its credit and
+  rate, and JSON escaping can grow it up to 6x toward the 1 MiB message
+  limit. Its view client leaves the mouse to the page (`page_scrolls`,
+  as the local desktop page's: `mouse off` on the view session), and a
+  client reattached after a hold overflow (below) is attached the same
+  way. The page writes the history ahead of the stream's bytes and
+  keeps its own scrollback.
 - **Order**: the answer goes before the stream's first byte and
   `{"event":"pane","stream","type":"closed","reason","message"}` after
   its last, in the session's one sequence. Reasons: `ended` (the client
@@ -409,7 +430,7 @@ of the device's session (slice 5; the plan is in
   the page has parsed), `{…"type":"close"}`. Events, not ops: no rate
   limit, no answer.
 - **Credit**: the host sends on a stream while the device has under 64 KiB
-  and 48 frames unacknowledged (`hello`'s `"panes":{"max":2,"window":
+  and 48 frames unacknowledged (`hello`'s `"panes":{"max":3,"window":
   65536,"frames":48}`), so a stalled phone never nears the relay's
   128-frame cliff because of a pane.
 - **Reconnect**: a stream lives in one session. When the link goes the
@@ -581,7 +602,7 @@ The daemon holds no keys and does no crypto.
   runs any op not listed at most once per request id (§4).
 - **User commands** (`relay.*`, `crates/daemon/src/relay.rs`; never on
   `OPS`, never in `mcp.rs`): `relay.status`, `relay.setup {address,
-  token?, reset?}`, `relay.pair`, `relay.pair_cancel`, `relay.confirm`,
+  token?, reset?}`, `relay.pair {lifetime?}`, `relay.pair_cancel`, `relay.confirm`,
   `relay.reject`, `relay.devices`, `relay.revoke {device}`,
   `relay.disable`. Those that need the plugin are forwarded on the
   `web.subscribe` stream as `{"notify":"remote","id":"<n>","req":{"cmd":
@@ -592,16 +613,27 @@ The daemon holds no keys and does no crypto.
   | `req` | `ok` | Notes |
   | --- | --- | --- |
   | `{cmd:"setup", address, token?, reset}` | `{origin, fingerprint}` | The plugin parses the address, makes the keys and `pin.json` (`reset`: deletes `remote/` first; without it, refuses when keys for another relay exist). The daemon then writes `[remote] relay`, `relay_key` and `enabled = true`. The daemon starts the plugin first if it isn't running. |
-  | `{cmd:"pair"}` | `{qr, expires}` | `expires` in Unix seconds. The daemon adds `qr_rows` (the QR matrix, `rlord_core::qr`) for the page. |
+  | `{cmd:"pair", lifetime?}` | `{qr, expires, lifetime}` | `expires` in Unix seconds. `lifetime`: seconds the device stays paired once confirmed (absent or null: never); the plugin keeps the device's `expires_at`. The daemon adds `qr_rows` (the QR matrix, `rlord_core::qr`) for the page. |
   | `{cmd:"pair_cancel"}` | `{}` | |
-  | `{cmd:"confirm"}` / `{cmd:"reject"}` | `{device: {id, name}}` / `{}` | The one pairing waiting for confirmation. |
+  | `{cmd:"confirm"}` / `{cmd:"reject"}` | `{device: {id, name, expires_at}}` / `{}` | The one pairing waiting for confirmation. |
   | `{cmd:"revoke", device}` | `{}` | `device`: its id. |
   | `{cmd:"disable"}` | `{}` | The daemon also writes `enabled = false`. |
 
-  Times in the mirror (`paired_at`, `last_seen`, `expires`) are Unix
-  seconds; `last_seen` is null for a device never seen since pairing.
+  Times in the mirror (`paired_at`, `last_seen`, `expires`, `expires_at`)
+  are Unix seconds; `last_seen` is null for a device never seen since
+  pairing, `expires_at` for one that never expires.
+- **Expiry** is the host's alone: once a device's `expires_at` passes,
+  the plugin leaves it off the relay's allow-list (`devices` above),
+  drops its links and forgets its mailbox, so the device gets 4403
+  exactly as for a revoke. The record stays, reported with `expired:
+  true`, until `revoke` removes it. The only thing on the wire is the
+  hello's `expires_at` (additive, within the API level): the engine keeps
+  it with the host's record, and a 4403 at or after it (its clock plus
+  60 s, for skew) is reported `revoked` with `expired: true`. No message
+  before the drop, so a device away at that moment still tells.
 - **The mirror.** The plugin reports with `web.remote_state {relay,
-  connected, error, devices: [{id, name, paired_at, last_seen, linked}],
+  connected, error, devices: [{id, name, paired_at, last_seen, linked,
+  input, expires_at, expired}],
   pairing: {expires} | null, pending: {name, code, expires} | null}` on
   every change. The daemon keeps it, answers `relay.status` and
   `relay.devices` from it, calls `changed_relay()` (moves `rev`; the

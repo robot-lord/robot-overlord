@@ -116,8 +116,14 @@ impl std::error::Error for BadRequest {}
 /// snapshot's keys against `tests/fixtures/remote_api.json`. Level 3
 /// dropped `session.new`, `overlord.new_session`'s `resolved` and
 /// `confirmed`, and the `new_session` and `confirm_new_session` commands
-/// (forms hand off to the overlord; none is reopened).
-pub const API: u32 = 3;
+/// (forms hand off to the overlord; none is reopened). Level 4 gives a
+/// device the desktop page's ops (`keys.list`, `term.theme`,
+/// `session.details`, `tag.order`, `tag.rename`) and the forms' and the
+/// overlord's (`overlord.ask`, `form.setup`, `overlord.setup_request`), so
+/// the Mac app's remote page can tell a host that has them; and a device
+/// is called `device`, not `phone`, in `control.by` (and in the `on` of
+/// the overlord's tools' answers).
+pub const API: u32 = 4;
 
 /// One browser op: the daemon method it calls ("" when it is answered
 /// here), the only arguments passed on (any others are dropped, so a
@@ -149,8 +155,8 @@ const fn op(op: &'static str, method: &'static str, args: &'static [&'static str
     }
 }
 
-/// An op for local pages only: what writes `config.toml`, manages
-/// devices, or shows the key screen.
+/// An op for local pages only: managing devices (pairing, confirming,
+/// revoking, view-only), which is the user's alone on this computer.
 const fn local(op: &'static str, method: &'static str, args: &'static [&'static str]) -> Op {
     Op {
         op,
@@ -185,9 +191,10 @@ pub const OPS: &[Op] = &[
     op("session.resume", "", &["ref"]),
     op("session.restart", "session.restart", &["ref"]),
     op("session.stop", "session.stop", &["ref"]),
-    // The "tell the overlord" box: typed into the overlord's pane. Local
-    // only: a phone reaches the overlord through its pane (`pane.open`).
-    local("overlord.ask", "overlord.ask", &["text"]),
+    // The "tell the overlord" box: typed into the overlord's pane (the
+    // phone's page reaches it through its pane instead; the Mac app's
+    // remote page has the box). Refused for a view-only device: it types.
+    op("overlord.ask", "overlord.ask", &["text"]),
     op("session.archive", "session.archive", &["ref"]),
     op("session.unarchive", "session.unarchive", &["ref"]),
     op("session.rename", "session.rename", &["ref", "name"]),
@@ -201,14 +208,13 @@ pub const OPS: &[Op] = &[
     op("session.pin", "session.pin", &["ref", "pinned"]),
     // The desktop page's details panel: a session's card in rlord's words
     // (`session_details`), its sub-agents, its event log and the tags in
-    // use. Local: the phone has no details panel.
-    local("session.details", "", &["ref"]).idempotent(),
+    // use.
+    op("session.details", "", &["ref"]).idempotent(),
     // The Groups tab's group edits (the TUI's `p`, `J`/`K`, `R` on the
     // group column): the favourite groups in order (the whole list), and
-    // a group renamed on every session. Local: the phone doesn't edit
-    // groups.
-    local("tag.order", "tag.order", &["order"]),
-    local("tag.rename", "tag.rename", &["from", "to"]),
+    // a group renamed on every session.
+    op("tag.order", "tag.order", &["order"]),
+    op("tag.rename", "tag.rename", &["from", "to"]),
     // Make another agent's overlord the active one.
     op("overlord.switch", "overlord.switch", &["agent"]),
     // What the page (or the device) shows (answered here; see `WebUi`).
@@ -225,15 +231,15 @@ pub const OPS: &[Op] = &[
     // The list view a page with none of its own starts from.
     op("view.default", "", &[]).idempotent(),
     // The key screen, read-only (keys change only in a terminal).
-    local("keys.list", "keys.list", &[]).idempotent(),
+    op("keys.list", "keys.list", &[]).idempotent(),
     // The terminal's colours in rlord's `theme` (the desktop page's
     // xterm.js), both variants of a theme that follows the system.
-    local("term.theme", "", &[]).idempotent(),
+    op("term.theme", "", &[]).idempotent(),
     // The forms' look-ups: agents, models and defaults; the repo finder;
     // the code folder as set now and rlord's suggestion.
     op("form.defaults", "session.defaults", &[]).idempotent(),
     op("form.repos", "repo.find", &[]).idempotent(),
-    local("form.setup", "", &[]).idempotent(),
+    op("form.setup", "", &[]).idempotent(),
     // The describe-a-session form: a request to the overlord.
     op(
         "overlord.new_session",
@@ -252,8 +258,9 @@ pub const OPS: &[Op] = &[
         ],
     ),
     // The code-folder form: a request to the overlord, which saves with
-    // `set_code_folder` (no op saves the folder from a page).
-    local(
+    // `set_code_folder` (no op saves the folder from a page or a device:
+    // the overlord does, in its own conversation).
+    op(
         "overlord.setup_request",
         "overlord.setup_request",
         &[
@@ -273,7 +280,8 @@ pub const OPS: &[Op] = &[
     // a pairing offer and its cancel, the waiting device's confirmation,
     // unpairing a device.
     local("device.list", "", &[]).idempotent(),
-    local("device.pair", "", &[]),
+    // `lifetime`: seconds the device stays paired (null: never).
+    local("device.pair", "", &["lifetime"]),
     local("device.pair_cancel", "", &[]),
     local("device.confirm", "", &[]),
     local("device.reject", "", &[]),
@@ -440,6 +448,16 @@ pub fn call(d: &Daemon, params: &Value) -> Result<Value> {
             "pane.open is a paired device's: a page opens a pane on its pane socket".into(),
         )
         .into()),
+        // The "tell the overlord" box types into its pane, and the two
+        // forms' requests are text delivered to it (`ask::deliver`): not
+        // for a device the user made view-only.
+        (
+            "overlord.ask" | "overlord.new_session" | "overlord.setup_request",
+            Via::Remote(device),
+        ) if !control::who(d, Surface::Device(device.into())).input => Err(NotAllowed(format!(
+            "{op}: this device is view-only: it can't type to the overlord"
+        ))
+        .into()),
         ("pane.take", Via::Remote(device)) => {
             control::take(d, control::who(d, Surface::Device(device.into())), &args)
         }
@@ -460,7 +478,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "session.messages" => session_messages(d, &args),
         "session.details" => session_details(d, &args),
         "device.list" => crate::relay::status(d),
-        "device.pair" => crate::relay::pair(d),
+        "device.pair" => crate::relay::pair(d, &args),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
         "device.confirm" => crate::relay::confirm(d),
         "device.reject" => crate::relay::reject(d),
@@ -1730,7 +1748,7 @@ mod tests {
             .collect();
         // Remote ones only: a device never sends the others.
         assert!(
-            told.contains(&"snapshot") && !told.contains(&"keys.list"),
+            told.contains(&"snapshot") && !told.contains(&"device.list"),
             "{told:?}"
         );
     }

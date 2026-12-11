@@ -442,7 +442,7 @@ mod tests {
     /// terminal holds, or nobody, isn't.
     #[test]
     fn a_session_held_elsewhere_is_marked() {
-        let held = json!({"status": "idle", "control": {"holder": "device:ab12", "by": "phone",
+        let held = json!({"status": "idle", "control": {"holder": "device:ab12", "by": "device",
             "name": "pocket", "away": true, "cols": 54, "rows": 40}});
         assert_eq!(
             texts(&held, 0)[1],

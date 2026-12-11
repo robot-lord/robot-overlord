@@ -20,4 +20,4 @@ rlord-e2e = { package = "robot-overlord-e2e", path = "../e2e", features = ["vect
 wasm-bindgen = "=0.2.130"
 # Only to switch on the browser random source (crypto.getRandomValues);
 # the build also sets `--cfg getrandom_backend="wasm_js"`.
-getrandom = { version = "=0.3.4", features = ["wasm_js"] }
+getrandom = { version = "=0.4.3", features = ["wasm_js"] }

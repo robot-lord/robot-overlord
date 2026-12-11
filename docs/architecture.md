@@ -1332,14 +1332,14 @@ plugin's own relay status (`changed_relay`): the plugin wakes no device
 for that. `web.pane_open`, `web.pane_size` and `web.pane_closed` open a
 pane for a surface (resolving its tmux session; starting nothing) and
 keep who controls it ("Control", below); `web.pane_history` reads a
-pane's inline history for the desktop page. `session.details` (local,
-a look-up) is the desktop page's details panel: the session as
+pane's inline history for the desktop page. `session.details` (a
+look-up) is the desktop page's details panel: the session as
 `session.get` gives it, the card's rows in rlord's words (status,
 shells, Remote Control, Codex's shared server, lineage, sub-agents:
 `rlord_core::statuswords`, the same sentences the TUI's card and
 `rlord show` use), its sub-agents and event log latest first (each
 clipped to one line) and every tag in use for the tags editor;
-`tag.order` and `tag.rename` (local) edit the Groups tab's favourites
+`tag.order` and `tag.rename` edit the Groups tab's favourites
 and names. Adding an op: put it on `OPS` with its arguments, add it to
 `OPS` in `crates/web/ui/src/proto.ts` (a test holds the two lists
 together), and test it in `crates/daemon/tests/web_api.rs`.
@@ -1419,7 +1419,8 @@ ops list. The release workflow builds the page once in its own job
 (`web-assets`) and hands it to the build jobs as `RLORD_WEB_DIST`.
 
 **The desktop page's keys** (`ui/src/desktop/`, imported only by
-`main.tsx`). The page binds rlord's keys, read from `keys.list` (each
+the desktop page's entries: `main.tsx` for the local page, `macApp.tsx`
+for the Mac app's remote page; both mount `desktop/App.tsx`). The page binds rlord's keys, read from `keys.list` (each
 row's `spec`, the key in the list's spelling) on every `hello`, so a key
 moved in `config.toml` moves on the page after a reload. `keymap.ts`
 (pure) turns them into bindings; `nav.ts` acts on them. *Page keys* are
@@ -1481,7 +1482,7 @@ desktop's `Pane` passes, so the phone's bundle has none of it.
   (the page's colour tokens: background, panel, text, dim, lines,
   accent, status colours, from the same palette); a theme family follows
   the browser's appearance, and the page reads it on every `hello`.
-  `main.tsx` writes the tokens on `:root` (only known names, only
+  `desktop/App.tsx` writes the tokens on `:root` (only known names, only
   `#rrggbb`: `look.ts` `pageTokens`) with `color-scheme`; the `st-*`
   tokens are the statuses in the TUI's colours (working green, needs you
   yellow, your turn cyan: `theme::status_parts`), which the desktop
@@ -1584,7 +1585,7 @@ hooks only through props the phone page doesn't pass (`Pane`'s
 `set_code_folder`'s notice) land on one *surface*:
 the user's terminal (a tmux client), one web page (a browser tab's
 control socket), or one paired device (the phone, through the relay:
-"The phone as a surface" below).
+"A device as a surface" below).
 
 - *Which one* (`ui::target`, on the pure `ui::pick`): the surface the user
   last did something on. A terminal's last use is tmux's
@@ -1751,9 +1752,19 @@ and when it may send again attaches a fresh one behind `CAN ESC c`
 (only unsent bytes go; the device gets one whole redraw). Reads after 15
 ms of quiet go at once, else they gather for 15 ms. A pane lives in one
 session: a reconnect reopens it (tmux draws the whole screen for the new
-client). 2 panes per device, 8 remote in all. A view-only device (`rlord
+client). An open with `history` (the desktop page) gets the pane's
+inline history in its answer, clipped on the host to the newest lines
+within 128 KiB (it travels on the control stream, outside the pane's
+credit), and its view client leaves the mouse to the page. 3 panes per
+device (two shown at once, one of slack while switching), 8 remote in
+all. A view-only device (`rlord
 relay input <device> off`, the Devices screens; never an MCP tool or a
-remote op) gets read-only clients and never holds a pane. The audit log
+remote op) gets read-only clients and never holds a pane. A switch
+while it is connected reaches its pages at once as
+`{"event":"input","input"}` (as `hello.input`). Its pages keep what it
+can't use (the overlord box, New session, the code folder) visible but
+disabled, with "View only" beside each (`components/ViewOnly.tsx`; the
+user's call: greyed out, not hidden). The audit log
 names opens, takes, the first input and closes, never bytes.
 
 **Pairing is user-only and confirmed.** `rlord relay pair` (or the TUI's
@@ -1764,11 +1775,31 @@ hash; the device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. Never an MCP
 tool, never reachable from a device.
 
+**A device may be paired for a while.** The user picks its lifetime when
+pairing, on the host only (`relay.pair {lifetime}`: `rlord relay pair
+--expires`, the Devices screens' Never, 7 days, 1 month or 1 year;
+`rlord_core::device_expiry`); the device's record gets `expires_at` at
+confirmation, and nothing changes it (no extend: pair again, which
+replaces the record). Once it passes, the plugin treats the device as
+revoked (`lapse_devices` in `remote/mod.rs`, every tick): off the relay's
+allow-list, so the relay closes a connected device with 4403 and refuses
+it after, its live links dropped, its mailbox forgotten, no signals; the
+engine hears the same 4403 as for a revoke. The device's `hello` carries
+`expires_at` (null: never), which the engine keeps with the host's
+record; a 4403 once it has passed (by the device's clock, with a minute
+to spare) is `revoked` with `expired: true`, so the phone and the Mac say
+the pairing expired on their unpaired screens (the Mac keeps that in
+`servers.json`). Unlike a revoke the record stays, `expired: true` in
+`web.remote_state`, so the Devices screens show it until the user
+removes it (`relay.revoke`); the daemon counts it as no surface (`relay::
+paired`) and the page's header doesn't count it. The overlord sees none of
+this. Apart from that, a device unused for `[remote]
+device_expiry_days` (90) is revoked outright.
+
 **How a device's request reaches the daemon.** The plugin passes the
 control stream's `{id, op, args}` on as `web.call {op, args, via:
 "remote", device}`. `web::OPS` has a `remote` column: a device may call
-what a local page may except what writes `config.toml`, the key screen
-and device management (it may remove itself: `device.leave`, which a
+what a local page may except device management (it may remove itself: `device.leave`, which a
 local page is refused as `bad_request`; the plugin removes the device as
 `revoke` does once the answer has had time to reach it). To
 make an op remote, set `remote: true` on its `Op` and test it from a
@@ -1778,13 +1809,17 @@ look-up); anything else is deduplicated by request id.
 `session.messages {ref}` gives a session's recent conversation (the
 overlord's too, by its id) as text, read from its transcript (at most 50
 messages of 4 KiB), for the phone's Transcript tab. `overlord.ask` is
-the local page's only: a phone types into the overlord's pane. A device's `hello` carries `api`, the
+remote again from `api` 4 (the Mac app's page sends forms with it); a
+view-only device is refused it (`not_allowed`), as its keys are, and so
+are `overlord.new_session` and `overlord.setup_request` (text for the
+overlord too). A device's `hello` carries `api`, the
 remote API level (`web::API`, from `web.hello`'s answer): the ops, the
 snapshot and the `ui` commands as a device sees them. Within a level
 they only grow; `web_api.rs` pins the remote ops and snapshot keys
 against `crates/daemon/tests/fixtures/remote_api.json`.
 
-**The phone as a surface.** A paired device is a third kind of surface
+**A device as a surface.** A paired device (a phone, or a Mac
+app connected to another computer) is a third kind of surface
 beside the terminal and the pages. The daemon keeps a page's record per
 device, by the id the plugin stamps (`page.report` and `page.pending`
 are remote; the device's `hello` gives its id as `page`), at most 16,
@@ -1795,7 +1830,7 @@ live session. `ui::pick` takes devices beside pages by the same rule
 (`ui_target = "web"` covers both); `target_local` leaves them out for
 what needs this computer (`open_keys`; the overlay is
 the terminal's anyway), which then takes a terminal or page, or fails
-naming them. Answers say `"on": "phone"`; `ui.state` has `phone`, shaped
+naming them. Answers say `"on": "device"`; `ui.state` has `device`, shaped
 like `web`. A device's command is the line `{"notify":"ui","to":
 "device","device","n","cmd"}`, parked in that device's one slot (10
 minutes): the plugin sends `{"event":"ui","cmd"}` on its live session
@@ -1871,13 +1906,38 @@ is still to come and needs nothing new from the engine or the page.
   the page can't reach the network at all. The engine's relay link is
   the app's only connection; `check-deps` fails if `apps/` names a
   network API.
+- *The Mac app's remote page* (`cargo xtask web build --mac`,
+  `dist-mac/`, `mac.html` and `macApp.tsx`) is the desktop page over the
+  same bridge: `desktop/App.tsx` behind `RemoteTransport` and
+  `RemotePaneLink`, with `MAC_REMOTE_CAPS` (forms, keys, details, group
+  edits, theme, pane history; no device management). It needs
+  `api` 4 and says so to an older host. Pairing takes a pasted code
+  (`rlord relay pair --text`): the page sends the shell `pair_code`,
+  which scans it with the Mac's name as the default device name. In the
+  Mac app each paired computer has its own engine, page and folder
+  (`apps/macos/rlord/RemoteMode.swift`, `Servers.swift`); its keys are
+  Secure Enclave keys in the data protection keychain under the app's
+  keychain access group, as on the phone, labelled with that folder
+  (`MacKeys.swift`): forgetting a remote removes them, and at launch the
+  keys of a folder that is gone are removed. A computer that unpairs or
+  revokes the Mac from its side (or whose pairing of it expired) stays listed, marked unpaired in
+  `servers.json`, with one line in place of its page and "Pair again"
+  (a new pairing by code, which replaces the entry and its keys once
+  paired) or "Remove" (the user's call); the Mac's own Unpair removes
+  it. The access group needs the
+  team's signature and profile; a build without it refuses remote mode
+  and says how to build it. Views take a `LinkFor` (a pane
+  link per target), so neither app page's bundle holds a websocket;
+  `check-app --mac` holds it to the phone page's rules. `cargo xtask app
+  dev --mac` serves its dev build over `rlord-device bridge`, and `app
+  test-e2e` drives it in headless Chromium (`playwright.mac.config.ts`).
 
 **The bridge contract.** Page to engine: requests `{id, op, args}` as on
 a local page, and `app` messages (`ready`, which replays `conn`,
 `pairing`, `outbox` and the last `hello` so a reload restores
 everything; `pair_continue`, `pair_cancel`, `unpair`, `cancel`,
 `status`), and `pane` messages (`input` with base64 bytes, `resize`,
-`ack`, `close`). The shell answers `scan`, `settings`, `paste` (the
+`ack`, `close`). The shell answers `scan` (the Mac's `pair_code`), `settings`, `paste` (the
 pasteboard's text, read only then), `copy` and `dictate_start`,
 `dictate_stop`, `dictate_cancel` and `dictate_warm` (on-device
 dictation, a test build: `dictation` events back, each with the speech

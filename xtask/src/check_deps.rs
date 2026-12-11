@@ -42,6 +42,23 @@
 //! 9. No package that opens or serves one compiles rustls's TLS 1.2 (its
 //!    `tls12` feature), so neither our configs nor one a websocket or HTTP
 //!    crate builds by default can negotiate it.
+//!
+//! The Mac app's local mode loads the plugin's page from loopback
+//! (docs/working/mac-app.md, "Rules to change"). Check 8 doesn't see a web
+//! view's load, so:
+//!
+//! 10. A URL to load is named in one place. No source under `apps/` (test
+//!     folders, `*Tests`, and SwiftPM's `Package.swift` manifests aside)
+//!     names `http://`, `https://`, `ws://`, `wss://`, `127.0.0.1`,
+//!     `localhost` or `::1`, except `apps/macos/rlord/LocalPage.swift`. In
+//!     that file every `http://` and `ws://` is followed by `127.0.0.1` or
+//!     `[::1]`, and `https://`, `wss://` and `localhost` don't appear.
+//! 11. App Transport Security: the phone app's Info.plist has none; the Mac
+//!     app's has exactly one key under it, `NSAllowsLocalNetworking` (true).
+//! 12. The local page stays out of the phone app: `LocalPage.swift` exists
+//!     only in `apps/macos/rlord/`, the phone app's project names neither it
+//!     nor the Mac app's folder, and the Mac app's entitlements name no
+//!     `com.apple.security.network.server`.
 
 use std::path::Path;
 
@@ -116,6 +133,27 @@ const APP_DENIED: &[&str] = &[
     "okhttp",
     "HttpURLConnection",
     "SocketChannel",
+];
+
+/// The one app source that may name a URL to load (check 10), and what it
+/// may name: loopback over `http` and `ws`.
+const LOCAL_PAGE: &str = "macos/rlord/LocalPage.swift";
+const URL_LITERALS: &[&str] = &[
+    "http://",
+    "https://",
+    "ws://",
+    "wss://",
+    "127.0.0.1",
+    "localhost",
+    "::1",
+];
+const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "[::1]"];
+/// App Transport Security keys that would widen what the Mac app loads.
+const ATS_WIDE: &[&str] = &[
+    "NSAllowsArbitraryLoads",
+    "NSAllowsArbitraryLoadsInWebContent",
+    "NSAllowsArbitraryLoadsForMedia",
+    "NSExceptionDomains",
 ];
 
 /// The relay's package, and what it must never depend on: content crypto
@@ -284,10 +322,26 @@ pub fn check() -> Result<()> {
             found.join("\n  ")
         );
     }
+    let found = url_literals_in_apps(Path::new(APPS))?;
+    if !found.is_empty() {
+        bail!(
+            "a URL in the app's sources (the phone app loads none; the Mac app's local \
+             mode names loopback in LocalPage.swift only):\n  {}",
+            found.join("\n  ")
+        );
+    }
+    let found = loopback_rule_in_apps(Path::new(APPS))?;
+    if !found.is_empty() {
+        bail!(
+            "the Mac app's loopback carve-out (App Transport Security, LocalPage.swift, \
+             entitlements):\n  {}",
+            found.join("\n  ")
+        );
+    }
     println!(
         "check-deps: rlord has no network dependency; rlord-relay no content crypto; \
          rlord_e2e no IO; the device engine no rlord and no relay; no TLS 1.2; the \
-         phone app no network API"
+         phone app no network API; the Mac app loopback only"
     );
     Ok(())
 }
@@ -501,9 +555,346 @@ fn network_in_app_source(text: &str) -> Vec<(usize, &'static str)> {
     v
 }
 
+/// The app sources under `dir` (check 8's extensions and skipped folders),
+/// test folders (`*Tests`) and SwiftPM's `Package.swift` manifests aside.
+fn app_sources(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    if !dir.exists() {
+        return Ok(files);
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let p = entry?.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if p.is_dir() {
+                if !APP_SKIP_DIRS.contains(&name) && !name.ends_with("Tests") {
+                    stack.push(p);
+                }
+            } else if p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| APP_SOURCE_EXTENSIONS.contains(&e))
+                && name != "Package.swift"
+            {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Check 10: `path:line: literal` for each URL literal in the app sources
+/// outside `LocalPage.swift`, and each non-loopback one in it.
+fn url_literals_in_apps(dir: &Path) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for p in app_sources(dir)? {
+        let text = std::fs::read_to_string(&p)?;
+        let local = p
+            .strip_prefix(dir)
+            .is_ok_and(|r| r == Path::new(LOCAL_PAGE));
+        let hits: Vec<(usize, String)> = if local {
+            non_loopback_in(&text)
+        } else {
+            url_literals_in(&text)
+                .into_iter()
+                .map(|(i, t)| (i, t.to_string()))
+                .collect()
+        };
+        for (i, t) in hits {
+            found.push(format!("{}:{}: {t}", p.display(), i + 1));
+        }
+    }
+    Ok(found)
+}
+
+/// (line index, literal) for each URL literal in `text`.
+fn url_literals_in(text: &str) -> Vec<(usize, &'static str)> {
+    let mut v = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        for t in URL_LITERALS {
+            if line.contains(t) {
+                v.push((i, *t));
+            }
+        }
+    }
+    v
+}
+
+/// (line index, what) for each URL in `LocalPage.swift`'s `text` that
+/// isn't loopback over `http` or `ws`.
+fn non_loopback_in(text: &str) -> Vec<(usize, String)> {
+    let mut v = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        for bad in ["https://", "wss://", "localhost"] {
+            if line.contains(bad) {
+                v.push((i, bad.to_string()));
+            }
+        }
+        for scheme in ["http://", "ws://"] {
+            for (at, _) in line.match_indices(scheme) {
+                // (`ws://` inside `wss://` is reported above.)
+                if scheme == "ws://" && line[..at].ends_with('w') {
+                    continue;
+                }
+                let rest = &line[at + scheme.len()..];
+                if !LOOPBACK_HOSTS.iter().any(|h| rest.starts_with(h)) {
+                    let shown: String = rest.chars().take(24).collect();
+                    v.push((i, format!("{scheme}{shown}")));
+                }
+            }
+        }
+    }
+    v
+}
+
+/// An Info.plist's text without its comments (they may name keys).
+fn without_comments(plist: &str) -> String {
+    let mut text = String::new();
+    let mut rest = plist;
+    while let Some(a) = rest.find("<!--") {
+        text.push_str(&rest[..a]);
+        rest = rest[a..].find("-->").map_or("", |b| &rest[a + b + 3..]);
+    }
+    text.push_str(rest);
+    text
+}
+
+/// The keys directly under `NSAppTransportSecurity` in an Info.plist,
+/// each with its value's first tag (`<true/>`); None when it has none.
+fn ats_keys(plist: &str) -> Option<Vec<(String, String)>> {
+    let text = without_comments(plist);
+    let at = text.find("<key>NSAppTransportSecurity</key>")?;
+    let after = &text[at..];
+    let open = after.find("<dict>")?;
+    let body = &after[open + "<dict>".len()..];
+    // The first `</dict>` closes it (a nested dict, an exception domain's,
+    // is itself a finding).
+    let body = &body[..body.find("</dict>").unwrap_or(body.len())];
+    let mut keys = Vec::new();
+    let mut rest = body;
+    while let Some(k) = rest.find("<key>") {
+        let r = &rest[k + "<key>".len()..];
+        let Some(end) = r.find("</key>") else { break };
+        let value = r[end + "</key>".len()..].trim_start();
+        let tag: String = value.chars().take_while(|c| *c != '>').collect();
+        keys.push((r[..end].trim().to_string(), format!("{tag}>")));
+        rest = &r[end..];
+    }
+    Some(keys)
+}
+
+/// Check 11 on one Info.plist: what's wrong, if anything. `mac`: the Mac
+/// app's (one key, `NSAllowsLocalNetworking`, true); else none at all.
+fn ats_finding(plist: &str, mac: bool) -> Option<String> {
+    let text = without_comments(plist);
+    if let Some(wide) = ATS_WIDE
+        .iter()
+        .find(|w| text.contains(&format!("<key>{w}</key>")))
+    {
+        return Some(format!("App Transport Security names {wide}"));
+    }
+    match (ats_keys(plist), mac) {
+        (None, false) => None,
+        (Some(_), false) => Some("App Transport Security in the phone app".into()),
+        (None, true) => Some("no NSAllowsLocalNetworking (local mode loads 127.0.0.1)".into()),
+        (Some(keys), true) => {
+            let ok =
+                keys.len() == 1 && keys[0].0 == "NSAllowsLocalNetworking" && keys[0].1 == "<true/>";
+            (!ok).then(|| {
+                format!(
+                    "App Transport Security must be NSAllowsLocalNetworking (true) alone, found {:?}",
+                    keys.iter().map(|k| k.0.as_str()).collect::<Vec<_>>()
+                )
+            })
+        }
+    }
+}
+
+/// Checks 11 and 12 over `apps/`.
+fn loopback_rule_in_apps(dir: &Path) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    if !dir.exists() {
+        return Ok(found);
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let p = entry?.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let rel = p.strip_prefix(dir).unwrap_or(&p).to_path_buf();
+            if p.is_dir() {
+                if !APP_SKIP_DIRS.contains(&name) {
+                    stack.push(p);
+                }
+                continue;
+            }
+            if name == "Info.plist" && rel.parent().is_some_and(|d| d.ends_with("Config")) {
+                let mac = rel.starts_with("macos");
+                if let Some(f) = ats_finding(&std::fs::read_to_string(&p)?, mac) {
+                    found.push(format!("{}: {f}", p.display()));
+                }
+            }
+            if name == "LocalPage.swift" && rel != Path::new(LOCAL_PAGE) {
+                found.push(format!(
+                    "{}: LocalPage.swift belongs in apps/macos/rlord only",
+                    p.display()
+                ));
+            }
+            if name == "project.pbxproj" && rel.starts_with("ios") {
+                let text = std::fs::read_to_string(&p)?;
+                for bad in ["LocalPage", "macos"] {
+                    if text.contains(bad) {
+                        found.push(format!(
+                            "{}: the phone app's project names {bad}",
+                            p.display()
+                        ));
+                    }
+                }
+            }
+            if name.ends_with(".entitlements")
+                && rel.starts_with("macos")
+                && without_comments(&std::fs::read_to_string(&p)?)
+                    .contains("com.apple.security.network.server")
+            {
+                found.push(format!(
+                    "{}: com.apple.security.network.server (the app listens on nothing)",
+                    p.display()
+                ));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_url_outside_the_local_page_is_caught() {
+        assert!(url_literals_in("let s = pageScheme + \"://page/\"\n").is_empty());
+        for planted in [
+            "let u = \"https://example.com\"",
+            "let u = URL(string: \"http://127.0.0.1:7400/\")",
+            "// see ws://relay",
+            "let h = \"localhost\"",
+            "let h = \"::1\"",
+        ] {
+            assert!(!url_literals_in(planted).is_empty(), "{planted}");
+        }
+    }
+
+    #[test]
+    fn the_local_page_names_loopback_only() {
+        let ok = "case .v4: return \"http://127.0.0.1:\\(port)\"\n\
+                  case .v6: return \"ws://[::1]:\\(port)\"\n\
+                  guard h == \"127.0.0.1\" else {}\n";
+        assert!(non_loopback_in(ok).is_empty(), "{:?}", non_loopback_in(ok));
+        for planted in [
+            "return \"http://\" + host",
+            "return \"ws://relay.example.com\"",
+            "return \"https://127.0.0.1\"",
+            "return \"wss://127.0.0.1\"",
+            "if h == \"localhost\" {}",
+            "return \"http://127.0.0.2:1\"",
+        ] {
+            assert!(!non_loopback_in(planted).is_empty(), "{planted}");
+        }
+    }
+
+    #[test]
+    fn app_transport_security_is_local_networking_alone() {
+        let mac = "<plist><dict>\n<!-- never <key>NSAllowsArbitraryLoads</key> -->\n\
+                   <key>NSAppTransportSecurity</key>\n<dict>\n\
+                   <key>NSAllowsLocalNetworking</key>\n<true/>\n</dict>\n</dict></plist>";
+        assert_eq!(ats_finding(mac, true), None);
+        assert!(ats_finding(mac, false).is_some(), "the phone app has none");
+        let ios = "<plist><dict><key>UIBackgroundModes</key><array/></dict></plist>";
+        assert_eq!(ats_finding(ios, false), None);
+        assert!(ats_finding(ios, true).is_some(), "the Mac app needs it");
+        let wide = mac.replace(
+            "<true/>\n</dict>",
+            "<true/>\n<key>NSAllowsArbitraryLoadsInWebContent</key><true/>\n</dict>",
+        );
+        assert!(ats_finding(&wide, true).is_some());
+        let off = mac.replace("<true/>", "<false/>");
+        assert!(ats_finding(&off, true).is_some());
+        let two = mac.replace(
+            "<true/>\n</dict>",
+            "<true/>\n<key>NSAllowsLocalNetworkingToo</key><true/>\n</dict>",
+        );
+        assert!(ats_finding(&two, true).is_some());
+        let domains = mac.replace(
+            "<key>NSAllowsLocalNetworking</key>",
+            "<key>NSExceptionDomains</key><dict><key>x</key></dict><key>NSAllowsLocalNetworking</key>",
+        );
+        assert!(ats_finding(&domains, true).is_some());
+    }
+
+    #[test]
+    fn the_loopback_rule_is_checked_across_the_apps() {
+        let tmp = std::env::temp_dir().join(format!("rlord-check-loopback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for d in [
+            "ios/rlord",
+            "ios/rlordTests",
+            "ios/Config",
+            "ios/Dictation",
+            "ios/rlord.xcodeproj",
+            "macos/rlord",
+            "macos/Config",
+            "shared",
+        ] {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        let w = |p: &str, t: &str| std::fs::write(tmp.join(p), t).unwrap();
+        w("ios/rlord/A.swift", "let x = 1\n");
+        w("ios/rlordTests/T.swift", "fetch(\"https://example.com\")\n");
+        w(
+            "ios/Dictation/Package.swift",
+            ".package(url: \"https://github.com/x\")\n",
+        );
+        w(
+            "macos/rlord/LocalPage.swift",
+            "\"http://127.0.0.1:\\(port)\"\n",
+        );
+        w("ios/Config/Info.plist", "<plist><dict/></plist>");
+        w("ios/rlord.xcodeproj/project.pbxproj", "path = ../shared;");
+        w(
+            "macos/Config/Info.plist",
+            "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>",
+        );
+        w("macos/Config/rlord.entitlements", "<dict/>");
+        assert!(url_literals_in_apps(&tmp).unwrap().is_empty());
+        assert!(loopback_rule_in_apps(&tmp).unwrap().is_empty());
+        w("shared/LocalPage.swift", "\n");
+        w("ios/rlord/B.swift", "\n\nlet u = \"http://127.0.0.1:1\"\n");
+        w(
+            "macos/Config/rlord.entitlements",
+            "<key>com.apple.security.network.server</key>",
+        );
+        w(
+            "ios/rlord.xcodeproj/project.pbxproj",
+            "path = ../macos/rlord/LocalPage.swift;",
+        );
+        let urls = url_literals_in_apps(&tmp).unwrap();
+        assert!(urls.iter().any(|f| f.contains("B.swift:3")), "{urls:?}");
+        let rule = loopback_rule_in_apps(&tmp).unwrap();
+        assert_eq!(rule.len(), 4, "{rule:?}");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn the_apps_keep_the_loopback_rule_today() {
+        let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(APPS);
+        let urls = url_literals_in_apps(&apps).unwrap();
+        assert!(urls.is_empty(), "{urls:?}");
+        let rule = loopback_rule_in_apps(&apps).unwrap();
+        assert!(rule.is_empty(), "{rule:?}");
+    }
 
     #[test]
     fn a_planted_network_api_in_the_app_is_caught() {

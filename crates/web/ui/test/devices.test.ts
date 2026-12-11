@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceList, PairOffer } from "../src/proto";
 import {
+  expiryText,
+  LIFETIMES,
   leftText,
   linkText,
   offerStands,
@@ -59,6 +61,27 @@ describe("the Devices view", () => {
     if (!d) throw new Error("a device");
     expect(seenText(d, (d.last_seen ?? 0) * 1000 + 3 * 60_000)).toBe("seen 3m ago");
     expect(seenText({ ...d, last_seen: null }, 0)).toBe("never seen");
+  });
+
+  it("says when each device expires, and offers the lifetimes", () => {
+    const [phone, old] = list.devices;
+    if (!phone || !old) throw new Error("two devices");
+    const at = (phone.expires_at ?? 0) * 1000;
+    expect(expiryText(phone, at - 6 * 86_400_000)).toBe("expires in 6d");
+    expect(expiryText(phone, at - 3 * 3_600_000)).toBe("expires in 3h");
+    expect(expiryText(phone, at - 30_000)).toBe("expires in under a minute");
+    expect(expiryText(phone, at)).toBe("expired");
+    // The plugin's word wins, whatever this clock says.
+    expect(old.expired).toBe(true);
+    expect(expiryText(old, 0)).toBe("expired");
+    expect(expiryText({ ...phone, expires_at: null }, at)).toBe("never expires");
+    expect(LIFETIMES.map((l) => [l.label, l.secs])).toEqual([
+      ["Never", null],
+      ["7 days", 604_800],
+      ["1 month", 2_592_000],
+      ["1 year", 31_536_000],
+    ]);
+    expect(offer.lifetime).toBeNull();
   });
 
   it("draws the offer's code from its modules", () => {

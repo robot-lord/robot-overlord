@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The app's own keychain access group: remote mode keeps its Secure
+     Enclave keys there (rlord/MacKeys.swift). It needs the team's
+     provisioning profile, which Xcode's automatic signing makes.
+     Never com.apple.security.network.server: the app listens on nothing
+     (`cargo xtask check-deps` checks it). Round E adds the hardened
+     runtime's. -->
+<plist version="1.0">
+<dict>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	</array>
+</dict>
+</plist>

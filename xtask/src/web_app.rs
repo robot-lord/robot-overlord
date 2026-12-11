@@ -18,6 +18,11 @@
 //! only into `dist-app-dev/` (`cargo xtask app dev`), whose page has the
 //! phone page's policy but for `connect-src`, which names that one
 //! websocket ([`check_dev`]).
+//!
+//! The Mac app's remote page (`dist-mac/`, `cargo xtask web build --mac`:
+//! the desktop page over a paired device's bridge, docs/working/mac-app.md)
+//! is held to the same rules as the phone's, and its dev build
+//! (`dist-mac-dev/`) to the dev page's.
 
 use std::path::Path;
 
@@ -75,10 +80,11 @@ const CSP_REQUIRED: &[(&str, &str)] = &[
     ("trusted-types", "'none'"),
 ];
 
-/// After `vite build --mode app`: the page as `index.html` (what the
-/// shells load at the root), the asset table, then the checks.
-pub fn finish(dist: &Path) -> Result<()> {
-    let built = dist.join("app.html");
+/// After `vite build --mode app` (or `mac`): the page `entry` (`app.html`,
+/// `mac.html`) as `index.html` (what the shells load at the root), the
+/// asset table, then the checks.
+pub fn finish(dist: &Path, entry: &str) -> Result<()> {
+    let built = dist.join(entry);
     if built.exists() {
         std::fs::rename(&built, dist.join("index.html"))
             .with_context(|| format!("renaming {}", built.display()))?;
@@ -87,7 +93,7 @@ pub fn finish(dist: &Path) -> Result<()> {
     let index = files
         .iter()
         .find(|(p, _)| p == "/index.html")
-        .context("the phone page's build has no index.html")?;
+        .with_context(|| format!("{} has no index.html", what(dist)))?;
     let meta = csp_meta(&String::from_utf8_lossy(&index.1))
         .context("index.html has no Content-Security-Policy <meta>")?;
     let sizes: Vec<(String, usize)> = files.iter().map(|(p, b)| (p.clone(), b.len())).collect();
@@ -97,13 +103,24 @@ pub fn finish(dist: &Path) -> Result<()> {
     check(dist)
 }
 
-/// The phone page's checks, on a build already there.
+/// Which app's page `dist` is, for messages.
+fn what(dist: &Path) -> &'static str {
+    if dist.ends_with("dist-mac") {
+        "the Mac app's remote page"
+    } else {
+        "the phone page"
+    }
+}
+
+/// An app's page's checks (the phone's or the Mac app's), on a build
+/// already there.
 pub fn check(dist: &Path) -> Result<()> {
     let files = read(dist)?;
     let found = problems(&files);
     if !found.is_empty() {
         bail!(
-            "the phone page ({}) breaks its rules:\n  {}",
+            "{} ({}) breaks its rules:\n  {}",
+            what(dist),
             dist.display(),
             found.join("\n  ")
         );
@@ -129,14 +146,16 @@ pub fn check_local(dist: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The dev page (`dist-app-dev/app-dev.html`, built for a desktop
-/// browser by `cargo xtask app dev`): the phone page's policy, but
-/// `connect-src` names the bridge's websocket on `port` and nothing else.
-pub fn check_dev(dist: &Path, port: u16) -> Result<()> {
-    let page = dist.join("app-dev.html");
+/// A dev page (`dist-app-dev/app-dev.html` or `dist-mac-dev/mac-dev.html`,
+/// built for a desktop browser by `cargo xtask app dev`): the app page's
+/// policy, but `connect-src` names the bridge's websocket on `port` and
+/// nothing else.
+pub fn check_dev(dist: &Path, page_name: &str, port: u16) -> Result<()> {
+    let page = dist.join(page_name);
     let html =
         std::fs::read_to_string(&page).with_context(|| format!("reading {}", page.display()))?;
-    let policy = csp_meta(&html).context("app-dev.html has no Content-Security-Policy <meta>")?;
+    let policy = csp_meta(&html)
+        .with_context(|| format!("{page_name} has no Content-Security-Policy <meta>"))?;
     let found = csp_problems_for(&policy, &dev_connect(port));
     if !found.is_empty() {
         bail!("the dev page's CSP is wrong:\n  {}", found.join("\n  "));
@@ -173,6 +192,8 @@ fn read(dist: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             dist.display(),
             if dist.ends_with("dist-app") {
                 " --app"
+            } else if dist.ends_with("dist-mac") {
+                " --mac"
             } else {
                 ""
             }
@@ -393,10 +414,10 @@ pub fn problems(files: &[(String, Vec<u8>)]) -> Vec<String> {
         }
     }
     if !remote {
-        out.push("no file carries RemoteTransport: is this the phone page?".into());
+        out.push("no file carries RemoteTransport: is this an app's page?".into());
     }
     if !xterm {
-        out.push("no script carries xterm.js: the phone page has a terminal".into());
+        out.push("no script carries xterm.js: an app's page has a terminal".into());
     }
     out
 }
@@ -422,18 +443,40 @@ fn inline_script(html: &str) -> bool {
     false
 }
 
-/// What of the phone's code is in the local page's files.
+/// What of the phone's code is in the local page's files. A WebKit
+/// message handler other than the Mac app's shell (`rlordShell`,
+/// `desktop/shell.ts`) is the phone's bridge.
 pub fn local_problems(files: &[(String, Vec<u8>)]) -> Vec<String> {
     let mut out = vec![];
     for (path, bytes) in files {
         let text = String::from_utf8_lossy(bytes);
-        for mark in [REMOTE_MARKER, DEV_MARKER, "__rlord_recv", "messageHandlers"] {
+        for mark in [REMOTE_MARKER, DEV_MARKER, "__rlord_recv"] {
             if text.contains(mark) {
                 out.push(format!("{path} carries {mark}"));
             }
         }
+        if other_message_handler(&text) {
+            out.push(format!("{path} carries messageHandlers"));
+        }
     }
     out
+}
+
+/// Whether `text` names a WebKit message handler other than `rlordShell`
+/// (`messageHandlers.x`, `messageHandlers?.x`, or `messageHandlers` alone).
+fn other_message_handler(text: &str) -> bool {
+    text.match_indices("messageHandlers").any(|(at, m)| {
+        let rest = &text[at + m.len()..];
+        let rest = rest
+            .strip_prefix("?.")
+            .or_else(|| rest.strip_prefix('.'))
+            .unwrap_or("");
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        name != "rlordShell"
+    })
 }
 
 #[cfg(test)]
@@ -645,6 +688,21 @@ mod tests {
             b"window.__rlord_recv=f;class R{static marker=\"rlord-remote-transport\"}",
         );
         assert_eq!(local_problems(&mixed).len(), 2);
+        // The Mac app's shell is the local page's own; the phone's bridge isn't.
+        let shell = with(
+            &local,
+            "/assets/index-1.js",
+            b"const h=e.webkit?.messageHandlers?.rlordShell;h.postMessage(t)",
+        );
+        assert!(local_problems(&shell).is_empty());
+        for phone in [
+            &b"window.webkit.messageHandlers.rlord.postMessage(x)"[..],
+            b"const i=w.webkit?.messageHandlers?.rlord;",
+            b"const m=w.webkit.messageHandlers;m.rlordShell",
+        ] {
+            let got = local_problems(&with(&local, "/assets/index-1.js", phone));
+            assert_eq!(got.len(), 1, "{}", String::from_utf8_lossy(phone));
+        }
     }
 
     #[test]
@@ -710,12 +768,17 @@ mod tests {
         assert_eq!(local_problems(&local).len(), 1);
     }
 
-    /// The real build, when there is one (`cargo xtask web build --app`).
+    /// The real builds, when there are some (`cargo xtask web build --app`,
+    /// `--mac`).
     #[test]
-    fn the_built_phone_page_if_any() {
-        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/web/ui/dist-app");
-        if dist.join("index.html").exists() {
-            check(&dist).unwrap();
+    fn the_built_app_pages_if_any() {
+        for d in ["dist-app", "dist-mac"] {
+            let dist = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/web/ui")
+                .join(d);
+            if dist.join("index.html").exists() {
+                check(&dist).unwrap();
+            }
         }
     }
 }

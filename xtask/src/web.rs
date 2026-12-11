@@ -19,7 +19,8 @@ use crate::{cmd, web_app, web_e2e};
 
 const UI: &str = "crates/web/ui";
 
-const USAGE: &str = "usage: cargo xtask web install|check|build [--app]|check-app|watch|e2e
+const USAGE: &str =
+    "usage: cargo xtask web install|check|build [--app|--mac]|check-app [--mac]|watch|e2e
 
   install       npm ci --ignore-scripts in crates/web/ui (checks Node against .node-version)
   check         types (tsc), lint (oxlint, type-aware), format (biome, check only), tests
@@ -27,8 +28,10 @@ const USAGE: &str = "usage: cargo xtask web install|check|build [--app]|check-ap
   build         the page into crates/web/ui/dist/, which rlord-web embeds when built next
   build --app   the phone app's page into crates/web/ui/dist-app/, with its asset table
                 (manifest.json) for the apps' shells; then check-app
+  build --mac   the Mac app's remote page (the desktop page over a paired device's bridge)
+                into crates/web/ui/dist-mac/, the same way; then check-app --mac
   check-app     the built phone page: every file local, no network, its CSP, xterm.js
-                (its terminal) and no LocalTransport
+                (its terminal) and no LocalTransport; --mac: the Mac app's remote page
   watch         rebuild dist/ on every change; run a debug rlord-web with
                 RLORD_WEB_ASSETS=crates/web/ui/dist to serve it from disk
   e2e [--shots DIR] [--grep PATTERN] [--headed]
@@ -58,11 +61,19 @@ pub fn main(all: &[String], invoked_from: &Path) -> Result<()> {
         ["build", "--app"] => {
             ensure_installed(&ui)?;
             run(&ui, "vite", &["build", "--mode", "app"])?;
-            web_app::finish(&ui.join("dist-app"))?;
+            web_app::finish(&ui.join("dist-app"), "app.html")?;
             println!("built {UI}/dist-app for the phone app");
             Ok(())
         }
+        ["build", "--mac"] => {
+            ensure_installed(&ui)?;
+            run(&ui, "vite", &["build", "--mode", "mac"])?;
+            web_app::finish(&ui.join("dist-mac"), "mac.html")?;
+            println!("built {UI}/dist-mac for the Mac app's remote mode");
+            Ok(())
+        }
         ["check-app"] => web_app::check(&ui.join("dist-app")),
+        ["check-app", "--mac"] => web_app::check(&ui.join("dist-mac")),
         ["watch"] => {
             ensure_installed(&ui)?;
             println!(
@@ -78,8 +89,10 @@ pub fn main(all: &[String], invoked_from: &Path) -> Result<()> {
 /// Types, lint, format and unit tests, in that order.
 fn check(ui: &Path) -> Result<()> {
     run(ui, "tsc", &["--noEmit", "-p", "."])?;
-    // The browser tests (`web e2e`): Node's types, kept out of the page's.
+    // The browser tests (`web e2e`, and the Mac app's remote page's in
+    // `app test-e2e`): Node's types, kept out of the page's.
     run(ui, "tsc", &["--noEmit", "-p", "test/web-e2e"])?;
+    run(ui, "tsc", &["--noEmit", "-p", "test/mac-e2e"])?;
     run(ui, "oxlint", &["--type-aware", "--deny-warnings"])?;
     // Without --write: fails on any file biome would change.
     run(ui, "biome", &["format", "."])?;

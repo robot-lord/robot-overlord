@@ -165,6 +165,7 @@ test("row keys: pin, describe, a form, the help; focus comes back", async ({ pag
   await openPage(page);
   await filterOpen(page, "terraform", "terraform-upgrade");
   await page.keyboard.press("Alt+d");
+  await expect(cursor(page)).toContainText("terraform-upgrade");
   // Pin and unpin.
   await page.keyboard.press("p");
   await expect

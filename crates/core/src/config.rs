@@ -824,6 +824,32 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub web: WebConfig,
     pub remote: RemoteConfig,
+    pub mac: MacConfig,
+}
+
+/// The Mac app (`apps/macos`). Read by `rlord web url --json`, which the
+/// app runs: the app reads no config file itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MacConfig {
+    /// A key, anywhere in macOS, that brings the app's window forward:
+    /// modifiers and one key joined by `+` (`ctrl+opt+o`; `ctrl`, `opt`
+    /// or `alt`, `cmd`, `shift`; a letter, digit, `f1`–`f20` or `space`),
+    /// at least one of ctrl, opt or cmd. "" = none. The app checks it: a
+    /// key it can't use is logged and leaves no hotkey.
+    pub hotkey: String,
+}
+
+impl MacConfig {
+    pub const DEFAULT_HOTKEY: &str = "ctrl+opt+o";
+}
+
+impl Default for MacConfig {
+    fn default() -> Self {
+        MacConfig {
+            hotkey: Self::DEFAULT_HOTKEY.into(),
+        }
+    }
 }
 
 /// The opt-in web UI (the `rlord-web` plugin). Read by the daemon, which
@@ -1028,6 +1054,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             web: WebConfig::default(),
             remote: RemoteConfig::default(),
+            mac: MacConfig::default(),
         }
     }
 }
@@ -1461,6 +1488,14 @@ relay = ""             # https://relay.example.com (set by `rlord relay setup`)
 relay_key = ""         # the relay's key fingerprint, base64url (same command)
 ca_file = ""           # extra root certificate (PEM) for a private relay
 device_expiry_days = 90   # a device unused this long is unpaired (0 = never)
+
+# The Mac app (rlord.app).
+[mac]
+# Brings its window forward from any app: modifiers and one key joined by
+# "+" (ctrl, opt, cmd, shift; a letter, digit, f1-f20 or space). "" turns
+# it off. While another app is in front the key is the app's, not that
+# app's (ctrl+opt+o is Emacs's C-M-o there).
+hotkey = "ctrl+opt+o"
 "##;
 
 #[cfg(test)]
@@ -1594,6 +1629,16 @@ mod tests {
         assert!(!c.web.enabled);
         assert_eq!(c.web.port, 47811);
         assert_eq!(c.remote, RemoteConfig::default());
+        assert_eq!(c.mac.hotkey, "ctrl+opt+o");
+        assert_eq!(c.mac, MacConfig::default());
+    }
+
+    #[test]
+    fn the_mac_hotkey_can_be_turned_off() {
+        let c: Config = toml::from_str("[mac]\nhotkey = \"\"\n").unwrap();
+        assert_eq!(c.mac.hotkey, "");
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.mac.hotkey, MacConfig::DEFAULT_HOTKEY);
     }
 
     #[test]

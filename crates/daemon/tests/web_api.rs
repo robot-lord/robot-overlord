@@ -358,19 +358,16 @@ fn session_details_has_the_card_and_the_log() {
     assert!(tags.contains(&"web") && tags.contains(&"old"), "{tags:?}");
     // No such session: the method's error.
     method_error(&op(&r.sock, "session.details", json!({"ref": "nosuch"})));
-    // A paired device can't ask (local only).
-    let got = raw(
-        &r.sock,
-        "web.call",
-        json!({"op": "session.details", "args": {"ref": "alpha"},
-               "via": "remote", "device": "0123456789abcdef"}),
-    );
-    assert_eq!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    // A paired device asks too (the Mac app's remote page, API 4): the
+    // same answer.
+    let got = op_remote(&r.sock, PHONE, "session.details", json!({"ref": "alpha"}));
+    assert_eq!(got["result"]["session"]["id"], d["session"]["id"], "{got}");
+    assert_eq!(got["result"]["tags"], d["tags"], "{got}");
     fixture("session_details", &d);
 }
 
 /// The Groups tab's edits: the favourites in order and a rename, each
-/// reaching the daemon's group methods; refused from a device.
+/// reaching the daemon's group methods, from a page or a device.
 #[test]
 fn group_ops_reach_the_group_methods() {
     let r = start();
@@ -410,22 +407,20 @@ fn group_ops_reach_the_group_methods() {
         json!({"from": "site", "to": "two words"}),
     );
     assert!(method_error(&got).contains("one word"), "{got}");
-    // Local only.
-    for (o, args) in [
-        ("tag.order", json!({"order": []})),
-        ("tag.rename", json!({"from": "site", "to": "x"})),
-    ] {
-        let got = raw(
-            &r.sock,
-            "web.call",
-            json!({"op": o, "args": args, "via": "remote", "device": "0123456789abcdef"}),
-        );
-        assert_eq!(
-            got["error"]["code"],
-            plugin::RPC_ERR_NOT_ALLOWED,
-            "{o}: {got}"
-        );
-    }
+    // From a paired device (the Mac app's remote page): the same edits.
+    let got = op_remote(&r.sock, PHONE, "tag.order", json!({"order": ["wip"]}));
+    assert_eq!(got["result"]["order"], json!(["wip"]), "{got}");
+    let got = op_remote(
+        &r.sock,
+        PHONE,
+        "tag.rename",
+        json!({"from": "site", "to": "www"}),
+    );
+    assert_eq!(got["result"]["sessions"], 2, "{got}");
+    assert_eq!(
+        ok(&r.sock, "session.get", json!({"ref": "alpha"}))["tags"],
+        json!(["www"])
+    );
 }
 
 /// The page's list of ops (`crates/web/ui/src/proto.ts`, `OPS`) is the
@@ -641,7 +636,13 @@ fn web_subscribe_coalesces_changes_and_carries_the_rev() {
             .next()
             .expect("stream open")
             .expect("a notify in time");
-        got.push(serde_json::from_str(&line).unwrap());
+        let v: Value = serde_json::from_str(&line).unwrap();
+        // After a lag the control map comes again (lines were lost).
+        if v["notify"] == "control" {
+            assert_eq!(v, json!({"notify": "control", "sessions": {}}));
+            continue;
+        }
+        got.push(v);
     }
     let took = began.elapsed();
     // Folded: at most one notice per 100 ms (plus the first, sent at
@@ -1313,14 +1314,6 @@ fn a_device_reaches_only_the_remote_ops() {
     assert_eq!(
         local,
         [
-            "overlord.ask",
-            "session.details",
-            "tag.order",
-            "tag.rename",
-            "keys.list",
-            "term.theme",
-            "form.setup",
-            "overlord.setup_request",
             "device.list",
             "device.pair",
             "device.pair_cancel",
@@ -1492,7 +1485,8 @@ fn plugin_answer(req: &Value) -> Value {
     match req["cmd"].as_str().unwrap() {
         "setup" => json!({"ok": {"origin": "https://relay.example.com",
                                  "fingerprint": "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80"}}),
-        "pair" => json!({"ok": {"qr": "RLORD1:AQIDBAUGBwgJCgsMDQ4PEA", "expires": 1_900_000_000}}),
+        "pair" => json!({"ok": {"qr": "RLORD1:AQIDBAUGBwgJCgsMDQ4PEA", "expires": 1_900_000_000,
+                                "lifetime": req["lifetime"]}}),
         "confirm" => json!({"ok": {"device": {"id": "ab12cd34ef560789", "name": "phone"}}}),
         "revoke" if req["device"] == "nosuch" => json!({"error": "no device nosuch"}),
         _ => json!({"ok": {}}),
@@ -1562,6 +1556,33 @@ fn relay_commands_go_to_the_plugin_and_back() {
     assert_eq!(page["qr_rows"], got["qr_rows"]);
     fixture("device_pair", &page);
     not_allowed(&op_remote(&r.sock, "ab12cd34", "device.pair", json!({})));
+    // With a lifetime (the user's choice: how long the device stays
+    // paired), from either; a bad one goes nowhere.
+    ok(&r.sock, "relay.pair", json!({"lifetime": 604_800}));
+    assert_eq!(
+        plugin.next()["req"],
+        json!({"cmd": "pair", "lifetime": 604_800})
+    );
+    let got = op(
+        &r.sock,
+        "device.pair",
+        json!({"lifetime": 3600, "other": 1}),
+    );
+    assert!(got["error"].is_null(), "{got}");
+    assert_eq!(
+        plugin.next()["req"],
+        json!({"cmd": "pair", "lifetime": 3600})
+    );
+    for bad in [json!(0), json!("7d"), json!(-1)] {
+        let e = method_error(&raw(&r.sock, "relay.pair", json!({"lifetime": bad})));
+        assert!(e.contains("lifetime"), "{e}");
+    }
+    not_allowed(&op_remote(
+        &r.sock,
+        "ab12cd34",
+        "device.pair",
+        json!({"lifetime": 60}),
+    ));
 
     // The rest, each as the protocol names it.
     for (method, params, req) in [
@@ -1648,7 +1669,11 @@ fn the_mirror_and_the_confirmation_notice() {
         json!({
             "relay": "https://relay.example.com", "connected": true, "error": null,
             "devices": [{"id": "ab12cd34ef560789", "name": "phone", "paired_at": 1_800_000_000,
-                         "last_seen": 1_800_000_100, "linked": true}],
+                         "last_seen": 1_800_000_100, "linked": true,
+                         "expires_at": 1_830_000_000, "expired": false},
+                        {"id": "cd34ef5607891234", "name": "old tablet",
+                         "paired_at": 1_700_000_000, "last_seen": 1_700_000_100,
+                         "linked": false, "expires_at": 1_700_604_800, "expired": true}],
             "pairing": {"expires": 1_800_000_300},
             "pending": pending,
         })
@@ -1702,6 +1727,11 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(st["pending"]["code"], "654321");
     let devices = ok(&r.sock, "relay.devices", json!({}));
     assert_eq!(devices["devices"][0]["id"], "ab12cd34ef560789");
+    // Each with its expiry; the expired one is listed (the user removes
+    // it), but isn't counted in the header.
+    assert_eq!(devices["devices"][0]["expires_at"], 1_830_000_000);
+    assert_eq!(devices["devices"][0]["expired"], false);
+    assert_eq!(devices["devices"][1]["expired"], true, "{devices}");
     let snap = op(&r.sock, "snapshot", json!({}))["result"].clone();
     assert_eq!(
         snap["relay"],
@@ -1855,10 +1885,10 @@ fn a_paired_phone_is_a_surface() {
         json!([{"id": PHONE, "name": "pocket", "linked": true}]),
     );
     let s = ui_state(&r.sock);
-    assert_eq!(s["target"], "phone", "{s}");
-    assert_eq!(s["phone"]["open"], true);
-    assert_eq!(s["phone"]["name"], "pocket");
-    assert_eq!(s["phone"]["showing"]["kind"], "session_list");
+    assert_eq!(s["target"], "device", "{s}");
+    assert_eq!(s["device"]["open"], true);
+    assert_eq!(s["device"]["name"], "pocket");
+    assert_eq!(s["device"]["showing"]["kind"], "session_list");
     assert!(s["web"].is_null());
 
     // Its reports: as a page's, under its id (the plugin's word).
@@ -1873,10 +1903,10 @@ fn a_paired_phone_is_a_surface() {
     assert!(rep["error"].is_null(), "{rep}");
     let s = ui_state(&r.sock);
     assert_eq!(
-        s["phone"]["showing"],
+        s["device"]["showing"],
         json!({"kind": "session", "id": "alpha", "name": "alpha"})
     );
-    assert_eq!(s["phone"]["form"], "describe");
+    assert_eq!(s["device"]["form"], "describe");
     assert_eq!(s["current_view"]["sort"], "name");
     let bad = op_remote(
         &r.sock,
@@ -1886,10 +1916,10 @@ fn a_paired_phone_is_a_surface() {
     );
     assert!(bad["error"].is_object(), "{bad}");
 
-    // The overlord's tools land on it: `on: "phone"`, lines for it.
+    // The overlord's tools land on it: `on: "device"`, lines for it.
     let on_phone = |got: &Value, name: &str| {
         assert!(got["error"].is_null(), "{name}: {got}");
-        assert_eq!(got["result"]["on"], "phone", "{name}: {got}");
+        assert_eq!(got["result"]["on"], "device", "{name}: {got}");
         got["result"].clone()
     };
     on_phone(&tool(&r.sock, "show_list", json!({})), "show_list");
@@ -1917,8 +1947,9 @@ fn a_paired_phone_is_a_surface() {
     let c = stream.next_ui();
     assert_eq!(c["cmd"]["cmd"], "set_view");
     let t = tool(&r.sock, "get_ui_state", json!({}))["result"].clone();
-    assert_eq!(t["target"], "phone");
-    assert_eq!(t["phone"]["open"], true);
+    assert_eq!(t["target"], "device");
+    assert_eq!(t["device"]["open"], true);
+    assert_eq!(t["device"]["name"], "pocket");
 
     // Parked: the last command, handed to the phone's next `page.pending`
     // once (its live session never had it).
@@ -1984,14 +2015,22 @@ fn a_paired_phone_is_a_surface() {
         json!({"ref": "alpha", "description": "from the phone"}),
     );
     let s = ui_state(&r.sock);
-    assert_eq!(s["target"], "phone", "{s}");
+    assert_eq!(s["target"], "device", "{s}");
     // The page is still described (the most recent page).
     assert_eq!(s["web"]["open"], true);
 
+    // Expired (its lifetime ended; still listed for the user to
+    // remove): no surface any more.
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "p", "linked": false, "expires_at": 1, "expired": true}]),
+    );
+    let s = ui_state(&r.sock);
+    assert_eq!((&s["target"], &s["device"]), (&json!("web"), &Value::Null));
     // Unpaired (revoked, or it left): no surface any more.
     paired(&r.sock, json!([]));
     let s = ui_state(&r.sock);
-    assert_eq!((&s["target"], &s["phone"]), (&json!("web"), &Value::Null));
+    assert_eq!((&s["target"], &s["device"]), (&json!("web"), &Value::Null));
 }
 
 /// What needs a screen on this computer (the key screen) never goes to a
@@ -2003,17 +2042,17 @@ fn screens_on_this_computer_never_go_to_a_phone() {
     let mut stream = WebStream::open(&r.sock);
     paired(&r.sock, json!([{"id": PHONE, "name": "p", "linked": true}]));
     op_remote(&r.sock, PHONE, "page.report", json!({"input": true}));
-    assert_eq!(ui_state(&r.sock)["target"], "phone");
+    assert_eq!(ui_state(&r.sock)["target"], "device");
     let e = method_error(&tool(&r.sock, "open_keys", json!({})));
     assert!(
-        e.contains("phone") && e.contains("rlord web") && e.contains("terminal"),
+        e.contains("paired device") && e.contains("rlord web") && e.contains("terminal"),
         "{e}"
     );
     // With a page open (used before the phone): the page.
     ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
     std::thread::sleep(Duration::from_millis(1100));
     op_remote(&r.sock, PHONE, "page.report", json!({"input": true}));
-    assert_eq!(ui_state(&r.sock)["target"], "phone");
+    assert_eq!(ui_state(&r.sock)["target"], "device");
     let t = tool(&r.sock, "open_keys", json!({}));
     assert_eq!(t["result"]["on"], "web", "{t}");
     assert_eq!(stream.next_ui()["cmd"]["cmd"], "keys");
@@ -2207,7 +2246,7 @@ fn pane_open_from_a_device() {
         "web.hello",
         json!({"protocol": plugin::WEB_PROTOCOL, "version": "x"}),
     );
-    assert_eq!(h["api"], 3);
+    assert_eq!(h["api"], 4);
     let idem = h["idempotent"].as_array().unwrap();
     assert!(
         idem.contains(&json!("pane.open")) && idem.contains(&json!("pane.take")),
@@ -2274,21 +2313,111 @@ fn pane_take_from_a_device_and_a_page() {
     assert_eq!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
 }
 
-/// The phone reaches the overlord through its pane: `overlord.ask` (the
-/// desktop page's "tell the overlord" box) is a local page's only.
+/// `overlord.ask` (the desktop page's "tell the overlord" box) from a
+/// paired device reaches its method (the Mac app's remote page has the
+/// box), but never from a device the user made view-only: it types into
+/// the overlord's pane.
 #[test]
-fn overlord_ask_is_local_only() {
+fn overlord_ask_from_a_device_unless_view_only() {
     let r = start();
+    // Its own error (the text is blank), past the allow-list.
+    let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
+    assert!(method_error(&got).contains("nothing to send"), "{got}");
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
     let m = not_allowed(&op_remote(
         &r.sock,
         PHONE,
         "overlord.ask",
         json!({"text": "hi"}),
     ));
-    assert!(m.contains("remote device"), "{m}");
-    // A page still reaches it (here: its own error, the text is blank).
+    assert!(m.contains("view-only"), "{m}");
+    // A page still reaches it.
     let got = op(&r.sock, "overlord.ask", json!({"text": "  "}));
+    assert!(method_error(&got).contains("nothing to send"), "{got}");
+}
+
+/// The describe-a-session and code-folder forms' requests from a paired
+/// device reach their methods, but never from a device the user made
+/// view-only: each is text delivered to the overlord, as `overlord.ask` is.
+#[test]
+fn overlord_requests_from_a_device_unless_view_only() {
+    let r = start();
+    let requests = [
+        (
+            "overlord.new_session",
+            json!({"description": "a thing", "project": "/tmp"}),
+        ),
+        (
+            "overlord.setup_request",
+            json!({"description": "my code is in ~/src"}),
+        ),
+    ];
+    // Past the allow-list (no overlord here: they fail at their method).
+    for (o, args) in &requests {
+        let got = op_remote(&r.sock, PHONE, o, args.clone());
+        assert_ne!(
+            got["error"]["code"],
+            plugin::RPC_ERR_NOT_ALLOWED,
+            "{o}: {got}"
+        );
+        method_error(&got);
+    }
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    for (o, args) in &requests {
+        let m = not_allowed(&op_remote(&r.sock, PHONE, o, args.clone()));
+        assert!(m.contains("view-only"), "{o}: {m}");
+        // A page still reaches it.
+        let got = op(&r.sock, o, args.clone());
+        assert_ne!(
+            got["error"]["code"],
+            plugin::RPC_ERR_NOT_ALLOWED,
+            "{o}: {got}"
+        );
+        method_error(&got);
+    }
+}
+
+/// The desktop page's look-ups and the code-folder form, from a paired
+/// device (API 4, the Mac app's remote page): the keys, the theme, the
+/// form's look-up as a page gets them, and the form's request reaching its
+/// method. No op saves the folder: the overlord does.
+#[test]
+fn the_desktop_pages_ops_from_a_device() {
+    let r = start();
+    let from_device = |o: &str, args: Value| {
+        let got = op_remote(&r.sock, PHONE, o, args);
+        assert!(got["error"].is_null(), "{o}: {got}");
+        got["result"].clone()
+    };
+    let page = |o: &str| op_from(&r.sock, "p1-aaaa", o, json!({}))["result"].clone();
+    ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
+    let keys = from_device("keys.list", json!({}));
+    assert!(
+        keys["keys"].as_array().is_some_and(|k| !k.is_empty()),
+        "{keys}"
+    );
+    assert_eq!(keys, page("keys.list"));
+    let theme = from_device("term.theme", json!({}));
+    assert!(theme["dark"]["colors"].is_object(), "{theme}");
+    assert_eq!(theme, page("term.theme"));
+    let setup = from_device("form.setup", json!({}));
+    assert!(setup["status"]["needed"].is_boolean(), "{setup}");
+    // The request reaches its method (no overlord here: it fails there,
+    // not at the allow-list).
+    let got = op_remote(
+        &r.sock,
+        PHONE,
+        "overlord.setup_request",
+        json!({"description": "my code is in ~/src"}),
+    );
     assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    method_error(&got);
 }
 
 /// Whether a device may type is the user's: a local page's `device.input`
@@ -2385,7 +2514,7 @@ fn the_snapshot_says_who_holds_each_pane() {
         .clone();
     assert_eq!(
         alpha["control"],
-        json!({"holder": format!("device:{PHONE}"), "by": "phone", "name": "pocket",
+        json!({"holder": format!("device:{PHONE}"), "by": "device", "name": "pocket",
                "away": false, "cols": 54, "rows": 40})
     );
     // A second screen opening it is a viewer.
@@ -2406,7 +2535,7 @@ fn the_snapshot_says_who_holds_each_pane() {
     };
     assert_eq!(
         line["sessions"]["alpha"],
-        json!({"holder": format!("device:{PHONE}"), "by": "phone", "name": "pocket",
+        json!({"holder": format!("device:{PHONE}"), "by": "device", "name": "pocket",
                "away": false, "cols": 54, "rows": 40, "tmux_session": "rlord-alpha"})
     );
     // A TUI's stream never gets it.

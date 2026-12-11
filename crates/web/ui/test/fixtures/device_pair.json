@@ -1,5 +1,6 @@
 {
   "expires": 1900000000,
+  "lifetime": null,
   "qr": "RLORD1:AQIDBAUGBwgJCgsMDQ4PEA",
   "qr_rows": [
     "1111111000100101101111111",

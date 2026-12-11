@@ -31,6 +31,7 @@ import {
   osc52Text,
   prefill,
 } from "./look";
+import { copyText } from "./shell";
 
 /** Lines of scrollback the page keeps (history plus what scrolls off after it). */
 export const SCROLLBACK = 5000;
@@ -58,6 +59,8 @@ export class DesktopTerm implements TermExt {
   private readonly pausedBy: ReadonlySignal<boolean>;
   /** This pane is the page's focused one (nav.ts's slot). */
   private readonly focusedPane: () => boolean;
+  /** Text to the clipboard (the Mac app's shell's, or the browser's: shell.ts `copyText`). */
+  private readonly toClipboard: (text: string) => void;
 
   constructor(
     term: Terminal,
@@ -66,9 +69,11 @@ export class DesktopTerm implements TermExt {
     theme: ReadonlySignal<TermVariant | null>,
     paused: ReadonlySignal<boolean>,
     focusedPane: () => boolean,
+    toClipboard: (text: string) => void = (text) => copyText(null, text),
   ) {
     this.term = term;
     this.focusedPane = focusedPane;
+    this.toClipboard = toClipboard;
     this.ctx = ctx;
     this.pausedBy = paused;
     term.options.allowProposedApi = true;
@@ -88,7 +93,7 @@ export class DesktopTerm implements TermExt {
     const copy = p.registerOscHandler(52, (data) => {
       const text = osc52Text(data);
       if (text !== null && mayCopy(this.ctx.holding(), document.hasFocus(), this.focusedPane())) {
-        void navigator.clipboard?.writeText(text).catch(() => {});
+        this.toClipboard(text);
       }
       // Handled either way: nothing else answers or acts on it.
       return true;
@@ -140,7 +145,7 @@ export class DesktopTerm implements TermExt {
   /** Copy the selection to the clipboard. False: nothing selected. */
   copy(): boolean {
     if (!this.term.hasSelection()) return false;
-    void navigator.clipboard?.writeText(this.term.getSelection()).catch(() => {});
+    this.toClipboard(this.term.getSelection());
     return true;
   }
 

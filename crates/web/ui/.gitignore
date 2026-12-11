@@ -5,3 +5,7 @@
 /dist-app
 # Built by `cargo xtask app dev`: the phone page for a desktop browser, never shipped.
 /dist-app-dev
+# Built by `cargo xtask web build --mac`; bundled into the Mac app (remote mode).
+/dist-mac
+# Built by `cargo xtask app dev --mac` and `app test-e2e`: that page for a desktop browser.
+/dist-mac-dev

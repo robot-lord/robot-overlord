@@ -50,6 +50,30 @@ pub fn env_once(name: &str, tmux_socket: &str) -> PathBuf {
     .clone()
 }
 
+/// Kills the scratch tmux server and waits until it is gone. `kill-server`
+/// returns before the server has exited (it waits for its clients, such as
+/// an earlier test's plugin, to leave), and a `new-session` in that window
+/// fails with "server exited unexpectedly" (seen on Linux).
+pub fn kill_tmux_server() {
+    let _ = rlord_core::tmux::command().arg("kill-server").output();
+    let t = std::time::Instant::now();
+    loop {
+        let out = rlord_core::tmux::command()
+            .arg("list-sessions")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && !err.contains("exited unexpectedly") {
+            return;
+        }
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "the tmux server never went: {err}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A session row for a test.
 pub fn add(db: &Db, id: &str, tmux: Option<&str>) {
     db.insert_session(&NewSession {

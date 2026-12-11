@@ -16,6 +16,7 @@ import {
 import type { Overlord, SessionBase } from "../proto";
 import { Icon, ICON } from "./icons";
 import type { Store } from "../store";
+import { ViewOnly } from "./ViewOnly";
 
 export interface Runner {
   /** What is being done ("stopping…"), while a request is out. */
@@ -392,14 +393,18 @@ export function OverlordDetails({ o, r }: { o: Overlord; r: Runner }) {
   );
 }
 
-/** "Tell the overlord": typed into its pane, as if at its prompt. */
+/**
+ * "Tell the overlord": typed into its pane, as if at its prompt. On a
+ * view-only device it stays, disabled (the host refuses it `overlord.ask`).
+ */
 export function Tell({ store }: { store: Store }) {
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
   const r = useRunner(store);
+  const viewOnly = !store.input.value;
   const send = async () => {
     const t = text.trim();
-    if (!t) return;
+    if (!t || viewOnly) return;
     setSent(false);
     if (await r.run("sending…", [{ op: "overlord.ask", args: { text: t } }])) {
       setText("");
@@ -418,6 +423,7 @@ export function Tell({ store }: { store: Store }) {
         rows={1}
         placeholder="tell the overlord…"
         aria-label="tell the overlord"
+        disabled={viewOnly}
         value={text}
         onInput={(ev) => {
           setText(ev.currentTarget.value);
@@ -431,9 +437,10 @@ export function Tell({ store }: { store: Store }) {
           }
         }}
       />
-      <button type="submit" disabled={r.busy !== null || !text.trim()}>
+      <button type="submit" disabled={viewOnly || r.busy !== null || !text.trim()}>
         Send
       </button>
+      {viewOnly && <ViewOnly />}
       <div class="tell-note">
         <RunnerNote r={r} />
         {sent && !r.busy && !r.error && <span class="dim">sent</span>}
