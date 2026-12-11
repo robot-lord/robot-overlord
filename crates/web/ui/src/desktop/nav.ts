@@ -186,6 +186,8 @@ export class Nav {
   private paneFocus: Slot | null = null;
   /** What had the keyboard when the overlord's modal opened (it goes back there on close). */
   private overlordFrom: HTMLElement | null = null;
+  /** Keys pressed on the page so far (a restore waiting a frame yields to one). */
+  private keysSeen = 0;
   /** The last place focus was at home (see HOME). */
   private home: HTMLElement | null = null;
   /** Focus goes back here when the switcher closes without going anywhere. */
@@ -372,9 +374,12 @@ export class Nav {
         if (this.paneFocus === "overlord") this.paneFocus = null;
         const from = this.overlordFrom;
         this.overlordFrom = null;
-        // Back to what it opened over: the keyboard goes back where it was.
+        // Back to what it opened over: the keyboard goes back where it was
+        // (unless a key pressed meanwhile already moved it on).
         if (h === href(under)) {
+          const keys = this.keysSeen;
           requestAnimationFrame(() => {
+            if (this.keysSeen !== keys) return;
             if (shownEl(from)) from.focus({ preventScroll: true });
             else this.restore();
           });
@@ -385,6 +390,7 @@ export class Nav {
     effect(() => {
       for (const r of this.store.snapshot.value?.rows ?? []) this.pins.seen(r.id, r.pinned);
     });
+    document.addEventListener("keydown", () => this.keysSeen++, true);
     document.addEventListener("keydown", (e) => this.onKey(e));
     this.alerts.install();
     // A form opens with the cursor in its first field. (The shared Modal
