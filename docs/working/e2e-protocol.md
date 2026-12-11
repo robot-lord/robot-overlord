@@ -709,3 +709,95 @@ The daemon holds no keys and does no crypto.
 - **Local page ops** (`remote: false`): `device.list`, `device.pair`,
   `device.pair_cancel`, `device.confirm`, `device.reject`,
   `device.revoke`, answered by the same path.
+
+## 6. Labels and signed layouts
+
+Every label the protocol hashes or signs, in one place. No label is a
+prefix of another (a test in `crates/e2e/src/lib.rs` checks the list),
+so bytes made under one can never read as bytes under another.
+
+Two encodings. A **transcript** (what a key signs) is the label, then
+each field as a `u16` big-endian length and its bytes, so no two field
+lists give the same bytes (`auth.rs`; `rlord_e2e`'s `transcript`). A
+**labelled hash** is SHA-256 of the label and its parts concatenated as
+they are; every part after the label has a fixed length. Signatures are
+ECDSA P-256 over SHA-256 of the transcript, 64 bytes `r || s`.
+
+| Label | Kind | Over | Signed by / used for |
+| --- | --- | --- | --- |
+| `rlord-relay/1 relay` | transcript | §1 | the relay's key (`challenge`) |
+| `rlord-relay/1 peer` | transcript | §1 | a peer's relay key (`auth`) |
+| `rlord-relay check` | message | itself | the relay's key, `rlord-relay check` only; never sent |
+| `rlord-e2e/1 device->host` | prologue | §3, Handshakes | every Noise handshake |
+| `rlord-e2e/1 pair psk` | hash | secret, `ss`, `ct` | pairing PSK |
+| `rlord-e2e/1 kk psk` | hash | `ss`, `ct` | reconnect and mailbox PSK |
+| `rlord-e2e/1 channel` | hash | host static, device static | channel id (first 16 bytes) |
+| `rlord-e2e/1 short code` | hash | handshake hash | the six-digit code |
+| `rlord-e2e/1 device id` | hash | device static | device id (first 8 bytes, hex) |
+| `rlord-e2e/1 mailbox id` | hash | handshake hash | mailbox id (first 8 bytes) |
+| `rlord-approval/1 device` | transcript | a grant (below) | the host's approval key |
+| `rlord-approval/1 input` | hash | serial, opening | a grant's input commitment |
+| `rlord-e2e/1 bound pair` | transcript | below | a device's bound key (`pair_bound`) |
+| `rlord-e2e/1 bound live` | transcript | below | a device's bound key (`hello.bound_sig`) |
+| `rlord-e2e/1 bound request` | transcript | below | a device's bound key (mailbox envelope) |
+| `rlord-e2e/1 attest` | hash | below | App Attest's `clientDataHash` |
+
+The approval and bound layouts are built (`rlord_e2e::approval`,
+`rlord_e2e::bound`, bytes only: the core has no P-256 and `check-deps`
+keeps it so) and in the vectors; nothing uses them yet. The plan and
+the messages that will carry them are in `pairing-approval.md`.
+
+**A grant** (`approval::Grant::signed_bytes`), the approval key's
+signature admitting one device. Fields in order:
+
+| Field | Bytes |
+| --- | --- |
+| approval public key | 65, SEC1 uncompressed |
+| host static public key | 32 |
+| relay pin fingerprint | 32 |
+| serial | 8, `u64` big-endian |
+| device static public key | 32 |
+| device relay key fingerprint (`relay_fp`) | 32 |
+| bound public key | 65, or empty for a software-key device |
+| flags | 1 |
+| `paired_at` | 8, `u64` big-endian, Unix seconds |
+| `expires_at` | 8, `u64` big-endian, Unix seconds; 0 for never |
+| `input_commit` | 32; all zero: can never type under this grant |
+| attestation digest | 32, or empty |
+| name | its UTF-8 bytes, as stored |
+
+Flags: bit 0 the device declared its bound key is in hardware, bit 1 the
+bound key needs presence, bit 2 an attestation certified it (the host's
+alone to set). A grant is refused (never built, so never signed) when a
+reserved bit (3 to 7) is set; when any flag is set without a bound key;
+when bit 2 and the digest disagree; when `expires_at` is a set time of 0
+(it would read as never); when a key's first byte isn't 4; or when a
+field passes 65 535 bytes.
+
+`input_commit = SHA-256("rlord-approval/1 input" | serial (8) |
+input_open (32))`; the opening is 32 random bytes kept unsigned beside
+the grant. The all-zero commitment is opened by nothing.
+
+**The bound key's transcripts** (`bound`). A device's own flags carry
+bits 0 and 1 only; any other bit is refused.
+
+    "rlord-e2e/1 bound pair"     handshake hash (32) | bound key (65) |
+                                 device relay key (65) | flags (1)
+    "rlord-e2e/1 bound live"     handshake hash (32) | bound key (65)
+    "rlord-e2e/1 bound request"  channel id (16) | SHA-256 of the request's JSON bytes (32)
+
+`pair` takes the pairing handshake's hash, `live` the reconnect's.
+
+**The attestation's client data hash**: `SHA-256("rlord-e2e/1 attest" |
+pairing handshake hash (32) | bound key (65) | flags (1))`, the device's
+own flags.
+
+**Vectors** (`v1.json`, additive to the sections above): `grants` (the
+signed bytes of a software device's grant with a lifetime, a bound
+device's with presence and no end, a never-typing one, and an attested
+one), `input_commit`, `bound` (`pair`, `live`, `request`, `attest`),
+`approval_changed` (each field changed in turn: a SHA-256 of the bytes
+it gives, all different), and `approval_failures` (the refusals above).
+The P-256 keys in the inputs are real points from fixed seeds; the
+signatures over these bytes are pinned in
+`crates/relay-proto/tests/e2e_vectors.rs`.

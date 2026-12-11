@@ -1,4 +1,4 @@
-**Status:** in progress (plan written 2026-12-11 on `review/e2e-crypto`, from PR #110's `feat/mac-app`; nothing built; the spikes in phase 0 are not run)
+**Status:** in progress (plan written 2026-12-11 on `review/e2e-crypto`, from PR #110's `feat/mac-app`; phase 1, the formats in the core, is built (see "Phase 1 notes"); the spikes in phase 0 are not run; phases 2 to 8 are not started)
 
 # Pairing approval and hardware-bound devices
 
@@ -658,6 +658,65 @@ Small, additive, nothing uses it yet.
   `crates/e2e-wasm`'s replay learns the new sections.
 - `e2e-protocol.md`: the label list and byte layouts.
 - Tests: unit tests per layout; `vectors --check`; the WASM replay.
+
+### Phase 1 notes
+
+Built: `crates/e2e/src/approval.rs`, `crates/e2e/src/bound.rs`, the
+vectors' new sections, and "Labels and signed layouts" in
+`e2e-protocol.md` (§6 there). Where the plan was open, the safer
+reading was taken:
+
+- **Encodings.** Everything a key signs (the grant and the three bound
+  transcripts) uses the length-prefixed transcript encoding; the plan
+  said so for the grant only, and §6 calls the bound ones transcripts.
+  The two values written with `|` (`input_commit` and the attestation's
+  client data hash) concatenate their parts as they are, like
+  `channel_id`: every part has a fixed length.
+- **`expires_at`.** 0 means never, so a set time of 0 is refused: it
+  would give the same bytes as "never".
+- **Flags.** Reserved bits (3 to 7) are refused; any flag needs a bound
+  key; bit 2 (attested) is set exactly when the attestation digest is
+  there. A bound key without bit 0 is allowed (a software key standing
+  in, such as `rlord-device --bound`, need not claim hardware). A
+  device's own flags (`pair_bound`, the pair transcript, the attestation
+  hash) carry bits 0 and 1 only: bit 2 is the host's to set in the grant
+  once it verified the attestation.
+- **Keys.** Only the encoding is checked (65 bytes, first byte 4); the
+  curve check stays with the verifier (`auth::check_public`).
+- **Name.** Any UTF-8 up to 65 535 bytes, as stored; clipping stays the
+  host's (`pairing.rs`).
+- **Request transcript.** It takes the request's JSON bytes and hashes
+  them itself, so a caller cannot pass a digest of other bytes.
+- **Beyond the list.** A fourth grant vector (`attested`) covers the
+  digest field. `check-deps` now refuses `p256` in `rlord_e2e`'s tree.
+  The pinned signatures are in `crates/relay-proto/tests/e2e_vectors.rs`
+  (approval key seed `0x91…`, bound key `0x92…`, device relay key
+  `0x93…`); `crates/web`'s pinned check comes with phase 2, which has
+  the verifier.
+
+**Owed by later phases** (found while building phase 1):
+
+- **Phase 2: the approval key's other signatures have no layout.** The
+  first `setup` signs "to prove the user is there" and a `reset` has the
+  old key sign, but neither says over what bytes. Give each its own
+  label and transcript (for example `rlord-approval/1 setup` and
+  `rlord-approval/1 reset`, over the host static key, the pin and the
+  new approval key), add them to the label list and its prefix test, and
+  never let a holder sign bytes that are not a labelled transcript. The
+  key file's sealing label (`rlord-approval/1 key`) joins the list too.
+- **Phase 2: tombstones run out.** `revoked` keeps the newest 256
+  serials, and every revoke and every `input on` adds one. After 256
+  more, an old revoked grant pasted back is admitted with no edit to
+  `revoked`. Keep every revoked serial (8 bytes each), or bound the list
+  some other way that cannot forget a revoked grant.
+- **Phase 5: a signed mailbox request can run twice.** "At most once"
+  rests on the request store, which keeps the last 64 ids and drops the
+  oldest answered one (`crates/web/src/remote/mailbox.rs`). Once an
+  envelope's id has left the store, whoever holds the mailbox keys and a
+  cooperating relay (P10's threat) can seal it again and it runs again.
+  Put a time inside the signed request JSON and have the host refuse an
+  envelope older than the outbox's 24 hours while it keeps ids at least
+  that long. The transcript needs no change: it hashes the JSON whole.
 
 ### Phase 2: the approval key with the passphrase holder, and signed grants
 
