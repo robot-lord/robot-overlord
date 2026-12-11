@@ -2466,16 +2466,21 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
   to disk and is drained on startup; tmux panes are untouched (agents keep
   running — the daemon is an observer/controller, not a parent process).
 - **Two daemons starting at once**: one takes `daemon.lock` (in the data
-  dir) and writes its pid there before anything else; the other exits
-  quietly. A client whose daemon lost that race waits for the holder when
-  it can confirm it is a live `rlord daemon` that started before the pid
-  was written (`autostart::lock_holder`), up to the start timeout; past
-  that the holder is stuck, and `rlord reset` stops it (SIGTERM, then
-  SIGKILL) and starts again. With a launchd or systemd unit starting the
-  daemon (no child of the client's to lose the race), a confirmed holder
-  other than the daemon being replaced that never answers is stuck the
-  same way. An old daemon that ignores SIGTERM on `rlord
-  reset` gets SIGKILL the same way.
+  dir) and writes its pid and the socket it serves there before anything
+  else; the other exits quietly. A client whose daemon lost that race
+  waits for the holder when it can confirm it is a live `rlord daemon`
+  that started before that was written (`autostart::lock_holder`) and
+  serves the client's socket, up to the start timeout; past that the
+  holder is stuck, and `rlord reset` stops it (SIGTERM, then SIGKILL, each
+  only while it still holds the lock for that socket and doesn't answer)
+  and starts again. A holder serving another socket (another
+  `XDG_RUNTIME_DIR`, same data dir) is reported and never stopped. With a
+  launchd or systemd unit starting the daemon (no child of the client's
+  to lose the race), a confirmed holder on the client's socket, other
+  than the daemon being replaced, that never answers is stuck the same
+  way. The client's own daemon dying after taking the lock is reported as
+  a failed start. An old daemon that ignores SIGTERM on `rlord reset`
+  gets SIGKILL.
 - **Reboot**: the launchd agent or systemd unit (if installed; else the first client) starts daemon → reconcile → sessions marked
   resumable → auto-resume policy or one keystroke in the TUI (`R` = restart
   selection / all resumable).

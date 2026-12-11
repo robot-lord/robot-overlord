@@ -60,8 +60,10 @@ every profile off and on, about 21 calls a session).
   `@rlord-bar-sig` matches and a window already named are skipped.
   `sync_all` reads under the DB lock and runs tmux without it, one at a
   time (`SYNC_ALL`).
-- `reconcile`: one `list-sessions`; tmux failing (not "no server") marks
-  nothing stopped. `sync_tmux_names`: one read, batched remain-on-exit.
+- `reconcile`: one `list-sessions`, read before the DB lock is taken;
+  tmux failing (not "no server") marks nothing stopped.
+  `sync_tmux_names`: one read before the lock, batched remain-on-exit
+  after it (only a legacy session needing a rename runs tmux under it).
 - `bind_nav_keys`: a key or status click already bound the same is not
   bound again (both tables in one call when it is); presence hooks in one
   call. The bar thread's pushes and the overlord's style are batched.
@@ -70,14 +72,20 @@ every profile off and on, about 21 calls a session).
   the appearance cached 10 s in the daemon and passed to the overlay
   (`--appearance`); the overlay reads its session (`tmux::shown`) and all
   key tables (`all_bindings`) in two calls.
-- Reset race: `daemon.lock` holds the holder's pid (opened without
-  truncating, written right after `flock`). `wait_for_new` confirms a
-  holder (`lock_holder`: live `rlord daemon`, started before the pid was
-  written) and waits `START_TIMEOUT` for it, says so on stderr after 1 s, respawns if
-  it exits, and otherwise fails with `HolderStuck`; pings are bounded
+- Reset race: `daemon.lock` holds the holder's pid and the socket it
+  serves (opened without truncating, written right after `flock`).
+  `wait_for_new` confirms a holder (`lock_holder`: live `rlord daemon`,
+  started before the record was written; start time from `/proc` on
+  Linux, `ps -o etime` elsewhere). One serving our socket gets
+  `START_TIMEOUT` (said on stderr after 1 s), is respawned after if it
+  exits, and otherwise fails with `HolderStuck`. One serving another
+  socket is reported (pinged there: running, or not answering) and never
+  waited on or stopped. Our own daemon taking the lock and dying while
+  starting is said as a failed start, with the log. Pings are bounded
   (1 s). `reset_daemon` stops a stuck holder (SIGTERM, SIGKILL after
-  `STOP_TIMEOUT`, each only while it is still the holder) and starts
-  again, and SIGKILLs an old daemon that ignores SIGTERM. With a launchd
+  `STOP_TIMEOUT`), each signal only while it is still the holder, serves
+  our socket and doesn't answer there (`still_stuck`), and SIGKILLs an old
+  daemon that ignores SIGTERM. With a launchd
   or systemd unit (no child of ours to bow out), the wait looks for the
   holder each second and a confirmed one other than the old daemon that
   never answers is `HolderStuck` too (`verdict`, unit-tested; the real
@@ -100,8 +108,15 @@ every profile off and on, about 21 calls a session).
   daemon logs beside that data (`log_place_in`; `cargo xtask dev-daemon`
   mirrors it).
 - `change_profiles` logs a session's failure and goes on with the rest;
-  the whole-profile bar is marked (`@rlord-bar-sig`) only once the keys
-  are in it, and never while the bar is off.
+  each batched command is owned by its session (`run_batch_report`), so a
+  failure in what was flushed before a legacy session is never blamed on
+  it. A session whose profile didn't go on gets rlord's own bar, not the
+  user's with rlord's keys. The whole-profile bar is marked
+  (`@rlord-bar-sig`) only once the keys are in it, and never while the
+  bar is off.
+- One appearance read per pass: `sync_all` asks it fresh once and
+  restyles the overlords; `reload_config` and `admin.reset` no longer
+  restyle after it.
 
 Error texts:
 
@@ -115,12 +130,22 @@ Error texts:
 - not an rlord daemon: `another process holds rlord's daemon lock (LOCK)
   but nothing answers on SOCK, and it isn't an rlord daemon that is
   starting; see LOG`
+- another socket, answering: `rlord's daemon (pid N) is running on
+  THEIRS, not OURS: your XDG_RUNTIME_DIR differs`
+- another socket, silent: `rlord's daemon (pid N) holds the lock for
+  THEIRS, not OURS (your XDG_RUNTIME_DIR differs), and doesn't answer
+  there either; it is left running; see LOG`
+- failed start: `the rlord daemon (pid N) took the lock and exited while
+  starting, before answering on SOCK; see LOG`
 
 Checked on the scratch setup: a holder SIGSTOPped then continued after
 5 s (reset waits, succeeds); one left stopped (reset stops it after 15 s,
 SIGKILL, succeeds; `rlord ls` gives the stuck text); an old daemon that
 ignores SIGTERM (SIGKILL, succeeds); a non-rlord process holding the lock
-(the last text after 3 s).
+(the "not an rlord daemon" text after 3 s); a healthy daemon on another
+`XDG_RUNTIME_DIR`, then the same daemon stopped (both reported, never
+signalled, still alive after); our daemon dying on an unreadable DB (the
+failed-start text at once).
 
 Promoted already: `docs/architecture.md` (the tmux-spawn rule and socket
 first, under "Why the daemon fixes the responsiveness problem"; the lock
@@ -147,3 +172,10 @@ race under "Failure model"; the log path; the bar thread's batch).
   tmux calls) on every sync, since it is never marked.
 - With 70 ms spawns `rlord reset` is 4.4 s rather than 3.1 s: it now
   waits for the start's pass instead of running beside it.
+- The pinned-pane choice (pinned, else first) is written in
+  `window_pane_ids`, `parse_now`, `parse_shown` and `change_profiles`:
+  one helper.
+- `sync_all` repeats `any_full` inline (from its plan, sparing a DB
+  read): share it.
+- `sync_tmux_names` still runs tmux under the DB lock for a legacy session
+  that needs renaming (`tmux_name_for`'s has-session).

@@ -318,7 +318,7 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         rlord_core::agents::transcript::clear_cursors();
     }
     *d.pending_ui.lock().expect("ui mutex") = None;
-    methods::reconcile(&d.db())?;
+    methods::reconcile(&|| d.db())?;
     let _ = tmux::source_conf();
     d.bind_nav_keys();
     crate::profile::sync_all(d, true);
@@ -326,15 +326,8 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         let cmd = format!("exec {} tui", tmux::shell_quote(&methods::rlord_bin()));
         let _ = tmux::respawn_plain(&home, &cmd);
     }
-    // (Bind first: a guard held in an `if let` scrutinee would still be
-    // locked inside the block, and std's Mutex isn't reentrant.)
-    let overlord_running = d
-        .db()
-        .overlord()?
-        .is_some_and(|o| o.tmux_session.as_deref().is_some_and(tmux::has_session));
-    if overlord_running {
-        let _ = overlord::ensure(&d.db(), &d.config(), &json!({})); // restyle
-    }
+    // (The overlords' bars were restyled by `sync_all`, the appearance
+    // asked fresh once for the whole pass.)
     d.changed();
     let all = d.db().sessions(&SessionQuery {
         include_overlord: true,

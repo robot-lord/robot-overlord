@@ -245,8 +245,8 @@ impl Daemon {
             *c = cfg;
         });
         let report = self.bind_nav_keys();
+        // (The overlords' bars too: `sync_all` restyles them.)
         profile::sync_all(self, false);
-        overlord::style(&self.db(), &self.config());
         Ok(json!({
             "reloaded": true,
             "nav_problems": report.messages(),
@@ -376,11 +376,11 @@ impl Daemon {
         Ok(json!({"shown": db.kv_get(SHOWN)?.is_some()}))
     }
 
-    /// Startup housekeeping: drain spooled hook events, then reconcile
-    /// DB state against the live tmux server.
-    /// The daemon's start, before its socket binds: only what must come
-    /// before the first request and touches no tmux (a slow or stuck tmux
-    /// must never keep the socket from answering). Then `startup_tmux`.
+    /// The daemon's start, before its socket binds: transcript read
+    /// positions, the spooled hook events, the overlord's migration. Only
+    /// what must come before the first request, and no tmux (a slow or
+    /// stuck tmux must never keep the socket from answering): reconciling
+    /// with tmux is `startup_tmux`'s, after the socket.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
         // The server config follows the `RLORD_TMUX_PROFILE` the list
@@ -459,12 +459,12 @@ impl Daemon {
 
     pub fn startup_tmux(&self) {
         timed("name tmux sessions", || {
-            if let Err(e) = methods::sync_tmux_names(&self.db()) {
+            if let Err(e) = methods::sync_tmux_names(&|| self.db()) {
                 tracing::warn!(error = %e, "renaming legacy tmux sessions");
             }
         });
         timed("reconcile sessions with tmux", || {
-            if let Err(e) = methods::reconcile(&self.db()) {
+            if let Err(e) = methods::reconcile(&|| self.db()) {
                 tracing::warn!(error = %e, "reconciling sessions with tmux");
             }
         });

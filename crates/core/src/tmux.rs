@@ -486,14 +486,6 @@ const AGENT_PANE: &str = "@rlord_pane";
 
 /// Resolve the session's agent window and pane to their unique tmux ids:
 /// the pinned pane if it is still there, else the first one.
-/// Name the agent's window after the session (`label`) and stop tmux from
-/// renaming it after the running program; Claude Code's process shows up
-/// as its version number (`2.1.322`).
-pub fn name_agent_window(name: &str, label: &str) -> Result<()> {
-    let now = session_now(name)?.context("session has no panes")?;
-    run_batch(&name_window_cmds(&now, label))
-}
-
 fn window_pane_ids(name: &str) -> Result<(String, String)> {
     let out = run(&[
         "list-panes",
@@ -799,13 +791,8 @@ pub fn switch_client_of(client: &str, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// Mark a session visually: its own status-bar style and left label
-/// (session-scoped options; other sessions keep the user's status bar).
-pub fn style_session(session: &str, status_style: &str, status_left: &str) -> Result<()> {
-    run_batch(&style_session_cmds(session, status_style, status_left))
-}
-
-/// `style_session` as commands for `run_batch`.
+/// The overlord's bar (`overlord::style`) on `session`, as commands for
+/// `run_batch`.
 pub fn style_session_cmds(
     session: &str,
     status_style: &str,
@@ -1175,19 +1162,8 @@ pub fn buffer_to_clipboard(name: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// A key table's bindings as (key, command), as `list-keys` prints them
-/// (key unescaped: `\;` is `;`).
-pub fn bindings(table: &str) -> Vec<(String, String)> {
-    let Ok(out) = run(&["list-keys", "-T", table]) else {
-        return vec![];
-    };
-    out.lines()
-        .filter_map(binding_line)
-        .map(|(_, k, c)| (k, c))
-        .collect()
-}
-
-/// Every key table's bindings (`bindings` for each), in one tmux call.
+/// Every key table's bindings as (key, command), as `list-keys` prints
+/// them (key unescaped: `\;` is `;`), by table: one tmux call.
 pub fn all_bindings() -> std::collections::HashMap<String, Vec<(String, String)>> {
     let mut all: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
     for (table, key, cmd) in run(&["list-keys"])
@@ -1213,13 +1189,9 @@ fn binding_line(l: &str) -> Option<(String, String, String)> {
 }
 
 /// The keys a key table binds to entering copy mode (`copy-mode`, with
-/// at most `-u`/`-e`): (key, whether it scrolls up a page on entry). The
-/// user's own bindings, honoured by the overlay.
-pub fn copy_mode_bindings(table: &str) -> Vec<(String, bool)> {
-    copy_mode_keys(bindings(table))
-}
-
-/// `copy_mode_bindings` of a table's bindings already read.
+/// at most `-u`/`-e`): (key, whether it scrolls up a page on entry), from
+/// that table's bindings (`all_bindings`). The user's own, honoured by
+/// the overlay.
 pub fn copy_mode_keys(bindings: Vec<(String, String)>) -> Vec<(String, bool)> {
     bindings
         .into_iter()
@@ -1556,28 +1528,38 @@ const BATCH_BYTES: usize = 12 * 1024;
 /// only commands that may run twice belong here (setting options, naming
 /// windows). The first error is returned.
 pub fn run_batch(cmds: &[Vec<String>]) -> Result<()> {
+    match run_batch_report(cmds).into_iter().next() {
+        Some((_, e)) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// `run_batch`, saying which commands failed: (index in `cmds`, error).
+/// (A chunk tmux refused as a whole, that one command, counts as that
+/// command failing.)
+pub fn run_batch_report(cmds: &[Vec<String>]) -> Vec<(usize, anyhow::Error)> {
     let run_args = |cmds: &[Vec<String>]| {
         let args = batch_args(cmds);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         run(&refs).map(|_| ())
     };
-    let mut first: Option<anyhow::Error> = None;
+    let mut failed = Vec::new();
+    let mut at = 0;
     for chunk in batch_chunks(cmds, BATCH_BYTES) {
         match run_args(chunk) {
             Ok(()) => {}
-            Err(e) if chunk.len() == 1 => {
-                first.get_or_insert(e);
-            }
+            Err(e) if chunk.len() == 1 => failed.push((at, e)),
             Err(_) => {
-                for c in chunk {
+                for (i, c) in chunk.iter().enumerate() {
                     if let Err(e) = run_args(std::slice::from_ref(c)) {
-                        first.get_or_insert(e);
+                        failed.push((at + i, e));
                     }
                 }
             }
         }
+        at += chunk.len();
     }
-    first.map_or(Ok(()), Err)
+    failed
 }
 
 /// `cmds` cut into runs whose arguments together stay under `max` bytes
@@ -1713,7 +1695,7 @@ pub fn session_names_checked() -> Result<std::collections::HashSet<String>> {
     }
 }
 
-/// Name the agent's window after its session (`name_agent_window`), as
+/// Name the agent's window after its session (and stop tmux renaming it), as
 /// commands for `run_batch`: none when it already is.
 pub fn name_window_cmds(now: &SessionNow, label: &str) -> Vec<Vec<String>> {
     let mut cmds = Vec::new();
@@ -2106,10 +2088,12 @@ pub struct ProfileChange<'a> {
 /// all and a few batched ones to write, rather than about twenty calls a
 /// session. The same commands in the same order as those, so the result
 /// is the same. A session an older rlord turned on (no record of what it
-/// set) goes through `profile_off` on its own.
-pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
+/// set) goes through `profile_off` on its own. Returns the sessions whose
+/// change failed, each with its first error (logged here); the others
+/// went through.
+pub fn change_profiles<'a>(changes: &[ProfileChange<'a>]) -> Vec<(&'a str, anyhow::Error)> {
     if changes.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
     // Each session's windows, its first pane, and what tmux has of it.
     struct Now {
@@ -2128,7 +2112,19 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
             "#{{session_name}}\t#{{window_id}}\t#{{pane_id}}\t#{{{AGENT_PANE}}}\t\
              #{{{PROFILE_ON}}}\t#{{{PROFILE_SET}}}\t#{{{PROFILE_WSET}}}"
         ),
-    ])?;
+    ]);
+    let out = match out {
+        Ok(o) => o,
+        // (Nothing read: every change failed.)
+        Err(e) => {
+            let m = format!("{e:#}");
+            tracing::warn!(error = %m, "reading rlord's tmux sessions");
+            return changes
+                .iter()
+                .map(|c| (c.name, anyhow::anyhow!("{m}")))
+                .collect();
+        }
+    };
     let mut now: std::collections::HashMap<&str, Now> = Default::default();
     for l in out.lines() {
         let f: Vec<&str> = l.splitn(7, '\t').collect();
@@ -2150,9 +2146,21 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
     // The files for each kind of change, and the option names they set:
     // read once.
     let mut files: Vec<((ProfileMode, bool), ProfileFiles)> = Vec::new();
-    let mut failed: Option<anyhow::Error> = None;
-    let cmd = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    let mut batch: Vec<Vec<String>> = Vec::new();
+    let mut failed: Vec<(&'a str, anyhow::Error)> = Vec::new();
+    fn fail<'a>(
+        failed: &mut Vec<(&'a str, anyhow::Error)>,
+        name: &'a str,
+        what: &str,
+        e: anyhow::Error,
+    ) {
+        tracing::warn!(session = name, error = %format!("{e:#}"), "{what}");
+        if !failed.iter().any(|(n, _)| *n == name) {
+            failed.push((name, e));
+        }
+    }
+    // The commands so far, and whose each is (a failure is that
+    // session's: `run_batch_report`).
+    let mut batch = Batch::default();
     for c in changes {
         let Some(n) = now.get(c.name) else { continue };
         let t = format!("{}:", exact(c.name));
@@ -2160,29 +2168,29 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
         if n.on != ProfileMode::Off {
             let snames: Vec<&str> = n.set.split_whitespace().collect();
             if snames.is_empty() {
-                // (No record of what it set: an older rlord's. The old
-                // way, on its own, before anything else here is batched.)
-                // A failure is this session's alone: logged, and the
-                // rest go on.
-                let r = run_batch(&std::mem::take(&mut batch)).and_then(|_| profile_off(c.name));
-                if let Err(e) = r {
-                    tracing::warn!(session = c.name, error = %format!("{e:#}"), "turning a tmux profile off");
-                    failed.get_or_insert(e);
+                // No record of what it set: an older rlord's. The old way,
+                // on its own, after what is batched so far (whose failures
+                // are those sessions', not this one's).
+                for (name, e) in batch.flush() {
+                    fail(&mut failed, name, "applying tmux profiles", e);
+                }
+                if let Err(e) = profile_off(c.name) {
+                    fail(&mut failed, c.name, "turning a tmux profile off", e);
                     continue;
                 }
             } else {
-                batch.push(cmd(&["set-option", "-qu", "-t", &t, BAR_SIG]));
+                batch.push(c.name, &["set-option", "-qu", "-t", &t, BAR_SIG]);
                 for s in &snames {
-                    batch.push(cmd(&["set-option", "-qu", "-t", &t, s]));
+                    batch.push(c.name, &["set-option", "-qu", "-t", &t, s]);
                 }
                 for w in &n.windows {
                     for s in n.wset.split_whitespace() {
-                        batch.push(cmd(&["set-option", "-qwu", "-t", w, s]));
+                        batch.push(c.name, &["set-option", "-qwu", "-t", w, s]);
                     }
                 }
-                batch.push(cmd(&["set-hook", "-u", "-t", &t, "after-new-window"]));
+                batch.push(c.name, &["set-hook", "-u", "-t", &t, "after-new-window"]);
                 for o in [PROFILE_SET, PROFILE_WSET, PROFILE_ON] {
-                    batch.push(cmd(&["set-option", "-qu", "-t", &t, o]));
+                    batch.push(c.name, &["set-option", "-qu", "-t", &t, o]);
                 }
             }
         }
@@ -2199,46 +2207,71 @@ pub fn change_profiles(changes: &[ProfileChange]) -> Result<()> {
                     files.push((key, f));
                     files.len() - 1
                 }
-                // (The rest still runs.)
                 Err(e) => {
-                    tracing::warn!(session = c.name, error = %format!("{e:#}"), "reading the tmux profile");
-                    failed.get_or_insert(e);
+                    fail(&mut failed, c.name, "reading the tmux profile", e);
                     continue;
                 }
             },
         };
         let f = &files[i].1;
-        batch.push(cmd(&["set-option", "-qu", "-t", &t, BAR_SIG]));
+        batch.push(c.name, &["set-option", "-qu", "-t", &t, BAR_SIG]);
         if n.pinned.is_empty() {
-            batch.push(cmd(&["set-option", "-t", &t, AGENT_PANE, &n.first_pane]));
+            batch.push(c.name, &["set-option", "-t", &t, AGENT_PANE, &n.first_pane]);
         }
         if mode == ProfileMode::Full {
             for opt in crate::tmux_bar::BAR_OPTIONS {
-                batch.push(cmd(&["set-option", "-qu", "-t", &t, opt]));
+                batch.push(c.name, &["set-option", "-qu", "-t", &t, opt]);
             }
         }
-        batch.push(cmd(&["set-option", "-t", &t, PROFILE_SET, &f.snames]));
-        batch.push(cmd(&["set-option", "-t", &t, PROFILE_WSET, &f.wnames]));
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_SET, &f.snames]);
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_WSET, &f.wnames]);
         let mark = if mode == ProfileMode::Keys {
             "keys"
         } else {
             "full"
         };
-        batch.push(cmd(&["set-option", "-t", &t, PROFILE_ON, mark]));
-        batch.push(cmd(&["source-file", "-t", &t, &f.session]));
+        batch.push(c.name, &["set-option", "-t", &t, PROFILE_ON, mark]);
+        batch.push(c.name, &["source-file", "-t", &t, &f.session]);
         for w in &n.windows {
-            batch.push(cmd(&["source-file", "-t", w, &f.window]));
+            batch.push(c.name, &["source-file", "-t", w, &f.window]);
         }
         if !c.overlord {
             let hook = format!("source-file -q {}", shell_quote(&f.window));
-            batch.push(cmd(&["set-hook", "-t", &t, "after-new-window", &hook]));
+            batch.push(c.name, &["set-hook", "-t", &t, "after-new-window", &hook]);
         }
-        batch.push(cmd(&["set-option", "-t", &t, "key-table", PROFILE_TABLE]));
+        batch.push(
+            c.name,
+            &["set-option", "-t", &t, "key-table", PROFILE_TABLE],
+        );
     }
-    if let Err(e) = run_batch(&batch) {
-        failed.get_or_insert(e);
+    for (name, e) in batch.flush() {
+        fail(&mut failed, name, "applying tmux profiles", e);
     }
-    failed.map_or(Ok(()), Err)
+    failed
+}
+
+/// Commands for `run_batch_report`, each with the session it is for.
+#[derive(Default)]
+struct Batch<'a> {
+    cmds: Vec<Vec<String>>,
+    owners: Vec<&'a str>,
+}
+
+impl<'a> Batch<'a> {
+    fn push(&mut self, owner: &'a str, args: &[&str]) {
+        self.cmds.push(args.iter().map(|s| s.to_string()).collect());
+        self.owners.push(owner);
+    }
+
+    /// Run what is batched; the sessions whose commands failed.
+    fn flush(&mut self) -> Vec<(&'a str, anyhow::Error)> {
+        let cmds = std::mem::take(&mut self.cmds);
+        let owners = std::mem::take(&mut self.owners);
+        run_batch_report(&cmds)
+            .into_iter()
+            .map(|(i, e)| (owners[i], e))
+            .collect()
+    }
 }
 
 /// The profile files a kind of change sources, and the option names
@@ -3699,12 +3732,12 @@ mod tests {
                 (_, true) => set_overlord_keys(one).unwrap(),
                 _ => set_profile(one, to).unwrap(),
             }
-            change_profiles(&[ProfileChange {
+            let failed = change_profiles(&[ProfileChange {
                 name: many,
                 to,
                 overlord,
-            }])
-            .unwrap();
+            }]);
+            assert!(failed.is_empty(), "{failed:?}");
             assert_eq!(opts(one), opts(many), "{to:?} overlord={overlord}");
             assert_eq!(profile_state(many), profile_state(one));
         }

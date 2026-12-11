@@ -220,18 +220,32 @@ impl<'a> Work<'a> {
                 first.get_or_insert(e);
             }
         };
-        note(tmux::change_profiles(&self.profiles));
+        // (Each failure logged there.)
+        let failed = tmux::change_profiles(&self.profiles);
         note(tmux::run_batch(&self.batch));
         let hints = self.hints.unwrap_or_default();
+        let mut rebuilt = self.rebuilt;
+        // A session whose whole profile didn't go on gets rlord's own bar,
+        // not the user's bar with rlord's keys (nor its mark).
+        let mut own = Vec::new();
         for (name, s) in self.full_bars {
             let status = tmux_bar::status_value(s.status.as_str(), 0);
             let bar = agent_bar(cfg, s, &hints, &status);
-            note(tmux::set_hint_bar(name, &bar, true).map(|_| ()));
+            if failed.iter().any(|(n, _)| *n == name) {
+                own.extend(tmux::own_bar(name, &bar).0);
+                rebuilt.push(name);
+            } else {
+                note(tmux::set_hint_bar(name, &bar, true).map(|_| ()));
+            }
         }
-        for name in self.rebuilt {
+        note(tmux::run_batch(&own));
+        for name in rebuilt {
             crate::bar::forget(name);
         }
-        first.map_or(Ok(()), Err)
+        match failed.into_iter().next() {
+            Some((_, e)) => Err(e),
+            None => first.map_or(Ok(()), Err),
+        }
     }
 }
 

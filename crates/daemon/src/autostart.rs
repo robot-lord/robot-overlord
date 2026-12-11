@@ -179,27 +179,34 @@ pub fn reset_daemon(socket: &Path) -> Result<()> {
     };
     let pid = stuck.pid;
     eprintln!("rlord: the daemon holding the lock (pid {pid}) is stuck; stopping it");
-    stop_holder(pid)?;
+    stop_holder(pid, socket)?;
     start_daemon(socket, Some(pid))
 }
 
 /// Stop the stuck lock holder `pid`: SIGTERM, then SIGKILL if it hasn't
-/// exited after `STOP_TIMEOUT`. Each signal only while `lock_holder`
-/// still names it (a pid is never signalled once it may be another
-/// process's).
-fn stop_holder(pid: i32) -> Result<()> {
+/// exited after `STOP_TIMEOUT`. Each signal only while it is still stuck
+/// (`still_stuck`): never a daemon that answers, one serving another
+/// socket, or a pid that may be another process's by now.
+fn stop_holder(pid: i32, socket: &Path) -> Result<()> {
     for (sig, name) in [(libc::SIGTERM, "SIGTERM"), (libc::SIGKILL, "SIGKILL")] {
-        if lock_holder() != Some(pid) {
-            return Ok(()); // gone, or no longer the holder
+        let answers = client_call_within(socket, "ping", Value::Null, Some(PING_TIMEOUT)).is_ok();
+        if !still_stuck(lock_holder().as_ref(), pid, socket, answers) {
+            return Ok(()); // gone, answering now, or not ours to stop
         }
         eprintln!("rlord: {name} to pid {pid}");
-        // SAFETY: plain syscall; `pid` was just confirmed as the holder.
+        // SAFETY: plain syscall; `pid` was just confirmed as the stuck holder.
         unsafe { libc::kill(pid, sig) };
         if wait_exit(pid, STOP_TIMEOUT) {
             return Ok(());
         }
     }
     bail!("the stuck daemon (pid {pid}) did not exit after SIGKILL")
+}
+
+/// Whether `pid` may be signalled as stuck: it is the confirmed lock
+/// holder (`holder`), it serves our `socket`, and nothing `answers` there.
+fn still_stuck(holder: Option<&Holder>, pid: i32, socket: &Path, answers: bool) -> bool {
+    holder.is_some_and(|h| h.pid == pid && h.serves(socket)) && !answers
 }
 
 /// Wait up to `limit` for `pid` to exit; true once it has.
@@ -268,18 +275,20 @@ fn spawn_detached() -> Result<Child> {
 
 /// Wait until the pidfile names a daemon other than `old` and it answers
 /// (the old one may still answer while it exits). If `child` (the daemon we
-/// spawned) exits first, it lost the instance lock: another daemon holds
-/// it. One confirmed as a live `rlord daemon` that took this data dir's
-/// lock (`lock_holder`) is still starting: it gets `START_TIMEOUT` from
-/// then, and past that it is stuck (`HolderStuck`). A holder that can't be
-/// confirmed gets only `LOCK_HOLDER_GRACE`. A confirmed holder that exits
-/// meanwhile frees the lock: ours is spawned again (twice at most). With
-/// no child (the service manager starts the daemon), the holder is looked
-/// for each second: one still starting at the deadline is stuck too.
+/// spawned) exits first, either it took the lock and died while starting
+/// (said as such, with the log), or it lost the lock to another daemon. A
+/// holder confirmed as a live `rlord daemon` serving our socket
+/// (`lock_holder`) is still starting: it gets `START_TIMEOUT` from then,
+/// and past that it is stuck (`HolderStuck`). One serving another socket
+/// (another `XDG_RUNTIME_DIR`) is reported, never waited on or stopped. A
+/// holder that can't be confirmed gets only `LOCK_HOLDER_GRACE`. A
+/// confirmed holder that exits meanwhile frees the lock: ours is spawned
+/// again (twice at most). With no child (the service manager starts the
+/// daemon), the holder is looked for each second: one serving our socket
+/// and still starting at the deadline is stuck too.
 fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Result<()> {
     let mut deadline = Instant::now() + START_TIMEOUT;
-    // Once ours bowed out: the lock's holder, if confirmed.
-    let mut bowed_out: Option<Option<i32>> = None;
+    let mut bowed_out: Option<BowOut> = None;
     let mut respawns = 0;
     // When to say we are waiting for a holder still starting.
     let mut say_at: Option<Instant> = None;
@@ -294,29 +303,41 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
         if pid.is_some() && pid != old && ping().is_ok() {
             return Ok(());
         }
-        if bowed_out.is_none()
+        let exited = bowed_out.is_none()
             && child
                 .as_mut()
-                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
-        {
-            let holder = lock_holder();
-            match holder {
-                Some(_) => {
+                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+        if exited {
+            let ours = child.as_ref().map(|c| c.id() as i32);
+            let b =
+                if let Some(pid) = ours.filter(|&p| lock_record().map(|(h, _)| h.pid) == Some(p)) {
+                    BowOut::OursFailed(pid)
+                } else {
+                    BowOut::LostTo(lock_holder())
+                };
+            match &b {
+                // Nothing to wait for: it is gone, or not on our socket.
+                BowOut::OursFailed(_) => deadline = Instant::now(),
+                BowOut::LostTo(Some(h)) if h.serves(socket) => {
                     deadline = Instant::now() + START_TIMEOUT;
                     say_at = Some(Instant::now() + SAY_WAITING);
                 }
-                None => deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE),
+                BowOut::LostTo(Some(h)) if h.socket.is_some() => deadline = Instant::now(),
+                BowOut::LostTo(_) => deadline = deadline.min(Instant::now() + LOCK_HOLDER_GRACE),
             }
-            bowed_out = Some(holder);
+            bowed_out = Some(b);
         }
         // Started by the service manager: say so once its daemon holds the
         // lock (`lock_holder` runs `ps`: looked for each second only).
-        let waiting_on = match bowed_out {
-            Some(h) => h,
+        let waiting_on = match &bowed_out {
+            Some(BowOut::LostTo(Some(h))) if h.serves(socket) => Some(h.pid),
+            Some(_) => None,
             None if child.is_none() && !said => {
                 if looked.is_none_or(|t| t.elapsed() >= SAY_WAITING) {
                     looked = Some(Instant::now());
-                    let h = lock_holder().filter(|&h| Some(h) != old);
+                    let h = lock_holder()
+                        .filter(|h| Some(h.pid) != old && h.serves(socket))
+                        .map(|h| h.pid);
                     if h.is_some() && say_at.is_none() {
                         say_at = Some(Instant::now() + SAY_WAITING);
                     }
@@ -339,8 +360,8 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
                 said = true;
             }
         }
-        if let Some(Some(pid)) = bowed_out {
-            if !alive(pid) && respawns < 2 {
+        if let Some(BowOut::LostTo(Some(h))) = &bowed_out {
+            if h.serves(socket) && !alive(h.pid) && respawns < 2 {
                 respawns += 1;
                 child = Some(spawn_detached()?);
                 bowed_out = None;
@@ -353,48 +374,117 @@ fn wait_for_new(socket: &Path, old: Option<i32>, mut child: Option<Child>) -> Re
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    match verdict(bowed_out, lock_holder(), old) {
+    let log = log_path();
+    match verdict(bowed_out.as_ref(), lock_holder().as_ref(), old, socket) {
         Verdict::Stuck(pid) => Err(HolderStuck {
             pid,
             socket: socket.to_path_buf(),
         }
         .into()),
+        Verdict::Elsewhere(h) => {
+            let theirs = h.socket.clone().unwrap_or_default();
+            let answers =
+                client_call_within(&theirs, "ping", Value::Null, Some(PING_TIMEOUT)).is_ok();
+            bail!("{}", elsewhere_text(&h, &theirs, socket, answers, &log))
+        }
+        Verdict::Failed(pid) => bail!(
+            "the rlord daemon (pid {pid}) took the lock and exited while starting, before \
+             answering on {}; see {}",
+            socket.display(),
+            log.display()
+        ),
         Verdict::Foreign => bail!(
             "another process holds rlord's daemon lock ({}) but nothing answers on {}, and it \
              isn't an rlord daemon that is starting; see {}",
             lock_path().display(),
             socket.display(),
-            log_path().display()
+            log.display()
         ),
         Verdict::NotStarted => bail!(
             "daemon did not start within {START_TIMEOUT:?}; see {}",
-            log_path().display()
+            log.display()
         ),
     }
+}
+
+/// What a daemon holding the lock for another socket gets said about it
+/// (`answers`: whether it answers on its own socket). Never stopped.
+fn elsewhere_text(h: &Holder, theirs: &Path, ours: &Path, answers: bool, log: &Path) -> String {
+    if answers {
+        format!(
+            "rlord's daemon (pid {}) is running on {}, not {}: your XDG_RUNTIME_DIR differs",
+            h.pid,
+            theirs.display(),
+            ours.display()
+        )
+    } else {
+        format!(
+            "rlord's daemon (pid {}) holds the lock for {}, not {} (your XDG_RUNTIME_DIR \
+             differs), and doesn't answer there either; it is left running; see {}",
+            h.pid,
+            theirs.display(),
+            ours.display(),
+            log.display()
+        )
+    }
+}
+
+/// How our spawned daemon came to exit while we waited.
+#[derive(Debug, PartialEq, Eq)]
+enum BowOut {
+    /// It took the lock (its pid, in `daemon.lock`) and died starting.
+    OursFailed(i32),
+    /// It lost the lock to this holder (None: not confirmed).
+    LostTo(Option<Holder>),
 }
 
 /// Why `wait_for_new` gave up.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
-    /// A confirmed rlord daemon holds the lock and doesn't answer.
+    /// A confirmed rlord daemon holds the lock for our socket and doesn't
+    /// answer there.
     Stuck(i32),
+    /// A confirmed rlord daemon holds it for another socket.
+    Elsewhere(Holder),
+    /// The rlord daemon that took the lock (ours, or the one ours lost to)
+    /// exited while starting.
+    Failed(i32),
     /// Something holds the lock that isn't one.
     Foreign,
     /// No new daemon took the lock.
     NotStarted,
 }
 
-/// `wait_for_new`'s verdict at its deadline: `bowed_out` (ours lost the
-/// lock, to this holder if confirmed), `holder` (`lock_holder` now),
-/// `old` (the daemon being replaced: never the one that is stuck). With
-/// no child of ours (the service manager's daemon, or ours still running
-/// and not answering), a confirmed holder other than `old` is stuck.
-fn verdict(bowed_out: Option<Option<i32>>, holder: Option<i32>, old: Option<i32>) -> Verdict {
+/// `wait_for_new`'s verdict at its deadline: `bowed_out` (how ours
+/// exited, if it did), `holder` (`lock_holder` now), `old` (the daemon
+/// being replaced: never the one that is stuck), `ours` (our socket).
+/// Stuck only ever means a confirmed holder serving our socket.
+fn verdict(
+    bowed_out: Option<&BowOut>,
+    holder: Option<&Holder>,
+    old: Option<i32>,
+    ours: &Path,
+) -> Verdict {
+    let judge = |h: &Holder, otherwise: Verdict| {
+        if h.serves(ours) {
+            Verdict::Stuck(h.pid)
+        } else if h.socket.is_some() {
+            Verdict::Elsewhere(h.clone())
+        } else {
+            otherwise
+        }
+    };
     match bowed_out {
-        Some(Some(pid)) if holder == Some(pid) => Verdict::Stuck(pid),
-        Some(_) => Verdict::Foreign,
+        Some(BowOut::OursFailed(pid)) => Verdict::Failed(*pid),
+        Some(BowOut::LostTo(Some(h))) => match holder {
+            Some(n) if n.pid == h.pid => judge(n, Verdict::Foreign),
+            // (It exited, and the respawns are used up.)
+            None if h.serves(ours) => Verdict::Failed(h.pid),
+            _ => Verdict::Foreign,
+        },
+        Some(BowOut::LostTo(None)) => Verdict::Foreign,
         None => match holder {
-            Some(pid) if Some(pid) != old => Verdict::Stuck(pid),
+            Some(h) if Some(h.pid) != old => judge(h, Verdict::NotStarted),
             _ => Verdict::NotStarted,
         },
     }
@@ -408,25 +498,73 @@ fn alive(pid: i32) -> bool {
     exists && !is_zombie(pid)
 }
 
-/// The daemon holding the instance lock, when it can be confirmed: the
-/// pid it wrote into `daemon.lock` on taking it (`acquire_instance_lock`),
-/// a live `rlord daemon`, started before that was written (not a later
-/// process that got the same pid). The lock file lives in the data dir,
-/// so that daemon is this data dir's. None when any of it doesn't hold.
-pub fn lock_holder() -> Option<i32> {
+/// The daemon holding the instance lock, as it recorded itself in
+/// `daemon.lock` on taking it (`acquire_instance_lock`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: i32,
+    /// The socket it serves (None: no record of it).
+    pub socket: Option<PathBuf>,
+}
+
+impl Holder {
+    /// Whether it serves `socket` (ours).
+    fn serves(&self, socket: &Path) -> bool {
+        self.socket.as_deref() == Some(socket)
+    }
+}
+
+/// `daemon.lock`'s text: the holder's pid, then the socket it serves.
+fn lock_text(pid: u32, socket: &Path) -> String {
+    format!("{pid}\n{}\n", socket.display())
+}
+
+/// `lock_text` read back.
+fn parse_lock(text: &str) -> Option<Holder> {
+    let mut lines = text.lines();
+    let pid: i32 = lines.next()?.trim().parse().ok().filter(|&p| p > 0)?;
+    let socket = lines
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    Some(Holder { pid, socket })
+}
+
+/// What `daemon.lock` says, and when it was written; nothing checked.
+fn lock_record() -> Option<(Holder, std::time::SystemTime)> {
     let path = lock_path();
     let written = std::fs::metadata(&path).ok()?.modified().ok()?;
-    let pid: i32 = std::fs::read_to_string(&path).ok()?.trim().parse().ok()?;
-    if pid <= 0 || !alive(pid) || !is_rlord_daemon(pid) {
+    let h = parse_lock(&std::fs::read_to_string(&path).ok()?)?;
+    Some((h, written))
+}
+
+/// The daemon holding the instance lock, when it can be confirmed: the
+/// record it wrote into `daemon.lock` on taking it, a live `rlord daemon`,
+/// started before that was written (not a later process that got the
+/// same pid). The lock file lives in the data dir, so that daemon is this
+/// data dir's; which socket it serves is in the record (`Holder::serves`).
+/// None when any of it doesn't hold.
+pub fn lock_holder() -> Option<Holder> {
+    let (h, written) = lock_record()?;
+    if !alive(h.pid) || !is_rlord_daemon(h.pid) {
         return None;
     }
     // (A second's slack: start times are read to the second.)
-    let started = process_started(pid)?;
-    (started <= written + Duration::from_secs(2)).then_some(pid)
+    let started = process_started(h.pid)?;
+    (started <= written + Duration::from_secs(2)).then_some(h)
 }
 
-/// When process `pid` started: `ps`'s elapsed time, taken from now.
+/// When process `pid` started: from `/proc/<pid>/stat` where there is
+/// one (Linux), else `ps`'s elapsed time taken from now.
 fn process_started(pid: i32) -> Option<std::time::SystemTime> {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let btime = parse_btime(&std::fs::read_to_string("/proc/stat").ok()?)?;
+        // SAFETY: sysconf only reads a system value.
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let secs = proc_start_secs(&stat, btime, u64::try_from(ticks).ok()?)?;
+        return std::time::UNIX_EPOCH.checked_add(Duration::from_secs_f64(secs));
+    }
     let o = Command::new("ps")
         .args(["-o", "etime=", "-p", &pid.to_string()])
         .stderr(Stdio::null())
@@ -434,6 +572,22 @@ fn process_started(pid: i32) -> Option<std::time::SystemTime> {
         .ok()?;
     let secs = parse_etime(String::from_utf8_lossy(&o.stdout).trim())?;
     std::time::SystemTime::now().checked_sub(Duration::from_secs(secs))
+}
+
+/// `/proc/stat`'s boot time (`btime`, seconds since the epoch).
+fn parse_btime(stat: &str) -> Option<u64> {
+    stat.lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// A process's start, in seconds since the epoch, from its
+/// `/proc/<pid>/stat` (field 22, `starttime`, in clock ticks since boot;
+/// counted after the parenthesised command name, which may hold spaces).
+fn proc_start_secs(stat: &str, btime: u64, ticks: u64) -> Option<f64> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let start: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    (ticks > 0).then(|| btime as f64 + start as f64 / ticks as f64)
 }
 
 /// `ps -o etime`'s `[[dd-]hh:]mm:ss` in seconds.
@@ -654,9 +808,10 @@ mod service {
 /// It lives in the data dir, next to what it protects (the DB and hook
 /// spool), not the runtime dir: two daemons with different runtime dirs
 /// would otherwise both get "their" lock and share one state.db.
-/// Once taken, the lock file holds the daemon's pid, written before any
-/// of its start's work (`lock_holder`: a client whose own daemon lost the
-/// race tells a holder still starting from a stuck one).
+/// Once taken, the lock file holds the daemon's pid and the socket it
+/// serves, written before any of its start's work (`lock_holder`: a
+/// client whose own daemon lost the race tells a holder still starting
+/// from a stuck one, and one on another socket from both).
 pub fn acquire_instance_lock() -> Result<Option<File>> {
     use std::io::Write;
     rlord_core::private::dir(&paths::data_dir())?;
@@ -678,8 +833,10 @@ pub fn acquire_instance_lock() -> Result<Option<File>> {
         }
         return Err(e).with_context(|| format!("locking {}", path.display()));
     }
+    // Who holds it and the socket it serves (`lock_holder`).
+    let text = lock_text(std::process::id(), &paths::socket_path());
     f.set_len(0)
-        .and_then(|_| f.write_all(std::process::id().to_string().as_bytes()))
+        .and_then(|_| f.write_all(text.as_bytes()))
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(Some(f))
 }
@@ -758,23 +915,147 @@ mod tests {
         );
     }
 
-    /// Who is stuck when the wait gives up: the holder ours lost to, or,
-    /// with no child of ours (a launchd or systemd unit starts the
-    /// daemon), the confirmed holder unless it is the daemon replaced.
+    /// Who is stuck when the wait gives up: only ever a confirmed holder
+    /// serving our socket. One on another socket is reported, never
+    /// stuck; our own daemon dying while starting is a failed start.
     #[test]
-    fn a_wait_that_gives_up_names_the_stuck_holder() {
+    fn a_wait_that_gives_up_names_only_a_holder_on_our_socket() {
         use Verdict::*;
-        // Ours bowed out.
-        assert_eq!(verdict(Some(Some(7)), Some(7), None), Stuck(7));
-        assert_eq!(verdict(Some(Some(7)), None, None), Foreign);
-        assert_eq!(verdict(Some(None), Some(9), None), Foreign);
-        // The service manager's daemon (no child): it holds the lock and
-        // never answers.
-        assert_eq!(verdict(None, Some(9), Some(3)), Stuck(9));
-        assert_eq!(verdict(None, Some(9), None), Stuck(9));
-        // Only the old daemon, or nobody: nothing new started.
-        assert_eq!(verdict(None, Some(3), Some(3)), NotStarted);
-        assert_eq!(verdict(None, None, Some(3)), NotStarted);
+        let ours = Path::new("/run/a/daemon.sock");
+        let on = |pid: i32, s: &str| Holder {
+            pid,
+            socket: Some(PathBuf::from(s)),
+        };
+        let here = |pid| on(pid, "/run/a/daemon.sock");
+        let there = |pid| on(pid, "/run/b/daemon.sock");
+        let lost = |h: Holder| Some(BowOut::LostTo(Some(h)));
+        // Ours lost the lock.
+        assert_eq!(
+            verdict(lost(here(7)).as_ref(), Some(&here(7)), None, ours),
+            Stuck(7)
+        );
+        assert_eq!(
+            verdict(lost(there(7)).as_ref(), Some(&there(7)), None, ours),
+            Elsewhere(there(7))
+        );
+        // (The holder exited: it failed to start, respawns used up.)
+        assert_eq!(verdict(lost(here(7)).as_ref(), None, None, ours), Failed(7));
+        assert_eq!(verdict(lost(there(7)).as_ref(), None, None, ours), Foreign);
+        assert_eq!(
+            verdict(Some(&BowOut::LostTo(None)), Some(&here(9)), None, ours),
+            Foreign
+        );
+        // A record without its socket (not ours to judge): never stuck.
+        let unknown = Holder {
+            pid: 7,
+            socket: None,
+        };
+        assert_eq!(
+            verdict(lost(unknown.clone()).as_ref(), Some(&unknown), None, ours),
+            Foreign
+        );
+        assert_eq!(verdict(None, Some(&unknown), None, ours), NotStarted);
+        // Ours took the lock and died.
+        assert_eq!(
+            verdict(Some(&BowOut::OursFailed(5)), None, None, ours),
+            Failed(5)
+        );
+        // The service manager's daemon (no child of ours).
+        assert_eq!(verdict(None, Some(&here(9)), Some(3), ours), Stuck(9));
+        assert_eq!(
+            verdict(None, Some(&there(9)), Some(3), ours),
+            Elsewhere(there(9))
+        );
+        assert_eq!(verdict(None, Some(&here(3)), Some(3), ours), NotStarted);
+        assert_eq!(verdict(None, None, Some(3), ours), NotStarted);
+    }
+
+    /// Signalled only as the confirmed holder, on our socket, silent.
+    #[test]
+    fn only_a_silent_holder_on_our_socket_is_stopped() {
+        let ours = Path::new("/run/a/daemon.sock");
+        let h = |pid: i32, s: Option<&str>| Holder {
+            pid,
+            socket: s.map(PathBuf::from),
+        };
+        assert!(still_stuck(
+            Some(&h(7, Some("/run/a/daemon.sock"))),
+            7,
+            ours,
+            false
+        ));
+        // Answering now, another socket, no socket on record, another
+        // pid, or no confirmed holder: left alone.
+        assert!(!still_stuck(
+            Some(&h(7, Some("/run/a/daemon.sock"))),
+            7,
+            ours,
+            true
+        ));
+        assert!(!still_stuck(
+            Some(&h(7, Some("/run/b/daemon.sock"))),
+            7,
+            ours,
+            false
+        ));
+        assert!(!still_stuck(Some(&h(7, None)), 7, ours, false));
+        assert!(!still_stuck(
+            Some(&h(8, Some("/run/a/daemon.sock"))),
+            7,
+            ours,
+            false
+        ));
+        assert!(!still_stuck(None, 7, ours, false));
+    }
+
+    /// The lock's record, written and read back; what is said of a daemon
+    /// on another socket.
+    #[test]
+    fn the_lock_records_its_holder_and_socket() {
+        let s = Path::new("/run/a/daemon.sock");
+        assert_eq!(
+            parse_lock(&lock_text(42, s)),
+            Some(Holder {
+                pid: 42,
+                socket: Some(s.to_path_buf())
+            })
+        );
+        assert_eq!(
+            parse_lock("42"),
+            Some(Holder {
+                pid: 42,
+                socket: None
+            })
+        );
+        assert_eq!(parse_lock("0\n/x"), None);
+        assert_eq!(parse_lock(""), None);
+        let h = Holder {
+            pid: 42,
+            socket: Some(PathBuf::from("/run/b/daemon.sock")),
+        };
+        let theirs = Path::new("/run/b/daemon.sock");
+        let log = Path::new("/l/rlordd.log");
+        assert_eq!(
+            elsewhere_text(&h, theirs, s, true, log),
+            "rlord's daemon (pid 42) is running on /run/b/daemon.sock, not \
+             /run/a/daemon.sock: your XDG_RUNTIME_DIR differs"
+        );
+        assert!(elsewhere_text(&h, theirs, s, false, log).contains("left running"));
+    }
+
+    /// Linux's start time: field 22 of `/proc/<pid>/stat` after the
+    /// command name (spaces and parentheses in it too), from boot.
+    #[test]
+    fn reads_a_start_time_from_proc() {
+        let stat = "1234 (r (l) x) S 1 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 3 0 5000 99";
+        assert_eq!(proc_start_secs(stat, 1_000, 100), Some(1_050.0));
+        assert_eq!(proc_start_secs(stat, 1_000, 0), None);
+        assert_eq!(proc_start_secs("1234 (r) S 1", 1_000, 100), None);
+        assert_eq!(
+            parse_btime("cpu 1 2\nbtime 1700000000\nprocesses 9\n"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(parse_btime("cpu 1"), None);
     }
 
     #[test]
