@@ -1339,3 +1339,16 @@ notarization, the `.dmg`, the cask, `rlord app install`, the icon.
   given a stand-in data store.
 - `Servers` takes its data folder and a remote factory (`RemoteTarget`),
   so `ServersTests` runs it with stand-in remotes.
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1432), `web check` (287), `web e2e` (40 of 41; `the overlord key
+from the list…` is flaky, failing 1 of 4 runs on the branch before these
+fixes too), `app test-e2e`, `app test-ios`, `app test-mac --ui`: 64 unit
+and live tests and 8 UI tests, `testTheHotkeyBringsTheWindowForward`
+failing once and passing alone (as before).
+
+Owed: a view-only device still sees "+ New session" and the code-folder
+form (the phone's new-session form too); the host now refuses their
+requests, so a view-only screen could hide them as it hides the box.
+Whether a dropped (unpaired or revoked) computer should leave a notice
+is the user's call.
