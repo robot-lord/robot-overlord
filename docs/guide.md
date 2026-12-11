@@ -1005,16 +1005,18 @@ use it with your own relay only.
 rlord relay setup https://relay.example.com#k=…   # the address the relay's owner gives you
 rlord relay setup <address> --token T             # a relay that needs an enrolment token
 rlord relay pair                                  # show a QR code for a device (--text: the string)
+rlord relay pair --expires 7d                     # ... paired for 7 days (12h, 30d, 1y, never: the default)
 rlord relay confirm | reject                      # answer a device waiting for you
-rlord relay devices                               # paired devices, when each was last seen
+rlord relay devices                               # paired devices, when each was last seen and expires
 rlord relay revoke <device>                       # by id, id prefix or name
 rlord relay status                                # connected? any error?
 rlord relay disable                               # stop dialling out; devices stay paired
 ```
 
-In the list, `:relay` opens the Devices screen (`p` pair, `y`/`n`
-confirm or reject a waiting device, `d` unpair, Esc); the browser page has
-"Devices" in its header.
+In the list, `:relay` opens the Devices screen (`p` pair, `e` how long
+the next device stays paired, `y`/`n` confirm or reject a waiting device,
+`d` unpair, Esc); the browser page has "Devices" in its header, with an
+Expires choice beside "Pair a device".
 
 - **The relay is pinned.** The address names the relay and its key; this
   machine and its devices will only ever talk to that relay, and a relay
@@ -1030,6 +1032,13 @@ confirm or reject a waiting device, `d` unpair, Esc); the browser page has
   config, see the key screen or manage devices. Pairing a device gives it
   control of your sessions; revoke one you no longer use. A device not
   seen for 90 days is revoked on its own.
+- **Pair for a while.** When you pair a device you can say how long it
+  stays paired: never (the default), 7 days, 1 month or 1 year in the
+  Devices screens, any duration with `rlord relay pair --expires`. When
+  that time is up this machine refuses the device as if you had revoked
+  it, at once even while it is connected, and the device shows it is no
+  longer paired. It stays in the Devices list as expired until you remove
+  it. There is no extending: pair it again.
 - **What the relay sees:** your IP address and the device's, key
   fingerprints, when and how much you talk; never what you say, session
   names, or anything it could decrypt.

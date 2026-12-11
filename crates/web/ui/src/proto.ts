@@ -547,6 +547,12 @@ export interface Device {
   last_seen: number | null;
   /** Connected through the relay now. */
   linked: boolean;
+  /** May type into panes (false: view only). */
+  input: boolean;
+  /** When its lifetime ends (chosen when it was paired); null: never. */
+  expires_at: number | null;
+  /** Its lifetime has ended: the computer refuses it until it pairs again. */
+  expired: boolean;
 }
 
 /** Remote access as it is now (op `device.list`). */
@@ -571,6 +577,8 @@ export interface PairOffer {
   qr: string;
   /** Unix seconds. */
   expires: number;
+  /** Seconds the device stays paired once confirmed; null: never. */
+  lifetime: number | null;
   /** Rows of "1" (dark) and "0" (light), square, without the quiet zone. */
   qr_rows: string[];
 }

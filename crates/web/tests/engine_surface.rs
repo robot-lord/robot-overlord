@@ -193,6 +193,41 @@ async fn a_phone_leaves_by_itself() {
     assert!(rlord_e2e_client::store::host_files(copy.path()).is_empty());
 }
 
+/// A phone paired for a while (the user's choice on the computer): once
+/// its time is up the host refuses it as it refuses a revoked one, so
+/// the engine says `revoked` and forgets the host, and the phone shows
+/// its unpaired screen; the computer still lists it, as expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_phone_is_told_as_a_revoked_one() {
+    let _g = LOCK.lock().await;
+    let _w = world(1).await;
+    let (mut phone, dir) = pair_with(
+        "lent",
+        rlord_e2e_client::Tuning::default(),
+        json!({"lifetime": 3}),
+    )
+    .await;
+    let id = device_id(&mut phone).await;
+    phone.conn("revoked", LONG).await.unwrap();
+    let c = last(&mut phone, "conn");
+    assert!(
+        c["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("no longer paired")),
+        "{c}"
+    );
+    assert!(rlord_e2e_client::store::host_files(dir.path()).is_empty());
+    let s = status_until("expired", |s| {
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == id.as_str() && d["expired"] == true)
+    })
+    .await;
+    assert!(s["devices"].to_string().contains(&id), "{s}");
+}
+
 /// A UI command for the phone reaches its page live, as a `ui` event; the
 /// page's report (a look-up: never in the outbox) says it got it, so the
 /// next hello's `page.pending` doesn't hand it over again.

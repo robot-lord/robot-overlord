@@ -4,6 +4,11 @@
 //! its static key (content identity: what `KKpsk2` is run with) and its
 //! relay key fingerprint (what the relay's allow-list holds). Revoking
 //! deletes the record and its mailbox files.
+//!
+//! A device paired with a lifetime (`expires_at`, the user's choice when
+//! pairing) is refused once it ends, as a revoked one is: `by_fp` no
+//! longer finds it and `allow` leaves it off the relay's list. Its record
+//! stays, shown as expired, until the user removes it or pairs it again.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +37,10 @@ pub struct Device {
     /// computer, `rlord relay input <device> off`).
     #[serde(default = "yes")]
     pub input: bool,
+    /// Unix seconds its lifetime ends (set when the user paired it);
+    /// None: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -47,8 +56,13 @@ impl Device {
         self.relay_fp.as_array()
     }
 
+    /// Its lifetime has ended at `now` (Unix seconds).
+    pub fn lapsed(&self, now: u64) -> bool {
+        rlord_core::device_expiry::expired(self.expires_at, now)
+    }
+
     /// Unused for `days` days at `now` (0 = never expires).
-    pub fn expired(&self, now: u64, days: u32) -> bool {
+    pub fn unused(&self, now: u64, days: u32) -> bool {
         days > 0
             && now.saturating_sub(self.last_seen.unwrap_or(self.paired_at))
                 > u64::from(days) * 86_400
@@ -82,8 +96,19 @@ impl Devices {
         Ok(())
     }
 
+    /// The device with this relay key, unless its lifetime has ended
+    /// (an expired device is let in nowhere).
     pub fn by_fp(&self, fp: &[u8; 32]) -> Option<&Device> {
-        self.list.iter().find(|d| d.relay_fp.0 == fp)
+        let now = super::now();
+        self.list
+            .iter()
+            .find(|d| d.relay_fp.0 == fp && !d.lapsed(now))
+    }
+
+    /// Any device whose lifetime hasn't ended.
+    pub fn any_active(&self) -> bool {
+        let now = super::now();
+        self.list.iter().any(|d| !d.lapsed(now))
     }
 
     pub fn by_id(&self, id: &str) -> Option<&Device> {
@@ -100,9 +125,15 @@ impl Devices {
         Ok(true)
     }
 
-    /// The relay allow-list: every device's relay key fingerprint.
+    /// The relay allow-list: every device's relay key fingerprint, but
+    /// for those whose lifetime has ended.
     pub fn allow(&self) -> Vec<B64> {
-        self.list.iter().map(|d| d.relay_fp.clone()).collect()
+        let now = super::now();
+        self.list
+            .iter()
+            .filter(|d| !d.lapsed(now))
+            .map(|d| d.relay_fp.clone())
+            .collect()
     }
 
     /// Adds or replaces (the same static key pairing again). If it can't
@@ -163,6 +194,7 @@ mod tests {
             paired_at: 100,
             last_seen: None,
             input: true,
+            expires_at: None,
         }
     }
 
@@ -211,14 +243,44 @@ mod tests {
         assert!(d.list.is_empty());
     }
 
+    /// A device whose lifetime ended is let in nowhere (not found by its
+    /// relay key, off the allow-list) but stays listed; one without a
+    /// lifetime, or an old record, never expires.
+    #[test]
+    fn an_expired_device_is_refused_but_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Devices::load(tmp.path()).unwrap();
+        let now = super::super::now();
+        let mut gone = dev("gone", 1);
+        gone.expires_at = Some(now - 1);
+        let mut soon = dev("soon", 2);
+        soon.expires_at = Some(now + 3600);
+        d.add(gone).unwrap();
+        d.add(soon).unwrap();
+        assert!(d.by_fp(&[1; 32]).is_none());
+        assert_eq!(d.by_fp(&[2; 32]).unwrap().id, "soon");
+        assert_eq!(d.allow(), vec![B64(vec![2; 32])]);
+        assert!(d.any_active());
+        let back = Devices::load(tmp.path()).unwrap();
+        assert_eq!(back.list.len(), 2);
+        assert_eq!(back.by_id("gone").unwrap().expires_at, Some(now - 1));
+        assert!(back.by_id("gone").unwrap().lapsed(now));
+        d.remove("soon").unwrap();
+        assert!(!d.any_active());
+        // Never: not written at all, and an old record reads as never.
+        let text = serde_json::to_string(&dev("a", 3)).unwrap();
+        assert!(!text.contains("expires_at"), "{text}");
+        assert!(!dev("a", 3).lapsed(u64::MAX));
+    }
+
     #[test]
     fn expiry_and_names() {
         let mut d = dev("a", 1);
-        assert!(!d.expired(100 + 90 * 86_400, 90));
-        assert!(d.expired(101 + 90 * 86_400, 90));
-        assert!(!d.expired(u64::MAX, 0));
+        assert!(!d.unused(100 + 90 * 86_400, 90));
+        assert!(d.unused(101 + 90 * 86_400, 90));
+        assert!(!d.unused(u64::MAX, 0));
         d.last_seen = Some(200 + 90 * 86_400);
-        assert!(!d.expired(150 + 90 * 86_400, 90));
+        assert!(!d.unused(150 + 90 * 86_400, 90));
         assert_eq!(clean_name("  my\u{7}phone\n "), "myphone");
         assert_eq!(clean_name(&"x".repeat(60)).len(), 40);
         assert_eq!(clean_name("\n"), "device");

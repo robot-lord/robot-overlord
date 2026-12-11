@@ -737,6 +737,15 @@ textarea {
   margin: 12px 0 0;
   font-size: 14px;
 }
+.devices .expired {
+  color: var(--bad);
+}
+.devices .lifetime {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
 .devices .pending .code {
   font-family: ui-monospace, monospace;
   font-size: 18px;

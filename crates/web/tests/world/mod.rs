@@ -197,7 +197,12 @@ pub async fn pair(name: &str) -> (Phone, tempfile::TempDir) {
 }
 
 pub async fn pair_tuned(name: &str, tuning: Tuning) -> (Phone, tempfile::TempDir) {
-    let p = rpc("relay.pair", json!({})).await.unwrap();
+    pair_with(name, tuning, json!({})).await
+}
+
+/// `pair`, with `relay.pair`'s `params` (a `lifetime`).
+pub async fn pair_with(name: &str, tuning: Tuning, params: Value) -> (Phone, tempfile::TempDir) {
+    let p = rpc("relay.pair", params).await.unwrap();
     let qr = p["qr"].as_str().unwrap().to_string();
     status_until("connected for the pairing", |s| s["connected"] == true).await;
     let dir = tempfile::tempdir().unwrap();

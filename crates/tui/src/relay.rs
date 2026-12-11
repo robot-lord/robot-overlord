@@ -1,14 +1,19 @@
 //! The Devices screen (`:relay`): remote access through a relay. The
 //! paired devices, a pairing offer's QR code, and the device waiting for
-//! the user's confirmation (its name and code), with keys to pair, confirm,
-//! turn away, unpair, and make a device view-only (or let it type again). Everything goes through the daemon's `relay.*`
+//! the user's confirmation (its name and code), with keys to pair (for
+//! how long: `e` picks never, 7 days, 1 month or 1 year), confirm, turn
+//! away, unpair (or remove an expired device), and make a device view-only
+//! (or let it type again). Everything goes through the daemon's `relay.*`
 //! commands (crates/daemon/src/relay.rs), which ask the web plugin; the
 //! screen holds no keys and only draws the offer's string
 //! (`rlord_core::qr`).
 
 use ratatui::style::Color;
 use ratatui::widgets::Clear;
+use rlord_core::device_expiry;
 use rlord_core::qr::Qr;
+use rlord_core::timefmt::rel_age_at;
+use rlord_core::types::now_ms;
 
 use super::*;
 
@@ -22,6 +27,9 @@ pub(crate) struct Devices {
     /// when it ends (Unix seconds), and when it was made.
     offer: Option<(Vec<String>, Option<i64>, Instant)>,
     sel: usize,
+    /// How long the next device paired stays paired: an index into
+    /// `device_expiry::CHOICES` (0: never, the default).
+    lifetime: usize,
     /// "Unpair this one?": the device's id and name, until y or n.
     revoking: Option<(String, String)>,
     /// What the last action did, or why it failed.
@@ -32,7 +40,9 @@ pub(crate) struct Devices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Act {
     Close,
-    Pair,
+    /// A pairing; the device expires this many seconds after it is
+    /// paired (None: never).
+    Pair(Option<u64>),
     CancelPair,
     Confirm,
     Reject,
@@ -47,6 +57,7 @@ impl Devices {
             status,
             offer: None,
             sel: 0,
+            lifetime: 0,
             revoking: None,
             msg: None,
         }
@@ -81,7 +92,13 @@ impl Devices {
             .as_str()
             .and_then(|q| Qr::new(q).ok())
             .map(|q| (q.half_blocks(2), offer["expires"].as_i64(), Instant::now()));
-        self.msg = Some("scan the code on the device you are pairing".into());
+        self.msg = Some(match offer["lifetime"].as_i64() {
+            Some(s) => format!(
+                "scan the code on the device you are pairing; it expires {} after you pair it",
+                rel_age_at(0, s * 1000)
+            ),
+            None => "scan the code on the device you are pairing".into(),
+        });
     }
 
     pub(crate) fn say(&mut self, msg: impl Into<String>) {
@@ -110,7 +127,12 @@ impl Devices {
                 self.sel = self.sel.saturating_sub(1);
                 None
             }
-            KeyCode::Char('p') => Some(Act::Pair),
+            KeyCode::Char('p') => Some(Act::Pair(device_expiry::CHOICES[self.lifetime].1)),
+            // How long the next device stays paired.
+            KeyCode::Char('e') => {
+                self.lifetime = (self.lifetime + 1) % device_expiry::CHOICES.len();
+                None
+            }
             KeyCode::Char('x') if self.offer.is_some() => Some(Act::CancelPair),
             KeyCode::Char('y') if self.pending().is_some() => Some(Act::Confirm),
             KeyCode::Char('n') if self.pending().is_some() => Some(Act::Reject),
@@ -212,6 +234,17 @@ impl Devices {
                 ),
                 Span::styled(seen, theme::muted()),
             ]);
+            if d["expired"] == true {
+                line.push_span(Span::styled(
+                    "  expired: d removes it, or pair it again",
+                    Style::default().fg(theme::red()),
+                ));
+            } else if let Some(t) = d["expires_at"].as_i64() {
+                line.push_span(Span::styled(
+                    format!("  {}", device_expiry::text(Some(t), now_ms())),
+                    theme::muted(),
+                ));
+            }
             if d["input"] == false {
                 line.push_span(Span::styled(
                     "  view-only",
@@ -232,7 +265,8 @@ impl Devices {
         } else if let Some(m) = &self.msg {
             out.push(Line::styled(m.clone(), theme::muted()));
         }
-        let mut keys = vec!["p pair a device"];
+        let expires = format!("e expires: {}", device_expiry::CHOICES[self.lifetime].0);
+        let mut keys = vec!["p pair a device", expires.as_str()];
         if self.offer.is_some() {
             keys.push("x cancel the code");
         }
@@ -248,7 +282,17 @@ impl Devices {
                     "v view-only"
                 },
             );
-            keys.push("d unpair");
+            keys.push(
+                if self
+                    .devices()
+                    .get(self.sel)
+                    .is_some_and(|d| d["expired"] == true)
+                {
+                    "d remove"
+                } else {
+                    "d unpair"
+                },
+            );
         }
         keys.push("esc close");
         out.push(Line::styled(keys.join(" · "), theme::muted()));
@@ -290,7 +334,7 @@ impl App {
                 return;
             }
             Some(Act::Close) => return,
-            Some(Act::Pair) => ("relay.pair", json!({})),
+            Some(Act::Pair(lifetime)) => ("relay.pair", json!({"lifetime": lifetime})),
             Some(Act::CancelPair) => ("relay.pair_cancel", json!({})),
             Some(Act::Confirm) => ("relay.confirm", json!({})),
             Some(Act::Reject) => ("relay.reject", json!({})),
@@ -441,7 +485,7 @@ mod tests {
     #[test]
     fn the_keys() {
         let mut s = Devices::new(status(Value::Null, Value::Null));
-        assert_eq!(s.key(key(KeyCode::Char('p'))), Some(Act::Pair));
+        assert_eq!(s.key(key(KeyCode::Char('p'))), Some(Act::Pair(None)));
         // Nothing waiting, no offer: y, n and x do nothing.
         for c in ['y', 'n', 'x'] {
             assert_eq!(s.key(key(KeyCode::Char(c))), None, "{c}");
@@ -483,6 +527,48 @@ mod tests {
         assert_eq!(
             s.key(key(KeyCode::Char('v'))),
             Some(Act::Input("ab99000011112222".into(), true))
+        );
+    }
+
+    /// `e` picks how long the next device stays paired (never, 7 days, 1
+    /// month, 1 year, round again); `p` pairs with it. The list says when
+    /// each device expires, and an expired one is removed with `d`.
+    #[test]
+    fn a_device_is_paired_for_a_while_and_shows_its_expiry() {
+        let mut st = status(Value::Null, Value::Null);
+        st["devices"][0]["expires_at"] = json!(now_ms() / 1000 + 6 * 86_400 + 60);
+        st["devices"][1]["expires_at"] = json!(5);
+        st["devices"][1]["expired"] = json!(true);
+        let mut s = Devices::new(st);
+        assert!(text(&s).contains("e expires: never"), "{}", text(&s));
+        let want = [
+            ("7 days", Some(7 * 86_400)),
+            ("1 month", Some(30 * 86_400)),
+            ("1 year", Some(365 * 86_400)),
+            ("never", None),
+        ];
+        for (label, secs) in want {
+            assert_eq!(s.key(key(KeyCode::Char('e'))), None);
+            assert!(
+                text(&s).contains(&format!("e expires: {label}")),
+                "{}",
+                text(&s)
+            );
+            assert_eq!(s.key(key(KeyCode::Char('p'))), Some(Act::Pair(secs)));
+        }
+        let t = text(&s);
+        let row = |n: &str| t.lines().find(|l| l.contains(n)).unwrap().to_string();
+        assert!(row("phone").contains("expires in 6d"), "{t}");
+        assert!(row("tablet").contains("expired: d removes it"), "{t}");
+        assert!(t.contains("d unpair"), "{t}");
+        s.key(key(KeyCode::Down));
+        assert!(text(&s).contains("d remove"), "{}", text(&s));
+        // The offer says how long the device will stay.
+        s.set_offer(&json!({"qr": "RLORD1:x", "expires": 9, "lifetime": 604_800}));
+        assert!(
+            text(&s).contains("it expires 1w after you pair it"),
+            "{}",
+            text(&s)
         );
     }
 

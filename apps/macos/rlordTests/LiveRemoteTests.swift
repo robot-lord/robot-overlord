@@ -53,9 +53,11 @@ enum HostStack {
         return ev["result"] as? [String: Any] ?? [:]
     }
 
-    /// A fresh pairing code (`rlord relay pair --text`'s).
-    static func pairingCode() async throws -> String {
-        let ev = try await call("pair")
+    /// A fresh pairing code (`rlord relay pair --text`'s); with
+    /// `lifetime`, the device expires that many seconds after it is
+    /// confirmed (`--expires`).
+    static func pairingCode(lifetime: Int? = nil) async throws -> String {
+        let ev = try await call(lifetime.map { "pair-for \($0)" } ?? "pair")
         return try XCTUnwrap(ev["qr"] as? String)
     }
 }
@@ -218,11 +220,11 @@ final class LiveRemoteTests: XCTestCase {
 
     /// The page's pairing by paste: a fresh code, Pair, then Continue on
     /// the name offered.
-    func pairThroughPage() async throws {
+    func pairThroughPage(lifetime: Int? = nil) async throws {
         try await until("the pairing screen") {
             try await self.js("return !!document.querySelector('input[placeholder^=\"RLORD1\"]')") as? Bool == true
         }
-        try await fill("Pairing code", try await HostStack.pairingCode())
+        try await fill("Pairing code", try await HostStack.pairingCode(lifetime: lifetime))
         try await click("Pair")
         try await until("the name step") {
             try await self.js("""
@@ -294,5 +296,53 @@ final class LiveRemoteTests: XCTestCase {
         s.unpairConfirmed(p)
         try await until("unpaired by the user", 20) { s.list.remotes.isEmpty }
         mode = nil
+    }
+
+    /// The host paired this Mac for a while: once that ends the host
+    /// refuses it as if revoked, so it stays listed with the unpaired
+    /// screen ("Pair again", "Remove"), and Remove forgets it.
+    func testAnExpiredComputerShowsTheUnpairedScreen() async throws {
+        _ = try HostStack.require()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("rlord-servers-\(UUID().uuidString)")
+        window = MainWindow()
+        let name = "live expiring mac \(Int.random(in: 1000...9999))"
+        let native = self.native
+        let s = Servers(window: window, data: dir) { id, folder in
+            RemoteMode(id: id, dir: folder, deviceName: name, native: native)
+        }
+        defer {
+            for r in s.list.remotes { (s.mode(.remote(r.id)) as? RemoteMode)?.forget() }
+            if let p = s.pairing { (s.mode(.remote(p)) as? RemoteMode)?.forget() }
+        }
+        window.bringForward()
+
+        s.pairNew()
+        mode = try XCTUnwrap(s.mode(s.shown) as? RemoteMode)
+        let m = try XCTUnwrap(mode)
+        // Long enough to see it connected first, on a slow machine too.
+        try await pairThroughPage(lifetime: 15)
+        try await until("listed") { s.list.remotes.count == 1 && s.pairing == nil }
+        let entry = try XCTUnwrap(s.list.remotes.first)
+        try await until("connected") { try await self.connected() }
+
+        // Its time runs out on the host: the same screen as a revoke.
+        try await until("kept, unpaired", 60) { s.list.remotes.first?.unpaired == true }
+        XCTAssertEqual(m.screen, .unpaired(entry.name))
+        XCTAssertNil(m.webView)
+        let st = try await HostStack.call("status")
+        let devices = ((st["status"] as? [String: Any])?["devices"] as? [[String: Any]]) ?? []
+        let mine = devices.filter { $0["name"] as? String == name }
+        XCTAssertEqual(mine.first?["expired"] as? Bool, true, "\(devices)")
+
+        // Remove: forgotten here (the host keeps it listed as expired
+        // until its user removes it there).
+        s.remove(entry.id)
+        try await until("removed", 20) { s.list.remotes.isEmpty }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: m.dir.path))
+        mode = nil
+        for d in mine.compactMap({ $0["id"] as? String }) {
+            let args = String(data: try JSONSerialization.data(withJSONObject: ["device": d]), encoding: .utf8)!
+            _ = try await HostStack.call("rpc relay.revoke \(args)")
+        }
     }
 }

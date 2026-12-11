@@ -1,6 +1,8 @@
 // Devices (remote access), from "Devices" in the header: the paired
 // devices, a pairing code to scan, the device waiting for the user with its
-// code, and confirm, turn away and unpair. Local pages only (the daemon
+// code, and confirm, turn away and unpair. A device is paired for a while
+// or for good (the Expires choice beside "Pair a device"); one whose time
+// is up shows as expired until it is removed. Local pages only (the daemon
 // refuses these ops from a device). The page holds no keys: it draws the
 // code's modules the daemon sends (`qr_rows`).
 
@@ -55,6 +57,27 @@ export function seenText(d: Device, now: number): string {
   return d.last_seen === null ? "never seen" : `seen ${ago(d.last_seen * 1000, now)} ago`;
 }
 
+const DAY = 86_400;
+
+/** How long a device stays paired: the choices beside "Pair a device" (seconds; null: never). */
+export const LIFETIMES: { label: string; secs: number | null }[] = [
+  { label: "Never", secs: null },
+  { label: "7 days", secs: 7 * DAY },
+  { label: "1 month", secs: 30 * DAY },
+  { label: "1 year", secs: 365 * DAY },
+];
+
+/** When a device's lifetime ends (`now` in ms): "never expires", "expires in 6d", "expired". */
+export function expiryText(d: Device, now: number): string {
+  if (d.expired) return "expired";
+  if (d.expires_at === null) return "never expires";
+  const left = d.expires_at * 1000 - now;
+  if (left <= 0) return "expired";
+  return left < 60_000
+    ? "expires in under a minute"
+    : `expires in ${ago(now, d.expires_at * 1000)}`;
+}
+
 /** "4:05" left until `expires` (Unix seconds); null once it has passed. */
 export function leftText(expires: number | null, now: number): string | null {
   if (expires === null) return null;
@@ -86,6 +109,7 @@ export function Devices({ store }: { store: Store }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<Device | null>(null);
+  const [lifetime, setLifetime] = useState(0);
   const [now, setNow] = useState(Date.now());
   const rev = store.snapshot.value?.rev;
 
@@ -214,10 +238,23 @@ export function Devices({ store }: { store: Store }) {
                       {d.name}
                       <div class="small dim">
                         {d.id} · {seenText(d, now)}
+                        {d.expired ? " · " : ` · ${expiryText(d, now)}`}
+                        {d.expired && <span class="expired">expired: pair it again to use it</span>}
                       </div>
                     </td>
                     <td>
-                      {revoking?.id === d.id ? (
+                      {d.expired ? (
+                        <button
+                          type="button"
+                          class="dim"
+                          disabled={busy}
+                          onClick={() =>
+                            run("device.revoke", { device: d.id }, () => `Removed "${d.name}".`)
+                          }
+                        >
+                          Remove
+                        </button>
+                      ) : revoking?.id === d.id ? (
                         <span class="small">
                           Unpair? It has to pair again to come back.{" "}
                           <button
@@ -247,12 +284,24 @@ export function Devices({ store }: { store: Store }) {
           )}
           {note && <p class="small">{note}</p>}
           <div class="buttons">
+            <label class="lifetime">
+              <span class="dim">Expires</span>
+              <select
+                aria-label="the device expires"
+                value={String(lifetime)}
+                onChange={(e) => setLifetime(Number(e.currentTarget.value))}
+              >
+                {LIFETIMES.map((l, i) => (
+                  <option value={String(i)}>{l.label}</option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               class="primary"
               disabled={busy || !list.relay || !list.enabled}
               onClick={() =>
-                run("device.pair", {}, (v) => {
+                run("device.pair", { lifetime: LIFETIMES[lifetime]?.secs ?? null }, (v) => {
                   setOffer({ ...(v as PairOffer), madeAt: Date.now() });
                   return null;
                 })

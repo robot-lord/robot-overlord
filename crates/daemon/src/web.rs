@@ -280,7 +280,8 @@ pub const OPS: &[Op] = &[
     // a pairing offer and its cancel, the waiting device's confirmation,
     // unpairing a device.
     local("device.list", "", &[]).idempotent(),
-    local("device.pair", "", &[]),
+    // `lifetime`: seconds the device stays paired (null: never).
+    local("device.pair", "", &["lifetime"]),
     local("device.pair_cancel", "", &[]),
     local("device.confirm", "", &[]),
     local("device.reject", "", &[]),
@@ -477,7 +478,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "session.messages" => session_messages(d, &args),
         "session.details" => session_details(d, &args),
         "device.list" => crate::relay::status(d),
-        "device.pair" => crate::relay::pair(d),
+        "device.pair" => crate::relay::pair(d, &args),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
         "device.confirm" => crate::relay::confirm(d),
         "device.reject" => crate::relay::reject(d),

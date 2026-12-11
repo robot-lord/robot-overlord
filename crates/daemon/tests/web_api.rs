@@ -1479,7 +1479,8 @@ fn plugin_answer(req: &Value) -> Value {
     match req["cmd"].as_str().unwrap() {
         "setup" => json!({"ok": {"origin": "https://relay.example.com",
                                  "fingerprint": "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80"}}),
-        "pair" => json!({"ok": {"qr": "RLORD1:AQIDBAUGBwgJCgsMDQ4PEA", "expires": 1_900_000_000}}),
+        "pair" => json!({"ok": {"qr": "RLORD1:AQIDBAUGBwgJCgsMDQ4PEA", "expires": 1_900_000_000,
+                                "lifetime": req["lifetime"]}}),
         "confirm" => json!({"ok": {"device": {"id": "ab12cd34ef560789", "name": "phone"}}}),
         "revoke" if req["device"] == "nosuch" => json!({"error": "no device nosuch"}),
         _ => json!({"ok": {}}),
@@ -1549,6 +1550,33 @@ fn relay_commands_go_to_the_plugin_and_back() {
     assert_eq!(page["qr_rows"], got["qr_rows"]);
     fixture("device_pair", &page);
     not_allowed(&op_remote(&r.sock, "ab12cd34", "device.pair", json!({})));
+    // With a lifetime (the user's choice: how long the device stays
+    // paired), from either; a bad one goes nowhere.
+    ok(&r.sock, "relay.pair", json!({"lifetime": 604_800}));
+    assert_eq!(
+        plugin.next()["req"],
+        json!({"cmd": "pair", "lifetime": 604_800})
+    );
+    let got = op(
+        &r.sock,
+        "device.pair",
+        json!({"lifetime": 3600, "other": 1}),
+    );
+    assert!(got["error"].is_null(), "{got}");
+    assert_eq!(
+        plugin.next()["req"],
+        json!({"cmd": "pair", "lifetime": 3600})
+    );
+    for bad in [json!(0), json!("7d"), json!(-1)] {
+        let e = method_error(&raw(&r.sock, "relay.pair", json!({"lifetime": bad})));
+        assert!(e.contains("lifetime"), "{e}");
+    }
+    not_allowed(&op_remote(
+        &r.sock,
+        "ab12cd34",
+        "device.pair",
+        json!({"lifetime": 60}),
+    ));
 
     // The rest, each as the protocol names it.
     for (method, params, req) in [
@@ -1635,7 +1663,11 @@ fn the_mirror_and_the_confirmation_notice() {
         json!({
             "relay": "https://relay.example.com", "connected": true, "error": null,
             "devices": [{"id": "ab12cd34ef560789", "name": "phone", "paired_at": 1_800_000_000,
-                         "last_seen": 1_800_000_100, "linked": true}],
+                         "last_seen": 1_800_000_100, "linked": true,
+                         "expires_at": 1_830_000_000, "expired": false},
+                        {"id": "cd34ef5607891234", "name": "old tablet",
+                         "paired_at": 1_700_000_000, "last_seen": 1_700_000_100,
+                         "linked": false, "expires_at": 1_700_604_800, "expired": true}],
             "pairing": {"expires": 1_800_000_300},
             "pending": pending,
         })
@@ -1689,6 +1721,11 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(st["pending"]["code"], "654321");
     let devices = ok(&r.sock, "relay.devices", json!({}));
     assert_eq!(devices["devices"][0]["id"], "ab12cd34ef560789");
+    // Each with its expiry; the expired one is listed (the user removes
+    // it), but isn't counted in the header.
+    assert_eq!(devices["devices"][0]["expires_at"], 1_830_000_000);
+    assert_eq!(devices["devices"][0]["expired"], false);
+    assert_eq!(devices["devices"][1]["expired"], true, "{devices}");
     let snap = op(&r.sock, "snapshot", json!({}))["result"].clone();
     assert_eq!(
         snap["relay"],
@@ -1976,6 +2013,14 @@ fn a_paired_phone_is_a_surface() {
     // The page is still described (the most recent page).
     assert_eq!(s["web"]["open"], true);
 
+    // Expired (its lifetime ended; still listed for the user to
+    // remove): no surface any more.
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "p", "linked": false, "expires_at": 1, "expired": true}]),
+    );
+    let s = ui_state(&r.sock);
+    assert_eq!((&s["target"], &s["device"]), (&json!("web"), &Value::Null));
     // Unpaired (revoked, or it left): no surface any more.
     paired(&r.sock, json!([]));
     let s = ui_state(&r.sock);

@@ -916,6 +916,15 @@ Guiding principle (user): same UI as the web app wherever possible; it simplifie
     and the code-folder form stay visible, disabled, with "View only".
     Reverts the hiding of the review fixes; the host's refusals stay.
     Built: below.
+18. Paired devices can expire, set at pairing time on the host only:
+    Never (the default), 7 days, 1 month or 1 year in the Devices
+    screens, any duration with `rlord relay pair --expires`. No extend
+    action: pair again. Past it the host refuses the device as a revoke
+    does (on connect and while connected); the Devices lists show it as
+    expired (removable) and when the others expire. The device gets the
+    revoke's signal: the Mac its unpaired screen, the phone its own.
+    Never an MCP tool or a remote op. Built: "The user's call 18" in
+    Progress.
 
 ## Progress
 
@@ -1429,3 +1438,55 @@ refreshed; the `mac-app-*.png` window shots are from the last UI run.
 Owed: the UI test run above (`app test-mac --ui`, screen unlocked). A
 phone in the background misses the live `input` event and learns at
 its next hello.
+
+### The user's call 18: devices expire (branch `feat/mac-app`)
+
+- Host side (`crates/web/src/remote/`): `Device.expires_at` (Unix
+  seconds; absent: never, so old records read as never), set at
+  `confirm` from the pairing's `lifetime` (`relay.pair {lifetime}`).
+  `Devices::by_fp` and `allow` skip an expired device, so it gets no link,
+  no mailbox frame and no place on the relay's allow-list.
+  `Actor::lapse_devices` runs every tick: a device whose time is up is
+  dropped from its live links, its mailbox forgotten, the audit says
+  "expired", and the relay gets the shorter list (it closes the device
+  with 4403). The record stays, reported `expired: true` with
+  `expires_at`, until `relay.revoke` removes it; pairing it again
+  replaces it. A connection is wanted only for a device not expired.
+- Daemon: `relay.pair` and the page's `device.pair` take `lifetime`
+  (seconds, 1 to 100 years, or null), passed on only when set; the
+  mirror keeps `expires_at` and `expired`; `relay::paired` leaves expired
+  devices out (no surface, no pane), `snapshot.relay.devices` doesn't
+  count them. Nothing for the overlord: it never sees device records.
+- Choosing: `rlord relay pair --expires DUR` (`never`, or a number with
+  `s`, `m`, `h`, `d`, `w`, `y`: `rlord_core::device_expiry::parse`); the
+  TUI's Devices screen has `e` (never, 7 days, 1 month, 1 year, round
+  again; the keys line says the choice); the page's Devices modal has an
+  Expires select beside "Pair a device". Lists: the CLI's `devices` has
+  an EXPIRES column and `status` counts expired ones; the TUI and the
+  page say "expires in 6d" or "expired", and Remove (`d` in the TUI)
+  for an expired one.
+- The device side is unchanged: the engine's 4403 is `revoked` (its
+  comment already said "or it expired"), so the Mac's persisted
+  unpaired screen and the phone's unpaired screen come for free. Telling
+  "expired" apart on the device would need the host to say so before it
+  drops the link, and a device away at that moment would still only see
+  4403: not done (not cheap).
+- No protocol change on the wire: `e2e-protocol.md` §5 (host and daemon)
+  has the new fields; the vectors are untouched.
+- `remote_stack` takes `pair-for SECS` (the Swift live test's host).
+
+Tests: `device_expiry` (parsing, the choices match the flag, text),
+`devices.rs` (an expired device refused but kept, old records never
+expire), `remote/mod.rs` (`lifetime` values), daemon `relay.rs`
+(normalize), `web_api.rs` (`lifetime` forwarded from both, refused when
+bad and from a device; the mirror's expired device listed but not
+counted; an expired phone is no surface), `remote.rs`
+(`an_expired_device_is_refused_as_a_revoked_one`: a live link closed on
+time, 4403 after, listed as expired, paired again and let in, removed),
+`engine_surface.rs` (`an_expired_phone_is_told_as_a_revoked_one`: the
+engine says `revoked` and forgets the host), the TUI (`e`, the list,
+`d remove`), the CLI (the flag, the column, the status line), vitest
+(`expiryText`, `LIFETIMES`, the fixtures), `LiveRemoteTests.
+testAnExpiredComputerShowsTheUnpairedScreen` (paired for 15 s: the
+unpaired screen, the host's record expired, Remove).
+

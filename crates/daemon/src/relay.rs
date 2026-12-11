@@ -79,7 +79,7 @@ pub fn user_call(d: &Daemon, method: &str, params: &Value) -> Option<Result<Valu
     Some(match method {
         "relay.status" => status(d),
         "relay.setup" => setup(d, params),
-        "relay.pair" => pair(d),
+        "relay.pair" => pair(d, params),
         "relay.pair_cancel" => pair_cancel(d),
         "relay.confirm" => confirm(d),
         "relay.reject" => reject(d),
@@ -135,13 +135,15 @@ pub(crate) struct Paired {
 }
 
 /// The paired devices, as the plugin last reported them (none when it
-/// isn't running or hasn't reported).
+/// isn't running or hasn't reported). A device whose lifetime ended is
+/// left out: the plugin refuses it, so it is no surface.
 pub(crate) fn paired(d: &Daemon) -> Vec<Paired> {
     let m = d.relay.mirror();
     m.as_ref()
         .and_then(|m| m["devices"].as_array())
         .into_iter()
         .flatten()
+        .filter(|v| v["expired"] != true)
         .filter_map(|v| {
             Some(Paired {
                 id: v["id"].as_str()?.to_string(),
@@ -154,13 +156,19 @@ pub(crate) fn paired(d: &Daemon) -> Vec<Paired> {
 }
 
 /// What a local page's `snapshot` carries: enough for the header (a count
-/// and the device waiting for confirmation), never the list.
+/// of the devices not expired, and the device waiting for confirmation),
+/// never the list.
 pub(crate) fn summary(d: &Daemon) -> Value {
     let m = d.relay.mirror();
+    let active = |m: &Value| {
+        m["devices"]
+            .as_array()
+            .map_or(0, |l| l.iter().filter(|v| v["expired"] != true).count())
+    };
     json!({
         "enabled": d.config().remote.enabled,
         "connected": m.as_ref().is_some_and(|m| m["connected"] == true),
-        "devices": m.as_ref().and_then(|m| m["devices"].as_array().map(Vec::len)).unwrap_or(0),
+        "devices": m.as_ref().map_or(0, active),
         "pending": m.as_ref().map(|m| m["pending"].clone()).unwrap_or(Value::Null),
     })
 }
@@ -201,10 +209,21 @@ fn setup(d: &Daemon, p: &Value) -> Result<Value> {
     Ok(json!({"relay": origin, "relay_key": fingerprint, "enabled": true}))
 }
 
-/// `relay.pair` (and `device.pair`): a pairing offer for one device, for
-/// 300 s. The answer is the plugin's `{qr, expires}` with `qr_rows`, the
-/// code's modules, for a page to draw.
-pub(crate) fn pair(d: &Daemon) -> Result<Value> {
+/// `relay.pair {lifetime?}` (and `device.pair`): a pairing offer for one
+/// device, for 300 s. `lifetime`: how long the device stays paired once
+/// confirmed, in seconds (null or absent: never expires); the host's
+/// user's choice alone, set here and never changed (pair again instead).
+/// The answer is the plugin's `{qr, expires, lifetime}` with `qr_rows`,
+/// the code's modules, for a page to draw.
+pub(crate) fn pair(d: &Daemon, p: &Value) -> Result<Value> {
+    let lifetime = match &p["lifetime"] {
+        Value::Null => None,
+        v => Some(
+            v.as_u64()
+                .filter(|s| (1..=rlord_core::device_expiry::MAX).contains(s))
+                .context("lifetime: seconds above 0 (at most 100 years), or null for never")?,
+        ),
+    };
     let cfg = d.config();
     if cfg.remote.relay.is_empty() {
         bail!("no relay is set up yet: run `rlord relay setup <relay address>` first");
@@ -212,7 +231,11 @@ pub(crate) fn pair(d: &Daemon) -> Result<Value> {
     if !cfg.remote.enabled {
         bail!("remote access is off: `rlord relay setup <relay address>` turns it on again");
     }
-    let mut ok = forward(d, json!({"cmd": "pair"}))?;
+    let mut req = json!({"cmd": "pair"});
+    if let Some(s) = lifetime {
+        req["lifetime"] = json!(s);
+    }
+    let mut ok = forward(d, req)?;
     let qr = ok["qr"]
         .as_str()
         .context("rlord-web's pairing answer has no qr")?;
@@ -421,9 +444,11 @@ pub fn remote_state(d: &Daemon, p: &Value) -> Result<Value> {
 
 /// The plugin's report, with only the fields rlord shows, each clipped:
 /// `{relay, connected, error, devices: [{id, name, paired_at, last_seen,
-/// linked, input}], pairing: {expires} | null, pending: {name, code,
-/// expires} | null}`. Times are Unix seconds; `input` is true unless the
-/// plugin says the device is view-only.
+/// linked, input, expires_at, expired}], pairing: {expires} | null,
+/// pending: {name, code, expires} | null}`. Times are Unix seconds;
+/// `input` is true unless the plugin says the device is view-only;
+/// `expires_at` is null for a device that never expires, and `expired`
+/// says its lifetime has ended (the plugin refuses it).
 fn normalize(p: &Value) -> Value {
     let s = |v: &Value, n: usize| json!(clip(v.as_str().unwrap_or(""), n));
     let num = |v: &Value| v.as_u64().map_or(Value::Null, |n| json!(n));
@@ -441,6 +466,8 @@ fn normalize(p: &Value) -> Value {
                 "last_seen": num(&v["last_seen"]),
                 "linked": v["linked"] == true,
                 "input": v["input"] != false,
+                "expires_at": num(&v["expires_at"]),
+                "expired": v["expired"] == true,
             })
         })
         .collect();
@@ -482,6 +509,8 @@ mod tests {
                 {"id": "ab12", "name": "phone\u{7}\nname-that-goes-on-and-on-past-forty-characters",
                  "paired_at": 5, "last_seen": null, "linked": true, "key": "k"},
                 {"name": "no id"},
+                {"id": "cd34", "name": "tab", "paired_at": 5, "last_seen": 6,
+                 "expires_at": 9, "expired": true},
             ],
             "pairing": {"expires": 9, "secret": "s"},
             "pending": {"name": "tab", "code": "123456", "expires": 9, "psk": "p"},
@@ -491,7 +520,10 @@ mod tests {
             json!({
                 "relay": "https://r.example", "connected": true, "error": null,
                 "devices": [{"id": "ab12", "name": "phonename-that-goes-on-and-on-past-forty",
-                             "paired_at": 5, "last_seen": null, "linked": true, "input": true}],
+                             "paired_at": 5, "last_seen": null, "linked": true, "input": true,
+                             "expires_at": null, "expired": false},
+                            {"id": "cd34", "name": "tab", "paired_at": 5, "last_seen": 6,
+                             "linked": false, "input": true, "expires_at": 9, "expired": true}],
                 "pairing": {"expires": 9},
                 "pending": {"name": "tab", "code": "123456", "expires": 9},
             })

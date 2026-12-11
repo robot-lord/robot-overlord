@@ -117,7 +117,7 @@ target/release/rlord-relay --config /tmp/rwd/relay/relay.toml token new
 
 scripts/demo/demo.sh --web /tmp/rwd/t1 && source /tmp/rwd/t1/env.sh
 rlord relay setup '<address>' --token <token>
-rlord relay pair                    # scan with the app, check the code, confirm
+rlord relay pair                    # scan with the app, check the code, confirm (--expires 7d: for a while)
 ```
 
 `tailscale serve reset` takes it down. `relay.key` in `data_dir` is the

@@ -1775,6 +1775,24 @@ hash; the device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. Never an MCP
 tool, never reachable from a device.
 
+**A device may be paired for a while.** The user picks its lifetime when
+pairing, on the host only (`relay.pair {lifetime}`: `rlord relay pair
+--expires`, the Devices screens' Never, 7 days, 1 month or 1 year;
+`rlord_core::device_expiry`); the device's record gets `expires_at` at
+confirmation, and nothing changes it (no extend: pair again, which
+replaces the record). Once it passes, the plugin treats the device as
+revoked (`lapse_devices` in `remote/mod.rs`, every tick): off the relay's
+allow-list, so the relay closes a connected device with 4403 and refuses
+it after, its live links dropped, its mailbox forgotten, no signals; the
+engine hears the same 4403 as for a revoke, so the phone and the Mac show
+their unpaired screens (they can't tell expired from revoked: nothing on
+the wire changed). Unlike a revoke the record stays, `expired: true` in
+`web.remote_state`, so the Devices screens show it until the user
+removes it (`relay.revoke`); the daemon counts it as no surface (`relay::
+paired`) and the page's header doesn't count it. The overlord sees none of
+this. Apart from that, a device unused for `[remote]
+device_expiry_days` (90) is revoked outright.
+
 **How a device's request reaches the daemon.** The plugin passes the
 control stream's `{id, op, args}` on as `web.call {op, args, via:
 "remote", device}`. `web::OPS` has a `remote` column: a device may call
@@ -1899,7 +1917,7 @@ is still to come and needs nothing new from the engine or the page.
   keychain access group, as on the phone, labelled with that folder
   (`MacKeys.swift`): forgetting a remote removes them, and at launch the
   keys of a folder that is gone are removed. A computer that unpairs or
-  revokes the Mac from its side stays listed, marked unpaired in
+  revokes the Mac from its side (or whose pairing of it expired) stays listed, marked unpaired in
   `servers.json`, with one line in place of its page and "Pair again"
   (a new pairing by code, which replaces the entry and its keys once
   paired) or "Remove" (the user's call); the Mac's own Unpair removes

@@ -600,7 +600,7 @@ The daemon holds no keys and does no crypto.
   runs any op not listed at most once per request id (§4).
 - **User commands** (`relay.*`, `crates/daemon/src/relay.rs`; never on
   `OPS`, never in `mcp.rs`): `relay.status`, `relay.setup {address,
-  token?, reset?}`, `relay.pair`, `relay.pair_cancel`, `relay.confirm`,
+  token?, reset?}`, `relay.pair {lifetime?}`, `relay.pair_cancel`, `relay.confirm`,
   `relay.reject`, `relay.devices`, `relay.revoke {device}`,
   `relay.disable`. Those that need the plugin are forwarded on the
   `web.subscribe` stream as `{"notify":"remote","id":"<n>","req":{"cmd":
@@ -611,16 +611,23 @@ The daemon holds no keys and does no crypto.
   | `req` | `ok` | Notes |
   | --- | --- | --- |
   | `{cmd:"setup", address, token?, reset}` | `{origin, fingerprint}` | The plugin parses the address, makes the keys and `pin.json` (`reset`: deletes `remote/` first; without it, refuses when keys for another relay exist). The daemon then writes `[remote] relay`, `relay_key` and `enabled = true`. The daemon starts the plugin first if it isn't running. |
-  | `{cmd:"pair"}` | `{qr, expires}` | `expires` in Unix seconds. The daemon adds `qr_rows` (the QR matrix, `rlord_core::qr`) for the page. |
+  | `{cmd:"pair", lifetime?}` | `{qr, expires, lifetime}` | `expires` in Unix seconds. `lifetime`: seconds the device stays paired once confirmed (absent or null: never); the plugin keeps the device's `expires_at`. The daemon adds `qr_rows` (the QR matrix, `rlord_core::qr`) for the page. |
   | `{cmd:"pair_cancel"}` | `{}` | |
-  | `{cmd:"confirm"}` / `{cmd:"reject"}` | `{device: {id, name}}` / `{}` | The one pairing waiting for confirmation. |
+  | `{cmd:"confirm"}` / `{cmd:"reject"}` | `{device: {id, name, expires_at}}` / `{}` | The one pairing waiting for confirmation. |
   | `{cmd:"revoke", device}` | `{}` | `device`: its id. |
   | `{cmd:"disable"}` | `{}` | The daemon also writes `enabled = false`. |
 
-  Times in the mirror (`paired_at`, `last_seen`, `expires`) are Unix
-  seconds; `last_seen` is null for a device never seen since pairing.
+  Times in the mirror (`paired_at`, `last_seen`, `expires`, `expires_at`)
+  are Unix seconds; `last_seen` is null for a device never seen since
+  pairing, `expires_at` for one that never expires.
+- **Expiry** is the host's alone and changes nothing on the wire: once
+  a device's `expires_at` passes, the plugin leaves it off the relay's
+  allow-list (`devices` above), drops its links and forgets its mailbox,
+  so the device gets 4403 exactly as for a revoke. The record stays,
+  reported with `expired: true`, until `revoke` removes it.
 - **The mirror.** The plugin reports with `web.remote_state {relay,
-  connected, error, devices: [{id, name, paired_at, last_seen, linked}],
+  connected, error, devices: [{id, name, paired_at, last_seen, linked,
+  input, expires_at, expired}],
   pairing: {expires} | null, pending: {name, code, expires} | null}` on
   every change. The daemon keeps it, answers `relay.status` and
   `relay.devices` from it, calls `changed_relay()` (moves `rev`; the
