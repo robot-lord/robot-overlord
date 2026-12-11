@@ -81,6 +81,7 @@ test("the details panel: the card in rlord's words, the event log, over the pane
   await expect(panel).toHaveCount(0);
   // The overlord's modal opens over the panel, which is still there after.
   await page.keyboard.press("Alt+d");
+  await expect(page.locator(".side a.row:focus")).toHaveCount(1);
   await page.keyboard.press("i");
   await expect(panel).toBeVisible();
   await page.keyboard.press("Alt+o");

@@ -107,7 +107,7 @@ struct World {
 /// daemon, its plugin, a relay, the host set up for it.
 async fn world() -> World {
     env_once("remote-pane", SOCKET);
-    tx(&["kill-server"]);
+    kill_tmux_server();
     for t in ["rp_alpha", "rp_beta"] {
         tmux::new_session(t, "/tmp", AGENT).unwrap();
     }

@@ -110,7 +110,7 @@ async fn a_pane_through_the_bridge() {
     }
     let _g = LOCK.lock().await;
     let dir = common::env_once("web-pane", SOCKET);
-    tx(&["kill-server"]);
+    common::kill_tmux_server();
     let log = dir.join("probe.log");
     let _ = std::fs::remove_file(&log);
     // The "agent": raw mode, logs and shows what it is given.
