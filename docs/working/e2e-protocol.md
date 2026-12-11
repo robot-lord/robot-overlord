@@ -208,8 +208,13 @@ frame parses without knowing its lane in advance.)
   receiver's cipher skips such gaps (§3, Frames).
   Messages get increasing `seq` numbers per queue; a message is delivered
   when its recipient is connected (at once, or on connect after `ready`),
-  and kept until acknowledged or expired. An `ack` above the highest `seq`
-  the queue handed out is answered `err` `bad` and deletes nothing.
+  and kept until acknowledged or expired. A queue's numbers never go back
+  while the relay runs, even after it empties and is swept: both
+  receivers drop what is at or under their `(boot, seq)` watermark. The
+  relay keeps the last number per (host, device, direction) until the
+  device leaves the allow-list or the host is forgotten. An `ack` above
+  the highest `seq` the queue handed out is answered `err` `bad` and
+  deletes nothing.
 - **Signals and `boot`.** The flag per device is in memory; `boot` is a
   random id per relay process. A device that reads `signal: 0`,
   `queued: 0` and the `boot` it saw last has nothing to fetch.

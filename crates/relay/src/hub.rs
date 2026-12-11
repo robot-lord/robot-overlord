@@ -285,6 +285,16 @@ struct Inner {
     flags: HashSet<Pair>,
     to_device: HashMap<Pair, Queue>,
     to_host: HashMap<Pair, Queue>,
+    /// The last number each queue swept away empty handed out, so the same
+    /// pair's next queue goes on from it: both receivers drop what is at or
+    /// under their `(boot, seq)` watermark, so a queue's numbers must never
+    /// go back while the relay runs. A pair's number lives here or in its
+    /// queue, never both. Kept until the device leaves its host's
+    /// allow-list or the host is forgotten (`forget_device`,
+    /// `forget_host`): at most one entry per (host, allowed device,
+    /// direction) the registry lists, about 100 bytes each.
+    swept_to_device: HashMap<Pair, u64>,
+    swept_to_host: HashMap<Pair, u64>,
     /// Unauthenticated connections, by network ([`unauth_key`]).
     unauth: HashMap<IpAddr, usize>,
     /// The last link id given. One counter for the whole relay, so a host
@@ -365,6 +375,8 @@ impl Inner {
         self.flags.remove(&pair);
         self.to_device.remove(&pair);
         self.to_host.remove(&pair);
+        self.swept_to_device.remove(&pair);
+        self.swept_to_host.remove(&pair);
         if self.devices.get(device).is_some_and(|d| d.host == *host) {
             let d = self.devices.remove(device).unwrap();
             d.out
@@ -373,6 +385,57 @@ impl Inner {
                 self.unlink(host, l, device, LinkKind::Device, d.out.id);
             }
         }
+    }
+}
+
+impl Inner {
+    /// Forgets the queues and numbers of a host the registry no longer
+    /// has (removed, or expired unused).
+    fn forget_host(&mut self, host: &Fp) {
+        self.flags.retain(|(h, _)| h != host);
+        self.to_device.retain(|(h, _), _| h != host);
+        self.to_host.retain(|(h, _), _| h != host);
+        self.swept_to_device.retain(|(h, _), _| h != host);
+        self.swept_to_host.retain(|(h, _), _| h != host);
+    }
+}
+
+/// The queue for `pair` in `queues`, made (numbered on from the last one
+/// swept, in `swept`) if there is none.
+fn queue_for<'a>(
+    queues: &'a mut HashMap<Pair, Queue>,
+    swept: &mut HashMap<Pair, u64>,
+    pair: Pair,
+) -> &'a mut Queue {
+    queues.entry(pair).or_insert_with(|| Queue {
+        next_seq: swept.remove(&pair).unwrap_or(0),
+        ..Queue::default()
+    })
+}
+
+/// Drops the empty queues in `queues`, keeping each one's last number in
+/// `swept`.
+fn sweep_queues(queues: &mut HashMap<Pair, Queue>, swept: &mut HashMap<Pair, u64>) {
+    queues.retain(|pair, q| {
+        if !q.msgs.is_empty() {
+            return true;
+        }
+        swept.insert(*pair, q.next_seq);
+        false
+    });
+}
+
+/// An acknowledgement of `seq` for `pair`: false for one above the highest
+/// number handed out (its queue's, or the last swept queue's).
+fn ack_queue(
+    queues: &mut HashMap<Pair, Queue>,
+    swept: &HashMap<Pair, u64>,
+    pair: &Pair,
+    seq: u64,
+) -> bool {
+    match queues.get_mut(pair) {
+        Some(q) => q.ack(seq),
+        None => swept.get(pair).is_none_or(|&last| seq <= last),
     }
 }
 
@@ -807,10 +870,10 @@ impl Hub {
                 let Some(device) = device.as_ref().and_then(fp_of) else {
                     return err(n, code::BAD);
                 };
-                if let Some(q) = self.lock().to_host.get_mut(&(p.fp, device)) {
-                    if !q.ack(seq) {
-                        return err(n, code::BAD);
-                    }
+                let mut guard = self.lock();
+                let g = &mut *guard;
+                if !ack_queue(&mut g.to_host, &g.swept_to_host, &(p.fp, device), seq) {
+                    return err(n, code::BAD);
                 }
                 FromRelay::Ok { n }
             }
@@ -826,10 +889,10 @@ impl Hub {
                     device: None,
                 },
             ) => {
-                if let Some(q) = self.lock().to_device.get_mut(&(p.host, p.fp)) {
-                    if !q.ack(seq) {
-                        return err(n, code::BAD);
-                    }
+                let mut guard = self.lock();
+                let g = &mut *guard;
+                if !ack_queue(&mut g.to_device, &g.swept_to_device, &(p.host, p.fp), seq) {
+                    return err(n, code::BAD);
                 }
                 FromRelay::Ok { n }
             }
@@ -903,13 +966,14 @@ impl Hub {
                             return Route::Reply(refused(code::BAD, Some(&device)));
                         }
                     }
-                    let mut g = self.lock();
+                    let mut guard = self.lock();
+                    let g = &mut *guard;
                     let pair = (p.fp, device);
-                    let seq =
-                        match enqueue(g.to_device.entry(pair).or_default(), &p.limits, &payload) {
-                            Ok(seq) => seq,
-                            Err(c) => return Route::Reply(refused(c, Some(&device))),
-                        };
+                    let q = queue_for(&mut g.to_device, &mut g.swept_to_device, pair);
+                    let seq = match enqueue(q, &p.limits, &payload) {
+                        Ok(seq) => seq,
+                        Err(c) => return Route::Reply(refused(c, Some(&device))),
+                    };
                     if let Some(d) = g.devices.get(&device).filter(|d| d.host == p.fp) {
                         d.out
                             .frame(ToDevice::Mailbox { seq, payload }.encode(), None);
@@ -958,7 +1022,8 @@ impl Hub {
                     if p.role == Role::Pair {
                         return Route::Reply(refused(code::BAD, None));
                     }
-                    let mut g = self.lock();
+                    let mut guard = self.lock();
+                    let g = &mut *guard;
                     // Still this host's device: one taken off its list is
                     // forgotten (under this lock) before its connection
                     // closes, and must not queue anything after that.
@@ -970,8 +1035,8 @@ impl Hub {
                         return Route::Reply(refused(code::UNKNOWN, None));
                     }
                     let pair = (p.host, p.fp);
-                    let seq = match enqueue(g.to_host.entry(pair).or_default(), &p.limits, &payload)
-                    {
+                    let q = queue_for(&mut g.to_host, &mut g.swept_to_host, pair);
+                    let seq = match enqueue(q, &p.limits, &payload) {
                         Ok(seq) => seq,
                         Err(c) => return Route::Reply(refused(c, None)),
                     };
@@ -1014,8 +1079,8 @@ impl Hub {
             for q in g.to_device.values_mut().chain(g.to_host.values_mut()) {
                 q.expire(now);
             }
-            g.to_device.retain(|_, q| !q.msgs.is_empty());
-            g.to_host.retain(|_, q| !q.msgs.is_empty());
+            sweep_queues(&mut g.to_device, &mut g.swept_to_device);
+            sweep_queues(&mut g.to_host, &mut g.swept_to_host);
             g.hosts.keys().copied().collect()
         };
         for h in &hosts {
@@ -1025,7 +1090,10 @@ impl Hub {
                 }
                 // Every admitted host has a record, so a missing one was
                 // removed (`rlord-relay host remove`).
-                Ok(None) => self.close_host(h, close::NOT_ALLOWED),
+                Ok(None) => {
+                    self.close_host(h, close::NOT_ALLOWED);
+                    self.forget_host(h);
+                }
                 _ => {}
             }
         }
@@ -1048,9 +1116,16 @@ impl Hub {
             if !connected.contains(&fp) && now.saturating_sub(h.last_seen) > expiry.as_secs() {
                 tracing::info!(host = %short(&fp), "forgetting an unused host");
                 self.registry.remove_host(&fp)?;
+                self.forget_host(&fp);
             }
         }
         Ok(())
+    }
+
+    /// Forgets a host's mailbox queues and their numbers: the registry no
+    /// longer has it.
+    pub fn forget_host(&self, host: &Fp) {
+        self.lock().forget_host(host);
     }
 
     /// Closes a host's connection and its devices' and pairing devices':
@@ -1512,5 +1587,100 @@ mod tests {
         };
         assert_eq!(hub.control(&h.peer, ok), FromRelay::Ok { n: 4 });
         assert!(hub.lock().to_host[&(hfp, dfp)].msgs.is_empty());
+    }
+
+    /// A queue's numbers never go back while the relay runs: both
+    /// receivers keep a `(boot, seq)` watermark and drop what is at or
+    /// under it, so a queue numbered from 1 again after a sweep emptied it
+    /// would lose its next messages. Both directions.
+    #[test]
+    fn a_swept_queue_keeps_its_numbers() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        // (A record, so the sweep keeps the host.)
+        hub.registry.add_host(&hfp, "a").unwrap();
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        let queued = |r: FromRelay| match r {
+            FromRelay::Queued { seq, .. } => seq,
+            r => panic!("{r:?}"),
+        };
+        let from_device = || match hub.binary(&d.peer, &FromDevice::Mailbox(b"q".to_vec()).encode())
+        {
+            Route::Reply(r) => queued(r),
+            _ => panic!("unexpected route"),
+        };
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 1);
+        assert_eq!(from_device(), 1);
+        let to_d = ToRelay::Ack {
+            n: 1,
+            seq: 1,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, to_d), FromRelay::Ok { n: 1 });
+        let to_h = ToRelay::Ack {
+            n: 2,
+            seq: 1,
+            device: Some(B64(dfp.to_vec())),
+        };
+        assert_eq!(hub.control(&h.peer, to_h), FromRelay::Ok { n: 2 });
+        // Emptied, then swept.
+        hub.sweep();
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 2);
+        assert_eq!(from_device(), 2);
+        // An ack above the highest number handed out is still refused.
+        let ahead = ToRelay::Ack {
+            n: 3,
+            seq: 3,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(3, code::BAD));
+        // Swept again: an ack above the last number is refused too, one at
+        // or under it is not.
+        for (n, seq) in [(4, 2), (5, 2)] {
+            let ack = if n == 4 {
+                ToRelay::Ack {
+                    n,
+                    seq,
+                    device: None,
+                }
+            } else {
+                ToRelay::Ack {
+                    n,
+                    seq,
+                    device: Some(B64(dfp.to_vec())),
+                }
+            };
+            let peer = if n == 4 { &d.peer } else { &h.peer };
+            assert_eq!(hub.control(peer, ack), FromRelay::Ok { n });
+        }
+        hub.sweep();
+        assert!(hub.lock().to_device.is_empty() && hub.lock().to_host.is_empty());
+        let ahead = ToRelay::Ack {
+            n: 6,
+            seq: 3,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(6, code::BAD));
+        // The numbers go when the device leaves the allow-list (and when
+        // the host is forgotten): what is kept is bounded by the lists.
+        assert_eq!(hub.lock().swept_to_device.len(), 1);
+        hub.control(
+            &h.peer,
+            ToRelay::Devices {
+                n: 7,
+                allow: vec![],
+            },
+        );
+        let g = hub.lock();
+        assert!(g.swept_to_device.is_empty() && g.swept_to_host.is_empty());
+        drop(g);
+        let mut g = hub.lock();
+        g.swept_to_host.insert((hfp, dfp), 9);
+        g.forget_host(&hfp);
+        assert!(g.swept_to_host.is_empty());
     }
 }
