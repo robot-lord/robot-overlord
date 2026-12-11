@@ -22,9 +22,6 @@ enum AppData {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("com.robot-lord.rlord.mac", isDirectory: true)
     }
-
-    static var remotes: URL { dir.appendingPathComponent("remotes", isDirectory: true) }
-    static var list: URL { dir.appendingPathComponent("servers.json") }
 }
 
 /// A paired computer, as the menu names it.
@@ -73,15 +70,32 @@ func thisMacName() -> String {
     Host.current().localizedName.flatMap { $0.isEmpty ? nil : $0 } ?? "Mac"
 }
 
+/// What the server list needs of a paired computer's mode (RemoteMode;
+/// tests give their own).
+@MainActor
+protocol RemoteTarget: TargetMode {
+    var id: String { get }
+    /// The engine said something new about the computer.
+    var onConn: ((ConnInfo) -> Void)? { get set }
+    /// A pairing code to scan.
+    func scan(_ code: String)
+    /// Ask the computer to forget this Mac; its `conn` then says `unpaired`.
+    func unpair()
+    /// Everything of this remote goes: its engine, files, keys and data store.
+    func forget()
+}
+
+extension RemoteMode: RemoteTarget {}
+
 @MainActor
 final class Servers: NSObject, NSMenuDelegate {
     let window: MainWindow
     private(set) var list: ServerList
     private(set) var shown: Target
     private var local: LocalMode?
-    private var remotes: [String: RemoteMode] = [:]
+    private var remotes: [String: RemoteTarget] = [:]
     /// A remote being paired: not in the list until its engine says it is.
-    private var pairing: String?
+    private(set) var pairing: String?
     /// Remotes seen paired since launch, or unpaired by the user: only
     /// these are dropped when their engine says `unpaired` (never one whose
     /// files merely failed to open).
@@ -90,11 +104,23 @@ final class Servers: NSObject, NSMenuDelegate {
     var onHotkey: ((String?) -> Void)?
     /// The environment local mode runs rlord with (nil: the login shell's).
     let localEnv: [String: String]?
+    /// `servers.json` and the remotes' folders (`AppData`; tests give a
+    /// scratch folder).
+    private let listFile: URL
+    private let remotesDir: URL
+    /// A remote's mode, by its id and folder (RemoteMode; tests give their own).
+    private let makeRemote: @MainActor (String, URL) -> RemoteTarget
 
-    init(window: MainWindow, localEnv: [String: String]? = nil) {
+    init(
+        window: MainWindow, localEnv: [String: String]? = nil, data: URL = AppData.dir,
+        makeRemote: (@MainActor (String, URL) -> RemoteTarget)? = nil
+    ) {
         self.window = window
         self.localEnv = localEnv
-        list = ServerList.load(AppData.list)
+        listFile = data.appendingPathComponent("servers.json")
+        remotesDir = data.appendingPathComponent("remotes", isDirectory: true)
+        self.makeRemote = makeRemote ?? { id, dir in RemoteMode(id: id, dir: dir, deviceName: thisMacName()) }
+        list = ServerList.load(listFile)
         shown = Target(key: list.chosen)
         super.init()
     }
@@ -104,9 +130,9 @@ final class Servers: NSObject, NSMenuDelegate {
     /// never finished) is removed, with its keys.
     func launch() {
         let known = Set(list.remotes.map(\.id))
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: AppData.remotes.path)) ?? []
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: remotesDir.path)) ?? []
         where !known.contains(name) {
-            try? FileManager.default.removeItem(at: AppData.remotes.appendingPathComponent(name))
+            try? FileManager.default.removeItem(at: remotesDir.appendingPathComponent(name))
         }
         // Keys whose remote's folder is gone (this one's, or a scratch
         // folder's: a demo's, a test's).
@@ -135,11 +161,9 @@ final class Servers: NSObject, NSMenuDelegate {
         }
     }
 
-    private func remote(_ id: String) -> RemoteMode {
+    private func remote(_ id: String) -> RemoteTarget {
         if let r = remotes[id] { return r }
-        let r = RemoteMode(
-            id: id, dir: AppData.remotes.appendingPathComponent(id, isDirectory: true),
-            deviceName: thisMacName())
+        let r = makeRemote(id, remotesDir.appendingPathComponent(id, isDirectory: true))
         r.onConn = { [weak self, weak r] c in
             guard let self, let r else { return }
             self.conn(r, c)
@@ -149,16 +173,22 @@ final class Servers: NSObject, NSMenuDelegate {
         return r
     }
 
-    func show(_ t: Target) {
-        // A pairing left before it finished is dropped.
+    /// The user's choice in the Server menu: the one way a pairing left
+    /// before it finished is dropped (a notification's click, or another
+    /// remote going, keeps it, under "Pairing…").
+    func choose(_ t: Target) {
         if let p = pairing, t != .remote(p) {
             pairing = nil
             remotes.removeValue(forKey: p)?.forget()
         }
+        show(t)
+    }
+
+    func show(_ t: Target) {
         shown = t
         if list.chosen != t.key, t == .local || list.remotes.contains(where: { $0.id == t.key }) {
             list.chosen = t.key
-            list.save(AppData.list)
+            list.save(listFile)
         }
         window.show(mode(t), server: list.name(t))
     }
@@ -183,7 +213,7 @@ final class Servers: NSObject, NSMenuDelegate {
         guard case .remote(let id) = shown, let r = remotes[id] else { return }
         let alert = NSAlert()
         alert.messageText = "Unpair \(list.name(shown))?"
-        alert.informativeText = "This Mac forgets that computer, and asks it to forget this Mac. To use it again, pair again."
+        alert.informativeText = "This Mac forgets that computer and asks it to forget this Mac. If that computer is offline, revoke this Mac there too. To use it again, pair again."
         alert.addButton(withTitle: "Unpair")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window.window) { [weak self] resp in
@@ -208,29 +238,34 @@ final class Servers: NSObject, NSMenuDelegate {
         if pairing == id { pairing = nil }
         if shown == .remote(id) {
             list.chosen = Target.local.key
-            list.save(AppData.list)
+            list.save(listFile)
             show(list.remotes.first.map { .remote($0.id) } ?? .local)
         } else {
-            list.save(AppData.list)
+            list.save(listFile)
         }
     }
 
     /// What a remote's engine said about its computer.
-    private func conn(_ r: RemoteMode, _ c: ConnInfo) {
+    private func conn(_ r: RemoteTarget, _ c: ConnInfo) {
         let listed = list.remotes.firstIndex { $0.id == r.id }
-        if c.paired, let host = c.host {
+        if c.state == "revoked", listed != nil {
+            // The computer removed this Mac (`rlord relay revoke`): the
+            // engine has already forgotten it, so it goes as an unpaired
+            // one does.
+            drop(r.id)
+        } else if c.paired, let host = c.host {
             known.insert(r.id)
             if let i = listed {
                 if list.remotes[i].name != host {
                     list.remotes[i].name = host
-                    list.save(AppData.list)
+                    list.save(listFile)
                 }
             } else {
                 // Paired just now.
                 list.remotes.append(RemoteInfo(id: r.id, name: host))
                 if pairing == r.id { pairing = nil }
                 if shown == .remote(r.id) { list.chosen = r.id }
-                list.save(AppData.list)
+                list.save(listFile)
             }
             if shown == .remote(r.id) { window.server = host }
         } else if c.state == "unpaired", listed != nil, known.contains(r.id) {
@@ -253,7 +288,7 @@ final class Servers: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ title: String, _ target: Target) {
-            let i = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
+            let i = NSMenuItem(title: title, action: #selector(chooseItem(_:)), keyEquivalent: "")
             i.target = self
             i.representedObject = target.key
             i.state = shown == target ? .on : .off
@@ -274,9 +309,9 @@ final class Servers: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func choose(_ item: NSMenuItem) {
+    @objc private func chooseItem(_ item: NSMenuItem) {
         guard let key = item.representedObject as? String else { return }
-        show(Target(key: key))
+        choose(Target(key: key))
         window.bringForward()
     }
 

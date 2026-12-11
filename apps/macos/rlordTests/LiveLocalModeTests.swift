@@ -147,6 +147,21 @@ final class LiveLocalModeTests: XCTestCase {
         }
     }
 
+    /// A notification's click before the page is up (a cold launch, or
+    /// this Mac while a remote is shown): the page goes there once it
+    /// listens.
+    func testAClickBeforeThePageIsUpReachesIt() async throws {
+        let env = try Demo.require()
+        window = MainWindow()
+        mode = LocalMode(env: env, native: native)
+        window.show(mode)
+        mode.open(route: "#/overlord")
+        mode.start()
+        try await until("the page opens the route") {
+            try await self.js("return location.hash") as? String == "#/overlord"
+        }
+    }
+
     func testARotatedTokenComesBackByItself() async throws {
         try start()
         try await until("the page connects") { try await self.connected() }

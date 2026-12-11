@@ -66,7 +66,7 @@ struct ConnInfo: Equatable {
     /// The computer's name, once paired.
     var host: String?
 
-    var paired: Bool { state != "unpaired" && host != nil }
+    var paired: Bool { state != "unpaired" && state != "revoked" && host != nil }
 
     /// From one engine message, if it is a `conn` event.
     static func parse(_ json: String) -> ConnInfo? {
@@ -111,6 +111,8 @@ final class RemoteMode: TargetMode {
 
     private var engine: Engine?
     private var page: RemotePage?
+    /// A notification's route until the page listens.
+    private var held = RouteHold()
     private let listener = RemoteListener()
     private var monitor: NWPathMonitor?
     private var lastPath: String?
@@ -129,6 +131,11 @@ final class RemoteMode: TargetMode {
 
     func start() {
         guard engine == nil else { return }
+        // The id names the page's data store: the app makes only UUIDs
+        // (`ServerList.load` drops any other), so anything else is refused.
+        guard let storeID = UUID(uuidString: id) else {
+            return show(.failed("The app's record of this computer is damaged. Unpair it and pair again.", detail: id))
+        }
         #if !DEBUG
         guard MacKeys.hardware else {
             return show(.failed("This Mac has no Secure Enclave; rlord needs one to keep its keys.", detail: ""))
@@ -149,8 +156,11 @@ final class RemoteMode: TargetMode {
         // In front from launch to quit: there is no background on a Mac.
         engine?.lifecycle(foreground: true)
         watchNetwork()
-        let p = RemotePage(storeID: UUID(uuidString: id) ?? UUID(), native: native)
+        let p = RemotePage(storeID: storeID, native: native)
         p.onMessage = { [weak self] text in self?.fromPage(text) }
+        p.onReady = { [weak self, weak p] in
+            if let r = self?.held.ready() { p?.open(route: r) }
+        }
         p.onWebView = { [weak self] _ in self?.show(.page) }
         p.onLoadFailed = { [weak self] why in self?.show(.failed(why, detail: "")) }
         page = p
@@ -173,8 +183,9 @@ final class RemoteMode: TargetMode {
         start()
     }
 
+    /// A notification's click: the page opens its route, once it listens.
     func open(route: String) {
-        page?.open(route: route)
+        if let r = held.open(route, ready: page?.ready == true) { page?.open(route: r) }
     }
 
     /// A pairing code (a test's launch argument; the page's paste comes

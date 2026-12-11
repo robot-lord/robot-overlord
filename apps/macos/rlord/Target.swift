@@ -60,3 +60,27 @@ protocol TargetMode: AnyObject {
     /// A notification's click: the page opens `route` (its own, `#/s/<id>`).
     func open(route: String)
 }
+
+/// A notification's click for a page that may not be listening yet (a
+/// cold launch, this Mac's page while a remote is shown, a page being
+/// replaced): its route waits, the latest click's, until the page says it
+/// is ready (its first `settings` after a load), then goes to it once.
+struct RouteHold: Equatable {
+    private(set) var route: String?
+
+    /// The route to hand the page now, or nil: held until `ready`.
+    mutating func open(_ r: String, ready: Bool) -> String? {
+        if ready {
+            route = nil
+            return r
+        }
+        route = r
+        return nil
+    }
+
+    /// The page is ready: the held route, if any (once).
+    mutating func ready() -> String? {
+        defer { route = nil }
+        return route
+    }
+}

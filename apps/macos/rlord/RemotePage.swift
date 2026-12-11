@@ -41,6 +41,10 @@ final class RemotePage: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// A new web view to show.
     var onWebView: ((WKWebView) -> Void)?
     var onLoadFailed: ((String) -> Void)?
+    /// The page listens for the shell's events (its first `settings`
+    /// since it loaded): a held notification's route can go to it.
+    private(set) var ready = false
+    var onReady: (() -> Void)?
     /// Opens a web link the user followed (the default browser; tests
     /// replace it).
     var openLink: (URL) -> Void = { Links.openInBrowser($0) }
@@ -82,6 +86,7 @@ final class RemotePage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func load(_ rules: WKContentRuleList) {
         stop()
         loaded = false
+        ready = false
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(PageSchemeHandler(assets: PageAssets.load()), forURLScheme: pageScheme)
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: storeID)
@@ -144,6 +149,10 @@ final class RemotePage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     fileprivate func shellSaid(_ text: String, frame: WKFrameInfo) async -> Any? {
         guard Self.fromPage(frame), let m = ShellMessage.parse(text) else { return nil }
+        if m == .settings, !ready {
+            ready = true
+            onReady?()
+        }
         // (`reauth` is local mode's: a remote page has no token.)
         return await serveShell(m, native: native)
     }
@@ -179,6 +188,7 @@ final class RemotePage: NSObject, WKNavigationDelegate, WKUIDelegate {
         // The page reloads from the bundle; it asks the engine for its state.
         MainActor.assumeIsolated {
             loaded = false
+            ready = false
             _ = webView.reload()
         }
     }

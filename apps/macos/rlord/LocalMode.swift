@@ -18,6 +18,8 @@ final class LocalMode: TargetMode {
     var onHotkey: ((String?) -> Void)?
 
     private var page: LocalPage?
+    /// A notification's route until the page listens.
+    private var held = RouteHold()
     private var rlord: String?
     private var lookingUp = false
     /// When the page was last loaded anew because it asked: a page that
@@ -60,9 +62,9 @@ final class LocalMode: TargetMode {
         return e
     }
 
-    /// A notification's click: the page opens its route.
+    /// A notification's click: the page opens its route, once it listens.
     func open(route: String) {
-        page?.open(route: route)
+        if let r = held.open(route, ready: page?.ready == true) { page?.open(route: r) }
     }
 
     func retry() {
@@ -121,6 +123,9 @@ final class LocalMode: TargetMode {
         p.onWebView = { [weak self] _ in self?.show(.page) }
         p.onReauth = { [weak self] in self?.lookUp(asked: true) }
         p.onLoadFailed = { [weak self] _ in self?.lookUp(asked: true) }
+        p.onReady = { [weak self, weak p] in
+            if let r = self?.held.ready() { p?.open(route: r) }
+        }
         page = p
         p.start()
     }

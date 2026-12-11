@@ -1208,8 +1208,10 @@ Built:
   Mac's starts when first shown. The Dock's badge sums every server's;
   a notification carries its server and its click goes back there.
   `servers.json` keeps the list and the choice. A pairing left before
-  it finishes is dropped; a computer is dropped only when the user
-  unpairs it or the host removes it while it is known paired. The
+  it finishes is dropped when the user picks another server in the menu
+  (a notification's click keeps it); a computer is dropped only when the
+  user unpairs it, the host removes it while it is known paired, or the
+  host revokes it (`revoked`). The
   "no rlord" screen also offers "Pair with another computer…".
 - `pane.open` takes `history` (lines): the answer carries the pane's
   inline history (newest whole lines within 128 KiB), and the view
@@ -1317,3 +1319,23 @@ Owed (round E): hardened runtime, Developer ID signing with a Developer
 ID profile carrying the same group (and `MACOS_APP_PROFILE` in CI),
 notarization, the `.dmg`, the cask, `rlord app install`, the icon.
 
+### PR #110 review fixes (branch `feat/mac-app`)
+
+- A view-only device is refused `overlord.new_session` and
+  `overlord.setup_request` as it is `overlord.ask` (`web.rs`; tested in
+  `web_api.rs`). The desktop page shows the overlord box only where the
+  screen may type (`tells`: `caps.tell` and `store.input`, which
+  `wirePhone` sets from `hello.input` for the phone and the Mac page).
+- A notification's route waits for its page (`RouteHold`, per mode)
+  until the page's first `settings` since it loaded, then goes once: a
+  cold launch, or this Mac's page while a remote is shown.
+- Only the Server menu drops a pairing in progress; a notification's
+  click for another server keeps it under "Pairing…".
+- A computer that reports `revoked` is dropped as an unpaired one is
+  (files, keys, data store). No notice: the unpaired path has none.
+- The unpair sheet says to revoke this Mac on that computer if it is
+  offline.
+- A remote whose id isn't a UUID is refused (a failure screen), never
+  given a stand-in data store.
+- `Servers` takes its data folder and a remote factory (`RemoteTarget`),
+  so `ServersTests` runs it with stand-in remotes.

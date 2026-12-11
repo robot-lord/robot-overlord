@@ -157,6 +157,10 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onLoadFailed: ((String) -> Void)?
     /// A new web view to show.
     var onWebView: ((WKWebView) -> Void)?
+    /// The page listens for the shell's events (its first `settings`
+    /// since it loaded): a held notification's route can go to it.
+    private(set) var ready = false
+    var onReady: (() -> Void)?
     /// Opens a web link the user followed (the default browser; tests
     /// replace it).
     var openLink: (URL) -> Void = { Links.openInBrowser($0) }
@@ -200,6 +204,7 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func load() {
         stop()
+        ready = false
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: localStoreID)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -237,6 +242,10 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         else { return nil }
         guard let m = ShellMessage.parse(text) else { return nil }
         if m == .reauth { onReauth?() }
+        if m == .settings, !ready {
+            ready = true
+            onReady?()
+        }
         return await serveShell(m, native: native)
     }
 
@@ -281,6 +290,7 @@ final class LocalPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         MainActor.assumeIsolated {
+            ready = false
             _ = webView.reload()
         }
     }
