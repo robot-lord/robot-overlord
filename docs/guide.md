@@ -883,7 +883,8 @@ config: no prefix key, mouse on. The only keys it binds are Option-D (to
 the list) and Option-O (the overlord), and on macOS the characters Option
 types for them (see "Option keys on macOS" below). Agent sessions get a slim status bar:
 the agent's marker, the session's name and its status (`○ your turn`, as in
-the list) on the left, `⌥d list` and `⌥o overlord` on the right. It sits on
+the list) on the left, `⌥d list` and `⌥o overlord` on the right (after
+`↑ X.Y.Z` when a newer rlord is out: "Updating"). It sits on
 a band that matches your system's light or dark appearance when rlord's
 tmux starts, then follows your terminal's background when it reports one
 (tmux 3.6 and later; with two terminals attached, the last to report sets
@@ -1134,27 +1135,63 @@ sometimes come out between stable releases; to get them, set in `~/.config/robot
 channel = "dev"
 ```
 
-Once a day (and when the daemon starts, if the last look is older than
-that) the daemon asks GitHub for the newest release on your channel: `gh
-release list` when the GitHub CLI works, else GitHub's public
+Every four hours (and when the daemon starts, if the last look is older
+than that) the daemon asks GitHub for the newest release on your channel:
+`gh release list` when the GitHub CLI works, else GitHub's public
 releases API (`api.github.com`) through `curl`. Nothing else is sent and
 nothing is installed. When that release is newer than the `rlord` you are
-running, the list's header says so in its top-right corner, with the
-command that updates your copy (by how you installed it):
+running, you see it where you work:
+
+- every agent session's status bar and the overlord's show `↑ 1.21.0`
+  on the right (with the update command too in a wide window);
+- the list's header says so in its top-right corner, with the command
+  that updates your copy (by how you installed it), shortened to
+  `↑ 1.21.0` in a narrow window:
 
 ```
 ↑ 1.21.0 available · brew upgrade rlord
 ```
 
-On the `dev` channel the notice includes development builds only for a
-copy installed by `get.sh` or `rlord update`. A failed look stays quiet
-and is tried again an hour later. To turn the
-check off (no network call, no notice):
+The notice goes away once you run the new version. On the `dev` channel
+it includes development builds only for a copy installed by `get.sh` or
+`rlord update`. To turn the check off (no network call, no notice):
 
 ```toml
 [update]
 check = false
 ```
+
+**When the notice never shows.** A failed look is tried again an hour
+later; its error is logged as a warning at most once a day (in the
+daemon's log, below) and kept. To check now and see what happened:
+
+```sh
+rlord update --check
+```
+
+It asks the daemon to check at once (in the daemon's own environment,
+which is what the scheduled checks use) and prints your version, the
+newest release found, when and how (`gh` or `curl`) it was checked, or
+why it failed (`gh`'s and `curl`'s errors). It exits non-zero when the
+check failed. With no daemon running it checks itself, in your shell.
+
+A daemon started by launchd (`scripts/install-launchd.sh`) or systemd
+doesn't see your shell's environment: its `PATH` is the one written into
+its unit when it was installed, and it has no proxy settings. rlord also
+looks for `gh` and `curl` in `/opt/homebrew/bin`, `/usr/local/bin` and
+`/usr/bin`. Behind a proxy, give the daemon the variables `curl` and `gh`
+read (`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`):
+
+- launchd: add them to the plist's `EnvironmentVariables`
+  (`~/Library/LaunchAgents/robot-overlord.daemon.plist`) and load it
+  again (`launchctl bootout gui/$(id -u)/robot-overlord.daemon`, then
+  `launchctl bootstrap gui/$(id -u) <plist>`), or set them for every
+  launchd job with `launchctl setenv HTTPS_PROXY http://proxy:8080` and
+  restart the daemon (`rlord reset`);
+- systemd: an `Environment="HTTPS_PROXY=…"` line in the unit (`systemctl
+  --user edit rlord`), then `systemctl --user restart rlord`.
+
+A daemon the first `rlord` command started gets that shell's environment.
 
 ## The daemon
 

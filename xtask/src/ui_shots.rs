@@ -13,7 +13,11 @@
 //! `"rlord-light"`) and per session shot the bar's tint
 //! (`[tmux] bar_tint`), each followed by `rlord reset`; and the agent
 //! bar's band: vhs's terminal never reports a light or dark background, so
-//! it runs rlord's own theme hook on the demo's server.
+//! it runs rlord's own theme hook on the demo's server. The pinned
+//! session gets a paragraph of description (`DESCRIBE`, shown in the
+//! list's details). Last per theme, the update notice: a newer release
+//! made up in the demo's kv (`UPDATE_ON`; no network), the list's header
+//! and an agent session's bar shot, then taken out again (`UPDATE_OFF`).
 //! The PNGs and `index.html` (images inline, dark and light side by side)
 //! land in the output folder (default `target/ui-shots`).
 
@@ -54,7 +58,7 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 7] = [
+const VIEWS: [(&str, &str); 9] = [
     ("list", "Session list"),
     ("session", "Agent session: Claude Code, iris bar"),
     ("session-codex", "Agent session: Codex, teal bar"),
@@ -62,7 +66,26 @@ const VIEWS: [(&str, &str); 7] = [
     ("overlord", "Overlord overlay"),
     ("notice-plain", "Error dialog: plain"),
     ("notice-folder", "Error dialog: folder gone"),
+    ("update-list", "Update notice: the list's header"),
+    ("update-session", "Update notice: an agent session's bar"),
 ];
+
+/// The pinned session's description: a paragraph, as the overlord now
+/// writes them (the details pane wraps it). Glue run in the demo's
+/// environment; also what wakes the daemon's bar thread (`UPDATE_ON`).
+const DESCRIBE: &str = "rlord describe checkout-redesign 'Moving the checkout page onto the \
+     new design system components. The cart and payment steps are done and their tests pass. \
+     Next: the address form, then the confirmation page; the error states wait on copy from \
+     design.' >/dev/null";
+
+/// A newer release than the demo's rlord, as if the daemon's check had
+/// just found it (checked now, so no check is due: no network), then a
+/// change so the bars are pushed at once. `UPDATE_OFF` takes the release
+/// out (the next `rlord reset` clears the bars).
+const UPDATE_ON: &str = r#"now=$(($(date +%s) * 1000))
+sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "insert or replace into kv (key, value) values ('update_check:latest', '1.29.0'), ('update_check:channel', 'stable'), ('update_check:via', 'gh'), ('update_check:last_at', '$now'), ('update_check:last_try', '$now')"
+"#;
+const UPDATE_OFF: &str = r#"sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "delete from kv where key = 'update_check:latest'""#;
 
 /// One more made-up session, for the folder-gone dialog: started on its
 /// own worktree of a demo repo (rlord makes it), stopped, then its
@@ -137,6 +160,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
 
     let mut demo = Demo::start("rlu", None)?;
     cmd::run(demo.sh(GONE_SESSION).stdin(std::process::Stdio::null()))?;
+    cmd::run(demo.sh(DESCRIBE).stdin(std::process::Stdio::null()))?;
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
     for t in &THEMES {
@@ -168,6 +192,12 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
             }
             vhs(&session_tape(&demo.dir, &out, t, shot))?;
         }
+        // The update notice, then gone again for the next theme.
+        setup(SESSIONS[0].tint)?;
+        let quiet = std::process::Stdio::null;
+        cmd::run(demo.sh(&format!("{UPDATE_ON}{DESCRIBE}")).stdin(quiet()))?;
+        vhs(&update_tape(&demo.dir, &out, t))?;
+        cmd::run(demo.sh(UPDATE_OFF).stdin(quiet()))?;
     }
 
     let page = out.join("index.html");
@@ -302,6 +332,24 @@ fn session_tape(demo: &Path, out: &Path, t: &Theme, shot: &SessionShot) -> Strin
     )
 }
 
+/// The update notice: the list (its header), then the session three rows
+/// down opened from it (its bar).
+fn update_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Screenshot \"{o}/update-list-{n}.png\"\n\
+         Sleep 1s\n\
+         Down 3\n\
+         Sleep 1s\n\
+         Enter\n\
+         Sleep 2s\n\
+         Screenshot \"{o}/update-session-{n}.png\"\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
 /// The review page: one section per view, dark and light side by side
 /// (stacked on a narrow screen), each image inline.
 fn index_html(out: &Path) -> Result<String> {
@@ -374,6 +422,12 @@ mod tests {
         let b = session_tape(d, o, &THEMES[0], &SESSIONS[0]);
         assert!(b.contains("Screenshot \"/o/session-dark.png\""));
         assert!(b.contains("Down 3"));
+        let u = update_tape(d, o, &THEMES[1]);
+        assert!(u.find("update-list-light.png") < u.find("update-session-light.png"));
+        // The made-up release is newer than any rlord; turned off by
+        // removing it.
+        assert!(UPDATE_ON.contains("'update_check:latest', '1.29.0'"));
+        assert!(UPDATE_OFF.contains("delete from kv where key = 'update_check:latest'"));
         let c = session_tape(d, o, &THEMES[0], &SESSIONS[1]);
         assert!(c.contains("rlord attach image-pipeline\""));
         assert!(c.contains("Screenshot \"/o/session-codex-dark.png\""));
@@ -384,7 +438,11 @@ mod tests {
         for (stem, _) in VIEWS {
             for t in &THEMES {
                 let shot = format!("/o/{stem}-{}.png", t.name);
-                let mut tapes = vec![list_and_overlay_tape(d, o, t), notices_tape(d, o, t)];
+                let mut tapes = vec![
+                    list_and_overlay_tape(d, o, t),
+                    notices_tape(d, o, t),
+                    update_tape(d, o, t),
+                ];
                 tapes.extend(SESSIONS.iter().map(|s| session_tape(d, o, t, s)));
                 assert!(tapes.iter().any(|x| x.contains(&shot)), "{shot}");
             }
@@ -400,7 +458,7 @@ mod tests {
             }
         }
         let html = index_html(dir.path()).unwrap();
-        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 14);
+        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 18);
         assert!(html.contains("<title>rlord UI shots</title>"));
         assert!(html.find("Session list") < html.find("Overlord overlay"));
     }
