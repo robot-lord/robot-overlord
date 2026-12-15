@@ -23,6 +23,7 @@ pub mod profile;
 pub mod reason;
 pub mod recall;
 pub mod recheck;
+pub mod recover;
 pub mod remote;
 pub mod repo_latest;
 mod repo_scan;
@@ -490,11 +491,90 @@ impl Daemon {
         if overlord::is_overlord_role(&s.role) {
             return None;
         }
-        Some(moves::prepare(
+        // (Tests never read the machine's Codex home.)
+        #[cfg(not(test))]
+        let codex_home = Some(rlord_core::agents::codex::home());
+        #[cfg(test)]
+        let codex_home: Option<std::path::PathBuf> = None;
+        Some(moves::prepare_with(
             &rlord_core::agents::claude::projects_dir(),
+            codex_home.as_deref(),
             &s,
             stored.as_deref(),
         ))
+    }
+
+    /// Session `r` as a recovery reads it: the row, its transcript path
+    /// and its open folder-history row (one short DB hold).
+    fn recovery_read(
+        &self,
+        r: &str,
+    ) -> Result<(
+        rlord_core::types::Session,
+        Option<String>,
+        Option<rlord_core::db::FolderRow>,
+    )> {
+        let db = self.db();
+        let s = db.resolve_ref(r)?;
+        let stored = db.transcript_source(&s.id)?;
+        let open = db.folders_of(&s.id)?.into_iter().next();
+        Ok((s, stored, open))
+    }
+
+    /// A `session.move {how}` (a session whose folder is gone, put back
+    /// or moved on: `recover.rs`), its slow part: git, the copy. Under the
+    /// session's lock, never under the DB lock.
+    fn plan_recovery(&self, params: &Value) -> Result<recover::Plan> {
+        let (s, stored, open) = self.recovery_read(methods::p_str(params, "ref")?)?;
+        recover::plan(
+            &s,
+            stored.as_deref(),
+            open.as_ref(),
+            params,
+            &rlord_core::agents::claude::projects_dir(),
+        )
+    }
+
+    /// A `session.move {path}` without `how`: a recovery to that folder
+    /// (`how: "path"` set) when the session has something to recover and
+    /// its conversation isn't already filed there
+    /// (`recover::path_is_recovery`); else the plain repoint, as before.
+    fn route_move(&self, params: &mut Value) {
+        let Some(path) = params["path"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            return;
+        };
+        let Some(r) = params["ref"].as_str() else {
+            return;
+        };
+        let Ok((s, stored, open)) = self.recovery_read(r) else {
+            return;
+        };
+        if recover::path_is_recovery(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+            path,
+        ) {
+            params["how"] = json!("path");
+        }
+    }
+
+    /// `session.get`'s `folder_recovery` for row `row` (when its folder,
+    /// or the one its Claude conversation is filed under, is gone): git
+    /// and the disk, outside the DB lock.
+    fn folder_recovery(&self, row: &Value) -> Option<Value> {
+        let (s, stored, open) = self.recovery_read(row["id"].as_str()?).ok()?;
+        recover::options(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+        )
     }
 
     /// `session.move`'s checks for `params` (`moves::plan_move`), never
@@ -655,7 +735,7 @@ impl Daemon {
             ),
             Err(MethodError::Internal(e)) => {
                 tracing::warn!(method = %req.method, error = %e, "method failed");
-                Response::err(id, rpc::ERR_INTERNAL, e.to_string())
+                error_response(id, &e)
             }
         }
     }
@@ -846,8 +926,21 @@ impl Daemon {
         let restart_look = (method == "session.restart")
             .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
             .flatten();
+        // (With `how`: a recovery, which makes the folder or copies the
+        // conversation here.)
+        if method == "session.move" && params.get("how").is_none_or(Value::is_null) {
+            self.route_move(&mut params);
+        }
+        let recovering =
+            method == "session.move" && params.get("how").is_some_and(|h| !h.is_null());
+        let recovery_plan = match recovering {
+            true => Some(self.plan_recovery(&params).map_err(MethodError::Internal)?),
+            false => None,
+        };
         let move_plan = match method {
-            "session.move" => Some(self.plan_move(&params).map_err(MethodError::Internal)?),
+            "session.move" if !recovering => {
+                Some(self.plan_move(&params).map_err(MethodError::Internal)?)
+            }
             _ => None,
         };
         let db = self.db();
@@ -877,7 +970,11 @@ impl Daemon {
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
-            "session.move" => moves::commit_move(&db, move_plan.as_ref().expect("planned")),
+            "session.move" => match (&move_plan, &recovery_plan) {
+                (Some(p), _) => moves::commit_move(&db, p),
+                (None, Some(p)) => recover::commit(&db, p),
+                (None, None) => unreachable!("planned"),
+            },
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),
@@ -900,6 +997,10 @@ impl Daemon {
             _ => return Err(MethodError::NotFound),
         };
         drop(db);
+        // A recovery that couldn't be recorded: what it made is removed.
+        if let (Some(p), Err(_)) = (&recovery_plan, &r) {
+            recover::undo(p);
+        }
         // Rows the warm-up hasn't loaded yet say so (the list shows it).
         let r = match (method, r) {
             ("session.list", Ok(Value::Array(mut rows))) => {
@@ -914,6 +1015,10 @@ impl Daemon {
                 if let Some((taken, others)) = &status_filter {
                     rows.retain(|r| shown_status_matches(r, taken, others));
                 }
+                // (`folder:gone`: computed by the annotation, not stored.)
+                if params["folder_gone"] == true {
+                    rows.retain(|r| r["folder_gone"] == true);
+                }
                 usage::list(self, &params, &mut rows);
                 Ok(Value::Array(rows))
             }
@@ -921,11 +1026,32 @@ impl Daemon {
                 let mut rows = [row];
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
-                let [row] = rows;
+                let [mut row] = rows;
+                // The ways back, when asked (not on every look):
+                // `recovery: true` (after a `folder_gone` refusal), or
+                // `"if_gone"` (the overlord's get_session). Either way
+                // only when something is gone, by the restart's own test
+                // (`recover::target`: its folder, or the folder its Claude
+                // conversation is filed under); git only then.
+                let asked = params["recovery"] == true || params["recovery"] == "if_gone";
+                if asked {
+                    if let Some(r) = self.folder_recovery(&row) {
+                        row["folder_recovery"] = r;
+                    }
+                }
                 Ok(row)
             }
             (_, r) => r,
         };
+        // Stopped: the commit its folder is on, kept for a recovery once
+        // it is gone (git, after the DB lock).
+        let stopped_by_hook = method == "hook.emit" && r.is_ok() && params["event"] == "SessionEnd";
+        if (matches!(method, "session.stop" | "session.archive") && r.is_ok()) || stopped_by_hook {
+            let r = params[if stopped_by_hook { "instance" } else { "ref" }]
+                .as_str()
+                .unwrap_or("");
+            recheck::note_head_of(self, r);
+        }
         // Archived: write down what it did (once, in the background).
         if method == "session.archive" && r.is_ok() && self.config().archive.summary {
             if let Ok(s) = self.db().resolve_ref(params["ref"].as_str().unwrap_or("")) {
@@ -959,6 +1085,13 @@ impl Daemon {
         }
         r.map_err(MethodError::Internal)
     }
+}
+
+/// A failed method's answer: its message with every cause (`{:#}`, so a
+/// `with_context` doesn't hide why), and a typed error's `data`.
+fn error_response(id: u64, e: &anyhow::Error) -> Response {
+    let data = rpc::Coded::of(e).map(|c| c.data.clone());
+    Response::err_with(id, rpc::ERR_INTERNAL, format!("{e:#}"), data)
 }
 
 impl Daemon {
@@ -1218,6 +1351,8 @@ impl Daemon {
             "setup.import_answer" => import_offer::answer(self, params),
             "ui.confirm_setup" => setup::confirm(self, params),
             "overlord.setup_request" => ask::setup_request(self, params),
+            // The error dialog's "ask the overlord" (`tui/src/notice.rs`).
+            "overlord.report_error" => ask::report_error(self, params),
             // (Cheap, and not `ui.`: the overlay asks twice a second, and
             // a `ui.` call wakes the attention watcher.)
             "overlord.outbox" => Ok(self.outbox.view()),
@@ -1362,6 +1497,14 @@ pub fn client_call_within(
     timeout: Option<std::time::Duration>,
 ) -> Result<Value> {
     use std::io::{BufRead, BufReader as StdBufReader, Write};
+    // A test never reaches the user's daemon (`paths::data_dir` already
+    // points a test binary elsewhere; this is the second lock).
+    if rlord_core::tmux::in_test_binary() && rlord_core::paths::is_real_path(socket_path) {
+        anyhow::bail!(
+            "a test tried the user's rlord daemon ({}): refused",
+            socket_path.display()
+        );
+    }
     let mut stream = std::os::unix::net::UnixStream::connect(socket_path).with_context(|| {
         format!(
             "connecting to daemon at {} (is `rlord daemon` running?)",
@@ -1378,10 +1521,16 @@ pub fn client_call_within(
     StdBufReader::new(&mut stream).read_line(&mut line)?;
     let resp: Value = serde_json::from_str(&line).context("parsing daemon response")?;
     if let Some(err) = resp.get("error") {
-        anyhow::bail!(
+        let message = format!(
             "daemon error: {}",
             err.get("message").and_then(Value::as_str).unwrap_or("?")
         );
+        // (A typed error: handed back as one, for a client that acts on
+        // its code; its message as before.)
+        if let Some(data) = err.get("data").filter(|d| d.is_object()) {
+            return Err(rpc::Coded::new(message, data.clone()).into());
+        }
+        anyhow::bail!(message);
     }
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -1720,6 +1869,7 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     }
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    moves::annotate_folders(rows);
     annotate_shown(d, rows);
 }
 
@@ -2432,6 +2582,9 @@ mod tests {
         // One session's details may read a small unread transcript.
         let one = call("session.get", json!({"ref": "01a"})).await.unwrap();
         assert_eq!(one["usage"]["turns"], 2, "{one}");
+        // Its folders, the current one first; not on the list's rows.
+        assert_eq!(one["folders"][0]["to"], Value::Null, "{one}");
+        assert!(row("01a").get("folders").is_none(), "{v}");
         server.abort();
     }
 
@@ -2680,6 +2833,116 @@ mod tests {
             send_hook_event_for_reply(&dir.path().join("absent.sock"), &json!({})),
             (HookSent::Unreachable, None)
         );
+    }
+
+    /// A test binary can't reach the user's daemon: its socket path is a
+    /// scratch one, and `client_call` refuses the real one outright.
+    #[test]
+    fn a_test_never_calls_the_users_daemon() {
+        let ours = rlord_core::paths::socket_path();
+        assert!(
+            !rlord_core::paths::is_real_path(&ours),
+            "{}",
+            ours.display()
+        );
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let real = std::path::Path::new(&home).join(".local/share/robot-overlord/run/daemon.sock");
+        let e = client_call(&real, "ping", json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("refused"), "{e}");
+    }
+
+    /// The overlord's `get_session` (`recovery: "if_gone"`) gets the ways
+    /// back also for a Claude session whose own folder is there but whose
+    /// conversation is filed under a folder that is gone (what a restart
+    /// refuses with `folder_gone`); none when nothing is gone.
+    #[test]
+    fn if_gone_covers_a_conversation_filed_under_a_gone_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(tmp.path()).unwrap();
+        let here_s = here.to_string_lossy().into_owned();
+        let gone = here.join("gone").to_string_lossy().into_owned();
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        let id = format!("ifgone-{}", std::process::id());
+        d.db()
+            .insert_session(&rlord_core::db::NewSession {
+                id: "01ig",
+                name: "ig",
+                agent: "claude",
+                agent_session: Some(&id),
+                project_path: &here_s,
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        let ask = || {
+            d.rpc("session.get", json!({"ref": "01ig", "recovery": "if_gone"}))
+                .unwrap()
+        };
+        assert!(ask()["folder_recovery"].is_null(), "nothing gone");
+        // (The test binary's own scratch Claude folder: never the user's.)
+        let projects = rlord_core::agents::claude::projects_dir();
+        if let Some(h) = std::env::var_os("HOME") {
+            assert!(!projects.starts_with(std::path::Path::new(&h).join(".claude")));
+        }
+        let dir = projects.join(rlord_core::agents::claude::project_slug(&gone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({"type": "user", "cwd": gone});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        let v = ask();
+        assert_eq!(v["folder_recovery"]["folder"], gone.as_str(), "{v}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A typed error crosses the socket with its data: the client gets a
+    /// `Coded` back (a plain error stays plain), and its message reads as
+    /// any daemon error does (what the CLI prints).
+    #[test]
+    fn a_typed_error_round_trips() {
+        let coded: anyhow::Error = rpc::Coded::new(
+            "s's folder /w/s is gone",
+            json!({"code": "folder_gone", "session": "01s"}),
+        )
+        .into();
+        let wire = |r: Response| {
+            let mut b = serde_json::to_vec(&r).unwrap();
+            b.push(b'\n');
+            b
+        };
+        let typed = wire(error_response(1, &coded));
+        let plain = wire(error_response(1, &anyhow::anyhow!("no")));
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |answer: Vec<u8>| {
+            let sock = dir.path().join("d.sock");
+            let _ = std::fs::remove_file(&sock);
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            let t = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (mut c, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&c).read_line(&mut line).unwrap();
+                c.write_all(&answer).unwrap();
+            });
+            let r = client_call(&sock, "session.restart", json!({"ref": "s"}));
+            t.join().unwrap();
+            r.unwrap_err()
+        };
+        let e = ask(typed);
+        let c = rpc::Coded::of(&e).expect("typed");
+        assert_eq!(c.code(), Some("folder_gone"));
+        assert_eq!(c.data["session"], "01s");
+        assert_eq!(e.to_string(), "daemon error: s's folder /w/s is gone");
+        let e = ask(plain);
+        assert!(rpc::Coded::of(&e).is_none());
+        assert_eq!(e.to_string(), "daemon error: no");
     }
 
     /// A session's own hook gets its background back; a hook from outside
@@ -3259,7 +3522,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ev.payload,
-            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook"})
+            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook", "why": "moved"})
         );
         // Worked out from a row that has moved on since: not applied.
         let mut stale = to_b();

@@ -86,6 +86,10 @@ the deterministic part and hands it only what needs judgment.
 - Example: `repo_latest` (`crates/daemon/src/repo_latest.rs`). Rather than
   have the overlord reason about which checkout is current, rlord fetches
   the branch and hands back one read-only tree at its newest commit.
+- Example: `folder_recovery` (`crates/daemon/src/recover.rs`). When a
+  session's worktree is gone, rlord works out from git which ways back
+  apply and which is the default; the overlord passes one to
+  `move_session`.
 - Signals come from data rlord already has: DB timestamps, hook events, kv
   watermarks, transcript files read directly. Don't add an AI call inside
   rlord to produce them.

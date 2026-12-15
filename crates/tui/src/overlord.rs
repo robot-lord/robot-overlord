@@ -788,7 +788,10 @@ impl App {
         self.landing = None;
         match r {
             Err(e) => {
-                self.status_line = format!("couldn't open the overlord: {e}");
+                // (The overlord is what failed: no "ask the overlord".)
+                let mut n = crate::notice::plain("open the overlord", &e, None);
+                n.report.can_ask = false;
+                self.notify(n);
                 true
             }
             Ok(_) => false,

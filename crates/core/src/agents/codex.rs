@@ -19,8 +19,12 @@ use super::transcript::{clip, Title, Usage};
 use super::{Effect, Indexed};
 use crate::types::Status;
 
-/// `~/.codex` or `$CODEX_HOME`.
+/// `~/.codex` or `$CODEX_HOME`. In a test binary always its scratch one
+/// (`paths::test_root`).
 pub fn home() -> PathBuf {
+    if crate::tmux::in_test_binary() {
+        return crate::paths::test_root().join("codex");
+    }
     std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

@@ -275,7 +275,11 @@ fn panes(d: &Daemon, live: &[Session], gone: &mut HashMap<String, u8>) -> Result
     for s in live {
         if crate::discover::pane_looks(s, gone) >= 2 {
             let report = crate::discover::report_if_starting(s);
-            changed |= crate::discover::stop_from_pane(&d.db(), s, report)?;
+            let stopped = crate::discover::stop_from_pane(&d.db(), s, report)?;
+            if stopped {
+                crate::recheck::note_head(d, s);
+            }
+            changed |= stopped;
         }
     }
     Ok(changed)
