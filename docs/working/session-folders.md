@@ -629,10 +629,31 @@ Implementation decisions:
   (`{session, name, folder, reason: "folder gone"}`) next to `cant_tell`,
   rather than a queue entry kind: the queue's entries announce and settle,
   which a gone folder doesn't need. `rlord attention` prints it.
-- A session made before the history gets its open row at its first stop
-  (`Db::note_folder_head`, `entered_at` NULL) as well as at its first
-  move: that is recording the current folder, not a backfill, and it
-  gives a later recovery the commit to start from.
+- A session made before the history gets its open row at its first
+  recheck pass while it runs (`Db::note_folder_head`, `entered_at` NULL)
+  or at its first move: that is recording the current folder, not a
+  backfill, and it gives a later recovery the commit to start from.
+- Recovery lives in its own module, `recover.rs` (the plan's
+  `moves::recovery_options` / `plan_recovery`), next to `moves.rs`.
+- The recovery target is the row's folder when it is gone, else (Claude)
+  the folder its current transcript is filed under when that one is gone
+  (rlord missed a move). `session.get` computes `folder_recovery` when
+  the row is marked `folder_gone`, or when asked (`recovery: true`, what
+  the TUI and `rlord move --recreate` pass after a `folder_gone`
+  refusal).
+- A worktree removed with `rm` (git still lists it, "prunable") is
+  cleared first (`git::clear_missing_worktree`: only that registration,
+  no repo-wide prune); `git worktree add` refuses the path otherwise.
+- An undo after a failed commit removes the recreated worktree and keeps
+  the branch when the branch was there before (`git::worktree_remove`),
+  and removes both only when the recovery made the branch
+  (`worktree_discard`).
+- Options are listed default first, then `main`, `path`, `archive`
+  (`path` first when nothing at the same path or the branch's checkout
+  applies); `main` isn't listed when it is the `checkout` folder.
+- `merged` is plain git (`merge-base --is-ancestor` of the branch, or of
+  its last commit when the branch is gone, against the base). No branch
+  and no commit known: not claimed.
 
 ## Progress
 
@@ -645,3 +666,32 @@ Implementation decisions:
 - [x] 3. Typed errors (`rpc::Coded`, `data` on the wire error,
   `client_call` hands it back; `folder_gone` from `missing_folder`,
   `Restart::Gone` and `plan_move`'s filed-under-gone refusals).
+- [x] 4. Recovery options and same-path recovery (`recover.rs`:
+  `target`, `recovery`, `options`, `plan`, `commit`, `undo`;
+  `session.move {how}`; `session.get`'s `folder_recovery`;
+  `rlord move --recreate / --main / --restart`; `rlord restart` prints the
+  recovery commands on a `folder_gone` refusal).
+- [x] 5. Relocation to another path (`claude::relocate`, the transcript
+  source and read position carried; Codex's `-c tui.resume_cwd="current"`
+  on a restart whose thread was started in another folder
+  (`moves::codex_elsewhere`, looked up before the DB lock); OpenCode's
+  refusal). Steps 4 and 5 are one commit: they share `recover.rs`.
+
+### Live checks (step 5)
+
+- **Claude: done, passes.** Claude Code 2.1.347, scratch
+  `CLAUDE_CONFIG_DIR` (onboarding and folder trust pre-set in its
+  `.claude.json`), `DISABLE_AUTOUPDATER=1`, scratch tmux socket, no
+  prompt sent. A transcript filed under folder B's slug whose lines all
+  name folder A as `cwd`: `claude --resume <id>` started in B loaded the
+  conversation (both turns shown) and appended to that same file. The
+  scratch config isn't logged in, so no prompt went through, which the
+  check didn't need. `~/.local/bin/claude` unchanged before and after.
+- **Codex: owed.** codex-cli 0.169.0 with a scratch `CODEX_HOME` stops
+  at its sign-in screen before reaching the resume, and signing a scratch
+  home in would mean copying credentials. Still to check with the real
+  Codex home: `codex resume <id> -c tui.resume_cwd="current"` run in
+  another folder than the thread's starts there without asking. Until
+  then the flag is passed only when the folders differ (as forks already
+  pass it, where it was checked on 0.169.0), and a resume on Codex's
+  shared server (`codex_daemon.rs`) after a relocation is unchecked.
