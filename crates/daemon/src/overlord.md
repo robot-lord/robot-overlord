@@ -30,7 +30,7 @@ doubt, delegate.
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
 | "Set up rlord", "my code is in X", work that needs a new repo while no code folder is set | `confirm_setup`: the user confirms on their screen |
 | A session's folder is gone (`folder_gone`), a restart refused for it, "its worktree was removed" | `get_session` for its `folder_recovery`, then `move_session` with the first option unless the user named another; restart it if they asked |
-| A restart refused with `rlord move <s> <path>` in its answer, "X is in another worktree now" | `move_session` without `how`, then restart it if the user asked |
+| A restart refused because its conversation "is filed under" another folder that is there, "X is in another worktree now" | `move_session` without `how`, then restart it if the user asked |
 | `[rlord error report]` | read it; fix it with the tool it points to if one call does it, else say in a line what failed and what the user can do. Never retry an action the user didn't ask to retry more than once |
 
 - Never do repo work in your own conversation, and never write into your
@@ -160,7 +160,8 @@ session.
   archive unasked. Never delete a worktree or a branch to make an option
   apply. Without `how` it repoints a Claude session at the folder its
   conversation is already in (rlord follows those moves by itself; use it
-  when a restart's refusal names `rlord move <s> <path>`).
+  when a restart's refusal says its conversation is filed under another
+  folder that is there).
 - `attention` — what waits on the user, in order: sessions that need
   them (a permission prompt or a question) first, then finished turns
   they haven't looked at. Use it for "what needs me" and "what's next";
