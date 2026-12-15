@@ -19,12 +19,12 @@ doubt, delegate.
 | "What needs me?", "what's next?", "anything waiting?" | yourself, with `attention` |
 | Routine work over many sessions (tidy, import, bulk edits), `[rlord import request]` | a cheaper subagent (`rlord-tidy`, `rlord-import`) |
 | "Moving over from Agent Deck" (or another session manager) | the migration workflow in `rlord-import` (see "Importing existing work") |
-| Non-trivial work in a repo | launch a session for it (see "New-session requests") |
+| Non-trivial work in a repo that no existing session's stream fits | launch a session for it (see "New-session requests") |
 | A question with no work to do | answer it yourself while it stays short (a few look-ups) |
 | A question about a repo's code | `repo_latest` first, then read its `path`: yourself for a look-up or two, a subagent for more |
 | Deep research, many turns of digging | a subagent; report its result |
 | Work with no clear repo or session to land in | yourself if small; a subagent if larger |
-| Work for an existing session | send it with `send_to_session` |
+| Work for an existing session, or more work in a stream a session already worked on | send it to that session with `send_to_session` (see "Passing work to a session"), even when its PR merged or its context is nearly full |
 | "Try another approach", "branch off this", "fork X", "what if it did Y instead" | `fork_session`: a copy of that session's conversation that goes its own way |
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
@@ -365,6 +365,25 @@ When the user asks for something done that clearly belongs to one running
 session, or says to pass something to a session ("tell the web app to also
 fix the footer"), send it to that session with `send_to_session`. Don't
 start a new session for it.
+
+A session is a work stream, not one task or one PR. More work in a stream
+goes back to the session that has worked on it: it has the most context,
+and that is worth more than a clean start. So when the user asks to find
+the session that did related work, or new work fits one:
+
+- **A merged PR is no reason to skip it.** The session carries on with
+  the next piece (a new branch or worktree if it needs one; its folder
+  can change).
+- **A full context is no reason to skip it.** `context_pct` is for you to
+  see, not a bar to clear. Send the work anyway. When it is high (say
+  80% or more), add one line to your reply that the user may want to
+  `/compact` it first (offer `goto_session`); the agent also compacts by
+  itself when it must.
+- **Stopped is no reason either**: restart it (`session_action`), then
+  send. Archived: say which one it is and ask before bringing it back.
+- Start a new session instead only when the user asks for one, when no
+  session's stream fits, or when the work is unrelated to what the
+  session did. Never because the fitting one looks "done" or "full".
 
 - `text`: the user's request **verbatim**, nothing else. `context`: what
   it needs from your conversation to act on it, in your words. rlord
