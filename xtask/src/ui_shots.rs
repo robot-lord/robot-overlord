@@ -6,7 +6,9 @@
 //! checkout; made-up sessions, stand-in agents, its own data, config and
 //! tmux server, no model) and has vhs (a real terminal) take the views
 //! per theme: the list, three agent sessions attached (one per agent, each
-//! bar in another tint), and the overlord's overlay over the list. Per
+//! bar in another tint), the overlord's overlay over the list, and the
+//! error dialog twice: a plain error, and a session whose worktree was
+//! removed (one more made-up session, `GONE_SESSION`, set up here). Per
 //! theme it sets the list's colours (`theme = "rlord-dark"` /
 //! `"rlord-light"`) and per session shot the bar's tint
 //! (`[tmux] bar_tint`), each followed by `rlord reset`; and the agent
@@ -52,13 +54,35 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 5] = [
+const VIEWS: [(&str, &str); 7] = [
     ("list", "Session list"),
     ("session", "Agent session: Claude Code, iris bar"),
     ("session-codex", "Agent session: Codex, teal bar"),
     ("session-opencode", "Agent session: OpenCode, slate bar"),
     ("overlord", "Overlord overlay"),
+    ("notice-plain", "Error dialog: plain"),
+    ("notice-folder", "Error dialog: folder gone"),
 ];
+
+/// One more made-up session, for the folder-gone dialog: started on its
+/// own worktree of a demo repo (rlord makes it), stopped, then its
+/// worktree removed (its branch stays). Glue run in the demo's
+/// environment.
+const GONE_SESSION: &str = r#"set -e
+repo=$RLORD_DEMO_DIR/src/acme-shop
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init
+printf idle > "$RLORD_DEMO_DIR/states/login-redirect"
+printf '%s\n' "5 30000" > "$RLORD_DEMO_DIR/usage/login-redirect"
+printf '%s\n' "● Done: login sends users back to the page they came from." > "$RLORD_DEMO_DIR/screens/login-redirect.txt"
+rlord new --repo "$repo" --branch login-redirect --name login-redirect "Send users back where they were after login" >/dev/null
+rlord tag login-redirect web auth >/dev/null
+rlord describe login-redirect "Redirect back after login" >/dev/null
+sleep 2
+rlord stop login-redirect >/dev/null
+wt=$(sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "select project_path from sessions where name='login-redirect'")
+git -C "$repo" worktree remove --force "$wt"
+"#;
 
 /// One agent session shot.
 struct SessionShot {
@@ -112,6 +136,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let out = std::fs::canonicalize(&out)?;
 
     let mut demo = Demo::start("rlu", None)?;
+    cmd::run(demo.sh(GONE_SESSION).stdin(std::process::Stdio::null()))?;
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
     for t in &THEMES {
@@ -136,6 +161,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
         };
         setup(SESSIONS[0].tint)?;
         vhs(&list_and_overlay_tape(&demo.dir, &out, t))?;
+        vhs(&notices_tape(&demo.dir, &out, t))?;
         for (i, shot) in SESSIONS.iter().enumerate() {
             if i > 0 {
                 setup(shot.tint)?;
@@ -215,6 +241,37 @@ fn list_and_overlay_tape(demo: &Path, out: &Path, t: &Theme) -> String {
          Enter\n\
          Sleep 3s\n\
          Screenshot \"{o}/overlord-{n}.png\"\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
+/// The error dialog: a plain error (`:resume after limit` on the first
+/// session, which isn't limited: refused, always), then, closed, the folder-gone
+/// dialog (Enter on the session whose worktree was removed, found by the
+/// filter so row order doesn't matter).
+fn notices_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Type \"j\"\n\
+         Sleep 0.5s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"resume after limit\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/notice-plain-{n}.png\"\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 0.5s\n\
+         Type \"/\"\n\
+         Type \"login-redirect\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 2s\n\
+         Screenshot \"{o}/notice-folder-{n}.png\"\n\
          Sleep 1s\n",
         tape_head(demo, t)
     )
@@ -310,6 +367,10 @@ mod tests {
         assert!(a.contains("source /d/env.sh && clear && rlord"));
         assert!(a.contains("Screenshot \"/o/list-light.png\""));
         assert!(a.contains("Screenshot \"/o/overlord-light.png\""));
+        let e = notices_tape(d, o, &THEMES[0]);
+        assert!(e.contains("Type \"resume after limit\""));
+        assert!(e.contains("Type \"login-redirect\""));
+        assert!(e.find("notice-plain-dark.png") < e.find("notice-folder-dark.png"));
         let b = session_tape(d, o, &THEMES[0], &SESSIONS[0]);
         assert!(b.contains("Screenshot \"/o/session-dark.png\""));
         assert!(b.contains("Down 3"));
@@ -323,7 +384,7 @@ mod tests {
         for (stem, _) in VIEWS {
             for t in &THEMES {
                 let shot = format!("/o/{stem}-{}.png", t.name);
-                let mut tapes = vec![list_and_overlay_tape(d, o, t)];
+                let mut tapes = vec![list_and_overlay_tape(d, o, t), notices_tape(d, o, t)];
                 tapes.extend(SESSIONS.iter().map(|s| session_tape(d, o, t, s)));
                 assert!(tapes.iter().any(|x| x.contains(&shot)), "{shot}");
             }
@@ -339,7 +400,7 @@ mod tests {
             }
         }
         let html = index_html(dir.path()).unwrap();
-        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 10);
+        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 14);
         assert!(html.contains("<title>rlord UI shots</title>"));
         assert!(html.find("Session list") < html.find("Overlord overlay"));
     }

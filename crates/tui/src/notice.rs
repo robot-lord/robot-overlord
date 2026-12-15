@@ -207,9 +207,10 @@ pub(crate) fn folder_notice(
     }
 }
 
-/// `text` broken at spaces into lines of at most `width` columns (a word
-/// longer than that stays whole).
+/// `text` broken at spaces into lines of at most `width` columns; a word
+/// longer than a line (a path) is broken where the line ends.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut out = Vec::new();
     for para in text.lines() {
         let mut line = String::new();
@@ -220,10 +221,31 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             if !line.is_empty() {
                 line.push(' ');
             }
-            line.push_str(word);
+            for c in word.chars() {
+                if line.width() + c.to_string().width() > width {
+                    out.push(std::mem::take(&mut line));
+                }
+                line.push(c);
+            }
         }
         out.push(line);
     }
+    out
+}
+
+/// `s` cut to `width` columns, with `…` when cut.
+fn clip_to(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.width() + c.to_string().width() + 1 > width {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
     out
 }
 
@@ -561,7 +583,9 @@ impl App {
             let [cap, _] = keycap(&a.key.to_string(), "", Cap::Global);
             let mut spans = vec![Span::raw(mark.to_string()), cap];
             spans.push(Span::raw(format!(" {:<label_w$}  ", a.label)).bold());
-            spans.push(Span::styled(a.note.clone(), theme::muted()));
+            // (The note cut to the line: the full text is in the report.)
+            let room = inner.saturating_sub(label_w + 7);
+            spans.push(Span::styled(clip_to(&a.note, room), theme::muted()));
             lines.push(Line::from(spans));
         }
         lines.push(Line::from(""));
@@ -898,7 +922,9 @@ mod tests {
     #[test]
     fn wrap_breaks_at_spaces() {
         assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
-        assert_eq!(wrap("longword x", 4), ["longword", "x"]);
+        assert_eq!(wrap("longword x", 4), ["long", "word", "x"]);
+        assert_eq!(clip_to("abcdef", 4), "abc…");
+        assert_eq!(clip_to("abc", 4), "abc");
         assert_eq!(wrap("a\nb", 10), ["a", "b"]);
     }
 

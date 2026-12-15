@@ -2085,6 +2085,14 @@ impl App {
                                 .unwrap_or_default(),
                         ))
                         .fg(theme::faint_c())
+                    } else if s["folder_gone"] == true {
+                        // Its folder is gone (a removed worktree): said, in
+                        // the warning colour; Enter offers the way back.
+                        Cell::from(format!(
+                            "{} (gone)",
+                            get("project_path").replacen(&home, "~", 1)
+                        ))
+                        .fg(theme::yellow())
                     } else {
                         Cell::from(get("project_path").replacen(&home, "~", 1)).fg(theme::faint_c())
                     });
@@ -2404,10 +2412,21 @@ impl App {
                     Style::default().fg(theme::cyan()),
                 ),
             ]),
-            Line::from(vec![
-                key("folder"),
-                Span::styled(tilde(&get("project_path")), theme::muted()),
-            ]),
+            Line::from({
+                let mut l = vec![
+                    key("folder"),
+                    Span::styled(tilde(&get("project_path")), theme::muted()),
+                ];
+                if s["folder_gone"] == true {
+                    let how = if s["status"] == "stopped" {
+                        format!("  gone · {} to recover", self.keys.label(Action::Attach))
+                    } else {
+                        "  gone · stop it to recover".to_string()
+                    };
+                    l.push(Span::styled(how, Style::default().fg(theme::yellow())));
+                }
+                l
+            }),
             Line::from({
                 let mut l = vec![key("agent")];
                 l.extend(theme::agent_marker(&get("agent")));
