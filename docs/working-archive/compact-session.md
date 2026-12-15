@@ -38,6 +38,15 @@ back"). The full working doc is in git history
   `"subtype":"compact_boundary"` line, an `"isCompactSummary":true`
   line, and a `<command-name>/compact</command-name>` user line (which
   `human_prompt` skips).
+- **Claude's give-ups after `PreCompact`** (a later prompt, `Stop` or
+  `StopFailure`; the screen back at its prompt without "Compacting
+  conversation" for 30s) are built from the 2.1.348 check above, not
+  checked against a real cancelled (Esc) or failed compaction. Whether
+  Claude fires `Stop` after a successful `/compact`, before
+  `SessionStart compact`, isn't known: if it does, a good compaction is
+  logged `compact_failed` (messages go either way).
+- **OpenCode's `reason`** on `session.compaction.*` (`"auto"` /
+  `"manual"`) comes from the 2.2.7 binary's schema, not a live event.
 - **Mid-turn compaction**: refused today (the overlord sends the work
   with `send_to_session when_idle`). Queuing the compaction itself until
   the turn ends would need an order between it and messages already

@@ -750,9 +750,11 @@ pub enum Signal {
     Asked(String),
     /// That one was answered or withdrawn.
     Answered(String),
-    /// Its context is being compacted (by request or by itself), or that
-    /// is over.
-    Compaction(Compaction),
+    /// Its context is being compacted, or that is over. `asked`: on a
+    /// request (`reason: "manual"`: rlord's POST, or the TUI's
+    /// `/compact`), not OpenCode compacting by itself (`"auto"`). A
+    /// missing reason counts as asked.
+    Compaction(Compaction, bool),
 }
 
 /// A compaction's step (`Signal::Compaction`).
@@ -761,6 +763,11 @@ pub enum Compaction {
     Started,
     Ended,
     Failed,
+}
+
+/// A compaction event's `data` says it was asked for (not `"auto"`).
+fn asked(data: &Value) -> bool {
+    data["reason"] != "auto"
 }
 
 /// (session id, what the event says about it); None for events that say
@@ -786,10 +793,11 @@ pub fn map_event(v: &Value) -> Option<(String, Signal)> {
         "session.inbox.enqueued" if data["item"]["type"] == "user" => {
             Signal::Prompt(data["item"]["payload"]["text"].as_str().map(PromptMark::of))
         }
-        // (OpenCode 2.2.7: `{sessionID, reason: "auto" | "manual", …}`.)
-        "session.compaction.started" => Signal::Compaction(Compaction::Started),
-        "session.compaction.ended" => Signal::Compaction(Compaction::Ended),
-        "session.compaction.failed" => Signal::Compaction(Compaction::Failed),
+        // (OpenCode 2.2.7: `{sessionID, reason: "auto" | "manual", …}` on
+        // all three.)
+        "session.compaction.started" => Signal::Compaction(Compaction::Started, asked(data)),
+        "session.compaction.ended" => Signal::Compaction(Compaction::Ended, asked(data)),
+        "session.compaction.failed" => Signal::Compaction(Compaction::Failed, asked(data)),
         "permission.asked" => Signal::Asked(id("perm", &data["id"])?),
         "permission.replied" => Signal::Answered(id("perm", &data["requestID"])?),
         "form.created" => {
@@ -1003,7 +1011,17 @@ mod tests {
         ] {
             assert!(EVENT_TYPES.contains(&ty));
             let got = map_event(&ev(ty, json!({"sessionID": s, "reason": "manual"})));
-            assert_eq!(got, Some((s.into(), Signal::Compaction(step))), "{ty}");
+            assert_eq!(
+                got,
+                Some((s.into(), Signal::Compaction(step, true))),
+                "{ty}"
+            );
+            let got = map_event(&ev(ty, json!({"sessionID": s, "reason": "auto"})));
+            assert_eq!(
+                got,
+                Some((s.into(), Signal::Compaction(step, false))),
+                "{ty}"
+            );
         }
         // A permission request and a question form block; their answers
         // (or a form's withdrawal) unblock, each by its own id.

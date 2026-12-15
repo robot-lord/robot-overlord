@@ -2340,6 +2340,11 @@ fn hook_emit_in(
                     let why = format!("the session started again (SessionStart: {how})");
                     crate::compact::failed(db, &s.id, &why, now).map(drop)
                 }
+                // Claude went on without ending it (Esc, or it failed):
+                // it reports no prompt for `/compact` itself.
+                "UserPromptSubmit" | "Stop" | "StopFailure" if live && agent == Agent::Claude => {
+                    crate::compact::moved_on(db, &s.id, event, now).map(drop)
+                }
                 _ => Ok(()),
             };
             if let Err(e) = r {

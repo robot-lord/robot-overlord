@@ -35,15 +35,22 @@
 //! queued the same way (`send::queue`, framed as `send_to_session`
 //! frames it), before the agent is asked: once it is asked, nothing can
 //! lose `then`, and the answer is that it is compacting (with a
-//! `warning` if its log failed). If asking fails, the record and `then`
-//! are taken back.
+//! `warning` if its log failed). If asking fails, the record and the
+//! `then` this request queued (by its tag) are taken back.
+//!
+//! The hold is its own record, not a `Working` status: a status is the
+//! agent's, set by its hooks, events and transcript (a Stop, a turn read
+//! from the transcript would overwrite it, and the Stop claim, resume
+//! jobs, triage and the list's sorts all read it as a turn). So one gate
+//! (`send::compaction_hold`) is asked instead.
 //!
 //! It is over when the agent says so, from what rlord already has:
 //!
 //! - its `SessionStart` hook with `source: "compact"` (Claude; Codex
 //!   lists the same source), or a `PostCompact` hook (Codex has one;
 //!   rlord doesn't install it);
-//! - OpenCode's `session.compaction.ended` / `failed` events;
+//! - OpenCode's `session.compaction.ended` / `failed` events (only one
+//!   on request, `reason: "manual"`: not OpenCode compacting by itself);
 //! - the transcript (Claude, Codex): a compaction's line
 //!   (`Agent::compaction_marks`) after where it ended at the request,
 //!   read in bounded steps on the send tick.
@@ -53,11 +60,15 @@
 //! (they still pass `type_into`'s screen checks), when there is no sign
 //! it started within `START_WAIT_MS` (where there is one to see), it isn't
 //! seen over within `UNCONFIRMED_WAIT_MS` (where there is none: Codex) or
-//! `DONE_WAIT_MS`, or the session stopped, is restarting (`Starting`,
-//! another process in its pane, a `SessionStart` of another source),
-//! hit a usage limit, went into error, was archived or is gone. The tick
-//! acts only on the request it looked at (its `at`). Every request, end
-//! and give-up is in the session's log.
+//! `DONE_WAIT_MS`; Claude went on without ending it (a later
+//! `UserPromptSubmit`, `Stop` or `StopFailure`: Esc, or it failed), or its
+//! screen is back at its prompt with no compaction showing for
+//! `SCREEN_IDLE_MS`; or the session stopped, is restarting (`Starting`,
+//! another process in its pane, a `SessionStart` of another source), hit
+//! a usage limit, went into error, was archived or is gone. A record
+//! without a readable `at` is ended. The tick acts only on the request
+//! it looked at (its `at`). Every request, end and give-up is in the
+//! session's log.
 
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -78,9 +89,11 @@ use crate::Daemon;
 
 /// kv key: compactions rlord started and hasn't seen over, `{session id:
 /// {"at", "via", "agent", "started", "start_signal", "transcript"?,
-/// "offset"?, "then"}}`. `start_signal`: the agent tells when it starts
-/// (`started`); `transcript` / `offset`: where its transcript ended at
-/// the request (read on from there).
+/// "offset"?, "pane_pid"?, "idle_since"?, "then"}}`. `start_signal`: the
+/// agent tells when it starts (`started`); `transcript` / `offset`: where
+/// its transcript ended at the request (read on from there); `pane_pid`:
+/// the agent pane's process then; `idle_since`: since when its screen
+/// shows no compaction after it started (Claude).
 pub const KEY: &str = "compacting";
 
 /// What is typed into the pane (Claude Code's and Codex's command).
@@ -90,17 +103,23 @@ pub const COMMAND: &str = "/compact";
 /// one): given up.
 const START_WAIT_MS: i64 = 2 * 60_000;
 
-/// Not seen over this long after the request: given up.
-const DONE_WAIT_MS: i64 = 15 * 60_000;
+/// Started (the agent said so) but not seen over this long after the
+/// request: given up. A compaction is one summarizing request, which
+/// usually ends well inside this; one cancelled (Esc) or failed shows no
+/// end. Releasing messages early does little harm if it is still
+/// running: they still wait for "your turn" and pass `type_into`'s
+/// screen checks.
+const DONE_WAIT_MS: i64 = 5 * 60_000;
+
+/// Claude: after `PreCompact`, its screen back at its prompt with no
+/// compaction showing (`claude::compacting_shown`) and no end seen, this
+/// long: cancelled or failed, given up.
+const SCREEN_IDLE_MS: i64 = 30_000;
 
 /// Where the agent gives no sign it started (Codex: its `PreCompact`
 /// hook isn't installed), not seen over this long after the request:
-/// given up, so messages aren't held for `DONE_WAIT_MS` on a compaction
-/// that may never have run (a typed `/compact` the TUI didn't take
-/// shows nothing). Releasing them early does little harm if it is still
-/// running: they still wait for "your turn" and pass `type_into`'s
-/// screen checks. A compaction is one summarizing request, which
-/// usually ends well inside this.
+/// given up sooner than `DONE_WAIT_MS`: it may never have run (a typed
+/// `/compact` the TUI didn't take shows nothing).
 const UNCONFIRMED_WAIT_MS: i64 = 3 * 60_000;
 
 /// The most of a transcript read in one look (from its end).
@@ -188,7 +207,7 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
     // not for a request refused anyway).
     let first = d.db().resolve_ref(r)?;
     let id = first.id.clone();
-    if let Some(why) = refusal(&first, crate::limits::limited(d).get(&id).copied()) {
+    if let Some(why) = send::refusal(&first, crate::limits::limited(d).get(&id).copied(), false) {
         bail!("not compacted: {why}");
     }
     if !running(&d.db(), &id)? {
@@ -196,13 +215,13 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
             bail!("not compacted: {why}");
         }
     }
-    let before = context_pct(d, &first);
+    let before = json!(crate::usage::context_pct(d, &first));
     // Its lock, then a fresh look (as `send`): nothing restarts, stops or
     // archives it until the compaction is asked for.
     let _session = d.sessions.lock(&id);
     let limited = crate::limits::limited(d).get(&id).copied();
     let s = d.db().resolve_ref(&id)?;
-    if let Some(why) = refusal(&s, limited) {
+    if let Some(why) = send::refusal(&s, limited, false) {
         bail!("not compacted: {why}");
     }
     let agent = Agent::named(&s.agent)?;
@@ -237,35 +256,36 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
         entry["pane_pid"] = json!(pid);
     }
     begin(&d.db(), &s.id, &entry)?;
-    let asked = queue_then(d, &s, part.as_ref()).and_then(|queued| {
-        start(d, &s, route)?;
-        Ok(queued)
+    // `then`, tagged as this request's: only it is ever taken back.
+    let tag = format!("compact:{now}");
+    let part = part.map(|mut p| {
+        p["tag"] = json!(tag);
+        p
     });
-    let queued = match asked {
+    let queued = match queue_then(d, &s, part.as_ref()) {
         Ok(queued) => queued,
         Err(e) => {
-            // Not asked: the record and `then` are taken back.
-            let undo = abandon(&d.db(), &s.id).and_then(|()| match &part {
-                Some(p) => send::unqueue(
-                    &d.db(),
-                    &s.id,
-                    p,
-                    "the compaction it was to follow wasn't started",
-                )
-                .map(drop),
-                None => Ok(()),
-            });
+            // Nothing queued, nothing asked: the record goes.
+            let undo = abandon(&d.db(), &s.id);
             d.changed();
-            let e = e.context(format!("not compacted ({} was not asked)", s.name));
-            return Err(match undo {
-                Ok(()) => e,
-                Err(x) => e.context(format!(
-                    "and taking back its record or `then` failed ({x:#}): its messages wait \
-                     until the compaction is given up"
-                )),
-            });
+            return Err(not_asked(e, &s, undo));
         }
     };
+    if let Err(e) = start(d, &s, route) {
+        // Not asked: the record goes, and the `then` this call queued.
+        let undo = abandon(&d.db(), &s.id).and_then(|()| match queued {
+            Some(_) => send::unqueue(
+                &d.db(),
+                &s.id,
+                &tag,
+                "the compaction it was to follow wasn't started",
+            )
+            .map(drop),
+            None => Ok(()),
+        });
+        d.changed();
+        return Err(not_asked(e, &s, undo));
+    }
     // Asked: whatever fails now, the answer is that it is compacting.
     let logged = d.db().insert_event(
         &s.id,
@@ -281,14 +301,17 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(answer(&s, route.name(), before, queued, warning))
 }
 
-/// Why session `s` can't be compacted whatever its turn, if it can't.
-fn refusal(s: &Session, limited: Option<i64>) -> Option<String> {
-    if crate::overlord::is_overlord_role(&s.role) {
-        return Some(
-            "that is you (the overlord): rlord doesn't compact the overlord's own session".into(),
-        );
+/// The error for a request whose agent wasn't asked (`undo`: taking back
+/// what was recorded).
+fn not_asked(e: anyhow::Error, s: &Session, undo: Result<()>) -> anyhow::Error {
+    let e = e.context(format!("not compacted ({} was not asked)", s.name));
+    match undo {
+        Ok(()) => e,
+        Err(x) => e.context(format!(
+            "and taking back its record or `then` failed ({x:#}): its messages wait until the \
+             compaction is given up"
+        )),
     }
-    send::refusal(s, limited, false)
 }
 
 /// Why session `s` can't be compacted now (its turn, what waits for it),
@@ -392,17 +415,6 @@ fn pane_pid(s: &Session) -> Option<String> {
     Some(tmux::format(&pane, "#{pane_pid}").trim().to_string()).filter(|p| !p.is_empty())
 }
 
-/// Session `s`'s context window fullness as the list has it (null: not
-/// known).
-fn context_pct(d: &Daemon, s: &Session) -> Value {
-    let Ok(row) = serde_json::to_value(s) else {
-        return Value::Null;
-    };
-    let mut rows = [row];
-    crate::usage::annotate(d, &mut rows, false);
-    rows[0]["usage"]["context_pct"].clone()
-}
-
 /// Where session `s`'s transcript ends now, for an agent whose
 /// compactions are read there.
 fn transcript_end(db: &Db, s: &Session, agent: Agent) -> Option<(String, u64)> {
@@ -454,6 +466,17 @@ pub(crate) fn failed(db: &Db, id: &str, why: &str, now: i64) -> Result<bool> {
     end(db, id, None, "compact_failed", json!({"reason": why}), now)
 }
 
+/// Claude's session `id` went on (`event`: a prompt, `Stop` or
+/// `StopFailure`, after the request) with no sign the compaction it was
+/// asked for ended: cancelled (Esc) or failed. Given up, its messages
+/// go. (Claude reports no prompt for `/compact` itself; a compaction
+/// that finishes says so with `SessionStart` first.) Returns whether there
+/// was one.
+pub(crate) fn moved_on(db: &Db, id: &str, event: &str, now: i64) -> Result<bool> {
+    let why = format!("the session went on ({event}) with no sign the compaction ended");
+    end(db, id, None, "compact_failed", json!({"reason": why}), now)
+}
+
 /// End session `id`'s compaction; `at`: only the request made then (what
 /// the caller looked at), not one made since.
 fn end(
@@ -495,11 +518,14 @@ enum Check {
 struct Signs {
     /// Its transcript shows it compacted.
     seen: bool,
-    /// Another process is in its agent pane than at the request (or the
-    /// pane is gone): the agent restarted.
+    /// Another process is in its agent pane than at the request: the
+    /// agent restarted. (Not known: not a restart.)
     restarted: bool,
     /// It is stopped on a usage limit (none was at the request).
     limited: bool,
+    /// How long its screen has shown it back at its prompt with no
+    /// compaction showing, after it started (Claude; `idle_since`).
+    idle_ms: i64,
 }
 
 /// `entry` (a `KEY` entry) for session `s` at `now`.
@@ -522,6 +548,12 @@ fn check(entry: &Value, s: Option<&Session>, now: i64, signs: Signs) -> Check {
     if signs.limited {
         return Check::GiveUp("the session hit a usage limit".into());
     }
+    if signs.idle_ms > SCREEN_IDLE_MS {
+        return Check::GiveUp(format!(
+            "its screen is back at its prompt with no compaction showing ({}s; cancelled?)",
+            signs.idle_ms / 1000
+        ));
+    }
     let age = now - entry["at"].as_i64().unwrap_or(now);
     if entry["start_signal"] == true && entry["started"] != true && age > START_WAIT_MS {
         return Check::GiveUp(format!(
@@ -537,7 +569,7 @@ fn check(entry: &Value, s: Option<&Session>, now: i64, signs: Signs) -> Check {
     }
     if age > DONE_WAIT_MS {
         return Check::GiveUp(format!(
-            "not seen finished within {} minutes",
+            "started, but not seen finished within {} minutes",
             DONE_WAIT_MS / 60_000
         ));
     }
@@ -573,7 +605,8 @@ fn scan(path: &Path, offset: u64, marks: &[&str]) -> (bool, u64) {
 /// Look over the compactions rlord asked for (on the send tick): over,
 /// given up, or still running. Transcripts and panes are read without
 /// the DB lock, so each result applies only to the request it looked at
-/// (its `at`): one ended and asked again meanwhile is left alone.
+/// (its `at`): one ended and asked again meanwhile is left alone. One
+/// compaction's error doesn't stop the others.
 pub(crate) fn tick(d: &Daemon) -> Result<()> {
     let m = d.db().kv_map(KEY)?;
     if m.is_empty() {
@@ -582,58 +615,10 @@ pub(crate) fn tick(d: &Daemon) -> Result<()> {
     let limited = crate::limits::limited(d);
     let mut changed = false;
     for (id, entry) in m {
-        let Some(at) = entry["at"].as_i64() else {
-            continue;
-        };
-        let s = d.db().session_by_id(&id)?;
-        let marks = s
-            .as_ref()
-            .and_then(|s| Agent::named(&s.agent).ok())
-            .map_or(&[][..], Agent::compaction_marks);
-        let mut signs = Signs {
-            limited: limited.contains_key(&id),
-            ..Signs::default()
-        };
-        let next = match (entry["transcript"].as_str(), entry["offset"].as_u64()) {
-            (Some(path), Some(offset)) if !marks.is_empty() => {
-                let (seen, next) = scan(Path::new(path), offset, marks);
-                signs.seen = seen;
-                (next != offset).then_some(next)
-            }
-            _ => None,
-        };
-        if let (Some(was), Some(s)) = (entry["pane_pid"].as_str(), s.as_ref()) {
-            signs.restarted = pane_pid(s).as_deref() != Some(was);
-        }
-        let now = now_ms();
-        let db = d.db();
-        match check(&entry, s.as_ref(), now, signs) {
-            Check::Wait => {
-                // Read on from here next time.
-                if let Some(next) = next {
-                    let mut m = db.kv_map(KEY)?;
-                    if let Some(e) = m
-                        .get_mut(&id)
-                        .filter(|e| e["at"].as_i64() == Some(at))
-                        .and_then(Value::as_object_mut)
-                    {
-                        e.insert("offset".into(), json!(next));
-                        db.kv_set_map(KEY, &m)?;
-                    }
-                }
-            }
-            Check::Done(how) => {
-                changed |= end(&db, &id, Some(at), "compact_done", json!({"how": how}), now)?
-            }
-            Check::GiveUp(why) => {
-                changed |= end(
-                    &db,
-                    &id,
-                    Some(at),
-                    "compact_failed",
-                    json!({"reason": why}),
-                    now,
-                )?
+        match look(d, &id, &entry, limited.contains_key(&id)) {
+            Ok(c) => changed |= c,
+            Err(e) => {
+                tracing::warn!(session = %id, error = %format!("{e:#}"), "following a compaction")
             }
         }
     }
@@ -641,6 +626,86 @@ pub(crate) fn tick(d: &Daemon) -> Result<()> {
         d.changed();
     }
     Ok(())
+}
+
+/// One compaction, for `tick`. Returns whether it ended.
+fn look(d: &Daemon, id: &str, entry: &Value, limited: bool) -> Result<bool> {
+    let Some(at) = entry["at"].as_i64() else {
+        // (Unreadable: it could hold messages forever.)
+        let why = json!({"reason": "its record is unreadable"});
+        return end(&d.db(), id, None, "compact_failed", why, now_ms());
+    };
+    let s = d.db().session_by_id(id)?;
+    let agent = s.as_ref().and_then(|s| Agent::named(&s.agent).ok());
+    let marks = agent.map_or(&[][..], Agent::compaction_marks);
+    let mut signs = Signs {
+        limited,
+        ..Signs::default()
+    };
+    let next = match (entry["transcript"].as_str(), entry["offset"].as_u64()) {
+        (Some(path), Some(offset)) if !marks.is_empty() => {
+            let (seen, next) = scan(Path::new(path), offset, marks);
+            signs.seen = seen;
+            (next != offset).then_some(next)
+        }
+        _ => None,
+    };
+    if let (Some(was), Some(s)) = (entry["pane_pid"].as_str(), s.as_ref()) {
+        signs.restarted = pane_pid(s).is_some_and(|now| now != was);
+    }
+    let now = now_ms();
+    // Claude, started: is its screen back at its prompt, not compacting?
+    let idle = match (agent, s.as_ref()) {
+        (Some(Agent::Claude), Some(s)) if entry["started"] == true && !signs.seen => screen_idle(s),
+        _ => None,
+    };
+    let idle_since = match idle {
+        Some(true) => Some(entry["idle_since"].as_i64().unwrap_or(now)),
+        _ => None,
+    };
+    signs.idle_ms = idle_since.map_or(0, |t| now - t);
+    let db = d.db();
+    match check(entry, s.as_ref(), now, signs) {
+        Check::Wait => {
+            // Read on from here next time; the screen as seen now.
+            let idle_was = entry["idle_since"].as_i64();
+            if next.is_some() || idle_since != idle_was {
+                let mut m = db.kv_map(KEY)?;
+                if let Some(e) = m
+                    .get_mut(id)
+                    .filter(|e| e["at"].as_i64() == Some(at))
+                    .and_then(Value::as_object_mut)
+                {
+                    if let Some(next) = next {
+                        e.insert("offset".into(), json!(next));
+                    }
+                    match idle_since {
+                        Some(t) => e.insert("idle_since".into(), json!(t)),
+                        None => e.remove("idle_since"),
+                    };
+                    db.kv_set_map(KEY, &m)?;
+                }
+            }
+            Ok(false)
+        }
+        Check::Done(how) => end(&db, id, Some(at), "compact_done", json!({"how": how}), now),
+        Check::GiveUp(why) => end(
+            &db,
+            id,
+            Some(at),
+            "compact_failed",
+            json!({"reason": why}),
+            now,
+        ),
+    }
+}
+
+/// Whether Claude session `s`'s screen is at its prompt with no
+/// compaction showing (None: not known).
+fn screen_idle(s: &Session) -> Option<bool> {
+    let pane = send::agent_pane(s).ok()?;
+    let screen = rlord_core::agents::strip_ansi(&tmux::capture_pane_id_ansi(&pane).ok()?);
+    Some(Agent::Claude.at_prompt(&screen) && !rlord_core::agents::claude::compacting_shown(&screen))
 }
 
 #[cfg(test)]
@@ -817,7 +882,20 @@ mod tests {
         // Started, but never seen over.
         let old = entry(now - DONE_WAIT_MS - 1, true, true);
         assert!(matches!(check(&old, Some(&s), now, none), Check::GiveUp(_)));
-        // Restarted (another process in its pane), or hit a usage limit.
+        // Restarted (another process in its pane), hit a usage limit, or
+        // its screen back at its prompt a while (Claude: cancelled).
+        assert_eq!(
+            check(
+                &fresh,
+                Some(&s),
+                now,
+                Signs {
+                    idle_ms: SCREEN_IDLE_MS,
+                    ..none
+                }
+            ),
+            Check::Wait
+        );
         for signs in [
             Signs {
                 restarted: true,
@@ -825,6 +903,10 @@ mod tests {
             },
             Signs {
                 limited: true,
+                ..none
+            },
+            Signs {
+                idle_ms: SCREEN_IDLE_MS + 1,
                 ..none
             },
         ] {
@@ -959,6 +1041,18 @@ mod tests {
             events.iter().any(|e| e.kind == "compact_failed"),
             "{events:?}"
         );
+        // Started, then cancelled (Esc) or failed: the session goes on
+        // (a prompt, a Stop, a StopFailure) and that ends it.
+        for event in ["UserPromptSubmit", "Stop", "StopFailure"] {
+            begin(
+                &db,
+                &id,
+                &json!({"at": now_ms(), "start_signal": true, "started": true}),
+            )
+            .unwrap();
+            hook(event, json!({}));
+            assert!(!running(&db, &id).unwrap(), "{event}");
+        }
     }
 
     /// The tick acts only on the request it looked at: one that ended and
@@ -978,6 +1072,23 @@ mod tests {
         assert!(running(&db, "c1").unwrap());
         assert!(end(&db, "c1", Some(5), "compact_failed", json!({}), 10).unwrap());
         assert!(!running(&db, "c1").unwrap());
+    }
+
+    /// A record without a readable `at` is ended (it would hold messages
+    /// forever), and one session's trouble doesn't stop the others.
+    #[test]
+    fn the_tick_ends_an_unreadable_record() {
+        let d = daemon("claude", "", Status::Idle);
+        begin(&d.db(), "c1", &json!({"via": "typed"})).unwrap();
+        begin(&d.db(), "gone", &json!({"at": now_ms()})).unwrap();
+        tick(&d).unwrap();
+        assert!(!running(&d.db(), "c1").unwrap());
+        assert!(!running(&d.db(), "gone").unwrap());
+        let events = d.db().list_events("c1", 10).unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "compact_failed"),
+            "{events:?}"
+        );
     }
 
     /// The typed route on a scratch tmux server (a Codex-like composer):

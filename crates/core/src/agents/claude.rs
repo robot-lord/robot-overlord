@@ -477,6 +477,13 @@ pub(crate) fn usage_limit(v: &Value) -> Option<(i64, String)> {
 /// highlighted one (`❯ 1. Yes`), in place of the input box at the bottom,
 /// and Enter picks it.
 ///
+/// Whether the screen shows Claude Code compacting (its spinner line,
+/// `✶ Compacting conversation… (2s · ↓ 129 tokens)` on 2.1.348, drawn
+/// above the input box, which stays up meanwhile).
+pub fn compacting_shown(screen: &str) -> bool {
+    super::bottom_lines(screen, 12).any(|l| l.contains("Compacting conversation"))
+}
+
 /// Claude draws its input box with the same mark (`❯ ` between two `─`
 /// rules), and earlier prompts in the history as `❯ <text>`. So only the
 /// lowest `❯` line in the bottom of the screen counts (higher ones are
@@ -877,6 +884,19 @@ pub fn scan_subagents_read(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_compaction_shows_above_the_input_box() {
+        // (As Claude Code 2.1.348 drew it.)
+        let rule = "─".repeat(40);
+        let screen = format!(
+            "⏺ Hi.\n\n❯ /compact\n\n✶ Compacting conversation… (2s · ↓ 129 tokens)\n\n{rule}\n❯ \n{rule}\n  Opus 5.5 | Context 14.0%\n"
+        );
+        assert!(compacting_shown(&screen));
+        assert!(!dialog_shown(&screen));
+        let done = format!("⏺ Hi.\n\n{rule}\n❯ \n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&done));
+    }
 
     #[test]
     fn a_dialog_is_told_from_the_input_box() {

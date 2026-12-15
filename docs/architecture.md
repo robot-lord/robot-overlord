@@ -1876,25 +1876,34 @@ including when the active one hits a usage limit.
   `type_checked`, which every typing path goes through, a limit resume
   included, types nothing but the compaction itself). `then` (+
   `context`) is queued as a `when_idle` message before the agent is
-  asked (taken back if asking fails), so it goes once the compaction is
-  over and nothing after the ask can lose it; a failure after the ask
-  answers success with a `warning`. Over: Claude's `SessionStart` with
+  asked, tagged as that request's (only that one is taken back if asking
+  fails), so it goes once the compaction is over and nothing after the
+  ask can lose it; a failure after the ask answers success with a
+  `warning`. The hold is its own record, not a `Working` status: the
+  status is the agent's (hooks, events and transcripts overwrite it,
+  and the Stop claim, resume jobs and triage read it as a turn). Over: Claude's `SessionStart` with
   `source: "compact"` (Codex lists that source too; a `PostCompact`
   hook counts if one is installed), OpenCode's
-  `session.compaction.ended` / `failed` events, or a compaction line in
+  `session.compaction.ended` / `failed` events (only `reason: "manual"`:
+  never one OpenCode started by itself), or a compaction line in
   the transcript after where it ended at the request
   (`Agent::compaction_marks`, raw JSON so quoted text never matches,
   read on the send tick from the last look, at most its newest 1 MiB; a
   file shorter than before is taken as rewritten and read on from its
-  new end). Given up, releasing the messages: no sign it started in 2
-  minutes (Claude's `PreCompact`, OpenCode's
-  `session.compaction.started`); none it ended in 3 where there is no
-  start sign (Codex: a typed `/compact` its TUI didn't take shows
-  nothing; released messages still wait for "your turn" and the screen
-  checks) or in 15 otherwise; the session stopped, errored, is
-  restarting (`Starting`, another process in its pane, a `SessionStart`
-  of another source), hit a usage limit, was archived or is gone. The
-  tick acts only on the request it looked at (its `at`). Logged as
+  new end). Given up, releasing the messages (they still wait for "your
+  turn" and the screen checks): no sign it started in 2 minutes
+  (Claude's `PreCompact`, OpenCode's `session.compaction.started`); none
+  it ended in 3 where there is no start sign (Codex: a typed `/compact`
+  its TUI didn't take shows nothing) or in 5 otherwise; Claude went on
+  without ending it (a later `UserPromptSubmit`, `Stop` or `StopFailure`:
+  Esc, or it failed), or its screen is back at its prompt with no
+  "Compacting conversation" showing for 30s; the session stopped,
+  errored, is restarting (`Starting`, another process in its pane, a
+  `SessionStart` of another source), hit a usage limit, was archived or
+  is gone; its record has no readable `at`. The tick acts only on the
+  request it looked at (its `at`), one compaction's error not stopping
+  the others. The context fullness it reports is
+  `usage::context_pct`, shared with fork. Logged as
   `compact_requested` / `compact_done` / `compact_failed`. Hidden from
   worker sessions; in `agents::SEND_TOOLS`.
 - **Fresh restarts** (`overlord::start_fresh_keeper`): once a minute, an

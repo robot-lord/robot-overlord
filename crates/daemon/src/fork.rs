@@ -226,12 +226,9 @@ pub fn fork(d: &Daemon, params: &Value) -> Result<Value> {
         hooks: context::hooks_work(want.agent),
         ..Default::default()
     };
-    // The parent's context window, as the list knows it (`single` false:
-    // what rlord has read, plus a bounded read of what was appended; never
-    // a transcript it hasn't read yet). Unknown: no warning.
-    let mut rows = [serde_json::to_value(&want.parent)?];
-    crate::usage::annotate(d, &mut rows, false);
-    made.context_pct = rows[0]["usage"]["context_pct"].as_u64();
+    // The parent's context window, as the list knows it. Unknown: no
+    // warning.
+    made.context_pct = crate::usage::context_pct(d, &want.parent);
     if want.agent == Agent::OpenCode {
         made.opencode_id = Some(opencode_fork(
             &want.conversation,

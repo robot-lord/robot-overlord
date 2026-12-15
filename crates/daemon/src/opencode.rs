@@ -344,7 +344,7 @@ fn step(cur: Status, blocked: &mut BTreeSet<String>, signal: &Signal) -> Step {
             }
         }
         // (A compaction's steps: `on_signal`; its turn shows as any other.)
-        Signal::Compaction(_) => Step::default(),
+        Signal::Compaction(..) => Step::default(),
         Signal::Answered(what) => {
             blocked.remove(what);
             // Working again once nothing is waited on.
@@ -484,8 +484,12 @@ fn on_signal(
         return Ok(false); // not one of rlord's
     };
     // A compaction rlord asked for (compact.rs): begun, or over (then
-    // what waits for it goes). Nothing for one OpenCode started itself.
-    if let Signal::Compaction(step) = signal {
+    // what waits for it goes). Nothing for one OpenCode started itself
+    // (`reason: "auto"`): rlord's goes on.
+    if let Signal::Compaction(step, asked) = signal {
+        if !asked {
+            return Ok(false);
+        }
         let db = d.db();
         let now = now_ms();
         return match step {

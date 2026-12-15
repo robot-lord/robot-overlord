@@ -972,21 +972,28 @@ pub(crate) fn queue(db: &Db, id: &str, part: &Value) -> Result<usize> {
     Ok(earlier)
 }
 
-/// Take back `part`, queued last for session `id` (`queue`) for
-/// something that then didn't happen (`why`, logged as its drop).
-/// Returns whether it was still there.
-pub(crate) fn unqueue(db: &Db, id: &str, part: &Value, why: &str) -> Result<bool> {
+/// Take back the waiting message tagged `tag` (its `tag` field: set by
+/// whoever queued it) for session `id`, queued for something that then
+/// didn't happen (`why`, logged as its drop). Only that one: an earlier
+/// message with the same words stays. Returns whether it was there.
+pub(crate) fn unqueue(db: &Db, id: &str, tag: &str, why: &str) -> Result<bool> {
     let mut m = db.kv_map(PENDING_KEY)?;
     let Some(entry) = m.get_mut(id) else {
         return Ok(false);
     };
     let mut parts = parts_of(entry);
-    if parts.last() != Some(part) {
+    let Some(i) = parts.iter().position(|p| p["tag"] == tag) else {
         return Ok(false);
-    }
-    parts.pop();
+    };
+    parts.remove(i);
     match entry.as_object_mut() {
         Some(e) if !parts.is_empty() => {
+            // (A Stop claim counts the first parts it carried.)
+            if let Some(n) = e.get("claimed").and_then(Value::as_u64) {
+                if (i as u64) < n {
+                    e.insert("claimed".into(), json!(n - 1));
+                }
+            }
             e.insert("text".into(), json!(framed(&parts)));
             e.insert("parts".into(), json!(parts));
         }
@@ -1928,25 +1935,33 @@ mod tests {
     /// Messages framed by code: the user's words, then the overlord's
     /// background, labelled; several waiting ones as one.
     /// `then` queued for a compaction that then didn't start is taken
-    /// back: only while it is still the last part, and its drop logged.
+    /// back by its tag: never an earlier message with the same words, and
+    /// its drop logged.
     #[test]
     fn a_part_queued_for_nothing_is_taken_back() {
         let db = Db::open_in_memory().unwrap();
         let id = insert(&db);
-        let a = json!({"text": "first"});
-        let b = json!({"text": "then", "context": null});
-        queue(&db, &id, &a).unwrap();
-        queue(&db, &id, &b).unwrap();
-        // Not the last part: left alone.
-        assert!(!unqueue(&db, &id, &a, "x").unwrap());
-        assert!(unqueue(&db, &id, &b, "not started").unwrap());
-        assert_eq!(pending_parts(&db, &id).unwrap(), vec![a.clone()]);
+        let same = json!({"text": "then", "context": null});
+        let mut tagged = same.clone();
+        tagged["tag"] = json!("compact:7");
+        queue(&db, &id, &same).unwrap();
+        queue(&db, &id, &tagged).unwrap();
+        assert!(!unqueue(&db, &id, "compact:8", "x").unwrap());
+        assert!(unqueue(&db, &id, "compact:7", "not started").unwrap());
+        assert_eq!(pending_parts(&db, &id).unwrap(), vec![same.clone()]);
         let text = db.kv_map(PENDING_KEY).unwrap()[&id]["text"].clone();
-        assert_eq!(text, json!(framed(std::slice::from_ref(&a))));
-        assert!(unqueue(&db, &id, &a, "x").unwrap());
-        assert!(db.kv_map(PENDING_KEY).unwrap().get(&id).is_none());
+        assert_eq!(text, json!(framed(std::slice::from_ref(&same))));
+        assert!(!unqueue(&db, &id, "compact:7", "x").unwrap());
         let events = db.list_events(&id, 10).unwrap();
         assert!(events.iter().any(|e| e.kind == "message_dropped"));
+        // The last one taken: nothing waits.
+        queue(&db, "s1", &tagged).unwrap();
+        let mut m = db.kv_map(PENDING_KEY).unwrap();
+        m.remove("s1");
+        db.kv_set_map(PENDING_KEY, &m).unwrap();
+        queue(&db, "s1", &tagged).unwrap();
+        assert!(unqueue(&db, "s1", "compact:7", "x").unwrap());
+        assert!(db.kv_map(PENDING_KEY).unwrap().get("s1").is_none());
     }
 
     /// Waiting parts from different senders each keep their own header;
