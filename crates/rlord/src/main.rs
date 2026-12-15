@@ -427,6 +427,11 @@ enum Command {
         /// `[update] channel` in config.toml)
         #[arg(long)]
         channel: Option<String>,
+        /// Install nothing: check for a new release now (through the
+        /// daemon, with its environment) and say what it found, when, how,
+        /// or why it failed. Exits non-zero when the check failed
+        #[arg(long, conflicts_with_all = ["tag", "force", "channel"])]
+        check: bool,
     },
     /// Unstick rlord: restart the daemon, close overlays, resync session
     /// state, reload rlord's tmux config and key bindings, restart the list.
@@ -772,10 +777,12 @@ fn main() -> Result<()> {
             json,
             args,
         } => context_cli(token_file, socket, &tool, json.as_deref(), &args),
+        Command::Update { check: true, .. } => update_check(),
         Command::Update {
             tag,
             force,
             channel,
+            check: false,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
         Command::Overlay {
@@ -1947,6 +1954,37 @@ fn resolve_conversation(id: &str) -> Result<String> {
             hits.len()
         ),
     }
+}
+
+/// `rlord update --check`: the daemon checks now (`update.check`), in its
+/// own environment (under launchd or systemd, not this shell's); with no
+/// daemon answering, this process checks instead (and says so). Never
+/// starts a daemon. Exits 1 when the check failed.
+fn update_check() -> Result<()> {
+    let asked = rlord_daemon::client_call_within(
+        &paths::socket_path(),
+        "update.check",
+        json!({}),
+        // (gh, then curl: each cut off after 10 s.)
+        Some(std::time::Duration::from_secs(45)),
+    );
+    let v = match asked {
+        Ok(v) => v,
+        Err(e) => {
+            println!(
+                "the daemon didn't check ({e:#}): checking here, with this shell's environment"
+            );
+            rlord_daemon::update_check::check_here(&Config::load()?)
+        }
+    };
+    let (text, ok) = rlord_daemon::update_check::check_text(&v, rlord_core::types::now_ms());
+    print!("{text}");
+    if !ok {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// scripts/update.sh, compiled in so updating needs no checkout.

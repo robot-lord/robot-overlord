@@ -126,6 +126,7 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     // (On the overlord's open path: the appearance as cached.)
     let mut work = Work {
         dark: rlord_core::themes::system_is_dark_cached(),
+        update: crate::update_check::notice_in(db, cfg),
         ..Default::default()
     };
     work.plan(cfg, s, name, want, &now, refresh);
@@ -149,6 +150,10 @@ struct Work<'a> {
     hints: Option<Vec<tmux_bar::Hint>>,
     /// The system's appearance, for the overlord's bar.
     dark: bool,
+    /// The update notice (`update_check::notice`): set again with the
+    /// overlord's bar, in the same batch (its server may be new; the
+    /// agent bars' rebuilds have `bar.rs` push it).
+    update: Option<crate::update_check::Notice>,
 }
 
 impl<'a> Work<'a> {
@@ -186,6 +191,11 @@ impl<'a> Work<'a> {
         if overlord {
             self.batch
                 .extend(overlord::style_cmds(cfg, name, self.dark));
+            self.batch.extend(tmux::update_notice_cmds(
+                self.update
+                    .as_ref()
+                    .map(|n| (n.version.as_str(), n.command)),
+            ));
             self.batch.extend(tmux::name_window_cmds(&window, &s.name));
             return;
         }
@@ -313,22 +323,25 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
     let _one = SYNC_ALL.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = d.config();
     let (m, imported) = (mode(&cfg).0, tmux_profile::exists());
-    let plans: Vec<(Session, ProfileMode)> = {
+    let (plans, update): (Vec<(Session, ProfileMode)>, _) = {
         let db = d.db();
-        db.sessions(&SessionQuery {
-            include_overlord: true,
-            ..Default::default()
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|s| match wanted_in(&db, &cfg, &s, m, imported) {
-            Ok(w) => Some((s, w)),
-            Err(e) => {
-                tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
-                None
-            }
-        })
-        .collect()
+        let update = crate::update_check::notice_in(&db, &cfg);
+        let plans = db
+            .sessions(&SessionQuery {
+                include_overlord: true,
+                ..Default::default()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| match wanted_in(&db, &cfg, &s, m, imported) {
+                Ok(w) => Some((s, w)),
+                Err(e) => {
+                    tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
+                    None
+                }
+            })
+            .collect();
+        (plans, update)
     };
     // Whether any agent session gets the whole profile (`any_full`).
     let full = m == ProfileMode::Full
@@ -347,6 +360,7 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
     };
     let mut work = Work {
         dark: rlord_core::themes::system_is_dark_fresh(),
+        update,
         ..Default::default()
     };
     for (s, want) in &plans {

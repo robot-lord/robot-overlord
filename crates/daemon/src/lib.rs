@@ -1367,6 +1367,8 @@ impl Daemon {
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
             "update.status" => update_check::status(self),
+            // `rlord update --check`: a check now, in the daemon's environment.
+            "update.check" => update_check::check_now(self),
             // The list's selected session: set with `id`, read without.
             "ui.selected" => match params.get("id").and_then(Value::as_str) {
                 Some(id) => self
