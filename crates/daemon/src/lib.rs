@@ -64,11 +64,25 @@ struct NavState {
     said: Vec<String>,
 }
 
+/// A config file as last read: its path, and its mtime and size then.
+pub(crate) type ConfigStamp = (
+    std::path::PathBuf,
+    Option<(Option<std::time::SystemTime>, u64)>,
+);
+
 pub struct Daemon {
     db: Mutex<Db>,
     /// The user's config; `config.reload` swaps it after the key screen
     /// saves (read it with `config()`).
     config: std::sync::RwLock<Arc<Config>>,
+    /// Held across every read-edit-write of config.toml the daemon makes,
+    /// with the swap and push after it (`config_lock`), so the config in
+    /// memory follows the file. (The file itself is locked across
+    /// processes by `config::edit_config_at`.)
+    config_write: Mutex<()>,
+    /// config.toml as the dividers' reads last loaded it (path, mtime and
+    /// size): unchanged, it isn't read again (`ui::dividers_now`).
+    pub(crate) config_seen: Mutex<Option<ConfigStamp>>,
     /// The repo finder's background disk scan (`repo_scan.rs`).
     repo_scan: repo_scan::Scanner,
     /// Sessions' look-up calls, rate-limited (`session_tools`).
@@ -144,6 +158,8 @@ impl Daemon {
             me: me.clone(),
             db: Mutex::new(db),
             config: std::sync::RwLock::new(Arc::new(config)),
+            config_write: Mutex::new(()),
+            config_seen: Mutex::new(None),
             repo_scan: repo_scan::Scanner::default(),
             session_calls: session_tools::Limiter::default(),
             latest: Default::default(),
@@ -245,16 +261,28 @@ impl Daemon {
         self.config.read().expect("config lock").clone()
     }
 
+    /// Take the config writers' lock: hold it from reading config.toml to
+    /// swapping (and pushing) what was written.
+    pub(crate) fn config_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.config_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Re-read config.toml (the key screen saved it) and re-apply what
     /// depends on it: the global keys and each session's key hints.
     pub(crate) fn reload_config(&self) -> Result<Value> {
-        let mut cfg = Config::load()?;
-        // (Not in the file: the `rlord` that opened the list set it. Kept
-        // under the same lock as the swap, so a concurrent set isn't lost.)
-        self.update_config(|c| {
-            cfg.tmux.profile_env = c.tmux.profile_env.take();
-            *c = cfg;
-        });
+        {
+            // (No writer of ours between the read and the swap.)
+            let _write = self.config_lock();
+            let mut cfg = Config::load()?;
+            // (Not in the file: the `rlord` that opened the list set it. Kept
+            // under the same lock as the swap, so a concurrent set isn't lost.)
+            self.update_config(|c| {
+                cfg.tmux.profile_env = c.tmux.profile_env.take();
+                *c = cfg;
+            });
+        }
         let report = self.bind_nav_keys();
         // (The overlords' bars too: `sync_all` restyles them.)
         profile::sync_all(self, false);
@@ -265,15 +293,22 @@ impl Daemon {
         }))
     }
 
+    /// Push a UI command to the TUIs that are up now, never parked: a TUI
+    /// that starts later reads what it needs itself (config.toml), and a
+    /// parked command would take the place of one that matters more.
+    pub(crate) fn ui_push(&self, cmd: Value) {
+        let _ = self
+            .notify
+            .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+    }
+
     /// Push a UI command to TUIs; park it for the next TUI if none is up.
     pub(crate) fn ui_cmd(&self, cmd: Value) {
         if self.tui_count() == 0 {
             *self.pending_ui.lock().expect("ui mutex") =
                 Some((std::time::Instant::now(), cmd.clone()));
         }
-        let _ = self
-            .notify
-            .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+        self.ui_push(cmd);
     }
 
     /// Internal call that maps method errors to anyhow (used by the MCP layer).
@@ -1377,6 +1412,9 @@ impl Daemon {
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
+            // The list's dividers (`[list.dividers]`): the TUI's dialog and
+            // the overlord's `set_list_dividers`.
+            "list.dividers" => ui::dividers(self, params),
             "update.status" => update_check::status(self),
             // `rlord update --check`: a check now, in the daemon's environment.
             "update.check" => update_check::check_now(self),

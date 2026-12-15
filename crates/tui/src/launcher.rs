@@ -138,6 +138,11 @@ const COMMANDS: &[(&str, &str, Cmd)] = &[
     ),
     ("reverse", "reverse the sort", Cmd::Act(Action::ReverseSort)),
     (
+        "dividers",
+        "lines in the list where rows get older than a time (24 h, …)",
+        Cmd::Act(Action::Dividers),
+    ),
+    (
         "archived",
         "show / hide archived sessions",
         Cmd::Act(Action::ToggleArchived),
@@ -404,6 +409,9 @@ impl App {
         // (Unbound: its default `U` gave way to a key of the user's.)
         if self.keys.event(Action::Usage).is_some() {
             left.push(row(k(Action::Usage), "Usage: turns/tokens/context"));
+        }
+        if self.keys.event(Action::Dividers).is_some() {
+            left.push(row(k(Action::Dividers), "dividers: lines at 24 h ago…"));
         }
         left.extend([
             row(

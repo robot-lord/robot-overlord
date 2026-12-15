@@ -266,6 +266,44 @@ Sorts (`o` cycles them, `O` reverses; the time column follows the sort):
 
 The details card breaks the times down.
 
+**Dividers.** Sorted by time, the list draws a soft dashed line where its
+rows get older than a time you choose: by default
+`╌╌ older than 24 hours ╌╌` and `╌╌ older than 1 week ╌╌` in the
+last-message and last-prompt sorts, so today's work and this week's stand
+apart from the rest. Each sort by time (last message, last prompt, status
+change, created) has its own times, and several make several lines. A
+line shows only with rows on both sides of it; the overlord's row and
+pinned sessions sit above the sort and never take one. Reversed (oldest
+first), the same lines read `newer than …`. Sorted by usage while the
+Usage column shows context %, a line can split the sessions by how full
+their context window is: `70% full or less` (most used first) or
+`over 70% full` (reversed); none by default, and none while the column
+shows turns or tokens. Name has none. A line isn't a row: `j`/`k`, the row
+numbers and the counts pass over it.
+
+The toolbar shows the current sort's times beside it (`┄ 24h 1w`; `┄ off`
+without any). `-`, a click on `┄`, a click on a line, or `:dividers`
+opens their settings: a row per sort with its times as chips, and a
+`Context %` row for usage. `+` adds one from the presets (1h, 4h, 24h,
+3d, 1w; for context 50%, 70%, 80%, 90%) or one you type (`30m`,
+`90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, and the
+`Dividers` switch turns them all off (each sort keeps its times). Each
+change is saved to `config.toml` at once, the rest of the file as you
+wrote it:
+
+```toml
+[list.dividers]
+enabled = true
+activity = ["24h", "1w"]  # last message (the default sort)
+user = ["24h", "1w"]      # last prompt
+state = []                # status change
+created = []
+usage = []                # usage sort, context % only, e.g. ["70%"]
+```
+
+The overlord can set them too ("split the list at yesterday", "a line at
+a week ago"); the list shows its change at once.
+
 **The Usage column** shows how much each session has used, in one of three
 measures, and its header names the one shown (**Turns**, **Tokens** or
 **Context**):
@@ -1075,7 +1113,7 @@ live/archived view. The search box and
 `rlord ls <query>` share one syntax — free words match name/project/tag,
 and `status:needs` `tag:wip` `proj:wait2` `agent:claude`
 `sort:user` set typed filters. `o` cycles sorts, `O` reverses, `U` cycles
-what the Usage column shows. Option-D and
+what the Usage column shows, `-` opens the dividers' settings. Option-D and
 Option-O are bindings in rlord's own tmux server (`rlord tmux bind|unbind`).
 
 **The back key always works, or rlord doesn't start.** Without it nothing
@@ -1102,7 +1140,7 @@ those characters are letters you type (ø, ß), so rlord leaves them alone
 
 The footer shows only the everyday keys. `?` opens a cheat sheet of every
 key; `:` opens a command launcher for the rest (`:keys`, `:setup`, `:sort created`,
-`:archived`, `:log`, `:usage tokens`, …).
+`:archived`, `:log`, `:usage tokens`, `:dividers`, …).
 In the launcher, menus and form pickers, `ctrl-n`/`ctrl-p` and
 `ctrl-j`/`ctrl-k` move up and down as the arrows do (as in fzf); plain
 `j`/`k` still type into the launcher's filter.

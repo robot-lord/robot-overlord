@@ -1056,7 +1056,8 @@ shell gets.
   without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
   `mark_reviewed`, `recall`, the form answers `confirm_setup` /
   `confirm_new_session`, `propose_session` (its form's submit counts as
-  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  the overlord's proposal), `set_auto_resume`, `set_list_dividers` (the
+  user's own list), `resume_after_limit`
   (overlord upkeep that fans out to every limited session),
   `compact_session` (it throws away detail of another session's context,
   the overlord's call when it routes work; a worker is mid-turn while it
@@ -2153,7 +2154,61 @@ effective config). Missing keys take defaults; a malformed file is an error,
 never silently ignored. Sections: `layout` (`side` = list left / preview
 right, `stack`), `list_width_pct`, `preview_refresh_ms`, `usage` (what the
 Usage column shows), `[keys]` (every TUI action), `[tmux]` (the three
-navigation bindings).
+navigation bindings), `[list.dividers]` (the list's lines at a time back).
+
+### List dividers (`core/src/dividers.rs`, `tui/src/dividers.rs`)
+
+Where the lines go is plain code over the rows the list shows
+(`dividers::place`): per breakpoint, the first gap where the sorted rows
+cross it, only with rows on both sides; rows outside the sort (the
+overlord's, pinned ones, any without a value) never take or split one;
+two in one gap show as the one that says more about the rows below. A
+row's value is the one the list is sorted by (`App::list_sort`: a `sort:` search token wins over the view, as in the daemon): for the sorts by time the
+time column's (`tui/src/dividers.rs` `sort_time`; a row is past
+`now - threshold` when strictly older), for usage its context %
+(past `70%` when at most that full), so the lines agree with the
+daemon's order. Usage lines are drawn only while the Usage column shows
+context % (`DividerConfig::active`); name has none (`dividers::key`).
+A breakpoint is a `Threshold` or a `Percent` (`Breakpoint`); each sort's
+list takes only its own kind. A label says what the rows below the line
+are: `older than 24 hours` (`newer than …` reversed), `70% full or less`
+(`over 70% full` reversed).
+
+A line is not a row: the row above it gets a one-line bottom margin and
+the line is painted into that gap after the table (as the overlord row's
+rule is), so selection, row numbers, digits and counts never see it; the
+mouse rows step over the gap.
+
+Saving is one daemon method, `list.dividers {sort?, thresholds?, add?,
+remove?, enabled?}`, for both the TUI's dialog (which sends one `add` or
+`remove` per change, made against the file as it is then, never a list
+from its own possibly stale copy) and the overlord's `set_list_dividers`
+(`add`/`remove` too, or `thresholds`: the whole list). A `sort` with nothing to change is
+refused (with `enabled` alone it is ignored: the switch is for every sort). It edits `[list.dividers]` with `toml_edit` (the rest of the
+file as written), checks the result loads with exactly that, swaps the
+daemon's config, and pushes `{cmd: "list_dividers"}` to every TUI that is
+up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a TUI that
+starts later reads config.toml and a parked command would take the place
+of one that matters). The dialog applies a change only once the daemon
+has saved it.
+
+Every writer of config.toml, in the daemon, the list (the key screen,
+the overlord setup dialog) or `rlord config init`, goes through
+`config::edit_config_at`: it holds an exclusive `flock` from the read to
+the rename, on a lock file in rlord's runtime folder named by a hash of
+the path with its folder resolved (`config_lock_path`: the same before
+and after the file exists; nothing is added beside a dotfiles repo's
+file), so two
+writers in any process never lose each other's change; `write_config`
+gives each write a tmp file of its own. In the daemon,
+`Daemon::config_lock` is held around that and the swap and push after it
+(dividers, auto-resume, setup, `config.reload`'s read and swap), so the
+config in memory follows the file. Reads of the dividers (the no-argument
+`set_list_dividers`, `get_ui_state`) come from the file under that lock
+too, re-read only when its mtime or size changed: a change found updates
+the daemon's copy and is pushed to the lists that are up, and a file
+that doesn't load leaves the copy as it was. The lists are normalized as
+they load (sorted, one per value).
 
 ### The update check (`daemon/src/update_check.rs`)
 

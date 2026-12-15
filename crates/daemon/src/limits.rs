@@ -648,8 +648,11 @@ fn set_auto_resume_at(d: &Daemon, params: &Value, path: &Path) -> Result<Value> 
     match &params["on"] {
         Value::Null => {}
         Value::Bool(on) => {
-            Config::set_auto_resume_at(path, *on)?;
-            d.update_config(|c| c.limits.auto_resume = Some(*on));
+            {
+                let _write = d.config_lock();
+                Config::set_auto_resume_at(path, *on)?;
+                d.update_config(|c| c.limits.auto_resume = Some(*on));
+            }
             if !on {
                 drop_auto_jobs(d)?;
             }

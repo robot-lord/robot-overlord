@@ -38,6 +38,9 @@ pub(crate) enum Hit {
     /// The toolbar's Usage control: the next measure (a click works even
     /// with no key bound to it).
     CycleUsage,
+    /// A list divider, the toolbar's `┄ 24h`, or a spot in their dialog
+    /// (`dividers.rs`).
+    Dividers(crate::dividers::Click),
     /// One of the overlord's earlier conversations in the details pane
     /// (1: the newest): show it in the preview.
     Conv(usize),
@@ -381,8 +384,10 @@ impl App {
             }
             Hit::Tab(t) if !right => self.switch_tab(t),
             Hit::CycleUsage if !right => self.set_usage(Some(self.usage.next())),
+            Hit::Dividers(c) => self.click_dividers(c, right),
             Hit::SortBy(m) if !right => {
-                if self.sort == m {
+                // (Against the sort the list is in: a `sort:` token's too.)
+                if self.list_sort() == m {
                     self.reverse = !self.reverse;
                 } else {
                     self.sort = m;
@@ -442,6 +447,7 @@ impl App {
                         | Mode::Command(_)
                         | Mode::ConfirmQuit
                         | Mode::Notice(_)
+                        | Mode::Dividers(_)
                 ) =>
             {
                 return self.handle_key(esc, terminal)

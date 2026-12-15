@@ -20,6 +20,13 @@
 //! demo has it off: no network) and `rlord reset` (a new daemon reads it
 //! fresh: no check is due, as kv says one just ran), the list's header and
 //! an agent session's bar shot, then taken out again (`UPDATE_OFF`).
+//! Then the list's dividers: four sessions aged past 24 hours (one past a
+//! week; `AGED`, moved back by `age_sql` and forward again before the next
+//! theme), the list with its default lines at 24 hours and a week (the
+//! toolbar's `┄ 24h 1w` beside the sort), their dialog (`-`), its add line
+//! on the `3d` preset, the list with its three lines once it's added, and
+//! the usage sort by context % with a line at 50% (the Usage column put
+//! back to its default after).
 //! The PNGs and `index.html` (images inline, dark and light side by side)
 //! land in the output folder (default `target/ui-shots`).
 
@@ -60,7 +67,7 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 9] = [
+const VIEWS: [(&str, &str); 14] = [
     ("list", "Session list"),
     ("session", "Agent session: Claude Code, iris bar"),
     ("session-codex", "Agent session: Codex, teal bar"),
@@ -73,7 +80,47 @@ const VIEWS: [(&str, &str); 9] = [
         "Update notice in the header; a paragraph description in the details",
     ),
     ("update-session", "Update notice: an agent session's bar"),
+    (
+        "dividers-list",
+        "List dividers: the default lines at 24 hours and 1 week (┄ 24h 1w by the sort)",
+    ),
+    ("dividers-dialog", "List dividers: their dialog (-)"),
+    ("dividers-add", "List dividers: adding one from the presets"),
+    (
+        "dividers-more",
+        "List dividers: 24 hours, 3 days and 1 week",
+    ),
+    (
+        "dividers-usage",
+        "List dividers: sorted by usage, context %, a line at 50%",
+    ),
 ];
+
+/// Some sessions moved further back for the dividers' shots, so the list
+/// has rows on both sides of 24 hours and one past a week: (session, how
+/// many minutes back). `age_sql(1)` moves them forward again by as much.
+const AGED: [(&str, i64); 4] = [
+    ("terraform-upgrade", 2 * 60),
+    ("image-pipeline", 2 * 24 * 60),
+    ("flaky-login-test", 3 * 24 * 60),
+    ("push-notifications", 7 * 24 * 60),
+];
+
+/// Glue run in the demo's environment: every time of the `AGED` sessions
+/// moved `sign` × their minutes (-1 back, +1 forward again).
+fn age_sql(sign: i64) -> String {
+    let mut sql = String::new();
+    for (name, mins) in AGED {
+        let d = sign * mins * 60_000;
+        sql.push_str(&format!(
+            "update sessions set created_at = created_at + {d}, \
+             last_user_msg_at = last_user_msg_at + {d}, \
+             last_agent_msg_at = last_agent_msg_at + {d}, \
+             last_state_change_at = last_state_change_at + {d} where name = '{name}'; "
+        ));
+    }
+    format!("sqlite3 \"$XDG_DATA_HOME/robot-overlord/state.db\" \"{sql}\"")
+}
 
 /// The pinned session's description: a paragraph, as the overlord now
 /// writes them (the details pane wraps it). Glue run in the demo's
@@ -214,6 +261,12 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
         setup(SESSIONS[0].tint, true)?;
         vhs(&update_tape(&demo.dir, &out, t))?;
         cmd::run(demo.sh(UPDATE_OFF).stdin(quiet()))?;
+        // The dividers, on an older fleet, then the fleet as it was. (The
+        // reset puts the config back: the line the dialog adds is gone.)
+        cmd::run(demo.sh(&age_sql(-1)).stdin(quiet()))?;
+        setup(SESSIONS[0].tint, false)?;
+        vhs(&dividers_tape(&demo.dir, &out, t))?;
+        cmd::run(demo.sh(&age_sql(1)).stdin(quiet()))?;
     }
 
     let page = out.join("index.html");
@@ -376,6 +429,70 @@ fn update_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     )
 }
 
+/// The list's dividers: the list (its lines at 24 hours and a week,
+/// `┄ 24h 1w` in the toolbar), their dialog (`-`), the add line (`+`, then
+/// `→` twice: past 1h and 4h to 3d), and, added and closed, the list with
+/// three lines. Then sorted by usage with the column on context % (both
+/// through the launcher), the dialog opens on its `Context %` row: `+`,
+/// `←` from 70% to 50%, added and closed, shot; and the column's measure
+/// forgotten again (`:usage default`: it is kept across restarts, and the
+/// next theme's shots show turns).
+fn dividers_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Screenshot \"{o}/dividers-list-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \"-\"\n\
+         Sleep 1s\n\
+         Screenshot \"{o}/dividers-dialog-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \"+\"\n\
+         Sleep 0.5s\n\
+         Right 2\n\
+         Sleep 1s\n\
+         Screenshot \"{o}/dividers-add-{n}.png\"\n\
+         Sleep 1s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/dividers-more-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"sort usage\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage context\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \"-\"\n\
+         Sleep 1s\n\
+         Type \"+\"\n\
+         Sleep 0.5s\n\
+         Left\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/dividers-usage-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage default\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
 /// The review page: one section per view, dark and light side by side
 /// (stacked on a narrow screen), each image inline.
 fn index_html(out: &Path) -> Result<String> {
@@ -454,6 +571,30 @@ mod tests {
         // removing it.
         assert!(UPDATE_ON.contains("'update_check:latest', '99.0.0'"));
         assert!(UPDATE_OFF.contains("delete from kv where key = 'update_check:latest'"));
+        let v = dividers_tape(d, o, &THEMES[0]);
+        let order = [
+            "dividers-list",
+            "dividers-dialog",
+            "dividers-add",
+            "dividers-more",
+            "dividers-usage",
+        ]
+        .map(|s| v.find(&format!("{s}-dark.png")).unwrap());
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{v}");
+        assert!(v.contains("Type \"-\"") && v.contains("Right 2"));
+        // The Usage column's measure is forgotten after its shot.
+        assert!(
+            v.find("dividers-usage-dark.png") < v.find("Type \"usage default\""),
+            "{v}"
+        );
+        // Aged and put back by the same amounts.
+        let (back, fwd) = (age_sql(-1), age_sql(1));
+        assert!(
+            back.contains("created_at = created_at + -7200000"),
+            "{back}"
+        );
+        assert!(fwd.contains("created_at = created_at + 7200000"), "{fwd}");
+        assert_eq!(back.matches("update sessions").count(), AGED.len());
         let c = session_tape(d, o, &THEMES[0], &SESSIONS[1]);
         assert!(c.contains("rlord attach image-pipeline\""));
         assert!(c.contains("Screenshot \"/o/session-codex-dark.png\""));
@@ -468,6 +609,7 @@ mod tests {
                     list_and_overlay_tape(d, o, t),
                     notices_tape(d, o, t),
                     update_tape(d, o, t),
+                    dividers_tape(d, o, t),
                 ];
                 tapes.extend(SESSIONS.iter().map(|s| session_tape(d, o, t, s)));
                 assert!(tapes.iter().any(|x| x.contains(&shot)), "{shot}");
@@ -484,7 +626,10 @@ mod tests {
             }
         }
         let html = index_html(dir.path()).unwrap();
-        assert_eq!(html.matches("data:image/png;base64,cG5n").count(), 18);
+        assert_eq!(
+            html.matches("data:image/png;base64,cG5n").count(),
+            VIEWS.len() * 2
+        );
         assert!(html.contains("<title>rlord UI shots</title>"));
         assert!(html.find("Session list") < html.find("Overlord overlay"));
     }

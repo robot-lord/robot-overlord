@@ -102,6 +102,10 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
         "a user setting the overlord changes only on the user's explicit word",
     ),
     (
+        "set_list_dividers",
+        "the look of the user's own session list, not a session's business",
+    ),
+    (
         "resume_after_limit",
         "overlord upkeep that fans out to every limited session",
     ),
@@ -431,6 +435,19 @@ pub fn tools() -> Value {
                 "select": s("Session to highlight in the list"),
                 "save_as_default": b("Also make this the default view the list opens with"),
                 "show": b("Take the user to the list (default true)"),
+            }), &[]),
+        tool("set_list_dividers",
+            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
+            json!({
+                "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
+                         "description": "Which sort's dividers `add`, `remove` or `thresholds` change; only with one of them (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
+                "thresholds": {"type": "array", "items": {"type": "string"},
+                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers. Prefer add/remove: they change the list as it is now"},
+                "add": {"type": "array", "items": {"type": "string"},
+                        "description": "Thresholds to add to that sort's list as it is now (\"24h\", or \"70%\" for usage)"},
+                "remove": {"type": "array", "items": {"type": "string"},
+                           "description": "Thresholds to take out of that sort's list (\"1d\" removes \"24h\": the same time)"},
+                "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
             }), &[]),
         tool("find_repos",
             "Find git repos to launch sessions in: known repos (most recent first, default marked) plus repos discovered on disk. `scanning: true` means the first disk scan of the roots is still running, so only known repos are listed: ask again shortly if the repo isn't there. `skipped`: folders the scan stayed out of (a macOS privacy prompt, another disk): a repo in one is found by its path, not by scanning.",
@@ -1125,6 +1142,19 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             }
             d.rpc("ui.view.set", Value::Object(p))
         }
+        "set_list_dividers" => {
+            let mut p = Map::new();
+            for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+                if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
+                    p.insert(k.into(), v.clone());
+                }
+            }
+            p.insert("by".into(), json!("overlord"));
+            let v = d.rpc("list.dividers", Value::Object(p))?;
+            let now: rlord_core::dividers::DividerConfig =
+                serde_json::from_value(v).context("the daemon's dividers")?;
+            Ok(json!({"list_dividers": crate::ui::dividers_view(&now)}))
+        }
         "find_repos" => {
             let r = d.rpc("repo.find", json!({}))?;
             Ok(shape_find_repos(&r, arg_str(args, "query").unwrap_or("")))
@@ -1606,6 +1636,7 @@ mod tests {
         "summarize_sessions",
         "open_keys",
         "set_list_view",
+        "set_list_dividers",
         "get_session_defaults",
         "list_agents",
         "propose_session",
@@ -1982,6 +2013,43 @@ mod tests {
             p,
             json!({"prompt": "fix it", "context": "repo is /r", "related": ["auth"], "base": "feat"})
         );
+    }
+
+    /// `set_list_dividers` without arguments reads them, by the sort names
+    /// the tools use (as `get_ui_state` has them); a sort without dividers
+    /// is refused. (Saving: `ui::divider_tests`.)
+    #[test]
+    fn list_dividers_read_by_sort_name() {
+        let db = rlord_core::db::Db::open_in_memory().unwrap();
+        let d = crate::Daemon::new(db, Default::default());
+        let want = json!({"enabled": true, "updated": ["24h", "1w"], "user": ["24h", "1w"],
+                          "state": [], "created": [], "usage": []});
+        let v = call(&d, "set_list_dividers", &json!({})).unwrap();
+        assert_eq!(v["list_dividers"], want);
+        assert_eq!(crate::ui::dividers_view(&d.config().list.dividers), want);
+        let e = call(
+            &d,
+            "set_list_dividers",
+            &json!({"sort": "name", "thresholds": ["1h"]}),
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("no dividers"), "{e:#}");
+        // add/remove are offered (preferred over the whole list).
+        let tool = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "set_list_dividers")
+            .cloned()
+            .unwrap();
+        for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+            assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
+        }
+        // A sort with nothing to set is refused, not read.
+        let e = call(&d, "set_list_dividers", &json!({"sort": "user"})).unwrap_err();
+        assert!(format!("{e:#}").contains("changes nothing"), "{e:#}");
+        // Hidden from workers: the user's own list.
+        assert!(hidden_from_workers("set_list_dividers"));
     }
 
     #[test]

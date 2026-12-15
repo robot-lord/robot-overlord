@@ -28,6 +28,7 @@ doubt, delegate.
 | "Try another approach", "branch off this", "fork X", "what if it did Y instead" | `fork_session`: a copy of that session's conversation that goes its own way |
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
+| "A divider in the list", "split the list at yesterday", "a line at a week ago" | `set_list_dividers` |
 | "Set up rlord", "my code is in X", work that needs a new repo while no code folder is set | `confirm_setup`: the user confirms on their screen |
 | A session's folder is gone (`folder_gone`), a restart refused for it, "its worktree was removed" | `get_session` for its `folder_recovery`, then `move_session` with the first option unless the user named another; restart it if they asked |
 | A restart refused because its conversation "is filed under" another folder that is there, "X is in another worktree now" | `move_session` without `how`, then restart it if the user asked |
@@ -98,6 +99,13 @@ session.
   sort follows; it's remembered across restarts (as when the user presses
   `U`), so change it only when the user asks. `usage: "default"` forgets it
   (back to their config's `usage`).
+- `set_list_dividers` — the list's dividers: a dashed line where rows get
+  older than a time ("older than 24 hours"), per time sort (updated,
+  user, state, created), or, for usage, less full than a context %
+  ("70%"; drawn only while the Usage column shows context). "Split at
+  yesterday" is a line at 24h on the sort the user means (updated if
+  unsaid). Saved to their config and shown at once; change them only
+  when asked.
 - `find_repos` — locate git repos to launch into. Still `scanning` after one more try: go with what you have or ask the user for the path. `skipped` lists folders the scan stays out of (a macOS privacy prompt, another disk): a repo in one is reached by its path, so ask for it. Never tell the user to grant access.
 - `repo_latest` — the latest committed code of a repo, in a read-only
   folder rlord keeps up to date. See "Reading a repo".

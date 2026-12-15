@@ -340,7 +340,11 @@ fn queue_confirm(d: &Daemon, params: &Value, status: Value) -> Result<Value> {
 /// `setup.apply`: save the confirmed code folder, or `{"skip": true}`.
 pub(crate) fn apply(d: &Daemon, params: &Value) -> Result<Value> {
     let path = rlord_core::paths::config_path();
-    let r = apply_at(d, params, &path)?;
+    // (The reload after reads the file again under the same lock.)
+    let r = {
+        let _write = d.config_lock();
+        apply_at(d, params, &path)?
+    };
     if r.get("skipped").is_none() {
         d.reload_config()?;
     }

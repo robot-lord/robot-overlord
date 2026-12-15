@@ -16,6 +16,7 @@ use ratatui::widgets::{Block, Borders, Cell, ListState, Paragraph, Row, Table, T
 use ratatui::{DefaultTerminal, Frame};
 
 mod autoresume;
+mod dividers;
 mod forkform;
 mod groups;
 mod importoffer;
@@ -229,6 +230,8 @@ enum Mode {
     Notice(Box<notice::Notice>),
     /// The error dialog's `Move…`: which folder to continue in.
     MovePath(Box<notice::MovePath>),
+    /// The list dividers' settings (`-`, `dividers.rs`).
+    Dividers(Box<dividers::DividerDialog>),
 }
 
 struct App {
@@ -1185,6 +1188,7 @@ impl App {
             Mode::Confirm(c) => return self.handle_confirm(k, *c, terminal),
             Mode::Notice(n) => self.handle_notice(k, n),
             Mode::MovePath(m) => self.handle_move_path(k, m)?,
+            Mode::Dividers(d) => self.handle_dividers(k, d),
             Mode::ConfirmQuit => {
                 if matches!(
                     k.code,
@@ -1347,6 +1351,7 @@ impl App {
                 self.dirty = true;
             }
             Action::Usage => self.set_usage(Some(self.usage.next())),
+            Action::Dividers => self.open_dividers(),
             Action::ToggleLog => {
                 self.preview = match self.preview {
                     Preview::Pane => Preview::Log,
@@ -1936,6 +1941,7 @@ impl App {
             Mode::Confirm(c) => self.draw_confirm(f, c),
             Mode::Notice(n) => self.draw_notice(f, n),
             Mode::MovePath(m) => self.draw_move_path(f, m),
+            Mode::Dividers(d) => self.draw_dividers(f, d),
             _ => {}
         }
     }
@@ -2004,13 +2010,15 @@ impl App {
         } = ListCols::for_width(area.width);
         let show_tags = tags_w > 0;
         let sel_w = list_cols::sel_w();
+        // The sort the list is in (a `sort:` search token's too).
+        let list_sort = self.list_sort();
 
         // The sort shows on its column: an arrow (▲ ascending, ▼
         // descending; `reverse` flips it), and the time column shows the time
         // being sorted by (the last message when the sort isn't a time).
-        let arrow_on_name = self.sort == SortMode::Name;
-        let arrow_on_usage = self.sort == SortMode::Usage;
-        let time_label = match self.sort {
+        let arrow_on_name = list_sort == SortMode::Name;
+        let arrow_on_usage = list_sort == SortMode::Usage;
+        let time_label = match list_sort {
             SortMode::Activity | SortMode::Name | SortMode::Usage if compact => "Message",
             SortMode::User if compact => "Prompt",
             SortMode::State if compact => "Status",
@@ -2077,7 +2085,11 @@ impl App {
             widths.push(Constraint::Min(10));
         }
         let header = Row::new(header).style(theme::muted()).bottom_margin(1);
-        let sort = self.sort;
+        // The dividers: each in the gap under the row above it.
+        let placed = self.placed_dividers();
+        let divider_under = |i: usize| placed.iter().find(|p| p.before == i + 1);
+        // (The time column shows the time the list is in, as the lines.)
+        let sort = list_sort;
         let metric = self.usage;
         let home = std::env::var("HOME").unwrap_or_default();
         let rows: Vec<Row> = self
@@ -2127,15 +2139,8 @@ impl App {
                     // The time the list is sorted by (activity otherwise).
                     Cell::from(Span::styled(
                         rel_age(match sort {
-                            // (As the sort: created when there's none.)
-                            SortMode::User => {
-                                s["last_user_msg_at"].as_i64().or(s["created_at"].as_i64())
-                            }
-                            SortMode::State => s["last_state_change_at"]
-                                .as_i64()
-                                .or(s["created_at"].as_i64()),
-                            SortMode::Created => s["created_at"].as_i64(),
-                            _ => updated_at(s),
+                            SortMode::Name | SortMode::Usage => updated_at(s),
+                            m => dividers::sort_time(s, m),
                         }),
                         theme::muted(),
                     )),
@@ -2207,7 +2212,8 @@ impl App {
                 let last_seat = self.overlord_rows > 0
                     && i + 1 == self.overlord_rows
                     && self.sessions.len() > self.overlord_rows;
-                let row = Row::new(cells).bottom_margin(u16::from(last_seat));
+                let row = Row::new(cells)
+                    .bottom_margin(u16::from(last_seat || divider_under(i).is_some()));
                 if is_overlord {
                     row.style(Style::default().fg(hue).bold())
                 } else {
@@ -2239,6 +2245,28 @@ impl App {
             y: area.y + 3,
             height: area.height.saturating_sub(4),
         };
+        // The headers' columns, placed by the same layout the table uses
+        // (inside the border and padding, after the highlight symbol, as
+        // many cells between columns as it puts).
+        let cols_area = Rect::new(
+            area.x + 2 + sel_w,
+            area.y + 1,
+            area.width.saturating_sub(4 + sel_w),
+            1,
+        );
+        let cols = RLayout::horizontal(widths_for_hits.clone())
+            .flex(ratatui::layout::Flex::Start)
+            .spacing(if narrow { 1 } else { 2 })
+            .split(cols_area);
+        // A divider's label starts under the names.
+        let lead = cols[2].x.saturating_sub(area.x + 3);
+        // (On the list's own background: never the highlight that spills
+        // into the gap.)
+        let gap_bg = Style::default().bg(if self.show_archived {
+            theme::archived_bg()
+        } else {
+            theme::bg().unwrap_or(ratatui::style::Color::Reset)
+        });
         let top = self.table.offset();
         let mut y = inner.y;
         // Rows past the bottom edge (all of them when none fit).
@@ -2264,6 +2292,20 @@ impl App {
                             .style(Style::default().fg(theme::border())),
                         rule,
                     );
+                }
+            }
+            // A divider under it: dashes and its label across the list
+            // (a right-click opens their settings).
+            if let Some(p) = divider_under(i) {
+                y += 1;
+                if y < inner.y + inner.height {
+                    let r = Rect::new(area.x + 2, y, area.width.saturating_sub(4), 1);
+                    f.render_widget(
+                        Paragraph::new(Self::divider_line(p, r.width, lead)).style(gap_bg),
+                        r,
+                    );
+                    self.hits
+                        .add(r, mouse::Hit::Dividers(dividers::Click::Line));
                 }
             }
             y += 1;
@@ -2295,22 +2337,10 @@ impl App {
             let to = (top + 2 * shown - 1).min(n - 1);
             self.hits.add(r, mouse::Hit::More(to));
         }
-        // The headers of the sortable columns: Name and the time column,
-        // placed by the same layout the table uses (inside the border and
-        // padding, after the highlight symbol, as many cells between columns as it puts).
-        let cols_area = Rect::new(
-            area.x + 2 + sel_w,
-            area.y + 1,
-            area.width.saturating_sub(4 + sel_w),
-            1,
-        );
-        let cols = RLayout::horizontal(widths_for_hits.clone())
-            .flex(ratatui::layout::Flex::Start)
-            .spacing(if narrow { 1 } else { 2 })
-            .split(cols_area);
+        // The headers of the sortable columns: Name and the time column.
         let (name_x, name_w) = (cols[2].x, cols[2].width);
         let (time_x, time_hw) = (cols[4].x, cols[4].width);
-        let time_sort = match self.sort {
+        let time_sort = match list_sort {
             SortMode::Name | SortMode::Usage => SortMode::Activity,
             m => m,
         };
@@ -2869,6 +2899,7 @@ impl App {
                 l.buf
             )),
             Mode::Keys(_) => Some("keys — see the key screen".to_string()),
+            Mode::Dividers(_) => Some("list dividers — see dialog".to_string()),
             // The menu sits over the list; the footer stays as it is.
             Mode::Menu(_) | Mode::Confirm(_) | Mode::Notice(_) => None,
             Mode::MovePath(m) => Some(format!("move to: {}▏   (enter: move · esc: cancel)", m.buf)),
@@ -3726,6 +3757,8 @@ enum Action {
     ReverseSort,
     /// Cycle the Usage column's measure (turns → tokens → context).
     Usage,
+    /// The list dividers' settings.
+    Dividers,
     Filter,
     ToggleLog,
     Describe,
@@ -3870,6 +3903,7 @@ impl KeyMap {
             (Action::Sort, &k.sort),
             (Action::ReverseSort, &k.reverse_sort),
             (Action::Usage, &k.usage),
+            (Action::Dividers, &k.dividers),
             (Action::Filter, &k.filter),
             (Action::ToggleLog, &k.toggle_log),
             (Action::Describe, &k.describe),
@@ -3901,6 +3935,7 @@ impl KeyMap {
                 || (*a == Action::Help && k.help == "?")
                 || (*a == Action::Command && k.command == ":")
                 || (*a == Action::Usage && k.usage == "U")
+                || (*a == Action::Dividers && k.dividers == "-")
                 || (*a == Action::Fork && k.fork == "f")
         };
         // Only the defaults give way; a step key the user set is theirs.

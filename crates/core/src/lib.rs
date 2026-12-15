@@ -2,6 +2,7 @@ pub mod agents;
 pub mod code_dir;
 pub mod config;
 pub mod db;
+pub mod dividers;
 pub mod forked;
 pub mod git;
 pub mod history;

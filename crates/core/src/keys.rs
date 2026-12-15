@@ -148,6 +148,7 @@ pub const SLOTS: &[Slot] = &[
     l("sort", "sort"),
     l("reverse_sort", "reverse sort"),
     l("usage", "Usage column: turns/tokens/context"),
+    l("dividers", "list dividers (settings)"),
     l("toggle_log", "log preview"),
     l("help", "cheat sheet"),
     l("command", "command launcher"),
