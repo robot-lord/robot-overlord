@@ -143,7 +143,8 @@ fn collect(db: &Db, params: &Value) -> Result<Collected> {
             json!({
                 "id": s.id, "name": s.name, "status": s.status,
                 "dir": s.project_path, "branch": s.branch,
-                "description": s.description, "tags": s.tags,
+                "description": transcript::clip(&s.description, crate::session_tools::DESCRIPTION_MAX),
+                "tags": s.tags,
                 "has_notes": !s.notes.trim().is_empty(),
                 "updated": rel_age(Some(updated_or_failed(&failed, s))),
                 "reviewed": reviewed.map(|r| rel_age(Some(r))),
@@ -237,6 +238,17 @@ mod tests {
         })
         .unwrap();
         let s = db.resolve_ref("01web").unwrap();
+        // A description is bounded in triage (it lists many sessions).
+        db.set_description(&s.id, &"word ".repeat(400)).unwrap();
+        let t = triage_db(&db, &json!({})).unwrap();
+        let desc = t["sessions"][0]["description"].as_str().unwrap();
+        assert_eq!(
+            desc.chars().count(),
+            crate::session_tools::DESCRIPTION_MAX + 1,
+            "{desc}"
+        );
+        assert!(desc.ends_with('…'));
+        db.set_description(&s.id, "").unwrap();
         let t = triage_db(&db, &json!({})).unwrap();
         assert_eq!(t["needing_review"], 1);
         let flags = t["sessions"][0]["flags"].as_array().unwrap();

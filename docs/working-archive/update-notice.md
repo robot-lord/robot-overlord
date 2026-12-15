@@ -17,11 +17,6 @@ the details pane, in the theme's `desc` blue.
   limit). A proxy needs the launchd plist's `EnvironmentVariables` or
   `launchctl setenv` (the guide's "Updating"); rlord's install scripts
   were left alone (no install migrations).
-- **Whole-profile bars set up before 1.28.0** keep their old
-  `status-right-length`: rlord adds room for the notice only when it
-  first puts its keys in the user's bar. A long notice may clip the
-  user's own right side until the profile is applied again (`rlord tmux
-  import`, or turning it off and on).
 - **The command on the bar** shows only on a client at least 150
   columns wide (`tmux_bar::UPDATE_CMD_WIDTH`), a guess at where the left
   side (name, status) and the keys still fit; tune it if it crowds or is

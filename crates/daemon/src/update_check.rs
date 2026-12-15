@@ -115,8 +115,9 @@ fn tick(
         return Ok(false);
     }
     let found = fetch();
-    let db = d.db();
-    record(&db, now, found, chan)
+    let changed = record(&d.db(), now, found, chan);
+    forget_notice(d);
+    changed
 }
 
 /// Whether a failure at `now` is logged at warn: none was in the last day
@@ -126,7 +127,8 @@ fn should_warn(warned_at: Option<i64>, now: i64) -> bool {
 }
 
 /// Keep a check's result. One that worked: its time, channel and way, and
-/// the newest release (or none); the last error goes. A failure: its time
+/// the newest release (or none); the last error goes, and so does the
+/// last warning's time (the next failure warns at once). A failure: its time
 /// and error only (the last answer stays; tried again next wake), logged
 /// at warn at most once a day. Whether the newest release changed.
 fn record(db: &Db, now: i64, found: Result<Fetched>, chan: &str) -> Result<bool> {
@@ -164,6 +166,7 @@ fn record(db: &Db, now: i64, found: Result<Fetched>, chan: &str) -> Result<bool>
         db.kv_set(CHANNEL, chan)?;
         db.kv_set(VIA, found.via.as_str())?;
         db.kv_delete(LAST_ERROR)?;
+        db.kv_delete(WARNED_AT)?;
         match &newest {
             Some(v) => db.kv_set(LATEST, v),
             None => db.kv_delete(LATEST),
@@ -211,12 +214,36 @@ pub struct Notice {
     pub command: &'static str,
 }
 
-/// The bars' notice now (`Notice`); None: none to show.
+/// The bars' notice now (`Notice`); None: none to show. Worked out once
+/// and kept (`Daemon::update_notice`) until a check or a config change
+/// (`forget_notice`): the bar thread asks on every pass.
 pub fn notice(d: &Daemon) -> Option<Notice> {
-    notice_in(&d.db(), &d.config())
+    let lock = || d.update_notice.lock().unwrap_or_else(|e| e.into_inner());
+    let gen = {
+        let c = lock();
+        if let Some(n) = c.1.as_ref() {
+            return n.clone();
+        }
+        c.0
+    };
+    // (Worked out with the cache unlocked: never held with the DB's lock.
+    // Kept only if not forgotten meanwhile.)
+    let n = notice_in(&d.db(), &d.config());
+    let mut c = lock();
+    if c.0 == gen {
+        c.1 = Some(n.clone());
+    }
+    n
 }
 
-/// `notice`, from a DB already held.
+/// The kept notice is stale: worked out again when next asked.
+pub fn forget_notice(d: &Daemon) {
+    let mut c = d.update_notice.lock().unwrap_or_else(|e| e.into_inner());
+    c.0 += 1;
+    c.1 = None;
+}
+
+/// `notice`, from a DB already held (not kept).
 pub fn notice_in(db: &Db, cfg: &Config) -> Option<Notice> {
     let install = Install::own();
     notice_from(
@@ -238,29 +265,57 @@ fn notice_from(status: &Value, current: &str, install: Install) -> Option<Notice
 /// check off: the user asked), keep the result as a scheduled check
 /// would, and report (`report`).
 pub fn check_now(d: &Daemon) -> Result<Value> {
-    let install = Install::own();
+    check_now_with(d, Install::own(), now_ms(), releases::fetch)
+}
+
+/// `check_now`, given the install, the time and the fetch. The report is
+/// this check's own result (a scheduled check may record another at the
+/// same time); only after a failure does it add, from kv, what the last
+/// check that worked found.
+fn check_now_with(
+    d: &Daemon,
+    install: Install,
+    now: i64,
+    fetch: impl FnOnce() -> Result<Fetched>,
+) -> Result<Value> {
     let chan = channel(d, install);
-    let now = now_ms();
-    let found = releases::fetch();
-    let changed = {
+    // The last check that worked, before this one: for a failure's report.
+    let before = {
         let db = d.db();
-        record(&db, now, found, chan)?
+        let same_chan = db.kv_get(CHANNEL)?.as_deref() == Some(chan);
+        let at = db.kv_get(LAST_AT)?.and_then(|v| v.parse::<i64>().ok());
+        same_chan.then(|| -> Result<_> { Ok((db.kv_get(LATEST)?, at, db.kv_get(VIA)?)) })
+    }
+    .transpose()?;
+    let found = fetch();
+    let mine = match &found {
+        Ok(f) => Ok((
+            releases::newest(&f.releases, chan == "dev"),
+            f.via.as_str().to_string(),
+        )),
+        Err(e) => Err(releases::redact(&format!("{e:#}"))),
     };
+    let changed = record(&d.db(), now, found, chan)?;
+    forget_notice(d);
     if changed {
         found_new(d);
     }
-    let db = d.db();
-    let num = |k: &str| -> Result<Option<i64>> { Ok(db.kv_get(k)?.and_then(|v| v.parse().ok())) };
-    let same_chan = db.kv_get(CHANNEL)?.as_deref() == Some(chan);
+    let (latest, checked_at, via, error) = match mine {
+        Ok((latest, via)) => (latest, Some(now), Some(via), None),
+        Err(e) => match before {
+            Some((latest, at, via)) => (latest, at, via, Some(e)),
+            None => (None, None, None, Some(e)),
+        },
+    };
     Ok(report(&Report {
         current: env!("CARGO_PKG_VERSION"),
         channel: chan,
         check_on: d.config().update.check,
-        latest: if same_chan { db.kv_get(LATEST)? } else { None },
-        checked_at: if same_chan { num(LAST_AT)? } else { None },
-        via: db.kv_get(VIA)?,
+        latest,
+        checked_at,
+        via,
         tried_at: now,
-        error: db.kv_get(LAST_ERROR)?,
+        error,
         command: install.command(),
         by: "daemon",
     }))
@@ -486,10 +541,14 @@ mod tests {
         assert!(should_warn(None, 5));
         assert!(should_warn(Some(10), 5), "the clock went back");
         assert!(!should_warn(Some(5), 5 + WARN_EVERY_MS - 1));
-        // One that works clears the error.
+        // One that works clears the error, and the warning's time: the
+        // next run of failures warns at once, not a day after the last.
         assert!(record(&db, t0 + 25 * hour, canned(), "stable").unwrap());
         assert_eq!(kv(LAST_ERROR), None);
+        assert_eq!(kv(WARNED_AT), None);
         assert_eq!(kv(VIA).as_deref(), Some("gh"));
+        record(&db, t0 + 26 * hour, fail(), "stable").unwrap();
+        assert_eq!(kv(WARNED_AT), Some((t0 + 26 * hour).to_string()));
     }
 
     #[test]
@@ -505,6 +564,60 @@ mod tests {
         assert_eq!(notice(&d), None, "no notice on the bars");
         d.update_config(|c| c.update.check = true);
         assert_eq!(notice(&d).map(|n| n.version), Some("9.9.9".to_string()));
+    }
+
+    /// `update.check` reports its own fetch (not what kv holds after it);
+    /// a failure adds what the last check that worked found.
+    #[test]
+    fn check_now_reports_its_own_result() {
+        let d = daemon();
+        let v = check_now_with(&d, Install::Script, 5_000, canned).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["latest"], "1.21.0");
+        assert_eq!(v["checked_at"], 5_000);
+        assert_eq!(v["via"], "gh");
+        assert_eq!(v["error"], Value::Null);
+        // Kept as a scheduled check would.
+        assert_eq!(d.db().kv_get(LAST_AT).unwrap().as_deref(), Some("5000"));
+        // Another check, another answer: reported from the fetch itself.
+        let other = || {
+            Ok(Fetched {
+                releases: releases::parse_gh(r#"[{"tagName":"v1.30.0","isPrerelease":false}]"#)
+                    .unwrap(),
+                via: Via::Curl,
+            })
+        };
+        let v = check_now_with(&d, Install::Script, 6_000, other).unwrap();
+        assert_eq!(
+            (v["latest"].clone(), v["via"].clone()),
+            (json!("1.30.0"), json!("curl"))
+        );
+        // A failure: its own error; the last check that worked from kv.
+        let v = check_now_with(&d, Install::Script, 7_000, || Err(anyhow!("offline"))).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "offline");
+        assert_eq!(v["tried_at"], 7_000);
+        assert_eq!(v["latest"], "1.30.0");
+        assert_eq!(v["checked_at"], 6_000);
+        assert_eq!(v["via"], "curl");
+    }
+
+    /// The bars' notice is worked out once and kept, until a check or a
+    /// config change.
+    #[test]
+    fn the_notice_is_kept_until_a_check_or_config_change() {
+        let d = daemon();
+        assert_eq!(notice(&d), None);
+        // Written behind its back: still the kept answer.
+        d.db().kv_set(CHANNEL, "stable").unwrap();
+        d.db().kv_set(LATEST, "9.9.9").unwrap();
+        assert_eq!(notice(&d), None, "kept");
+        // A config change: worked out again.
+        d.update_config(|c| c.update.channel = "stable".into());
+        assert_eq!(notice(&d).map(|n| n.version).as_deref(), Some("9.9.9"));
+        // A check: again.
+        super::tick(&d, 1, Install::Script, canned).unwrap();
+        assert_eq!(notice(&d), None, "1.21.0 isn't newer");
     }
 
     /// The bars' notice: only a release newer than the running rlord.

@@ -37,6 +37,23 @@ pub fn socket_name() -> String {
     name
 }
 
+/// Which rlord tmux server is running, without asking it (no process
+/// spawned): its socket file's device and inode, new with every server
+/// (tmux makes the socket when it starts). None: no server.
+pub fn server_identity() -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::var_os("TMUX_TMPDIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("/tmp"),
+            std::path::PathBuf::from,
+        );
+    // SAFETY: getuid has no preconditions and can't fail.
+    let uid = unsafe { libc::getuid() };
+    let m = std::fs::metadata(dir.join(format!("tmux-{uid}")).join(socket_name())).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
 /// A test binary fell back to its scratch socket (`socket_name`): once,
 /// put it in the process's environment, so what the test spawns (an
 /// `rlord` it runs, a tmux job) uses it too, and kill that server when
@@ -1410,7 +1427,8 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     }
     let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
     let right = right.trim_end_matches('\n');
-    if !right.contains(HINTS_REF) {
+    let fresh = !right.contains(HINTS_REF);
+    if fresh {
         run(&[
             "set-option",
             "-t",
@@ -1418,13 +1436,27 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
             "status-right",
             &format!("{HINTS_REF}{right}"),
         ])?;
-        let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
-            .trim()
-            .parse()
-            .unwrap_or(40);
-        // (And room for the update notice: `↑ X.Y.Z · <command>   `.)
-        let want = (len + visible_len(&hints) + 2 + UPDATE_ROOM).to_string();
-        run(&["set-option", "-t", &t, "status-right-length", &want])?;
+    }
+    // Room for the keys and the update notice on top of the user's own
+    // length, every time (a bar set up by an older rlord has less).
+    let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
+        .trim()
+        .parse()
+        .unwrap_or(40);
+    let added = run(&["show-options", "-qv", "-t", &t, RIGHT_ADDED])?
+        .trim()
+        .parse()
+        .ok();
+    let (want, add) = right_length(len, added, fresh, visible_len(&hints));
+    if want != len || added != Some(add) {
+        run(&[
+            "set-option",
+            "-t",
+            &t,
+            "status-right-length",
+            &want.to_string(),
+        ])?;
+        run(&["set-option", "-t", &t, RIGHT_ADDED, &add.to_string()])?;
     }
     // Marked done only once the keys are in the bar.
     run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
@@ -1445,6 +1477,28 @@ fn full_update_piece() -> String {
 /// Columns the update notice may take in a bar: `↑ 1.28.0-dev.12 · `,
 /// the longest command, the gap.
 const UPDATE_ROOM: usize = 45;
+
+/// Session option: how many columns rlord added to a whole-profile bar's
+/// `status-right-length` (`right_length`).
+const RIGHT_ADDED: &str = "@rlord-right-added";
+
+/// A whole-profile bar's `status-right-length`: the user's own (`len`
+/// less what rlord added before) plus room for rlord's keys (`hints_w`
+/// wide) and the update notice. `added`: what `RIGHT_ADDED` says rlord
+/// added; with the keys already in the bar but no record (a bar set up
+/// before 1.28.0), what that rlord added, the keys alone. `fresh`: the
+/// keys just went in (the length is the user's own). The length to set,
+/// and what it adds.
+fn right_length(len: usize, added: Option<usize>, fresh: bool, hints_w: usize) -> (usize, usize) {
+    let before = if fresh {
+        0
+    } else {
+        added.unwrap_or(hints_w + 2)
+    };
+    let base = len.saturating_sub(before);
+    let add = hints_w + 2 + UPDATE_ROOM;
+    (base + add, add)
+}
 
 /// Added to a whole-profile bar's signature while that bar is off.
 const STATUS_OFF: &str = ":status-off";
@@ -3166,6 +3220,27 @@ mod tests {
         assert!(!same_binding(None, &["run-shell"]));
     }
 
+    /// A whole-profile bar's right length: the user's own plus rlord's
+    /// room, the same however often it is set, and topped up on a bar an
+    /// older rlord set (keys only, no record).
+    #[test]
+    fn the_whole_profile_right_length_is_idempotent() {
+        let add = 20 + 2 + UPDATE_ROOM;
+        // Keys just put in a length-40 bar.
+        assert_eq!(right_length(40, None, true, 20), (40 + add, add));
+        // Set again: unchanged.
+        assert_eq!(
+            right_length(40 + add, Some(add), false, 20),
+            (40 + add, add)
+        );
+        // Before 1.28.0: 40 + 22 for the keys, nothing recorded.
+        assert_eq!(right_length(62, None, false, 20), (40 + add, add));
+        // Re-imported profile: its own length again (the record is stale).
+        assert_eq!(right_length(50, Some(add), true, 20), (50 + add, add));
+        // Never below the room itself.
+        assert_eq!(right_length(5, Some(add), false, 20), (add, add));
+    }
+
     /// A bar's signature changes with anything shown in it, and is the
     /// same in every build (stored in tmux across daemon versions).
     #[test]
@@ -3537,9 +3612,28 @@ mod tests {
             hints: &hints[..1],
             ..bar
         };
+        let base: usize = opt("status-right-length").trim().parse().unwrap();
         set_hint_bar(name, &one, true).unwrap();
         set_hint_bar(name, &one, true).unwrap();
         assert_eq!(opt("status-right").trim(), format!("{HINTS_REF}%H:%M"));
+        // Room for the keys and the notice, added once however often set;
+        // a bar an older rlord set (keys only, no record) is topped up.
+        let w = visible_len(&crate::tmux_bar::inline_hints(one.hints));
+        let full = (base + w + 2 + UPDATE_ROOM).to_string();
+        assert_eq!(opt("status-right-length").trim(), full);
+        run(&["set-option", "-t", &format!("={name}:"), "-u", RIGHT_ADDED]).unwrap();
+        let old = (base + w + 2).to_string();
+        run(&[
+            "set-option",
+            "-t",
+            &format!("={name}:"),
+            "status-right-length",
+            &old,
+        ])
+        .unwrap();
+        set_hint_bar(name, &one, true).unwrap();
+        assert_eq!(opt("status-right-length").trim(), full);
+        assert!(server_identity().is_some(), "its socket is there");
         assert!(opt(HINTS_OPT).contains("⌥d list"));
         if cfg!(target_os = "macos") {
             assert_eq!(key_label("M-d"), "⌥d");

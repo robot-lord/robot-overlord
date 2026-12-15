@@ -3093,8 +3093,6 @@ fn updated_at(s: &Value) -> Option<i64> {
     .max()
 }
 
-/// The details pane's forks line for row `s`: the names when loaded for it
-/// (`loaded`), else how many it has (`fork_count`); None with none.
 /// A session's description in the details pane: a short paragraph, one
 /// `Line` per line it has (the pane's `Paragraph` wraps each), in the
 /// description's colour.
@@ -3131,6 +3129,8 @@ fn input_tail(text: &str, room: usize) -> String {
     std::iter::once('…').chain(tail.into_iter().rev()).collect()
 }
 
+/// The details pane's forks line for row `s`: the names when loaded for it
+/// (`loaded`), else how many it has (`fork_count`); None with none.
 fn forks_line(s: &Value, loaded: Option<&[String]>) -> Option<String> {
     let count = s["fork_count"].as_u64().unwrap_or(0);
     if count == 0 {

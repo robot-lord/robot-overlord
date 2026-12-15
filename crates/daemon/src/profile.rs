@@ -126,7 +126,10 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     // (On the overlord's open path: the appearance as cached.)
     let mut work = Work {
         dark: rlord_core::themes::system_is_dark_cached(),
-        update: crate::update_check::notice_in(db, cfg),
+        // (Only the overlord's bar sets it.)
+        update: overlord::is_overlord_role(&s.role)
+            .then(|| crate::update_check::notice_in(db, cfg))
+            .flatten(),
         ..Default::default()
     };
     work.plan(cfg, s, name, want, &now, refresh);
@@ -323,26 +326,29 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
     let _one = SYNC_ALL.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = d.config();
     let (m, imported) = (mode(&cfg).0, tmux_profile::exists());
-    let (plans, update): (Vec<(Session, ProfileMode)>, _) = {
+    let plans: Vec<(Session, ProfileMode)> = {
         let db = d.db();
-        let update = crate::update_check::notice_in(&db, &cfg);
-        let plans = db
-            .sessions(&SessionQuery {
-                include_overlord: true,
-                ..Default::default()
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|s| match wanted_in(&db, &cfg, &s, m, imported) {
-                Ok(w) => Some((s, w)),
-                Err(e) => {
-                    tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
-                    None
-                }
-            })
-            .collect();
-        (plans, update)
+        db.sessions(&SessionQuery {
+            include_overlord: true,
+            ..Default::default()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| match wanted_in(&db, &cfg, &s, m, imported) {
+            Ok(w) => Some((s, w)),
+            Err(e) => {
+                tracing::warn!(session = %s.id, error = %e, "applying tmux profile");
+                None
+            }
+        })
+        .collect()
     };
+    // The update notice, for the overlords' bars only (kept by the daemon).
+    let update = plans
+        .iter()
+        .any(|(s, _)| overlord::is_overlord_role(&s.role))
+        .then(|| crate::update_check::notice(d))
+        .flatten();
     // Whether any agent session gets the whole profile (`any_full`).
     let full = m == ProfileMode::Full
         || plans.iter().any(|(s, w)| {

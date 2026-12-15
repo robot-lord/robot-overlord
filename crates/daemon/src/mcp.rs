@@ -726,7 +726,11 @@ fn summarize(s: &Value) -> Value {
         "id": s["id"], "name": s["name"],
         "agent": s["agent"], "model": s["model"],
         "repo": s["repo_path"], "dir": s["project_path"], "branch": s["branch"],
-        "tags": s["tags"], "description": s["description"],
+        "tags": s["tags"],
+        // (Bounded: list_sessions returns every session's.)
+        "description": s["description"].as_str().map(|d| {
+            rlord_core::agents::transcript::clip(d, crate::session_tools::DESCRIPTION_MAX)
+        }),
         "pinned": s["pinned"], "archived": !s["archived_at"].is_null(),
         "last_agent_msg": ts("last_agent_msg_at"), "last_user_msg": ts("last_user_msg_at"),
         // A prompt rlord typed in (your send_to_session, a resume): not
@@ -1542,6 +1546,18 @@ mod tests {
                 .get("live_forks")
                 .is_none()
         );
+    }
+
+    /// list_sessions' rows bound each description (a paragraph, not a
+    /// page).
+    #[test]
+    fn a_row_bounds_its_description() {
+        let long = "word ".repeat(400);
+        let row = summarize(&json!({"id": "x", "description": long}));
+        let d = row["description"].as_str().unwrap();
+        assert_eq!(d.chars().count(), crate::session_tools::DESCRIPTION_MAX + 1);
+        let row = summarize(&json!({"id": "x", "description": "Fixing it. Next: CI."}));
+        assert_eq!(row["description"], "Fixing it. Next: CI.");
     }
 
     /// A failed start reaches the overlord as `error` with what its pane

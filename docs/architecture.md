@@ -2111,10 +2111,13 @@ silent: its time and error (gh's and curl's, each its first stderr line,
 `releases::redact`ed of URL credentials and GitHub tokens) go in
 `update_check:last_try` / `last_error`, and it is logged at warn at most
 once a day (`update_check:warned_at`), at debug otherwise. A success
-removes `last_error`. `update.check` (`rlord update --check`) checks at
-once whatever the schedule, records it the same way, and answers with the
-version, newest, when, how and the error; with no daemon the CLI checks in
-its own process (`update_check::check_here`).
+removes `last_error` and `warned_at` (the next failure warns at once).
+`update.check` (`rlord update --check`) checks at once whatever the
+schedule, records it the same way, and answers from its own fetch (plus,
+after a failure, what the last check that worked found); with no daemon
+the CLI checks in its own process (`update_check::check_here`). How this
+copy was installed (`releases::Install::own`) is worked out once, at
+daemon start, before an update can replace its binary.
 
 A new answer pushes `{"notify":"update"}` and wakes the bar thread. The
 notice is shown in two places:
@@ -2129,10 +2132,16 @@ notice is shown in two places:
   means one tmux command for every session. `bar.rs` sets or unsets them
   in its existing batch: at its first pass (clearing what a daemon from
   before an update left), when `update_check::notice` changes (a new
-  release, the check turned off, the daemon now on that version), and
-  when an agent bar is set up again (`bar::forget`: maybe a new tmux
-  server). The overlord's bar sets them with its own style
-  (`profile::Work`).
+  release, the check turned off, the daemon now on that version; the
+  daemon keeps the notice and works it out again only after a check or
+  a config change), when an agent bar is set up again (`bar::forget`),
+  and when the tmux server is a new one (`tmux::server_identity`: its
+  socket file's inode, read without a tmux call). It counts as set only
+  when those commands went in; else the next pass tries again. The
+  overlord's bar sets them with its own style (`profile::Work`). With
+  the whole profile, rlord keeps a record of the columns it added to the
+  user's `status-right-length` (`@rlord-right-added`), so the room for
+  the keys and the notice is added once, however often the bar is set.
 - **The list's header.** The TUI reads `update.status` (at its first
   refresh, right after that push, else at most every ten minutes) and
   shows `↑ X.Y.Z available · <command>` in the header's first row, in the

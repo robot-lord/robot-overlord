@@ -217,11 +217,9 @@ pub fn find_command(
 pub fn fetch() -> Result<Fetched> {
     let tmp = std::env::temp_dir();
     fetch_with(|program, args| {
-        let exe = find_command(program, crate::agents::install::on_path(program), |p| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .with_context(|| format!("not found on PATH or in {}", FOLDERS.join(", ")))?;
+        use crate::agents::install::{is_exe, on_path};
+        let exe = find_command(program, on_path(program), is_exe)
+            .with_context(|| format!("not found on PATH or in {}", FOLDERS.join(", ")))?;
         let errs = crate::process::unique_file(&tmp, "rlord-update-err");
         let mut cmd = Command::new(&exe);
         cmd.args(args).env("GH_PROMPT_DISABLED", "1");
@@ -317,13 +315,16 @@ pub fn fetch_with(mut run: impl FnMut(&str, &[&str]) -> Result<String>) -> Resul
 /// `github_pat_…`).
 pub fn redact(text: &str) -> String {
     // URL credentials: `scheme://user[:pass]@host` → `scheme://***@host`.
+    // The URL runs to whitespace or a quote, and everything up to its last
+    // `@` goes: a password may hold `/` or `@` (a path with `@` in it is
+    // taken out too, which is the safe side).
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
             .unwrap_or(tail.len());
         match tail[..end].rfind('@') {
             Some(at) => {
@@ -384,11 +385,17 @@ impl Install {
         }
     }
 
-    /// How the running binary was installed (by its canonical path).
+    /// How the running binary was installed (by its canonical path),
+    /// worked out once per process: the daemon asks at start, before an
+    /// update can replace (or, on Linux, delete) its binary, and the bar
+    /// thread asks on every pass.
     pub fn own() -> Install {
-        std::env::current_exe()
-            .and_then(|e| e.canonicalize())
-            .map_or(Install::Script, |e| Install::of(&e))
+        static OWN: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
+        *OWN.get_or_init(|| {
+            std::env::current_exe()
+                .and_then(|e| e.canonicalize())
+                .map_or(Install::Script, |e| Install::of(&e))
+        })
     }
 
     /// The short command (or step) that updates it: the update notice's.
@@ -633,6 +640,19 @@ mod tests {
             "bad credentials ghp_*** and github_pat_***."
         );
         assert_eq!(redact("plain: no secret here"), "plain: no secret here");
+        // A password with `/` or `@` in it.
+        assert_eq!(
+            redact("via http://me:pa/ss@proxy:8080; curl: (7)"),
+            "via http://***@proxy:8080; curl: (7)"
+        );
+        assert_eq!(
+            redact("'https://me:p@ss/w@proxy.corp/x' failed"),
+            "'https://***@proxy.corp/x' failed"
+        );
+        assert_eq!(
+            redact("https://api.github.com/repos/robot-lord/robot-overlord/releases"),
+            "https://api.github.com/repos/robot-lord/robot-overlord/releases"
+        );
         assert_eq!(
             first_words(
                 "\n To get started with GitHub CLI, please run:  gh auth login\n\

@@ -2591,6 +2591,8 @@ fn run_daemon() -> Result<()> {
     // Pin both at startup, before any rebuild or reinstall.
     rlord_daemon::build_id();
     rlord_daemon::exe_id();
+    // How this binary was installed (the update notice's command).
+    rlord_core::releases::Install::own();
     // One daemon per user: a second one (a lost autostart race, or launchd
     // starting its job while an autostarted daemon runs) exits 0 quietly, so
     // launchd's KeepAlive doesn't respawn it in a loop. Checked before the
