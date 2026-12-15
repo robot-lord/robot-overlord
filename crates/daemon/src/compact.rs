@@ -815,6 +815,7 @@ mod tests {
     fn daemon(agent: &str, role: &str, status: Status) -> Arc<Daemon> {
         let db = Db::open_in_memory().unwrap();
         let id = insert(&db, agent, role);
+        send::forget_typed(&id);
         db.set_status(&id, status, 1).unwrap();
         Daemon::new(db, rlord_core::config::Config::default())
     }
@@ -865,6 +866,8 @@ mod tests {
     /// Idle, but no pane to look at: refused, and the record taken back.
     #[test]
     fn a_failed_start_leaves_nothing_behind() {
+        // No pane: not while a gated test has `rlord_c1` up.
+        let _serial = crate::TMUX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let d = daemon("claude", "", Status::Idle);
         let e = compact(&d, &json!({"ref": "c1", "then": "next"})).unwrap_err();
         assert!(format!("{e:#}").contains("not compacted"), "{e:#}");
@@ -1213,6 +1216,7 @@ mod tests {
             return;
         }
         // Safety: test process only; the daemon never sets this.
+        let _serial = crate::TMUX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-compact");
         let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
         tx(&["kill-server"]);
@@ -1264,6 +1268,7 @@ mod tests {
             return;
         }
         // Safety: test process only; the daemon never sets this.
+        let _serial = crate::TMUX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-compact");
         let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
         tx(&["kill-server"]);

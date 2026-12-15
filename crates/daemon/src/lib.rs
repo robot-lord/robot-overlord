@@ -2010,6 +2010,11 @@ fn refuse_blocked(v: Value) -> Result<Value> {
     }
 }
 
+/// The gated tmux tests (`RLORD_TMUX_TESTS=1`) share the process-wide
+/// `RLORD_TMUX_SOCKET` and kill their scratch server: run them one at a time.
+#[cfg(test)]
+pub(crate) static TMUX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;

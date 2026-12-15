@@ -445,6 +445,15 @@ pub(crate) fn typing() -> std::sync::MutexGuard<'static, Option<HashMap<String, 
 }
 
 /// Session `id` wasn't typed into in the last `SETTLE`.
+/// Tests: forget that `id` was typed into, so a test reusing an id isn't
+/// held by another test's typing.
+#[cfg(test)]
+pub(crate) fn forget_typed(id: &str) {
+    if let Some(m) = typing().as_mut() {
+        m.remove(id);
+    }
+}
+
 pub(crate) fn settled_since_typed(id: &str) -> bool {
     typing()
         .as_ref()
@@ -2236,6 +2245,7 @@ mod tests {
             return;
         }
         // Safety: test process only; the daemon never sets this.
+        let _serial = crate::TMUX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-send");
         let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
         tx(&["kill-server"]);
