@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_events_kind.sql"),
     include_str!("../migrations/0013_attention.sql"),
     include_str!("../migrations/0014_events_kind_ts.sql"),
+    include_str!("../migrations/0015_session_folders.sql"),
 ];
 
 /// kv: the id of the active overlord (see `Db::overlord`).
@@ -78,6 +79,17 @@ pub struct OpenEntry {
     pub seq: i64,
 }
 
+/// Where a session goes (`Db::set_place`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewPlace<'a> {
+    pub project_path: &'a str,
+    pub repo_path: Option<&'a str>,
+    pub workspace_path: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    /// The commit it starts at, when known (a recreated worktree).
+    pub head: Option<&'a str>,
+}
+
 pub struct NewSession<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -101,6 +113,28 @@ pub struct RepoRow {
     pub last_used_at: i64,
     pub use_count: i64,
 }
+
+/// A `session_folders` row: a folder session lived in (`Db::folders_of`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderRow {
+    pub path: String,
+    pub repo_path: Option<String>,
+    pub workspace_path: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// When it came here (ms; None: before rlord kept history).
+    pub from: Option<i64>,
+    /// When it left (ms; None: it is still here).
+    pub to: Option<i64>,
+    /// Why it left: `moved`, `recreated` or `relocated`.
+    pub why: Option<String>,
+    /// Who moved it away: hook, restart, user, overlord or session.
+    pub by: Option<String>,
+}
+
+/// Where session's folder history stops: `Db::folders_of` returns at most
+/// this many rows.
+pub const FOLDERS_SHOWN: usize = 20;
 
 #[derive(Debug, serde::Serialize)]
 pub struct EventRow {
@@ -343,7 +377,29 @@ impl Db {
 
     // ---- sessions ----
 
+    /// A new session, with its first `session_folders` row (open: it is
+    /// there now).
     pub fn insert_session(&self, s: &NewSession) -> Result<()> {
+        self.atomically(|| {
+            self.insert_session_row(s)?;
+            self.conn.execute(
+                "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
+                                              branch, entered_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    s.id,
+                    s.project_path,
+                    s.repo_path,
+                    s.workspace_path,
+                    s.branch,
+                    s.created_at
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn insert_session_row(&self, s: &NewSession) -> Result<()> {
         self.conn.execute(
             "INSERT INTO sessions (id, name, agent, agent_session, project_path, tmux_session, \
                                    status, launch_spec, created_at, repo_path, workspace_path, \
@@ -495,9 +551,13 @@ impl Db {
 
     /// Run `f` in one transaction: every write it makes through this `Db`
     /// commits together if it returns `Ok`, and none of them if it fails.
-    /// (Not re-entrant: `f` must not call another `atomically` or a method
-    /// that opens its own transaction.)
+    /// Inside another `atomically` it joins that transaction (the outer one
+    /// commits or drops everything). `f` must not call a method that opens
+    /// its own transaction with `unchecked_transaction`.
     pub fn atomically<T>(&self, f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
         let tx = self.conn.unchecked_transaction()?;
         let v = f()?;
         tx.commit()?;
@@ -1105,21 +1165,115 @@ impl Db {
     }
 
     /// Repoint session `id` at another folder (it moved: its agent files
-    /// the conversation there now). `rlord_daemon::moves`.
-    pub fn set_place(
+    /// the conversation there now; or a recovery put it elsewhere), in one
+    /// transaction: the open `session_folders` row is closed (`why`: moved,
+    /// recreated or relocated; `by`: who), a new open one added, and the
+    /// four columns updated. A session with no rows yet (made before the
+    /// history) gets a closed row for the place it leaves, with no
+    /// `entered_at`. `rlord_daemon::moves`.
+    pub fn set_place(&self, id: &str, to: &NewPlace, why: &str, by: &str, ts: i64) -> Result<()> {
+        self.atomically(|| {
+            let closed = self.conn.execute(
+                "UPDATE session_folders SET left_at = ?2, left_why = ?3, by = ?4 \
+                 WHERE session_id = ?1 AND left_at IS NULL",
+                params![id, ts, why, by],
+            )?;
+            if closed == 0 {
+                self.conn.execute(
+                    "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
+                                                  branch, left_at, left_why, by) \
+                     SELECT id, project_path, repo_path, workspace_path, branch, ?2, ?3, ?4 \
+                     FROM sessions WHERE id = ?1",
+                    params![id, ts, why, by],
+                )?;
+            }
+            self.conn.execute(
+                "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
+                                              branch, head, entered_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    to.project_path,
+                    to.repo_path,
+                    to.workspace_path,
+                    to.branch,
+                    to.head,
+                    ts
+                ],
+            )?;
+            self.conn.execute(
+                "UPDATE sessions SET project_path = ?2, repo_path = ?3, workspace_path = ?4, \
+                   branch = ?5 WHERE id = ?1",
+                params![
+                    id,
+                    to.project_path,
+                    to.repo_path,
+                    to.workspace_path,
+                    to.branch
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The branch and commit session `id` was last seen on in its current
+    /// folder (read from git at a stop, outside the DB lock): kept on its
+    /// open `session_folders` row, for a recovery once the folder is gone.
+    /// Only if the row is still at `path`. A session with no rows yet gets
+    /// its open row here (no `entered_at`).
+    pub fn note_folder_head(
         &self,
         id: &str,
-        project_path: &str,
-        repo_path: Option<&str>,
-        workspace_path: Option<&str>,
+        path: &str,
         branch: Option<&str>,
+        head: Option<&str>,
     ) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sessions SET project_path = ?2, repo_path = ?3, workspace_path = ?4, \
-               branch = ?5 WHERE id = ?1",
-            params![id, project_path, repo_path, workspace_path, branch],
+        self.atomically(|| {
+            let n = self.conn.execute(
+                "UPDATE session_folders SET branch = coalesce(?3, branch), \
+                   head = coalesce(?4, head) \
+                 WHERE session_id = ?1 AND path = ?2 AND left_at IS NULL",
+                params![id, path, branch, head],
+            )?;
+            if n == 0 {
+                self.conn.execute(
+                    "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
+                                                  branch, head) \
+                     SELECT id, project_path, repo_path, workspace_path, \
+                            coalesce(?3, branch), ?4 \
+                     FROM sessions WHERE id = ?1 AND project_path = ?2 \
+                       AND NOT EXISTS (SELECT 1 FROM session_folders \
+                                       WHERE session_id = ?1 AND left_at IS NULL)",
+                    params![id, path, branch, head],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Session `id`'s folders, the current one first, then newest first:
+    /// at most `FOLDERS_SHOWN`.
+    pub fn folders_of(&self, id: &str) -> Result<Vec<FolderRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, repo_path, workspace_path, branch, head, entered_at, left_at, \
+                    left_why, by \
+             FROM session_folders WHERE session_id = ?1 \
+             ORDER BY left_at IS NOT NULL, id DESC LIMIT ?2",
         )?;
-        Ok(())
+        let rows = st.query_map(params![id, FOLDERS_SHOWN as i64], |r| {
+            Ok(FolderRow {
+                path: r.get(0)?,
+                repo_path: r.get(1)?,
+                workspace_path: r.get(2)?,
+                branch: r.get(3)?,
+                head: r.get(4)?,
+                from: r.get(5)?,
+                to: r.get(6)?,
+                why: r.get(7)?,
+                by: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_launch_spec(&self, id: &str, spec: &str) -> Result<()> {
@@ -2386,7 +2540,7 @@ mod tests {
     #[test]
     fn migrations_apply_and_tables_exist() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 14);
+        assert_eq!(db.schema_version().unwrap(), 15);
         for table in [
             "sessions",
             "tags",
@@ -2621,13 +2775,122 @@ mod tests {
         }
     }
 
+    fn place(path: &str) -> NewPlace<'_> {
+        NewPlace {
+            project_path: path,
+            branch: Some("b"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_session_keeps_the_folders_it_lived_in() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        // Its first folder, open, from its creation.
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(
+            (f[0].path.as_str(), f[0].from, f[0].to),
+            ("/tmp/p", Some(1000), None)
+        );
+        // A move closes it and opens the next.
+        db.set_place("s", &place("/tmp/q"), "moved", "hook", 2000)
+            .unwrap();
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(db.resolve_ref("s").unwrap().project_path, "/tmp/q");
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].path.as_str(), f[0].to), ("/tmp/q", None));
+        assert_eq!(
+            (
+                f[1].path.as_str(),
+                f[1].to,
+                f[1].why.as_deref(),
+                f[1].by.as_deref()
+            ),
+            ("/tmp/p", Some(2000), Some("moved"), Some("hook"))
+        );
+        // The head seen at a stop lands on the open row, only if it is
+        // still at that folder.
+        db.note_folder_head("s", "/tmp/q", Some("b2"), Some("abc"))
+            .unwrap();
+        db.note_folder_head("s", "/tmp/p", None, Some("zzz"))
+            .unwrap();
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(
+            (f[0].branch.as_deref(), f[0].head.as_deref()),
+            (Some("b2"), Some("abc"))
+        );
+        assert_eq!(f[1].head, None);
+        // Removed with its session.
+        db.delete_session("s").unwrap();
+        assert!(db.folders_of("s").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_session_from_before_the_history_gets_it_at_its_first_change() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        db.conn.execute("DELETE FROM session_folders", []).unwrap();
+        db.set_place("s", &place("/tmp/q"), "recreated", "user", 3000)
+            .unwrap();
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].from, Some(3000));
+        assert_eq!(
+            (f[1].path.as_str(), f[1].from, f[1].to),
+            ("/tmp/p", None, Some(3000))
+        );
+        // A stop with no rows at all: its open row, with no entry time.
+        mk(&db, "t", "t");
+        db.conn
+            .execute("DELETE FROM session_folders WHERE session_id = 't'", [])
+            .unwrap();
+        db.note_folder_head("t", "/tmp/p", None, Some("abc"))
+            .unwrap();
+        db.note_folder_head("t", "/tmp/p", None, Some("def"))
+            .unwrap();
+        let f = db.folders_of("t").unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(
+            (f[0].from, f[0].head.as_deref(), f[0].branch.as_deref()),
+            (None, Some("def"), None)
+        );
+    }
+
+    #[test]
+    fn folder_history_is_bounded_current_first() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        for i in 0..FOLDERS_SHOWN + 5 {
+            db.set_place("s", &place(&format!("/f/{i}")), "moved", "hook", i as i64)
+                .unwrap();
+        }
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(f.len(), FOLDERS_SHOWN);
+        assert_eq!(f[0].path, format!("/f/{}", FOLDERS_SHOWN + 4));
+        assert_eq!(f[0].to, None);
+        assert_eq!(f[1].path, format!("/f/{}", FOLDERS_SHOWN + 3));
+    }
+
+    #[test]
+    fn atomically_joins_an_outer_transaction() {
+        let db = Db::open_in_memory().unwrap();
+        let r: anyhow::Result<()> = db.atomically(|| {
+            db.atomically(|| db.kv_set("a", "1"))?;
+            anyhow::bail!("outer fails")
+        });
+        assert!(r.is_err());
+        assert_eq!(db.kv_get("a").unwrap(), None);
+    }
+
     #[test]
     fn migrate_is_idempotent_on_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         drop(Db::open(&path).unwrap());
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 14);
+        assert_eq!(db.schema_version().unwrap(), 15);
     }
 
     #[test]

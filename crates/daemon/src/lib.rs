@@ -2432,6 +2432,9 @@ mod tests {
         // One session's details may read a small unread transcript.
         let one = call("session.get", json!({"ref": "01a"})).await.unwrap();
         assert_eq!(one["usage"]["turns"], 2, "{one}");
+        // Its folders, the current one first; not on the list's rows.
+        assert_eq!(one["folders"][0]["to"], Value::Null, "{one}");
+        assert!(row("01a").get("folders").is_none(), "{v}");
         server.abort();
     }
 

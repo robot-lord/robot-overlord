@@ -372,23 +372,49 @@ pub fn missing_folder(s: &Session) -> Option<String> {
     })
 }
 
-/// Repoint session `id` (at `from` until now) at `place` and log it
-/// (`moved`: from, to, and `by`: hook, restart, user or overlord).
+/// Repoint session `id` (at `from` until now) at `place`, where its agent
+/// moved it, and log it (`moved`: from, to, `by`: hook, restart, user or
+/// overlord, and `why`: moved).
 pub fn apply(db: &Db, id: &str, from: &str, place: &Place, by: &str) -> Result<()> {
-    db.set_place(
-        id,
-        &place.project_path,
-        place.repo_path.as_deref(),
-        place.workspace_path.as_deref(),
-        place.branch.as_deref(),
-    )?;
-    db.insert_event(
-        id,
-        now_ms(),
-        "moved",
-        &json!({"from": from, "to": place.project_path, "by": by}).to_string(),
-    )?;
-    tracing::info!(session = %id, from, to = %place.project_path, by, "session moved");
+    apply_as(db, id, from, place, None, "moved", by)
+}
+
+/// `apply` with why it moved (`moved`, `recreated`: its worktree put back,
+/// `relocated`: its conversation copied to another folder) and the commit
+/// it starts at, when known. The folder history and the event in one
+/// transaction.
+pub fn apply_as(
+    db: &Db,
+    id: &str,
+    from: &str,
+    place: &Place,
+    head: Option<&str>,
+    why: &str,
+    by: &str,
+) -> Result<()> {
+    let ts = now_ms();
+    db.atomically(|| {
+        db.set_place(
+            id,
+            &rlord_core::db::NewPlace {
+                project_path: &place.project_path,
+                repo_path: place.repo_path.as_deref(),
+                workspace_path: place.workspace_path.as_deref(),
+                branch: place.branch.as_deref(),
+                head,
+            },
+            why,
+            by,
+            ts,
+        )?;
+        db.insert_event(
+            id,
+            ts,
+            "moved",
+            &json!({"from": from, "to": place.project_path, "by": by, "why": why}).to_string(),
+        )
+    })?;
+    tracing::info!(session = %id, from, to = %place.project_path, by, why, "session moved");
     Ok(())
 }
 
@@ -945,7 +971,7 @@ mod tests {
         assert_eq!(ev.kind, "moved");
         assert_eq!(
             ev.payload,
-            json!({"from": d.a, "to": d.b, "by": "overlord"})
+            json!({"from": d.a, "to": d.b, "by": "overlord", "why": "moved"})
         );
         // Nothing on disk and no path: refused.
         mk(&db, "n", "claude", Some("c-9"), &d.a, "");

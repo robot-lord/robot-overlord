@@ -1435,7 +1435,11 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
     // (Its forks: shown here, so read here, not on every lookup.)
     db.attach_forks(&mut s)?;
     let [s] = s;
-    Ok(serde_json::to_value(s)?)
+    // (Its folders, the current one first: here only, not on the list.)
+    let folders = db.folders_of(&s.id)?;
+    let mut v = serde_json::to_value(s)?;
+    v["folders"] = serde_json::to_value(folders)?;
+    Ok(v)
 }
 
 pub fn session_restart(db: &Db, params: &Value) -> Result<Value> {

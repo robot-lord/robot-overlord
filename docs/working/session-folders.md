@@ -2,9 +2,9 @@
 
 # Session folders: a session outlives its worktree; errors you can't miss
 
-Branch `session-folders`. Plan only so far: nothing is built. One PR,
-version 1.27.0 (a feature: minor bump from 1.26.2; take the next free
-minor if another open branch has claimed it).
+Branch `session-folders`. Being built (see "Progress" at the end). One
+PR, version 1.27.0 (a feature: minor bump from 1.26.2; take the next
+free minor if another open branch has claimed it).
 
 ## Why
 
@@ -538,7 +538,7 @@ overlord hand-off stand on their own.
 - Offering to remove the stale transcript copies left behind (never
   automatic).
 
-## G. Open questions for the user
+## G. Open questions for the user (answered: see "Decisions")
 
 1. **May rlord copy a Claude conversation into another project folder?**
    Relocating a Claude session to a different path means copying its
@@ -593,3 +593,39 @@ overlord hand-off stand on their own.
    backfill, following the no-install-migrations rule). The current
    folder is always known; older moves stay in the event log only.
    Recommendation: accept.
+
+## Decisions (the user's answers to G, 2026-12-14)
+
+1. Claude relocation to another path: **yes, copy-only** (transcript
+   `<id>.jsonl` and the `<id>/` side directory into the new folder's
+   project directory). The original is never deleted or edited.
+   Same-path recreate stays the default and touches no agent storage.
+2. Enter on a session whose folder is gone (branch exists): **open the
+   modal with Recreate preselected** (Enter twice). No silent recreate.
+3. A running session whose worktree is removed: **mark the row and list it
+   in `attention` only**. No unprompted modal, no stop, no automatic
+   overlord message.
+4. Branch gone too: the default is **a new worktree at the same path and
+   branch name** from the recorded commit or the base; the hint suggests
+   Archive when merged; never archive by default.
+5. **A modal for any failed user-requested action** (open, restart, stop,
+   archive, fork, move...). Hints and successes stay on `status_line`;
+   errors a form already shows inline stay there.
+6. "Ask the overlord": **send at once** and switch to the overlord.
+7. OpenCode: **same-path recovery only**; the refusal says so.
+8. **No backfill** of folder history for existing sessions.
+
+Implementation decisions:
+
+- `Db::atomically` joins an outer transaction when one is open (it was
+  documented as not re-entrant), so `insert_session`, `set_place` and
+  `moves::apply_as` can each be atomic and still nest.
+- A session made before the history gets its open row at its first stop
+  (`Db::note_folder_head`, `entered_at` NULL) as well as at its first
+  move: that is recording the current folder, not a backfill, and it
+  gives a later recovery the commit to start from.
+
+## Progress
+
+- [x] 1. History table (`0015_session_folders.sql`, `Db::set_place` /
+  `note_folder_head` / `folders_of`, `folders` on `session.get`).
