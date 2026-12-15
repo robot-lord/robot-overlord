@@ -262,30 +262,22 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
         p["tag"] = json!(tag);
         p
     });
-    let queued = match queue_then(d, &s, part.as_ref()) {
+    let mine = part.is_some().then_some(tag.as_str());
+    let asked = queue_then(d, &s, part.as_ref()).and_then(|queued| {
+        start(d, &s, route)?;
+        Ok(queued)
+    });
+    let queued = match asked {
         Ok(queued) => queued,
         Err(e) => {
-            // Nothing queued, nothing asked: the record goes.
-            let undo = abandon(&d.db(), &s.id);
+            // Not asked: the record goes, and the `then` this call
+            // queued, if it is there (a queue that failed after writing
+            // it too).
+            let undo = take_back(d, &s.id, mine);
             d.changed();
             return Err(not_asked(e, &s, undo));
         }
     };
-    if let Err(e) = start(d, &s, route) {
-        // Not asked: the record goes, and the `then` this call queued.
-        let undo = abandon(&d.db(), &s.id).and_then(|()| match queued {
-            Some(_) => send::unqueue(
-                &d.db(),
-                &s.id,
-                &tag,
-                "the compaction it was to follow wasn't started",
-            )
-            .map(drop),
-            None => Ok(()),
-        });
-        d.changed();
-        return Err(not_asked(e, &s, undo));
-    }
     // Asked: whatever fails now, the answer is that it is compacting.
     let logged = d.db().insert_event(
         &s.id,
@@ -299,6 +291,24 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
     });
     d.changed();
     Ok(answer(&s, route.name(), before, queued, warning))
+}
+
+/// Take back a request whose agent wasn't asked: its record, and the
+/// message tagged `tag` (its `then`), if it is there. Both are tried.
+fn take_back(d: &Daemon, id: &str, tag: Option<&str>) -> Result<()> {
+    let db = d.db();
+    let record = abandon(&db, id);
+    let then = match tag {
+        Some(tag) => send::unqueue(
+            &db,
+            id,
+            tag,
+            "the compaction it was to follow wasn't started",
+        )
+        .map(drop),
+        None => Ok(()),
+    };
+    record.and(then)
 }
 
 /// The error for a request whose agent wasn't asked (`undo`: taking back
@@ -1137,6 +1147,43 @@ mod tests {
         assert!(!screen().contains("and the footer"));
         assert!(!d.db().kv_map(send::PENDING_KEY).unwrap().is_empty());
 
+        tmux::kill_session("rlord_c1").unwrap();
+        tx(&["kill-server"]);
+    }
+
+    /// Asking the agent fails after the record and `then` went in (an
+    /// OpenCode session whose own id isn't known yet: refused before any
+    /// server is touched): both are taken back, only this request's
+    /// `then` (an earlier message with the same words stays), and nothing
+    /// hangs on the DB. Gated: `RLORD_TMUX_TESTS=1 cargo test`.
+    #[test]
+    fn a_start_that_fails_takes_back_its_then() {
+        use rlord_core::tmux;
+        if std::env::var("RLORD_TMUX_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        // Safety: test process only; the daemon never sets this.
+        std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-compact");
+        let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
+        tx(&["kill-server"]);
+        tmux::new_session("rlord_c1", "/tmp", "stty -echo; exec cat").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let d = daemon("opencode", "", Status::Idle);
+        let earlier = json!({"text": "and the footer", "context": null});
+        send::queue(&d.db(), "c1", &earlier).unwrap();
+        let e = compact(&d, &json!({"ref": "c1", "then": "and the footer"})).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("not compacted") && e.contains("isn't known"),
+            "{e}"
+        );
+        assert!(!running(&d.db(), "c1").unwrap());
+        assert_eq!(send::pending_parts(&d.db(), "c1").unwrap(), vec![earlier]);
+        let events = d.db().list_events("c1", 20).unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "message_dropped"),
+            "{events:?}"
+        );
         tmux::kill_session("rlord_c1").unwrap();
         tx(&["kill-server"]);
     }

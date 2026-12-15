@@ -2341,8 +2341,13 @@ fn hook_emit_in(
                     crate::compact::failed(db, &s.id, &why, now).map(drop)
                 }
                 // Claude went on without ending it (Esc, or it failed):
-                // it reports no prompt for `/compact` itself.
-                "UserPromptSubmit" | "Stop" | "StopFailure" if live && agent == Agent::Claude => {
+                // it reports no prompt for `/compact` itself. (Not a
+                // prompt from a background task finishing.)
+                "UserPromptSubmit" | "Stop" | "StopFailure"
+                    if live
+                        && agent == Agent::Claude
+                        && !(event == "UserPromptSubmit" && payload["prompt_wake"] == true) =>
+                {
                     crate::compact::moved_on(db, &s.id, event, now).map(drop)
                 }
                 _ => Ok(()),

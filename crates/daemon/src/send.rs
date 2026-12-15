@@ -408,11 +408,18 @@ pub fn type_into(
         How::Keys => tmux::send_text(pane, text),
         _ => tmux::paste(pane, text),
     };
+    let typed_in = put.is_ok();
     let pasted = put.and_then(|()| {
         std::thread::sleep(Duration::from_millis(150));
         tmux::send_keys(pane, &["Enter"])
     });
     if let Err(e) = pasted {
+        if typed_in && checks.how == How::Keys {
+            // The keys went in but not the Enter: not left there as a
+            // draft (one backspace per character; the box was empty).
+            let n = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            let _ = tmux::send_key_repeat(pane, n, "BSpace", false);
+        }
         drop(typed);
         unmark();
         if stash.is_some() {
@@ -1932,8 +1939,6 @@ mod tests {
         assert_eq!(dropped_kind(FIRST_KEY), "first_prompt_dropped");
     }
 
-    /// Messages framed by code: the user's words, then the overlord's
-    /// background, labelled; several waiting ones as one.
     /// `then` queued for a compaction that then didn't start is taken
     /// back by its tag: never an earlier message with the same words, and
     /// its drop logged.
@@ -2026,6 +2031,8 @@ mod tests {
             .any(|p| p["from"] == "overlord" && p.get("by").is_none()));
     }
 
+    /// Messages framed by code: the user's words, then the overlord's
+    /// background, labelled; several waiting ones as one.
     #[test]
     fn messages_are_framed_and_add_up() {
         let one = framed(&[json!({"text": "fix the footer", "context": "web/footer.tsx"})]);

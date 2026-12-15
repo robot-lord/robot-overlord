@@ -47,6 +47,15 @@ back"). The full working doc is in git history
   logged `compact_failed` (messages go either way).
 - **OpenCode's `reason`** on `session.compaction.*` (`"auto"` /
   `"manual"`) comes from the 2.2.7 binary's schema, not a live event.
+- **Review follow-ups (PR #113, round 3), not done:**
+  - A shared `send::part_from(params)` helper: `compact`'s `then` +
+    `context` part is built and length-checked by hand, as `send` does
+    for its message.
+  - Redundant checks and round trips under the session lock: `not_now`
+    runs twice (before and under the lock), and the `How::Look` pass
+    repeats what the typed route's own `type_checked` checks right
+    after (a second capture, `busy_for_send`'s Codex socket call, the
+    pane-pid read). Trim once it is clear which can go.
 - **Mid-turn compaction**: refused today (the overlord sends the work
   with `send_to_session when_idle`). Queuing the compaction itself until
   the turn ends would need an order between it and messages already

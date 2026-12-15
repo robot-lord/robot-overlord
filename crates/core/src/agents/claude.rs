@@ -477,13 +477,6 @@ pub(crate) fn usage_limit(v: &Value) -> Option<(i64, String)> {
 /// highlighted one (`❯ 1. Yes`), in place of the input box at the bottom,
 /// and Enter picks it.
 ///
-/// Whether the screen shows Claude Code compacting (its spinner line,
-/// `✶ Compacting conversation… (2s · ↓ 129 tokens)` on 2.1.348, drawn
-/// above the input box, which stays up meanwhile).
-pub fn compacting_shown(screen: &str) -> bool {
-    super::bottom_lines(screen, 12).any(|l| l.contains("Compacting conversation"))
-}
-
 /// Claude draws its input box with the same mark (`❯ ` between two `─`
 /// rules), and earlier prompts in the history as `❯ <text>`. So only the
 /// lowest `❯` line in the bottom of the screen counts (higher ones are
@@ -555,6 +548,22 @@ pub fn input_box(screen: &str) -> Option<InputBox> {
         input,
         bottom,
     })
+}
+
+/// How far above its input box Claude Code's status lines are looked for.
+const ABOVE_BOX: usize = 40;
+
+/// Whether the screen shows Claude Code compacting: its spinner line
+/// (`✶ Compacting conversation… (2s · ↓ 129 tokens)` on 2.1.348), drawn
+/// somewhere above the input box (which stays up meanwhile), with other
+/// lines (hooks' output, hints) between them. Looked for in the
+/// `ABOVE_BOX` lines above the box (no box found: the screen's bottom).
+pub fn compacting_shown(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let end = input_box(screen).map_or(lines.len(), |b| b.top);
+    lines[end.saturating_sub(ABOVE_BOX)..end]
+        .iter()
+        .any(|l| l.contains("Compacting conversation"))
 }
 
 // ---- archive summaries ----
@@ -894,6 +903,15 @@ mod tests {
         );
         assert!(compacting_shown(&screen));
         assert!(!dialog_shown(&screen));
+        // Hooks' output between the spinner and the box: still seen.
+        let hooks = "     PreCompact [rlord hook emit claude] completed successfully\n".repeat(15);
+        let screen = format!(
+            "⏺ Hi.\n✶ Compacting conversation… (9s)\n{hooks}\n{rule}\n❯ \n{rule}\n  Opus 5.5\n"
+        );
+        assert!(compacting_shown(&screen));
+        // Only above the box: the same words typed in it aren't it.
+        let typed = format!("⏺ Hi.\n\n{rule}\n❯ Compacting conversation\n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&typed));
         let done = format!("⏺ Hi.\n\n{rule}\n❯ \n{rule}\n  Opus 5.5\n");
         assert!(!compacting_shown(&done));
     }

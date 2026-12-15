@@ -1855,6 +1855,7 @@ including when the active one hits a usage limit.
   the overlord never types into a pane, so rlord does it the agent's own
   way: Claude Code, and Codex in its pane, get `/compact` typed at the
   idle prompt as keys, then Enter (`send::type_checked`, `How::Keys`;
+  keys in but Enter failed: backspaced out, not left as a draft;
   marked `own::Source::Compact`, a marker matched only by that text for
   a minute; a Claude draft is never stashed for it, no turn follows to
   restore it); Codex on its background server gets
