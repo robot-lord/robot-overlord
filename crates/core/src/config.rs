@@ -1131,11 +1131,17 @@ pub fn edit_config_at<T>(
 }
 
 /// Where the writers' lock for the config file at `path` lives: rlord's
-/// runtime folder, named by a hash of the file's real path (a symlinked
-/// config, from a dotfiles repo, is the file it points to), so every
-/// writer of that file shares it and nothing is added beside the file.
+/// runtime folder, named by a hash of the path with its folder resolved
+/// (the same before and after the file exists, so the first write and the
+/// next share it), so every writer of that file shares it and nothing is
+/// added beside the file (a dotfiles repo's, through a symlink).
 pub fn config_lock_path(path: &std::path::Path) -> std::path::PathBuf {
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
+            .map(|d| d.join(name))
+            .unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    };
     // FNV-1a, 64 bits: the same in every build (the list and the daemon
     // must agree).
     let h = real
@@ -1184,13 +1190,18 @@ fn write_config(path: &std::path::Path, out: &str) -> Result<()> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("toml.{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, out)?;
-    // Keep the file's own permissions (a 0600 config stays 0600).
-    if let Ok(m) = std::fs::metadata(&path) {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    let written = std::fs::write(&tmp, out).and_then(|()| {
+        // Keep the file's own permissions (a 0600 config stays 0600).
+        if let Ok(m) = std::fs::metadata(&path) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        std::fs::rename(&tmp, &path)
+    });
+    if written.is_err() {
+        // (No tmp file left behind by a write that failed.)
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    written.with_context(|| format!("writing {}", path.display()))
 }
 
 /// `text` with the overlord's agent, model and effort set, and the old
@@ -1639,14 +1650,27 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["config.toml"], "nothing beside the file");
-        // The lock is in rlord's runtime folder, one per real file: a
-        // symlink to the config shares its lock.
+        // The lock is in rlord's runtime folder, one per file, the same
+        // before the file exists and through a symlinked folder.
         let lock = config_lock_path(&path);
         assert!(lock.starts_with(paths::runtime_dir()), "{}", lock.display());
-        let link = dir.path().join("link.toml");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert_eq!(config_lock_path(&link), lock);
+        let fresh = dir.path().join("fresh.toml");
+        let before = config_lock_path(&fresh);
+        std::fs::write(&fresh, "").unwrap();
+        assert_eq!(config_lock_path(&fresh), before);
+        let linked = tempfile::tempdir().unwrap();
+        let link = linked.path().join("cfg");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert_eq!(config_lock_path(&link.join("config.toml")), lock);
         assert_ne!(config_lock_path(&dir.path().join("other.toml")), lock);
+        // A write that fails leaves no tmp file.
+        let ro = dir.path().join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        let target = ro.join("config.toml");
+        std::fs::create_dir(&target).unwrap(); // (a folder: rename fails)
+        assert!(write_config(&target, "x = 1").is_err());
+        let left: Vec<_> = std::fs::read_dir(&ro).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the folder");
     }
 
     /// `rlord config init` writes the template under the same lock, and

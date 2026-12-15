@@ -14,10 +14,13 @@ a user meets today.
 - **`daemon/src/setup.rs` `apply`**: its comment on the reload after the
   write under `config_lock` says less than the code does; reword it.
 - **Two word-wrap helpers**: `tui/src/dividers.rs` `wrap` and
-  `tui/src/notice.rs`'s wrapping do the same job; keep one.
-- **Row-step math repeated**: the dialogs' "next/previous row, wrapping"
-  arithmetic is written out in several key handlers; a shared
-  `wrap_step` would do.
+  `tui/src/notice.rs`'s `wrap` do the same job; the dialog should reuse
+  `notice::wrap`.
+- **Row-step math repeated**: the dividers dialog's "next/previous row,
+  wrapping" arithmetic is written out in several key handlers; reuse the
+  list's `wrap_step` (`tui/src/lib.rs`) instead.
+- **`normalized_ages` / `normalized_fulls`** (`core/src/dividers.rs`) are
+  the same function for two element types; one generic helper would do.
 - **`App::list_sort` per frame**: computed about three times per draw
   (list, toolbar, dividers); cheap, but could be once per frame.
 - **`daemon/src/ui.rs` `dividers_at`** builds its `DividerEdit` twice

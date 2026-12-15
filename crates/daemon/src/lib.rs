@@ -64,6 +64,12 @@ struct NavState {
     said: Vec<String>,
 }
 
+/// A config file as last read: its path, and its mtime and size then.
+pub(crate) type ConfigStamp = (
+    std::path::PathBuf,
+    Option<(Option<std::time::SystemTime>, u64)>,
+);
+
 pub struct Daemon {
     db: Mutex<Db>,
     /// The user's config; `config.reload` swaps it after the key screen
@@ -74,6 +80,9 @@ pub struct Daemon {
     /// memory follows the file. (The file itself is locked across
     /// processes by `config::edit_config_at`.)
     config_write: Mutex<()>,
+    /// config.toml as the dividers' reads last loaded it (path, mtime and
+    /// size): unchanged, it isn't read again (`ui::dividers_now`).
+    pub(crate) config_seen: Mutex<Option<ConfigStamp>>,
     /// The repo finder's background disk scan (`repo_scan.rs`).
     repo_scan: repo_scan::Scanner,
     /// Sessions' look-up calls, rate-limited (`session_tools`).
@@ -150,6 +159,7 @@ impl Daemon {
             db: Mutex::new(db),
             config: std::sync::RwLock::new(Arc::new(config)),
             config_write: Mutex::new(()),
+            config_seen: Mutex::new(None),
             repo_scan: repo_scan::Scanner::default(),
             session_calls: session_tools::Limiter::default(),
             latest: Default::default(),

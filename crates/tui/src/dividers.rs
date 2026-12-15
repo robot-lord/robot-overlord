@@ -180,7 +180,7 @@ impl DividerDialog {
             self.error = Some(format!("{t} is set already"));
             return Change::None;
         }
-        self.adding = None;
+        // (The add line stays, text and pick, until the save works.)
         self.with(t)
     }
 
@@ -297,7 +297,9 @@ impl DividerDialog {
             Click::Preset(i) => match self.presets().get(i) {
                 Some(p) => {
                     let t = self.parse(p).expect("preset");
-                    self.adding = None;
+                    if let Some(a) = &mut self.adding {
+                        a.preset = i;
+                    }
                     self.with(t)
                 }
                 None => Change::None,
@@ -461,6 +463,8 @@ impl App {
             Click::Open if !right => self.open_dividers(),
             Click::Line => self.open_dividers(),
             Click::Open => {}
+            // (A right-click in the dialog changes nothing.)
+            _ if right => {}
             c => match std::mem::replace(&mut self.mode, Mode::Normal) {
                 Mode::Dividers(mut d) => {
                     let ch = d.click(c);
@@ -475,6 +479,7 @@ impl App {
     /// Save a change (`list.dividers`): applied once the daemon has
     /// written it, else the dialog says why.
     fn save_dividers(&mut self, d: &mut DividerDialog, ch: Change) {
+        let was_add = matches!(ch, Change::Add(..));
         let params = match ch {
             Change::None | Change::Close => return,
             Change::Enabled(on) => json!({"enabled": on}),
@@ -486,6 +491,10 @@ impl App {
             .and_then(|v| Ok(serde_json::from_value::<DividerConfig>(v)?))
         {
             Ok(cfg) => {
+                // Saved: the add line has done its job.
+                if was_add {
+                    d.adding = None;
+                }
                 d.saved(cfg.clone());
                 self.config.list.dividers = cfg;
                 self.dirty = true;
@@ -1284,6 +1293,39 @@ mod tests {
         assert!(app.reverse, "flipped, not switched");
         // The toolbar says what the list is sorted by.
         assert!(find(&drawn(&mut app), "⇅ created ▲").is_some());
+    }
+
+    /// A save that fails keeps the add line as it was (to try again);
+    /// one that works closes it. A right-click in the dialog does nothing.
+    #[test]
+    fn the_add_line_stays_until_saved() {
+        let mut app = timed(&[1, 30]);
+        app.rpc
+            .failures
+            .insert("list.dividers".into(), ("can't write".into(), None));
+        app.open_dividers();
+        press(&mut app, KeyCode::Char('+'));
+        for c in "90m".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        let d = dialog(&app);
+        assert!(d.error.as_deref().unwrap().contains("not saved"));
+        assert_eq!(d.adding.as_ref().unwrap().text, "90m");
+        app.rpc.failures.clear();
+        app.rpc.answers.insert(
+            "list.dividers".into(),
+            json!({"enabled": true, "activity": ["90m", "24h", "1w"], "user": [],
+                   "state": [], "created": [], "usage": []}),
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(dialog(&app).adding.is_none());
+        // A right-click on the switch: nothing sent, nothing changed.
+        let rows = drawn(&mut app);
+        let n = calls(&app).len();
+        click(&mut app, at(&rows, " off "), true);
+        assert_eq!(calls(&app).len(), n);
+        assert!(app.config.list.dividers.enabled);
     }
 
     /// `+` on the switch row adds nothing (no add line there).

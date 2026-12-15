@@ -134,7 +134,7 @@ pub fn state(d: &Daemon) -> Result<Value> {
         "overlord_overlay_open": d.overlay.lock().expect("ui mutex").is_some(),
         "current_view": normalize_view(&d.ui_view.lock().expect("ui mutex")),
         "default_view": default_view(d)?,
-        "list_dividers": dividers_view(&dividers_now(d, &rlord_core::paths::config_path())?),
+        "list_dividers": dividers_view(&dividers_now(d, &rlord_core::paths::config_path())),
     }))
 }
 
@@ -202,7 +202,7 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         if sort.is_some() {
             bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
         }
-        return Ok(serde_json::to_value(dividers_now(d, path)?)?);
+        return Ok(serde_json::to_value(dividers_now(d, path))?);
     }
     // Read, edit, write, swap and push in one go: another writer waits.
     let _write = d.config_lock();
@@ -215,14 +215,34 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
 
 /// The dividers as config.toml has them now (another process may have
 /// written it since the daemon last read it): read under the writers' lock
-/// and taken into the daemon's config.
-fn dividers_now(d: &Daemon, path: &std::path::Path) -> Result<rlord_core::dividers::DividerConfig> {
+/// when the file changed (its mtime and size) since the last read, taken
+/// into the daemon's config and pushed to the lists that are up. A file
+/// that doesn't load leaves the daemon's copy as it is (said in the log).
+fn dividers_now(d: &Daemon, path: &std::path::Path) -> rlord_core::dividers::DividerConfig {
     let _write = d.config_lock();
-    let now = rlord_core::config::Config::load_at(path)?.list.dividers;
-    if d.config().list.dividers != now {
-        d.update_config(|c| c.list.dividers = now.clone());
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let mut seen = d.config_seen.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (path.to_path_buf(), stamp);
+    if stamp.is_some() && seen.as_ref() == Some(&key) {
+        return d.config().list.dividers.clone();
     }
-    Ok(now)
+    match rlord_core::config::Config::load_at(path) {
+        Ok(c) => {
+            *seen = Some(key);
+            let now = c.list.dividers;
+            if d.config().list.dividers != now {
+                d.update_config(|c| c.list.dividers = now.clone());
+                d.ui_push(json!({"cmd": "list_dividers", "dividers": now}));
+            }
+            now
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "config.toml doesn't load: the dividers as last read");
+            d.config().list.dividers.clone()
+        }
+    }
 }
 
 /// The list's dividers as the overlord reads them: by the sort names its
@@ -1016,8 +1036,9 @@ mod divider_tests {
         let mut rx = d.notify.subscribe();
         let read = dividers_at(&d, &json!({}), &path).unwrap();
         assert_eq!(read["activity"], json!(["24h", "1w"]));
-        // A read is from the file: another process's write shows, and is
-        // taken into the daemon's config.
+        assert!(rx.try_recv().is_err(), "an unchanged read pushes nothing");
+        // A read is from the file: another process's write shows, is
+        // taken into the daemon's config and pushed to the lists.
         std::fs::write(
             &path,
             "theme = \"nord\" # mine\n[list.dividers]\nstate = [\"2h\"]\n",
@@ -1026,9 +1047,19 @@ mod divider_tests {
         let read = dividers_at(&d, &json!({}), &path).unwrap();
         assert_eq!(read["state"], json!(["2h"]));
         assert_eq!(d.config().list.dividers.state.len(), 1);
+        let push: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(push["cmd"]["dividers"]["state"], json!(["2h"]));
+        // Unchanged since: not read again, nothing pushed.
+        dividers_at(&d, &json!({}), &path).unwrap();
+        assert!(rx.try_recv().is_err());
+        // A file that doesn't load: the copy as it was, no error.
+        std::fs::write(&path, "[list.dividers]\nstate = [\"soon\"]\n").unwrap();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["state"], json!(["2h"]));
+        // Back as it was (pushed too).
         std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
         dividers_at(&d, &json!({}), &path).unwrap();
-        assert!(rx.try_recv().is_err(), "a read pushes nothing");
+        assert!(rx.try_recv().is_ok());
         let v = dividers_at(
             &d,
             &json!({"sort": "updated", "thresholds": ["3d", "24h"]}),

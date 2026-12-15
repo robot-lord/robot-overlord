@@ -103,9 +103,9 @@ session.
   older than a time ("older than 24 hours"), per time sort (updated,
   user, state, created), or, for usage, less full than a context %
   ("70%"; drawn only while the Usage column shows context). "Split at
-  yesterday" is `add: ["24h"]` on the sort the user means (updated if
-  unsaid); prefer `add`/`remove` to passing the whole list. Saved to
-  their config and shown at once; change them only when asked.
+  yesterday" is a line at 24h on the sort the user means (updated if
+  unsaid). Saved to their config and shown at once; change them only
+  when asked.
 - `find_repos` — locate git repos to launch into. Still `scanning` after one more try: go with what you have or ask the user for the path. `skipped` lists folders the scan stays out of (a macOS privacy prompt, another disk): a repo in one is reached by its path, so ask for it. Never tell the user to grant access.
 - `repo_latest` — the latest committed code of a repo, in a read-only
   folder rlord keeps up to date. See "Reading a repo".

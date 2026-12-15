@@ -2196,16 +2196,19 @@ Every writer of config.toml, in the daemon, the list (the key screen,
 the overlord setup dialog) or `rlord config init`, goes through
 `config::edit_config_at`: it holds an exclusive `flock` from the read to
 the rename, on a lock file in rlord's runtime folder named by a hash of
-the file's real path (`config_lock_path`: a symlinked config from a
-dotfiles repo shares one lock and gets nothing added beside it), so two
+the path with its folder resolved (`config_lock_path`: the same before
+and after the file exists; nothing is added beside a dotfiles repo's
+file), so two
 writers in any process never lose each other's change; `write_config`
 gives each write a tmp file of its own. In the daemon,
 `Daemon::config_lock` is held around that and the swap and push after it
 (dividers, auto-resume, setup, `config.reload`'s read and swap), so the
 config in memory follows the file. Reads of the dividers (the no-argument
 `set_list_dividers`, `get_ui_state`) come from the file under that lock
-too, and update the daemon's copy; their lists are normalized as they
-load (sorted, one per value).
+too, re-read only when its mtime or size changed: a change found updates
+the daemon's copy and is pushed to the lists that are up, and a file
+that doesn't load leaves the copy as it was. The lists are normalized as
+they load (sorted, one per value).
 
 ### The update check (`daemon/src/update_check.rs`)
 
