@@ -257,6 +257,14 @@ struct App {
     /// What the Usage column shows (and the usage sort sorts by).
     usage: UsageMetric,
     filter: String,
+    /// The view's own query under what the user searches: the default
+    /// view's, or the last one the overlord set (`apply_view`); empty once
+    /// the user clears the filter. Entering a session goes back to it
+    /// (`entered`).
+    base_filter: String,
+    /// The description being edited had line breaks: the one-row editor
+    /// shows them as spaces (this text). Saved only if edited.
+    describe_joined: Option<String>,
     mode: Mode,
     preview: Preview,
     preview_text: String,
@@ -413,7 +421,7 @@ struct App {
     preview_scroll: usize,
     preview_scroll_max: std::cell::Cell<usize>,
     preview_len: usize,
-    /// The newest rlord release the daemon's daily check found
+    /// The newest rlord release the daemon's check found
     /// (`update.status`), and when it was last asked: the header says
     /// when it's newer than this TUI.
     update_latest: Option<String>,
@@ -442,6 +450,8 @@ impl App {
             sort: SortMode::Activity,
             reverse: false,
             filter: String::new(),
+            base_filter: String::new(),
+            describe_joined: None,
             mode: Mode::Normal,
             preview: Preview::Pane,
             preview_text: String::new(),
@@ -1353,7 +1363,10 @@ impl App {
             }
             Action::Describe => {
                 if let Some(s) = self.selected() {
-                    let cur = s["description"].as_str().unwrap_or("").to_string();
+                    let (cur, joined) =
+                        one_line_description(s["description"].as_str().unwrap_or(""));
+                    // (With line breaks, saved only if edited: `describe_joined`.)
+                    self.describe_joined = joined.then(|| cur.clone());
                     self.mode = Mode::Describe(cur);
                 }
             }
@@ -1372,11 +1385,11 @@ impl App {
             Action::Cancel => match self.esc_target() {
                 groups::EscTarget::Conversation => self.show_conversation(0),
                 groups::EscTarget::Filter => {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.dirty = true;
                 }
                 groups::EscTarget::LeaveArchived => {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.do_action(Action::ToggleArchived, terminal)?;
                 }
                 // GroupList: `handle_groups_key` took it already.
@@ -1435,7 +1448,7 @@ impl App {
         match code {
             KeyCode::Esc => {
                 if kind == InputKind::Filter {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.dirty = true;
                 }
             }
@@ -1500,6 +1513,9 @@ impl App {
                         self.dirty = true;
                     }
                 }
+                // Its line breaks shown as spaces, and not edited: kept
+                // as it was.
+                InputKind::Describe if self.describe_unchanged(&buf) => {}
                 InputKind::Describe => {
                     if let Some(id) = self.selected_id() {
                         if self
@@ -1673,18 +1689,32 @@ impl App {
     }
 
     /// A session is being entered from the list (Enter, a digit, a click,
-    /// a recovery): the search is done with. Its query (the whole search
-    /// box, typed filters such as `tag:` included, which are one string)
-    /// is cleared, so coming back shows the whole list, with the session
+    /// a recovery): the user's search is done with. What they typed with
+    /// `/` (still typing, or kept with Tab) goes; the filter is back to the
+    /// view's own (`base_filter`: the default view's or the overlord's
+    /// query, else none), so coming back shows that list, with the session
     /// entered still selected (`pending_select`, applied at the refresh).
     /// Tab, sort, group and the archived view stay.
     pub(crate) fn entered(&mut self, id: Option<&str>) {
-        if self.filter.is_empty() {
+        if self.filter == self.base_filter {
             return;
         }
-        self.filter.clear();
+        self.filter = self.base_filter.clone();
         self.pending_select = id.map(str::to_string);
         self.dirty = true;
+    }
+
+    /// Enter in the description editor: whether the text is the one it
+    /// opened with, line breaks shown as spaces (`describe_joined`), so
+    /// the description is kept as it was rather than saved without them.
+    fn describe_unchanged(&mut self, buf: &str) -> bool {
+        self.describe_joined.take().is_some_and(|j| j == buf)
+    }
+
+    /// The user cleared the filter (`esc`): the view's query goes too.
+    fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.base_filter.clear();
     }
 
     /// Leave the TUI, hand the terminal to tmux, come back when it detaches.
@@ -2787,14 +2817,20 @@ impl App {
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
-        use unicode_width::UnicodeWidthStr;
         let prompt = match &self.mode {
             Mode::Normal => None,
             Mode::Filter(b) => Some(format!(
-                "search: {b}▏   (enter: jump · tab: keep filter · esc: clear · status:needs|turn|bg|working|limited|error · tag: · proj:)"
+                "search: {b}▏   (enter: jump · tab: keep till a session opens · esc: clear · status:needs|turn|bg|working|limited|error · tag: · proj:)"
             )),
             Mode::Rename(b) => Some(format!("rename: {b}▏")),
-            Mode::Describe(b) => Some(format!("description: {b}▏   (enter: save · esc: cancel)")),
+            Mode::Describe(b) => Some(format!(
+                "description: {b}▏   (enter: save{} · esc: cancel)",
+                if self.describe_joined.is_some() {
+                    ", its line breaks as spaces"
+                } else {
+                    ""
+                }
+            )),
             Mode::Tags(_) => Some("tags — see dialog".to_string()),
             Mode::RenameGroup(b) => Some(format!(
                 "rename group (on every session): #{b}▏   (enter: save · esc: cancel)"
@@ -2851,19 +2887,12 @@ impl App {
                 Some(i) => (&rest[..i], &rest[i..]),
                 None => (rest, ""),
             };
-            // A long entry (a paragraph of description) on one row: the
-            // hints go first, then its start, so the end being typed
-            // stays in view.
             let room = (line1_area.width as usize).saturating_sub(if label.is_empty() {
                 0
             } else {
                 label.chars().count() + 3
             });
-            let (text, hints) = if text.width() + hints.width() <= room {
-                (text.to_string(), hints)
-            } else {
-                (input_tail(text, room), "")
-            };
+            let (text, hints) = footer_input(text, hints, room);
             let mut spans = Vec::new();
             if !label.is_empty() {
                 spans.push(Span::styled(
@@ -3127,6 +3156,30 @@ fn input_tail(text: &str, room: usize) -> String {
         tail.push(c);
     }
     std::iter::once('…').chain(tail.into_iter().rev()).collect()
+}
+
+/// A description as the one-row editor (`D`) holds it: its lines joined
+/// with spaces, and whether it had line breaks to join.
+fn one_line_description(desc: &str) -> (String, bool) {
+    let lines: Vec<&str> = desc
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (lines.join(" "), desc.trim().contains('\n'))
+}
+
+/// A one-row input's text and hints in `room` columns: the hints follow
+/// the text and are cut at the edge (the row clips them); only when the
+/// text itself needs the room do they go, and the text shows its end
+/// (`input_tail`), where the cursor is.
+fn footer_input<'a>(text: &str, hints: &'a str, room: usize) -> (String, &'a str) {
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= room {
+        (text.to_string(), hints)
+    } else {
+        (input_tail(text, room), "")
+    }
 }
 
 /// The details pane's forks line for row `s`: the names when loaded for it
@@ -3607,7 +3660,8 @@ fn is_overlord_role(s: &Value) -> bool {
     rlord_daemon::overlord::is_overlord_role(s["role"].as_str().unwrap_or(""))
 }
 
-/// Between two asks for the newest release (the daemon checks daily).
+/// Between two asks for the newest release (the daemon checks every four
+/// hours).
 const UPDATE_ASK: Duration = Duration::from_secs(10 * 60);
 
 /// How long the highlight must rest before its preview loads.
@@ -4413,6 +4467,72 @@ mod tests {
         app2.entered(Some("01b"));
         assert_eq!(app2.pending_select, None);
         assert!(app2.filter.is_empty());
+
+        // A view (the default one, or one the overlord set): entering a
+        // session goes back to its query, not to nothing; only what the
+        // user typed on top goes.
+        app2.apply_view(&json!({"query": "tag:infra"}));
+        assert_eq!(app2.filter, "tag:infra");
+        app2.entered(Some("01b"));
+        assert_eq!(app2.filter, "tag:infra", "the view stays");
+        assert_eq!(app2.pending_select, None, "nothing to undo");
+        app2.filter = "tag:infra terraform".into();
+        app2.entered(Some("01c"));
+        assert_eq!(app2.filter, "tag:infra");
+        assert_eq!(app2.pending_select.as_deref(), Some("01c"));
+        // The user cleared the filter (esc): the view's query is gone too.
+        app2.clear_filter();
+        app2.filter = "billing".into();
+        app2.entered(Some("01d"));
+        assert!(app2.filter.is_empty());
+    }
+
+    /// The one-row description editor shows line breaks as spaces, says
+    /// so, and keeps the original when the user saves it unedited.
+    #[test]
+    fn a_multi_line_description_in_the_one_row_editor() {
+        assert_eq!(
+            one_line_description("Fixing it.\n\nNext: CI.\n"),
+            ("Fixing it. Next: CI.".to_string(), true)
+        );
+        assert_eq!(
+            one_line_description("One line."),
+            ("One line.".to_string(), false)
+        );
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.describe_joined = Some("Fixing it. Next: CI.".into());
+        app.mode = Mode::Describe("Fixing it. Next: CI.".into());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 4)).unwrap();
+        term.draw(|f| app.draw_footer(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let row: String = (0..140).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(row.contains("its line breaks as spaces"), "{row}");
+        // Saved unedited: kept as it was (not sent).
+        assert!(app.describe_unchanged("Fixing it. Next: CI."));
+        assert!(app.describe_joined.is_none(), "used once");
+        app.describe_joined = Some("Fixing it. Next: CI.".into());
+        assert!(!app.describe_unchanged("Fixing it. Next: CI and docs."));
+        // A one-line description is saved as typed.
+        assert!(!app.describe_unchanged("Fixing it."));
+    }
+
+    /// A one-row input keeps its hints after the text (the row cuts them
+    /// at the edge); only text that needs the room pushes them out.
+    #[test]
+    fn footer_hints_stay_until_the_text_needs_the_room() {
+        let hints = "   (enter: jump · tab: keep till a session opens · esc: clear)";
+        let (t, h) = footer_input("auth▏", hints, 30);
+        assert_eq!(
+            (t.as_str(), h),
+            ("auth▏", hints),
+            "hints kept, cut by the row"
+        );
+        let long = "x".repeat(40) + "▏";
+        let (t, h) = footer_input(&long, hints, 30);
+        assert_eq!(h, "");
+        assert!(t.starts_with('…') && t.ends_with('▏') && t.chars().count() == 30);
     }
 }
 

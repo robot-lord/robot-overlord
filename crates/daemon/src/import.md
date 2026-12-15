@@ -32,7 +32,7 @@ manager), or import.
    PR link and a long exchange all point to real work.
 4. Reply with the proposal only, one line per conversation, import first:
 
-   `import  <full id>  <agent>  <name>  #<group>  — <one-line description>`
+   `import  <full id>  <agent>  <name>  #<group>  — <what it is, in a few words>`
 
    Always give the full id (Codex ids share long prefixes), here and
    when passing `ids` to the tools. `<agent>` is the conversation's `agent` (claude, codex). The scan

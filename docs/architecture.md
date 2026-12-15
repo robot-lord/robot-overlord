@@ -2112,6 +2112,7 @@ silent: its time and error (gh's and curl's, each its first stderr line,
 `update_check:last_try` / `last_error`, and it is logged at warn at most
 once a day (`update_check:warned_at`), at debug otherwise. A success
 removes `last_error` and `warned_at` (the next failure warns at once).
+The commands print into `<data>/update-check/`, swept at daemon start.
 `update.check` (`rlord update --check`) checks at once whatever the
 schedule, records it the same way, and answers from its own fetch (plus,
 after a failure, what the last check that worked found); with no daemon
@@ -2136,8 +2137,10 @@ notice is shown in two places:
   daemon keeps the notice and works it out again only after a check or
   a config change), when an agent bar is set up again (`bar::forget`),
   and when the tmux server is a new one (`tmux::server_identity`: its
-  socket file's inode, read without a tmux call). It counts as set only
-  when those commands went in; else the next pass tries again. The
+  socket file's inode; the socket's path is asked of tmux once, then
+  only the file is read). It counts as set only when those commands went
+  in; else the next pass tries again. While the socket's path is unknown
+  it is pushed whenever due; while the server is known to be down, not. The
   overlord's bar sets them with its own style (`profile::Work`). With
   the whole profile, rlord keeps a record of the columns it added to the
   user's `status-right-length` (`@rlord-right-added`), so the room for

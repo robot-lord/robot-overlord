@@ -16,8 +16,10 @@
 //! it runs rlord's own theme hook on the demo's server. The pinned
 //! session gets a paragraph of description (`DESCRIBE`, shown in the
 //! list's details). Last per theme, the update notice: a newer release
-//! made up in the demo's kv (`UPDATE_ON`; no network), the list's header
-//! and an agent session's bar shot, then taken out again (`UPDATE_OFF`).
+//! made up in the demo's kv (`UPDATE_ON`), then the check turned on (the
+//! demo has it off: no network) and `rlord reset` (a new daemon reads it
+//! fresh: no check is due, as kv says one just ran), the list's header and
+//! an agent session's bar shot, then taken out again (`UPDATE_OFF`).
 //! The PNGs and `index.html` (images inline, dark and light side by side)
 //! land in the output folder (default `target/ui-shots`).
 
@@ -75,16 +77,17 @@ const VIEWS: [(&str, &str); 9] = [
 
 /// The pinned session's description: a paragraph, as the overlord now
 /// writes them (the details pane wraps it). Glue run in the demo's
-/// environment; also what wakes the daemon's bar thread (`UPDATE_ON`).
+/// environment.
 const DESCRIBE: &str = "rlord describe checkout-redesign 'Moving the checkout page onto the \
      new design system components. The cart and payment steps are done and their tests pass. \
      Next: the address form, then the confirmation page; the error states wait on copy from \
      design.' >/dev/null";
 
 /// A newer release than the demo's rlord, as if the daemon's check had
-/// just found it (checked now, so no check is due: no network), then a
-/// change so the bars are pushed at once. `UPDATE_OFF` takes the release
-/// out (the next `rlord reset` clears the bars).
+/// just found it (checked now: no check is due, so no network), written
+/// before the `rlord reset` that turns the check on (the new daemon has
+/// no notice kept from before). `UPDATE_OFF` takes the release out (the
+/// next reset, with the check off again, clears the bars).
 const UPDATE_ON: &str = r#"now=$(($(date +%s) * 1000))
 sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "insert or replace into kv (key, value) values ('update_check:latest', '1.29.0'), ('update_check:channel', 'stable'), ('update_check:via', 'gh'), ('update_check:last_at', '$now'), ('update_check:last_try', '$now')"
 "#;
@@ -166,16 +169,26 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     cmd::run(demo.sh(DESCRIBE).stdin(std::process::Stdio::null()))?;
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
+    // The demo never asks GitHub; the update shot turns the check on.
+    const CHECK_OFF: &str = "[update]\ncheck = false";
+    if !base_config.contains(CHECK_OFF) {
+        bail!("the demo's config.toml lost `{CHECK_OFF}` (scripts/demo/demo.sh)");
+    }
     for t in &THEMES {
         // The list and the overlord's bar take the new theme; the agent
         // bars their tint. The band, as a terminal of this kind reporting
         // its background would set it (rlord's hook; none on tmux before
         // 3.6: plain bar).
-        let setup = |tint: &str| -> Result<()> {
+        let setup = |tint: &str, check: bool| -> Result<()> {
+            let base = if check {
+                base_config.replace(CHECK_OFF, "[update]\ncheck = true")
+            } else {
+                base_config.clone()
+            };
             std::fs::write(
                 &config,
                 format!(
-                    "theme = \"{}\"\n{base_config}\n[tmux]\nbar_tint = \"{tint}\"\n",
+                    "theme = \"{}\"\n{base}\n[tmux]\nbar_tint = \"{tint}\"\n",
                     t.rlord
                 ),
             )?;
@@ -186,19 +199,19 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
             let _ = cmd::status_quiet(demo.tmux()?.args(["set-hook", "-gR", t.hook]));
             Ok(())
         };
-        setup(SESSIONS[0].tint)?;
+        setup(SESSIONS[0].tint, false)?;
         vhs(&list_and_overlay_tape(&demo.dir, &out, t))?;
         vhs(&notices_tape(&demo.dir, &out, t))?;
         for (i, shot) in SESSIONS.iter().enumerate() {
             if i > 0 {
-                setup(shot.tint)?;
+                setup(shot.tint, false)?;
             }
             vhs(&session_tape(&demo.dir, &out, t, shot))?;
         }
         // The update notice, then gone again for the next theme.
-        setup(SESSIONS[0].tint)?;
         let quiet = std::process::Stdio::null;
-        cmd::run(demo.sh(&format!("{UPDATE_ON}{DESCRIBE}")).stdin(quiet()))?;
+        cmd::run(demo.sh(UPDATE_ON).stdin(quiet()))?;
+        setup(SESSIONS[0].tint, true)?;
         vhs(&update_tape(&demo.dir, &out, t))?;
         cmd::run(demo.sh(UPDATE_OFF).stdin(quiet()))?;
     }

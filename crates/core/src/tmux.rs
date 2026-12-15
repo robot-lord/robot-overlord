@@ -37,21 +37,49 @@ pub fn socket_name() -> String {
     name
 }
 
-/// Which rlord tmux server is running, without asking it (no process
-/// spawned): its socket file's device and inode, new with every server
-/// (tmux makes the socket when it starts). None: no server.
+/// Which rlord tmux server is running: its socket file's device and
+/// inode, new with every server (tmux makes the socket when it starts).
+/// The socket's path is asked of tmux (`#{socket_path}`) once and kept;
+/// after that, no process is spawned. None: unknown (no server answered
+/// yet, asked again at most once a minute) or no server now.
 pub fn server_identity() -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let dir = std::env::var_os("TMUX_TMPDIR")
-        .filter(|d| !d.is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from("/tmp"),
-            std::path::PathBuf::from,
-        );
-    // SAFETY: getuid has no preconditions and can't fail.
-    let uid = unsafe { libc::getuid() };
-    let m = std::fs::metadata(dir.join(format!("tmux-{uid}")).join(socket_name())).ok()?;
+    let m = std::fs::metadata(socket_file()?).ok()?;
     Some((m.dev(), m.ino()))
+}
+
+type KnownSocket = (Option<std::path::PathBuf>, Option<std::time::Instant>);
+static KNOWN_SOCKET: std::sync::Mutex<KnownSocket> = std::sync::Mutex::new((None, None));
+
+/// Whether tmux has told rlord where its socket is (`server_identity`):
+/// then no identity means no server.
+pub fn socket_known() -> bool {
+    KNOWN_SOCKET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .is_some()
+}
+
+/// rlord's tmux server's socket file, as tmux reports it (`socket_path`).
+fn socket_file() -> Option<std::path::PathBuf> {
+    let mut k = KNOWN_SOCKET.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = &k.0 {
+        return Some(p.clone());
+    }
+    if k.1
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+    {
+        return None;
+    }
+    k.1 = Some(std::time::Instant::now());
+    let p = run(&["display-message", "-p", "#{socket_path}"]).ok()?;
+    let p = p.trim();
+    if p.is_empty() {
+        return None;
+    }
+    k.0 = Some(std::path::PathBuf::from(p));
+    k.0.clone()
 }
 
 /// A test binary fell back to its scratch socket (`socket_name`): once,

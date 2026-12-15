@@ -215,12 +215,13 @@ pub fn find_command(
 /// it is: `curl` and `gh` read a proxy from `HTTPS_PROXY` / `https_proxy`
 /// / `ALL_PROXY` themselves.
 pub fn fetch() -> Result<Fetched> {
-    let tmp = std::env::temp_dir();
+    let tmp = scratch_dir();
     fetch_with(|program, args| {
         use crate::agents::install::{is_exe, on_path};
         let exe = find_command(program, on_path(program), is_exe)
             .with_context(|| format!("not found on PATH or in {}", FOLDERS.join(", ")))?;
-        let errs = crate::process::unique_file(&tmp, "rlord-update-err");
+        std::fs::create_dir_all(&tmp)?;
+        let errs = crate::process::unique_file(&tmp, "err");
         let mut cmd = Command::new(&exe);
         cmd.args(args).env("GH_PROMPT_DISABLED", "1");
         match std::fs::File::create(&errs) {
@@ -240,6 +241,13 @@ pub fn fetch() -> Result<Fetched> {
         }
         Ok(out)
     })
+}
+
+/// Where a check's commands print (`process::run_to_file`'s `out-…`, their
+/// stderr's `err-…`): rlord's own folder, swept at daemon start
+/// (`process::sweep`) of what a check cut short left.
+pub fn scratch_dir() -> std::path::PathBuf {
+    crate::paths::data_dir().join("update-check")
 }
 
 /// What a command said on stderr, for an error: its first non-empty line

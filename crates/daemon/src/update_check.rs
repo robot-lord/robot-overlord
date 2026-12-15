@@ -53,6 +53,8 @@ pub fn start(d: &Arc<Daemon>) {
     let d = Arc::downgrade(d);
     // The daemon's own install decides whether dev builds count.
     let install = Install::own();
+    // What a check cut short (a daemon killed mid-fetch) left there.
+    rlord_core::process::sweep(&releases::scratch_dir());
     std::thread::spawn(move || loop {
         let Some(d) = d.upgrade() else { return };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -136,15 +138,17 @@ fn record(db: &Db, now: i64, found: Result<Fetched>, chan: &str) -> Result<bool>
         Ok(f) => f,
         Err(e) => {
             let msg = releases::redact(&format!("{e:#}"));
-            let warned_at = db.kv_get(WARNED_AT)?.and_then(|v| v.parse::<i64>().ok());
-            let warn = should_warn(warned_at, now);
-            db.atomically(|| {
+            // (Whether to warn is decided in the same transaction that
+            // records it: two failing checks at once warn once.)
+            let warn = db.atomically(|| {
+                let warned_at = db.kv_get(WARNED_AT)?.and_then(|v| v.parse::<i64>().ok());
+                let warn = should_warn(warned_at, now);
                 db.kv_set(LAST_TRY, &now.to_string())?;
                 db.kv_set(LAST_ERROR, &msg)?;
                 if warn {
                     db.kv_set(WARNED_AT, &now.to_string())?;
                 }
-                Ok(())
+                Ok(warn)
             })?;
             if warn {
                 tracing::warn!(

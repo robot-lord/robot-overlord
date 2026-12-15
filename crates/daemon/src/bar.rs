@@ -210,12 +210,15 @@ fn pass(d: &Daemon) -> Result<()> {
     // Every push in one batch (`tmux::run_batch`): the first pass after
     // the daemon starts pushes every session's. With the update notice,
     // when it changed or may be gone (a new tmux server: told by its
-    // socket, no spawn); none while no server runs.
+    // socket, no spawn). Not while the server is known to be down (its
+    // socket gone); with the socket unknown, whenever it is due (a failed
+    // push is tried next pass).
     let notice = update_check::notice(d);
     let server = tmux::server_identity();
+    let down = server.is_none() && tmux::socket_known();
     let (jobs, update) = state(|s| {
         s.saw_server(server);
-        let update = server.and(s.update_due(&notice));
+        let update = s.update_due(&notice).filter(|_| !down);
         (s.due(&want), update)
     });
     let mut cmds: Vec<Vec<String>> = jobs

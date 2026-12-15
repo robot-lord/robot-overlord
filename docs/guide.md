@@ -660,7 +660,8 @@ working dir, the four timestamps, tags and group (all of them, wrapped
 over as many lines as they need) — plus two fields you write:
 a **description**, a short paragraph the overlord keeps current (what the
 session is doing, where it stands, what's next; shown in blue, wrapped over
-as many lines as it needs; `D`, or `rlord describe <ref> <text>`) and
+as many lines as it needs; `D` edits it on one row, line breaks shown as
+spaces and kept unless you change it, or `rlord describe <ref> <text>`) and
 free-form **notes** (`E` opens `$EDITOR`; `rlord notes <ref> [--set|--file]`).
 Its **status** line spells out the status in words, with background
 tasks (what they are and how long ago they started) or a usage limit;
@@ -1055,9 +1056,11 @@ twice: you already told it to.)
 Jumping is search-driven, not cycling: `/` filters as you type and `Enter`
 attaches to the top match (`Tab` keeps the filter, ↑/↓ move within matches);
 digits `1`–`9` attach to the Nth listed session. Entering a session from
-the list, any way, clears the search (typed filters too), so coming back
-shows the whole list with that session still selected; the tab, sort and
-live/archived view stay. The search box and
+the list, any way, clears what you searched (`Tab` keeps a search only
+until then), so coming back shows the list as it was before you searched,
+with that session still selected: a view you made your default, or one
+the overlord set, stays (`esc` clears it); so do the tab, sort and
+live/archived view. The search box and
 `rlord ls <query>` share one syntax — free words match name/project/tag,
 and `status:needs` `tag:wip` `proj:wait2` `agent:claude`
 `sort:user` set typed filters. `o` cycles sorts, `O` reverses, `U` cycles
