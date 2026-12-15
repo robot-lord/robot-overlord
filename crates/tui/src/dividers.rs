@@ -293,8 +293,11 @@ impl DividerDialog {
 
     /// The config as saved: shown from now on; the focus kept in range.
     pub(crate) fn saved(&mut self, cfg: DividerConfig) {
+        // (On "+ add" it stays there, however many chips come before it.)
+        let at_add = self.col >= self.list().len();
         self.cfg = cfg;
-        self.col = self.col.min(self.list().len());
+        let len = self.list().len();
+        self.col = if at_add { len } else { self.col.min(len) };
     }
 }
 
@@ -465,12 +468,13 @@ impl App {
         let on = d.cfg.enabled;
         let mut b = Built::default();
         b.text(Line::from(""));
-        for l in wrap(
-            "A dashed line in the list where its rows get older than a time, \
-             for each sort by time (⇅ marks the list's sort). Changes save at once.",
-            room.saturating_sub(1),
-        ) {
-            b.text(Line::styled(format!(" {l}"), theme::muted()));
+        for p in [
+            "A dashed line where the list's rows get older than a time.",
+            "⇅ marks the list's sort. Changes save at once.",
+        ] {
+            for l in wrap(p, room.saturating_sub(1)) {
+                b.text(Line::styled(format!(" {l}"), theme::muted()));
+            }
         }
         b.text(Line::from(""));
         let bar = |focused: bool| -> Span<'static> {

@@ -69,13 +69,31 @@ breakpoint get one: the time sorts (look back from now).
 
 ## Progress
 
-- [ ] core: thresholds, config section, placement, template, key
-- [ ] theme token in every theme
-- [ ] daemon method, MCP tool, classification, overlord.md
-- [ ] TUI: dividers in the list, toolbar element, dialog, mouse, live push
-- [ ] docs: guide, architecture
-- [ ] ui-shots: divider list, dialog, header element, light and dark
-- [ ] tests, fmt, clippy
+- [x] core: thresholds, config section, placement, template, key
+  (`[keys] dividers = "-"`, a newer default that gives way to a user
+  binding of the same key, as `U` and `f` do)
+- [x] theme token `divider` in every theme (a test keeps it louder than
+  the borders, quieter than the text)
+- [x] daemon method `list.dividers`, MCP tool `set_list_dividers`
+  (`WORKER_HIDDEN`), `get_ui_state` `list_dividers`, overlord.md (tools
+  list and routing row)
+- [x] TUI: dividers in the list (both tabs), toolbar `┄ 24h`, dialog,
+  mouse, live push, `:dividers`, cheat sheet row
+- [x] docs: guide (sorts section, keys, launcher), architecture
+  (Configuration: "List dividers"; worker-hidden list)
+- [x] ui-shots: four views per theme (`dividers-list`, `-dialog`, `-add`,
+  `-two`); four demo sessions aged for them and put back after
+- [x] tests, fmt, clippy
+- [ ] the user reviews the look (light and dark), then a PR
+
+## Notes
+
+- The default (`activity = ["24h"]`) means every existing list shot now
+  shows a line where the demo fleet crosses 24 hours (between
+  terraform-upgrade, 23.8 h, and push-notifications, 2 d). That is the
+  feature, not an accident. terraform-upgrade sits ten minutes from the
+  line in the demo; the dividers' own shots age it two hours first so
+  they never depend on how long the run takes.
 
 ## Open questions for the user
 

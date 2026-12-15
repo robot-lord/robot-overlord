@@ -111,7 +111,7 @@ pub const THEMES: &[Palette] = &[
         orange: i(209),
         pink: i(176),
         desc: i(117),
-        divider: i(60),
+        divider: i(103),
     },
     Palette {
         name: "rlord-light",

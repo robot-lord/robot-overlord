@@ -1056,7 +1056,8 @@ shell gets.
   without `mcp::WORKER_HIDDEN` (the review watermark `triage` /
   `mark_reviewed`, `recall`, the form answers `confirm_setup` /
   `confirm_new_session`, `propose_session` (its form's submit counts as
-  the overlord's proposal), `set_auto_resume`, `resume_after_limit`
+  the overlord's proposal), `set_auto_resume`, `set_list_dividers` (the
+  user's own list), `resume_after_limit`
   (overlord upkeep that fans out to every limited session),
   `compact_session` (it throws away detail of another session's context,
   the overlord's call when it routes work; a worker is mid-turn while it
@@ -2153,7 +2154,34 @@ effective config). Missing keys take defaults; a malformed file is an error,
 never silently ignored. Sections: `layout` (`side` = list left / preview
 right, `stack`), `list_width_pct`, `preview_refresh_ms`, `usage` (what the
 Usage column shows), `[keys]` (every TUI action), `[tmux]` (the three
-navigation bindings).
+navigation bindings), `[list.dividers]` (the list's lines at a time back).
+
+### List dividers (`core/src/dividers.rs`, `tui/src/dividers.rs`)
+
+Where the lines go is plain code over the rows the list shows
+(`dividers::place`): per threshold, the first gap where the sorted rows
+cross `now - threshold` (a row exactly at it is on the newer side), only
+with rows on both sides; rows outside the sort (the overlord's, pinned
+ones, any without a time) never take or split one; two in one gap show
+as the one that says more about the rows below. Only the sorts by time
+have them (`dividers::key`). The time per row is the one its sort orders
+by (`tui/src/dividers.rs` `sort_time`, the same as the time column), so
+the lines agree with the daemon's order.
+
+A line is not a row: the row above it gets a one-line bottom margin and
+the line is painted into that gap after the table (as the overlord row's
+rule is), so selection, row numbers, digits and counts never see it; the
+mouse rows step over the gap.
+
+Saving is one daemon method, `list.dividers {sort?, thresholds?,
+enabled?}`, for both the TUI's dialog and the overlord's
+`set_list_dividers`: it edits `[list.dividers]` with `toml_edit` (the
+rest of the file as written), checks the result loads with exactly that,
+swaps the daemon's config, and pushes `{cmd: "list_dividers"}` to every
+TUI that is up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a
+TUI that starts later reads config.toml and a parked command would take
+the place of one that matters). The dialog applies a change only once
+the daemon has saved it.
 
 ### The update check (`daemon/src/update_check.rs`)
 
