@@ -32,6 +32,16 @@ pub fn metric(d: &Daemon, params: &Value) -> UsageMetric {
         .unwrap_or(d.config().usage)
 }
 
+/// Session `s`'s context window fullness (percent) as the list knows it
+/// (`annotate`, `single` false: what rlord has read, plus a bounded read
+/// of what was appended; never a transcript it hasn't read yet). None:
+/// not known.
+pub fn context_pct(d: &Daemon, s: &rlord_core::types::Session) -> Option<u64> {
+    let mut rows = [serde_json::to_value(s).ok()?];
+    annotate(d, &mut rows, false);
+    rows[0]["usage"]["context_pct"].as_u64()
+}
+
 /// Fill in each row's `usage` (null while unknown; `usage_loading` while
 /// the warm-up reads it). Reads here are bounded: what was appended since
 /// the last read, at most `READ_INLINE_MAX`. `single`: one session's

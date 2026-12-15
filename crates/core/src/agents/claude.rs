@@ -254,6 +254,15 @@ pub(crate) const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("SubagentStop", None),
 ];
 
+/// What a transcript line written by a compaction has in it, as raw JSON
+/// (quotes unescaped: never text inside a string): the boundary Claude
+/// Code writes (`{"type":"system","subtype":"compact_boundary",…}`) and
+/// the summary that follows it.
+pub(crate) const COMPACTION_MARKS: &[&str] = &[
+    r#""subtype":"compact_boundary""#,
+    r#""isCompactSummary":true"#,
+];
+
 // ---- reading transcript lines (see `transcript::Line`) ----
 
 /// A prompt the human typed (not tool results, meta, summaries, or command
@@ -539,6 +548,31 @@ pub fn input_box(screen: &str) -> Option<InputBox> {
         input,
         bottom,
     })
+}
+
+/// How far above its input box Claude Code's status lines are looked for.
+const ABOVE_BOX: usize = 40;
+
+/// Whether the screen shows Claude Code compacting: its spinner line
+/// (`✶ Compacting conversation… (2s · ↓ 129 tokens)` on 2.1.348), drawn
+/// somewhere above the input box (which stays up meanwhile), with other
+/// lines (hooks' output, hints) between them. Looked for in the
+/// `ABOVE_BOX` lines above the box (no box found: the screen's bottom).
+pub fn compacting_shown(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let end = input_box(screen).map_or(lines.len(), |b| b.top);
+    lines[end.saturating_sub(ABOVE_BOX)..end]
+        .iter()
+        .any(|l| spinner_line(l, "Compacting conversation…"))
+}
+
+/// A spinner line: a glyph (`✶`, `✻`, `·`, …), then `what`, as Claude
+/// Code draws its working status.
+fn spinner_line(line: &str, what: &str) -> bool {
+    let mut c = line.trim_start().chars();
+    c.next()
+        .is_some_and(|g| !g.is_alphanumeric() && !g.is_whitespace())
+        && c.as_str().trim_start().starts_with(what)
 }
 
 // ---- archive summaries ----
@@ -868,6 +902,34 @@ pub fn scan_subagents_read(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_compaction_shows_above_the_input_box() {
+        // (As Claude Code 2.1.348 drew it.)
+        let rule = "─".repeat(40);
+        let screen = format!(
+            "⏺ Hi.\n\n❯ /compact\n\n✶ Compacting conversation… (2s · ↓ 129 tokens)\n\n{rule}\n❯ \n{rule}\n  Opus 5.5 | Context 14.0%\n"
+        );
+        assert!(compacting_shown(&screen));
+        assert!(!dialog_shown(&screen));
+        // Hooks' output between the spinner and the box: still seen.
+        let hooks = "     PreCompact [rlord hook emit claude] completed successfully\n".repeat(15);
+        let screen = format!(
+            "⏺ Hi.\n✶ Compacting conversation… (9s)\n{hooks}\n{rule}\n❯ \n{rule}\n  Opus 5.5\n"
+        );
+        assert!(compacting_shown(&screen));
+        // Only the spinner's shape: the words in a reply aren't it.
+        let said =
+            format!("⏺ Compacting conversation is what /compact does.\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&said));
+        let quoted = format!("  Compacting conversation… was shown\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&quoted));
+        // Only above the box: the same words typed in it aren't it.
+        let typed = format!("⏺ Hi.\n\n{rule}\n❯ Compacting conversation\n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&typed));
+        let done = format!("⏺ Hi.\n\n{rule}\n❯ \n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&done));
+    }
 
     #[test]
     fn a_dialog_is_told_from_the_input_box() {

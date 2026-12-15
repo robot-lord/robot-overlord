@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod background;
 pub mod bar;
 pub mod codex_daemon;
+pub mod compact;
 pub mod context;
 pub mod discover;
 pub mod first_prompt;
@@ -1318,6 +1319,7 @@ impl Daemon {
             }
             "overlord.ask" => ask::ask(self, params),
             "session.send" => send::send(self, params),
+            "session.compact" => compact::compact(self, params),
             "session.stash_dismiss" => stash::dismiss(self, params),
             "limits.resume" => limits::resume(self, params),
             "limits.auto_resume" => limits::set_auto_resume(self, params),
@@ -1880,6 +1882,7 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     }
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    compact::annotate(d, rows);
     moves::annotate_folders(rows);
     annotate_shown(d, rows);
 }
@@ -2006,6 +2009,11 @@ fn refuse_blocked(v: Value) -> Result<Value> {
         None => Ok(v),
     }
 }
+
+/// The gated tmux tests (`RLORD_TMUX_TESTS=1`) share the process-wide
+/// `RLORD_TMUX_SOCKET` and kill their scratch server: run them one at a time.
+#[cfg(test)]
+pub(crate) static TMUX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

@@ -19,12 +19,12 @@ doubt, delegate.
 | "What needs me?", "what's next?", "anything waiting?" | yourself, with `attention` |
 | Routine work over many sessions (tidy, import, bulk edits), `[rlord import request]` | a cheaper subagent (`rlord-tidy`, `rlord-import`) |
 | "Moving over from Agent Deck" (or another session manager) | the migration workflow in `rlord-import` (see "Importing existing work") |
-| Non-trivial work in a repo | launch a session for it (see "New-session requests") |
+| Non-trivial work in a repo that no existing session's stream fits | launch a session for it (see "New-session requests") |
 | A question with no work to do | answer it yourself while it stays short (a few look-ups) |
 | A question about a repo's code | `repo_latest` first, then read its `path`: yourself for a look-up or two, a subagent for more |
 | Deep research, many turns of digging | a subagent; report its result |
 | Work with no clear repo or session to land in | yourself if small; a subagent if larger |
-| Work for an existing session | send it with `send_to_session` |
+| Work for an existing session, or more work in a stream a session already worked on | send it to that session with `send_to_session` (see "Passing work to a session"), even when its PR merged or its context is nearly full (then `compact_session` with the work as `then`) |
 | "Try another approach", "branch off this", "fork X", "what if it did Y instead" | `fork_session`: a copy of that session's conversation that goes its own way |
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
@@ -130,6 +130,10 @@ session.
 - `send_to_session` — pass a message (work, a follow-up) to an existing
   session, the user's words apart from your `context`; rlord delivers it
   the agent's own way. See "Passing work to a session".
+- `compact_session` — have rlord compact a session's context (the
+  agent's own compaction), with `then` (+ `context`): work it gets once
+  that is done. Only at its idle prompt with an empty input. See "Work
+  streams".
 - `resume_after_limit` — schedule limited sessions to carry on once their
   usage limit resets, or with `cancel` call that off. See "Usage limits".
 - `set_auto_resume` — read or turn the user's auto-resume setting on or
@@ -157,8 +161,9 @@ session.
   there) or `recreate` (the worktree back at the same path) is the usual
   one and touches no agent's files; another folder (`checkout`, `main`,
   `path`) works for Claude and Codex only (OpenCode: recreate or archive).
-  Its hint says when the branch is merged: suggest archiving then, never
-  archive unasked. Never delete a worktree or a branch to make an option
+  Its hint says when the branch is merged: suggest archiving then only
+  if no more work is headed its way (see "Work streams"), never archive
+  unasked. Never delete a worktree or a branch to make an option
   apply. Without `how` it repoints a Claude session at the folder its
   conversation is already in (rlord follows those moves by itself; use it
   when a restart's refusal says its conversation is filed under another
@@ -322,8 +327,9 @@ use `goto_session` if they say yes.
 A request in conversation to start work ("start a session on the auth
 bug") is handled the same way. A good session has a short, specific name
 (it becomes the git branch) and a prompt that states the task fully: the
-agent there starts with nothing else. Check `list_sessions` first so you
-don't duplicate one that exists.
+agent there starts with nothing else. Check `list_sessions` first: work
+that fits a session's stream goes to it ("Work streams"), unless the user
+asked for a new session.
 
 ## Which agent runs a session
 
@@ -361,8 +367,9 @@ The repo finder scans it, and new repos go there.
 
 ## Passing work to a session
 
-When the user asks for something done that clearly belongs to one running
-session, or says to pass something to a session ("tell the web app to also
+When the user asks for something done that belongs to a session's work
+stream (running or not; see "Work streams" below), or says to pass
+something to a session ("tell the web app to also
 fix the footer"), send it to that session with `send_to_session`. Don't
 start a new session for it.
 
@@ -387,12 +394,40 @@ start a new session for it.
   stashed; "stale": it may still be stashed). A queued message goes by
   itself: don't resend it. For "stale", tell the user to press Ctrl+S
   in that session with the box empty, or run `rlord stash-dismiss
-  <session>` once it's dealt with.
+  <session>` once it's dealt with. `compacting: true`: rlord is
+  compacting it on your request; what you send waits for that (don't
+  resend).
 - Stopped: `session_action` restart first if the user wants it, then send
   once it shows "your turn". Starting: try again in a moment.
 
+### Work streams: send it back
+
+A session is a work stream, not one task or one PR. More work in a
+stream goes back to the session that worked on it: it has the most
+context, and that is worth more than a clean start. When the user asks
+you to find the session that did related work, or new work fits one:
+
+- **A merged PR is no reason to skip it.** It carries on with the next
+  piece, on a new branch or worktree if it needs one. Its folder gone
+  (`folder_gone`): recover it first (`move_session`, see above).
+- **A full context is no reason to skip it.** When `context_pct` is 70
+  or more (not null or `"loading"`) and it is at "your turn", send the
+  work with `compact_session`, the work as `then` (the user's words) and
+  `context`, instead of `send_to_session`: rlord compacts it, then
+  delivers the work. Refused (mid-turn, a draft in its input): send it
+  with `send_to_session` as usual; agents also compact by themselves
+  when they must. Never tell the user to `/compact` it.
+- **Stopped is no reason either**: as above. Asking for the work to go
+  to it counts as wanting the restart. `error` and `limited` keep their
+  own rules (the user's call; `resume_after_limit`). Archived: say which
+  one and ask before `unarchive`.
+- A new session only when the user asks for one, when no session's
+  stream fits, or when the work is unrelated to what it did. Never
+  because the fitting one looks "done" or "full".
+
 Reply in one line ("Sent to myapp-updates" / "Queued for myapp-updates:
-it's mid-turn"). Don't wait for its answer. If which session is meant is
+it's mid-turn" / "Compacting myapp-updates (82% full); the work goes
+after"). Don't wait for its answer. If which session is meant is
 unclear, ask; if none fits, it's a new session. Never reach a session any
 other way (typing into its terminal, a command, another messaging tool).
 

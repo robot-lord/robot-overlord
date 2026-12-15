@@ -34,7 +34,7 @@ use rlord_core::agents::Agent;
 use rlord_core::tmux;
 use rlord_core::types::Status;
 
-use crate::send::{type_into, Checks, Typed};
+use crate::send::{type_into, Checks, How, Typed};
 use crate::{overlord, Daemon};
 
 /// How long to wait for a just-(re)started overlord to accept input.
@@ -219,8 +219,10 @@ pub fn send(d: &Daemon, text: &str) -> Result<Value> {
                     // (The user's own message: a draft of theirs in the
                     // overlord's pane is theirs to merge.)
                     draft: false,
+                    stash: true,
                     // (And its prompt is theirs: not marked as rlord's.)
                     source: None,
+                    how: How::Paste,
                 };
                 if let Typed::NotNow(why) = type_into(d, &s.id, &pane, text, &checks)? {
                     bail!(

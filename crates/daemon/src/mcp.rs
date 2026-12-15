@@ -106,6 +106,11 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
         "overlord upkeep that fans out to every limited session",
     ),
     (
+        "compact_session",
+        "throws away detail of another session's context, the overlord's call when it routes work; \
+         a worker's own session is mid-turn while it calls, so it can't compact itself",
+    ),
+    (
         "scan_agent_sessions",
         "the import flow, run by the overlord's import subagent",
     ),
@@ -585,6 +590,13 @@ pub fn tools() -> Value {
                 "context": s("Optional: what the session needs from your conversation to act on this message, in your words. Sent with it, labelled as yours, not the user's. Facts for its work as a whole go in its background instead (update_session add_context)"),
                 "when_idle": b("Session mid-turn: deliver when its turn is over instead of refusing (default false)"),
             }), &["session", "text"]),
+        tool("compact_session",
+            "Compact a session's context, the agent's own way: rlord types `/compact` at a Claude Code or Codex session's idle prompt, or asks Codex's background server or OpenCode's server. For sending more work to a session whose context is nearly full: pass the work as `then` (and `context`), queued and framed as send_to_session frames it, delivered once the compaction is over. Only at its idle prompt (\"your turn\") with nothing typed in its input and nobody typing in it; refused mid-turn or needing the user (send the work with send_to_session when_idle instead), and for stopped, starting, error, usage-limited and archived sessions and yourself. While it compacts, messages to it wait (send_to_session queues only with when_idle). Answers `compacting: true` with `via` and `context_pct_before`, and `then` when it queued it (queued before the agent is asked, so it isn't lost); `warning` if something after asking failed or the agent's server didn't confirm in time (messages wait all the same; don't resend); already compacting: `then` joins what waits. Refused: the reason, and nothing queued.",
+            json!({
+                "session": s(SESSION_REF),
+                "then": s("Optional: the user's words for the work to do after the compaction, verbatim (no framing: rlord adds it)"),
+                "context": s("Optional, with `then`: what the session needs from your conversation to act on it, in your words, labelled as yours"),
+            }), &["session"]),
         tool("resume_after_limit",
             "Pick sessions up when their usage limit resets. A session the agent stopped on a usage limit shows `status: limited` with `limited_until`. This schedules one resume per session: once its limit has reset (plus a minute) the session is sent the message, typed in as send_to_session types, unless it was used since the limit hit (the user typed, or it answered): then it is left alone. If the limit hits again the resume waits for the next reset. Scheduled resumes survive an rlord restart. Only when the user asks, unless the user turned on `[limits] auto_resume`: then rlord schedules every limited session itself (`resume_scheduled` already set). Without `sessions`: every session limited right now. With `cancel: true` it calls scheduled resumes off instead (without `sessions`: all of them); the limit stays shown.",
             json!({
@@ -666,6 +678,10 @@ fn status_fields(s: &Value) -> Vec<(&'static str, Value)> {
         out.push(("limited_until", s["limit"]["until"].clone()));
         out.push(("limit_reset", s["limit"]["reset"].clone()));
         out.push(("resume_scheduled", s["limit"]["resume"].clone()));
+    }
+    // rlord compacting it on request: messages to it wait.
+    if s["compacting"] == true {
+        out.push(("compacting", json!(true)));
     }
     // A failed start: what its pane showed, its last lines clipped.
     if let Some(e) = s["start_error"].as_object() {
@@ -1435,6 +1451,12 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             }
             d.rpc("session.send", p)
         }
+        // (Hidden from workers: `WORKER_HIDDEN`.)
+        "compact_session" => d.rpc(
+            "session.compact",
+            json!({"ref": session_ref(args)?, "then": arg_str(args, "then"),
+                   "context": arg_str(args, "context")}),
+        ),
         "resume_after_limit" => {
             let mut p = Map::new();
             for k in ["sessions", "message", "cancel"] {
@@ -1601,6 +1623,7 @@ mod tests {
         "scan_agent_sessions",
         "import_sessions",
         "send_to_session",
+        "compact_session",
         "resume_after_limit",
         "set_auto_resume",
         "session_action",

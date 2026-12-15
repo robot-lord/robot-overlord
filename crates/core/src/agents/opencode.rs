@@ -1839,7 +1839,8 @@ pub(crate) mod tests {
         assert_eq!(last(&cfg)["effect"], "ask");
         let rules = cfg["permissions"].as_array().unwrap();
         assert_eq!(rules[rules.len() - 2]["action"], "rlord_resume_after_limit");
-        assert_eq!(rules[rules.len() - 3]["action"], "rlord_send_to_session");
+        assert_eq!(rules[rules.len() - 3]["action"], "rlord_compact_session");
+        assert_eq!(rules[rules.len() - 4]["action"], "rlord_send_to_session");
         assert_eq!(cfg["agents"]["mine"]["permissions"], cfg["permissions"]);
     }
 
