@@ -1,0 +1,1096 @@
+//! List dividers in the TUI: where the dashed lines go in the session
+//! list, and their settings dialog (`-`, a right-click on a line, the
+//! toolbar's `┄ 24h`, `:dividers`).
+//!
+//! The lines aren't rows: the row above one gets a one-line bottom margin
+//! and the line is painted into it (`App::draw_list`), so moving, numbers
+//! and counts never see them. Where they go is `rlord_core::dividers`.
+//!
+//! The dialog changes `[list.dividers]` at once, by plain code (rlord's own
+//! config: no overlord turn), through the daemon's `list.dividers`, which
+//! the overlord's `set_list_dividers` uses too.
+
+use super::*;
+use ratatui::widgets::Clear;
+use rlord_core::dividers::{self, DividerConfig, Placed, Threshold, PRESETS, SORTS};
+
+/// What a click on a divider, the toolbar's element or the dialog does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Click {
+    /// Open the dialog (the toolbar's `┄ 24h`).
+    Open,
+    /// A divider line in the list: a right-click opens the dialog.
+    Line,
+    /// The on/off switch.
+    Switch,
+    /// A sort's row (its label): focus it. Row 1 is the first sort.
+    Row(usize),
+    /// A threshold chip on a sort's row: (row, chip) focus it.
+    Chip(usize, usize),
+    /// The chip's ×: remove it.
+    Remove(usize, usize),
+    /// "+ add" on a sort's row: the presets open under it.
+    Add(usize),
+    /// A preset in the add line: add it.
+    Preset(usize),
+}
+
+/// The add line under a sort's row: a preset picked, or a time typed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Adding {
+    pub preset: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DividerDialog {
+    /// `[list.dividers]` as last saved.
+    pub cfg: DividerConfig,
+    /// 0: the switch; 1..=4: `SORTS[row - 1]`.
+    pub row: usize,
+    /// On a sort's row: the focused chip, or (its count) "+ add".
+    pub col: usize,
+    pub adding: Option<Adding>,
+    pub error: Option<String>,
+    /// What the list is sorted by (its row is marked).
+    pub current: SortMode,
+}
+
+/// What a key or click asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Change {
+    None,
+    Close,
+    Enabled(bool),
+    /// A sort's whole list, as it should be.
+    Set(SortMode, Vec<Threshold>),
+}
+
+impl DividerDialog {
+    pub(crate) fn new(cfg: DividerConfig, current: SortMode) -> Self {
+        // On the list's sort when it has dividers, else the first.
+        let row = SORTS.iter().position(|m| *m == current).unwrap_or(0) + 1;
+        let col = cfg.of(SORTS[row - 1]).len();
+        DividerDialog {
+            cfg,
+            row,
+            col,
+            adding: None,
+            error: None,
+            current,
+        }
+    }
+
+    /// The sort of the focused row (None on the switch).
+    pub(crate) fn sort(&self) -> Option<SortMode> {
+        self.row.checked_sub(1).map(|i| SORTS[i])
+    }
+
+    fn list(&self) -> &[Threshold] {
+        self.sort().map_or(&[], |m| self.cfg.of(m))
+    }
+
+    fn focus(&mut self, row: usize) {
+        self.row = row.min(SORTS.len());
+        self.col = self.list().len();
+        self.adding = None;
+    }
+
+    /// The presets the add line offers for the focused sort: those it
+    /// doesn't have yet.
+    pub(crate) fn presets(&self) -> Vec<&'static str> {
+        let have: Vec<i64> = self.list().iter().map(Threshold::millis).collect();
+        PRESETS
+            .iter()
+            .copied()
+            .filter(|p| !have.contains(&Threshold::parse(p).expect("preset").millis()))
+            .collect()
+    }
+
+    fn start_adding(&mut self) {
+        let presets = self.presets();
+        // 24h when it's free: the usual first line.
+        let preset = presets.iter().position(|p| *p == "24h").unwrap_or(0);
+        self.adding = Some(Adding {
+            preset,
+            text: String::new(),
+        });
+    }
+
+    /// The focused sort's list with `t` added.
+    fn with(&self, t: Threshold) -> Change {
+        let Some(sort) = self.sort() else {
+            return Change::None;
+        };
+        let mut list = self.list().to_vec();
+        list.push(t);
+        dividers::normalize(&mut list);
+        Change::Set(sort, list)
+    }
+
+    fn without(&self, i: usize) -> Change {
+        let Some(sort) = self.sort() else {
+            return Change::None;
+        };
+        let mut list = self.list().to_vec();
+        if i >= list.len() {
+            return Change::None;
+        }
+        list.remove(i);
+        Change::Set(sort, list)
+    }
+
+    /// The add line's Enter: the typed time, else the picked preset.
+    fn add(&mut self) -> Change {
+        let Some(a) = &self.adding else {
+            return Change::None;
+        };
+        let t = if a.text.trim().is_empty() {
+            match self.presets().get(a.preset) {
+                Some(p) => Threshold::parse(p).expect("preset"),
+                None => {
+                    self.error = Some("type a time: every preset is set".into());
+                    return Change::None;
+                }
+            }
+        } else {
+            match Threshold::parse(&a.text) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.error = Some(e);
+                    return Change::None;
+                }
+            }
+        };
+        if self.list().iter().any(|o| o.millis() == t.millis()) {
+            self.error = Some(format!("{t} is set already"));
+            return Change::None;
+        }
+        self.adding = None;
+        self.with(t)
+    }
+
+    /// What a key does. The caller saves a `Set` or `Enabled` and hands
+    /// back the saved config (`saved`).
+    pub(crate) fn key(&mut self, k: KeyEvent) -> Change {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        self.error = None;
+        // The add line takes typing first.
+        if let Some(a) = &mut self.adding {
+            let n = PRESETS.len().max(1);
+            match k.code {
+                KeyCode::Esc => self.adding = None,
+                KeyCode::Enter => return self.add(),
+                KeyCode::Backspace => {
+                    a.text.pop();
+                }
+                KeyCode::Left if a.text.is_empty() => a.preset = a.preset.saturating_sub(1),
+                KeyCode::Right if a.text.is_empty() => a.preset = (a.preset + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
+                    self.adding = None;
+                    return self.key(k);
+                }
+                // (A time is short: twelve characters hold "90 minutes".)
+                KeyCode::Char(c)
+                    if !ctrl
+                        && (c.is_ascii_alphanumeric() || c == ' ')
+                        && a.text.chars().count() < 12 =>
+                {
+                    a.text.push(c)
+                }
+                _ => {}
+            }
+            let max = self.presets().len().saturating_sub(1);
+            if let Some(a) = &mut self.adding {
+                a.preset = a.preset.min(max);
+            }
+            return Change::None;
+        }
+        let rows = SORTS.len() + 1;
+        let len = self.list().len();
+        match k.code {
+            KeyCode::Esc => return Change::Close,
+            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => self.focus((self.row + 1) % rows),
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+                self.focus((self.row + rows - 1) % rows)
+            }
+            KeyCode::Char('n') | KeyCode::Char('p') if ctrl => {
+                let down = k.code == KeyCode::Char('n');
+                self.focus(if down {
+                    (self.row + 1) % rows
+                } else {
+                    (self.row + rows - 1) % rows
+                })
+            }
+            // The switch: any of its keys flips it.
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char(' ')
+            | KeyCode::Enter
+            | KeyCode::Char('h')
+            | KeyCode::Char('l')
+                if self.row == 0 =>
+            {
+                return Change::Enabled(!self.cfg.enabled)
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.col = self.col.saturating_sub(1),
+            KeyCode::Right | KeyCode::Char('l') => self.col = (self.col + 1).min(len),
+            KeyCode::Char('+') | KeyCode::Char('a') => {
+                self.col = len;
+                self.start_adding()
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if self.col >= len => self.start_adding(),
+            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace if self.col < len => {
+                return self.without(self.col)
+            }
+            _ => {}
+        }
+        Change::None
+    }
+
+    /// What a click in the dialog does (as `key`).
+    pub(crate) fn click(&mut self, c: Click) -> Change {
+        self.error = None;
+        match c {
+            Click::Switch => {
+                self.focus(0);
+                Change::Enabled(!self.cfg.enabled)
+            }
+            Click::Row(r) => {
+                self.focus(r);
+                Change::None
+            }
+            Click::Chip(r, i) => {
+                self.focus(r);
+                self.col = i.min(self.list().len());
+                Change::None
+            }
+            Click::Remove(r, i) => {
+                self.focus(r);
+                let ch = self.without(i);
+                self.col = i;
+                ch
+            }
+            Click::Add(r) => {
+                let again = self.row == r && self.adding.is_some();
+                self.focus(r);
+                if !again {
+                    self.start_adding();
+                }
+                Change::None
+            }
+            Click::Preset(i) => match self.presets().get(i) {
+                Some(p) => {
+                    let t = Threshold::parse(p).expect("preset");
+                    self.adding = None;
+                    self.with(t)
+                }
+                None => Change::None,
+            },
+            Click::Open | Click::Line => Change::None,
+        }
+    }
+
+    /// The config as saved: shown from now on; the focus kept in range.
+    pub(crate) fn saved(&mut self, cfg: DividerConfig) {
+        self.cfg = cfg;
+        self.col = self.col.min(self.list().len());
+    }
+}
+
+/// The time a row is sorted by (as the list's time column shows it):
+/// None for a sort that isn't by time.
+pub(crate) fn sort_time(s: &Value, sort: SortMode) -> Option<i64> {
+    match sort {
+        // (As the sort: created when there's none.)
+        SortMode::User => s["last_user_msg_at"].as_i64().or(s["created_at"].as_i64()),
+        SortMode::State => s["last_state_change_at"]
+            .as_i64()
+            .or(s["created_at"].as_i64()),
+        SortMode::Created => s["created_at"].as_i64(),
+        SortMode::Activity => updated_at(s),
+        SortMode::Name | SortMode::Usage => None,
+    }
+}
+
+/// Words a line of the dialog's text wraps into, at most `width` wide.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for w in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + w.chars().count() > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(w);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// A dialog line being built: its spans and where each click lands.
+#[derive(Default)]
+struct Built {
+    lines: Vec<Line<'static>>,
+    /// (line, x from the text's left, width, what it does)
+    hits: Vec<(usize, u16, u16, Click)>,
+}
+
+impl Built {
+    fn line(&mut self, spans: Vec<(Span<'static>, Option<Click>)>) {
+        let y = self.lines.len();
+        let mut x = 0u16;
+        let mut out = Vec::with_capacity(spans.len());
+        for (s, c) in spans {
+            let w = s.width() as u16;
+            if let Some(c) = c {
+                self.hits.push((y, x, w, c));
+            }
+            x += w;
+            out.push(s);
+        }
+        self.lines.push(Line::from(out));
+    }
+    fn text(&mut self, l: Line<'static>) {
+        self.lines.push(l);
+    }
+}
+
+impl App {
+    /// Where the list's dividers go now: the time sorts' breakpoints over
+    /// the rows shown (the overlord's and pinned rows sit above the sort).
+    pub(crate) fn placed_dividers(&self) -> Vec<Placed> {
+        let th = self.config.list.dividers.active(self.sort);
+        if th.is_empty() {
+            return Vec::new();
+        }
+        let times: Vec<Option<i64>> = self
+            .sessions
+            .iter()
+            .map(|s| {
+                if is_overlord_role(s) || s["pinned"].as_bool().unwrap_or(false) {
+                    None
+                } else {
+                    sort_time(s, self.sort)
+                }
+            })
+            .collect();
+        dividers::place(&times, rlord_core::types::now_ms(), th, self.reverse)
+    }
+
+    /// A divider line in the list, `width` wide from the list's left
+    /// padding: a few dashes, its label, dashes to the end. `lead`: dashes
+    /// before the label (they line it up with the names).
+    pub(crate) fn divider_line(p: &Placed, width: u16, lead: u16) -> Line<'static> {
+        let dash = Style::default().fg(theme::divider());
+        let label = format!(" {} ", p.label());
+        let lead = usize::from(lead);
+        let rest = usize::from(width).saturating_sub(lead + label.chars().count());
+        Line::from(vec![
+            Span::styled("╌".repeat(lead), dash),
+            Span::styled(label, theme::muted()),
+            Span::styled("╌".repeat(rest), dash),
+        ])
+    }
+
+    /// `-`, a right-click on a divider, the toolbar's `┄`, `:dividers`.
+    pub(crate) fn open_dividers(&mut self) {
+        self.mode = Mode::Dividers(Box::new(DividerDialog::new(
+            self.config.list.dividers.clone(),
+            self.sort,
+        )));
+    }
+
+    pub(crate) fn handle_dividers(&mut self, k: KeyEvent, mut d: Box<DividerDialog>) {
+        let ch = d.key(k);
+        if ch == Change::Close {
+            return;
+        }
+        self.save_dividers(&mut d, ch);
+        self.mode = Mode::Dividers(d);
+    }
+
+    /// A click on a divider, the toolbar's element, or in the dialog.
+    pub(crate) fn click_dividers(&mut self, c: Click, right: bool) {
+        match c {
+            Click::Open if !right => self.open_dividers(),
+            Click::Line if right => self.open_dividers(),
+            Click::Open | Click::Line => {}
+            c => match std::mem::replace(&mut self.mode, Mode::Normal) {
+                Mode::Dividers(mut d) => {
+                    let ch = d.click(c);
+                    self.save_dividers(&mut d, ch);
+                    self.mode = Mode::Dividers(d);
+                }
+                other => self.mode = other,
+            },
+        }
+    }
+
+    /// Save a change (`list.dividers`): applied once the daemon has
+    /// written it, else the dialog says why.
+    fn save_dividers(&mut self, d: &mut DividerDialog, ch: Change) {
+        let params = match ch {
+            Change::None | Change::Close => return,
+            Change::Enabled(on) => json!({"enabled": on}),
+            Change::Set(sort, list) => json!({
+                "sort": sort.label(),
+                "thresholds": list.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            }),
+        };
+        match self
+            .call_raw("list.dividers", params)
+            .and_then(|v| Ok(serde_json::from_value::<DividerConfig>(v)?))
+        {
+            Ok(cfg) => {
+                d.saved(cfg.clone());
+                self.config.list.dividers = cfg;
+                self.dirty = true;
+            }
+            Err(e) => d.error = Some(format!("not saved: {e:#}")),
+        }
+    }
+
+    pub(crate) fn draw_dividers(&self, f: &mut Frame, d: &DividerDialog) {
+        let screen = f.area();
+        let w = screen.width.min(70);
+        // Inside the border and padding.
+        let room = usize::from(w.saturating_sub(4));
+        let accent = Style::default().fg(theme::accent());
+        let text = Style::default().fg(theme::text());
+        let on = d.cfg.enabled;
+        let mut b = Built::default();
+        b.text(Line::from(""));
+        for l in wrap(
+            "A dashed line in the list where its rows get older than a time, \
+             for each sort by time (⇅ marks the list's sort). Changes save at once.",
+            room.saturating_sub(1),
+        ) {
+            b.text(Line::styled(format!(" {l}"), theme::muted()));
+        }
+        b.text(Line::from(""));
+        let bar = |focused: bool| -> Span<'static> {
+            Span::styled(if focused { "▌" } else { " " }, accent)
+        };
+        // Labels line up the chips (the widest is "Status change").
+        const LABEL_W: usize = 16;
+        let label = |focused: bool, name: &str, dim: bool| {
+            Span::styled(
+                format!("{name:<LABEL_W$}"),
+                if focused {
+                    Style::default().fg(theme::yellow()).bold()
+                } else if dim {
+                    theme::faint()
+                } else {
+                    Style::default().fg(theme::text()).bold()
+                },
+            )
+        };
+        // The switch.
+        let focused = d.row == 0;
+        let choice = |this: bool, word: &str| -> Span<'static> {
+            if this {
+                Span::styled(
+                    format!(" {word} "),
+                    Style::default()
+                        .fg(theme::on_accent())
+                        .bg(theme::accent())
+                        .bold(),
+                )
+            } else {
+                Span::styled(format!(" {word} "), theme::muted())
+            }
+        };
+        b.line(vec![
+            (bar(focused), None),
+            (label(focused, "Dividers", false), Some(Click::Switch)),
+            (choice(on, "on"), Some(Click::Switch)),
+            (Span::raw(" "), None),
+            (choice(!on, "off"), Some(Click::Switch)),
+        ]);
+        b.text(Line::from(""));
+        // One row per time sort: its thresholds as chips, then "+ add".
+        for (i, m) in SORTS.iter().enumerate() {
+            let row = i + 1;
+            let focused = d.row == row;
+            let mut spans = vec![(bar(focused), None)];
+            let name = match m {
+                SortMode::Activity => "Last message",
+                SortMode::User => "Last prompt",
+                SortMode::State => "Status change",
+                _ => "Created",
+            };
+            // (The list's sort: its name, then ⇅, as the toolbar has it.)
+            if *m == d.current {
+                let named = label(focused, name, !on);
+                let pad = LABEL_W.saturating_sub(name.chars().count() + 2);
+                spans.push((
+                    Span::styled(name.to_string(), named.style),
+                    Some(Click::Row(row)),
+                ));
+                spans.push((
+                    Span::styled(
+                        format!(" ⇅{}", " ".repeat(pad)),
+                        Style::default().fg(theme::accent_dim()),
+                    ),
+                    Some(Click::Row(row)),
+                ));
+            } else {
+                spans.push((label(focused, name, !on), Some(Click::Row(row))));
+            }
+            let list = d.cfg.of(*m);
+            for (j, t) in list.iter().enumerate() {
+                let sel = focused && d.col == j && d.adding.is_none();
+                let chip = if sel {
+                    Style::default().fg(theme::on_accent()).bg(theme::accent())
+                } else if on {
+                    Style::default().fg(theme::text()).bg(theme::chip())
+                } else {
+                    Style::default().fg(theme::faint_c()).bg(theme::chip())
+                };
+                spans.push((
+                    Span::styled(format!(" {t} "), chip.bold()),
+                    Some(Click::Chip(row, j)),
+                ));
+                spans.push((Span::styled("× ", chip), Some(Click::Remove(row, j))));
+                spans.push((Span::raw(" "), None));
+            }
+            let add_sel = focused && d.col >= list.len();
+            spans.push((
+                Span::styled(
+                    "+ add",
+                    if add_sel {
+                        accent.bold()
+                    } else {
+                        theme::faint()
+                    },
+                ),
+                Some(Click::Add(row)),
+            ));
+            b.line(spans);
+            // The add line, under its sort.
+            if focused {
+                if let Some(a) = &d.adding {
+                    let mut spans = vec![
+                        (Span::raw(" "), None),
+                        (Span::raw(" ".repeat(LABEL_W)), None),
+                    ];
+                    for (j, p) in d.presets().iter().enumerate() {
+                        let sel = a.text.is_empty() && a.preset == j;
+                        spans.push((
+                            Span::styled(
+                                format!(" {p} "),
+                                if sel {
+                                    Style::default()
+                                        .fg(theme::on_accent())
+                                        .bg(theme::accent())
+                                        .bold()
+                                } else {
+                                    Style::default().fg(theme::accent())
+                                },
+                            ),
+                            Some(Click::Preset(j)),
+                        ));
+                        spans.push((Span::raw(" "), None));
+                    }
+                    let typed = [
+                        (Span::styled(" or type ", theme::muted()), None),
+                        (
+                            Span::styled(
+                                format!("{}▏", a.text),
+                                if a.text.is_empty() { accent } else { text },
+                            ),
+                            None,
+                        ),
+                    ];
+                    // (Too narrow for both: the typing on a line of its own.)
+                    let used: usize = spans.iter().map(|(s, _)| s.width()).sum();
+                    if used + 22 > room {
+                        b.line(spans);
+                        spans = vec![(Span::raw(" ".repeat(LABEL_W)), None)];
+                    }
+                    spans.extend(typed);
+                    b.line(spans);
+                }
+            }
+        }
+        if !on {
+            b.text(Line::styled(
+                " Off: no line in any sort (each keeps its times).",
+                theme::faint(),
+            ));
+        } else if dividers::key(d.current).is_none() {
+            b.text(Line::styled(
+                format!(
+                    " The list is sorted by {}: no lines there.",
+                    d.current.title()
+                ),
+                theme::faint(),
+            ));
+        }
+        b.text(Line::from(""));
+        let hints: Vec<(&str, &str, Cap)> = if d.adding.is_some() {
+            vec![
+                ("enter", "add", Cap::Context),
+                ("←→", "pick", Cap::Global),
+                ("esc", "back", Cap::Global),
+            ]
+        } else if d.row == 0 {
+            vec![
+                (
+                    "space",
+                    if on { "turn off" } else { "turn on" },
+                    Cap::Context,
+                ),
+                ("↑↓", "row", Cap::Global),
+                ("esc", "close", Cap::Global),
+            ]
+        } else {
+            vec![
+                ("+", "add", Cap::Context),
+                ("x", "remove", Cap::Context),
+                ("←→", "pick", Cap::Global),
+                ("↑↓", "row", Cap::Global),
+                ("esc", "close", Cap::Global),
+            ]
+        };
+        // (Indented one, as the rest of the text.)
+        let mut spans = vec![Span::raw(" ")];
+        for (k, l, cap) in hints {
+            spans.extend(keycap(k, l, cap));
+        }
+        b.text(Line::from(spans));
+        if let Some(e) = &d.error {
+            for l in wrap(e, room.saturating_sub(1)) {
+                b.text(Line::styled(
+                    format!(" {l}"),
+                    Style::default().fg(theme::red()),
+                ));
+            }
+        }
+        let area = newform::centered(screen, w, b.lines.len() as u16 + 2);
+        f.render_widget(Clear, area);
+        self.modal_hits(screen, area, &b.lines);
+        let (x0, y0) = (area.x + 2, area.y + 1);
+        for (line, x, w, c) in &b.hits {
+            let y = y0 + *line as u16;
+            if y + 1 < area.bottom() {
+                let x = x0 + x;
+                let w = (*w).min(area.right().saturating_sub(2).saturating_sub(x));
+                self.hits
+                    .add(Rect::new(x, y, w, 1), mouse::Hit::Dividers(*c));
+            }
+        }
+        f.render_widget(
+            Paragraph::new(b.lines).block(theme::modal("┄ List dividers")),
+            area,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    const H: i64 = 3_600_000;
+
+    /// The overlord's row, a pinned session (old), then sessions `hours`
+    /// ago (every time of theirs), in the order given (the daemon's).
+    fn timed(hours: &[i64]) -> App {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        let now = rlord_core::types::now_ms();
+        app.sessions = vec![
+            json!({"id": "o", "name": "overlord", "role": "overlord", "status": "idle",
+                   "agent": "claude", "tags": [], "archived_at": null}),
+            json!({"id": "p", "name": "pinned-old", "status": "idle", "agent": "claude",
+                   "pinned": true, "tags": ["web"], "archived_at": null,
+                   "created_at": now - 400 * H, "last_agent_msg_at": now - 300 * H}),
+        ];
+        app.sessions.extend(hours.iter().enumerate().map(|(i, h)| {
+            let t = now - h * H;
+            json!({"id": format!("s{i}"), "name": format!("sess-{i}"), "status": "idle",
+                   "agent": "claude", "tags": ["web"], "archived_at": null,
+                   "created_at": t, "last_agent_msg_at": t, "last_user_msg_at": t,
+                   "last_state_change_at": t})
+        }));
+        app.overlord_rows = 1;
+        app.all = app.sessions.clone();
+        app.table.select(Some(2));
+        app
+    }
+
+    fn drawn_at(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| app.draw(f)).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
+    }
+
+    fn drawn(app: &mut App) -> Vec<String> {
+        drawn_at(app, 150, 34)
+    }
+
+    /// Where `text` is on screen (its first cell).
+    fn find(rows: &[String], text: &str) -> Option<(u16, u16)> {
+        rows.iter().enumerate().find_map(|(y, r)| {
+            r.find(text)
+                .map(|b| (r[..b].chars().count() as u16, y as u16))
+        })
+    }
+
+    fn at(rows: &[String], text: &str) -> (u16, u16) {
+        find(rows, text).unwrap_or_else(|| panic!("{text:?} not on screen:\n{}", rows.join("\n")))
+    }
+
+    /// The column of `text` in row `y`.
+    fn x_in(rows: &[String], y: u16, text: &str) -> u16 {
+        let r = &rows[usize::from(y)];
+        let b = r
+            .find(text)
+            .unwrap_or_else(|| panic!("{text:?} not in {r}"));
+        r[..b].chars().count() as u16
+    }
+
+    /// The labels of the lines drawn in the list, top to bottom.
+    fn lines(rows: &[String]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|r| {
+                let i = r.find("╌ ")? + "╌ ".len();
+                let end = r[i..].find(" ╌")? + i;
+                Some(r[i..end].to_string())
+            })
+            .collect()
+    }
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn press(app: &mut App, c: KeyCode) {
+        app.handle_key(key(c), &mut handler_term()).unwrap();
+    }
+
+    fn click(app: &mut App, (x, y): (u16, u16), right: bool) {
+        let button = if right {
+            MouseButton::Right
+        } else {
+            MouseButton::Left
+        };
+        let m = MouseEvent {
+            kind: MouseEventKind::Down(button),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_mouse(m, &mut handler_term()).unwrap();
+    }
+
+    fn set(app: &mut App, sort: SortMode, list: &[&str]) {
+        *app.config.list.dividers.of_mut(sort).unwrap() =
+            list.iter().map(|s| Threshold::parse(s).unwrap()).collect();
+    }
+
+    fn dialog(app: &App) -> &DividerDialog {
+        match &app.mode {
+            Mode::Dividers(d) => d,
+            _ => panic!("the dialog isn't open"),
+        }
+    }
+
+    /// The default: last message, a line at 24 hours, in the gap between
+    /// the rows, not a row of its own. Moving, row numbers and the count
+    /// pass over it; the mouse finds the rows under it where they are.
+    #[test]
+    fn a_divider_sits_between_rows_and_is_no_row() {
+        let mut app = timed(&[1, 3, 30, 50]);
+        let rows = drawn(&mut app);
+        assert_eq!(lines(&rows), ["older than 24 hours"]);
+        let (lx, ly) = at(&rows, "older than 24 hours");
+        assert_eq!(at(&rows, "sess-1").1 + 1, ly);
+        assert_eq!(at(&rows, "sess-2").1, ly + 1);
+        // Numbered on: sess-2 is the 4th of the fleet.
+        let below = &rows[usize::from(ly) + 1];
+        assert!(below.contains("  4  "), "{below}");
+        assert!(at(&rows, "Sessions  6").1 < ly);
+        assert_eq!(app.hits.at(lx, ly), Some(mouse::Hit::Dividers(Click::Line)));
+        let (x, y) = at(&rows, "sess-2");
+        assert_eq!(app.hits.at(x, y), Some(mouse::Hit::Row(4)));
+        // j from the row above the line lands on the row below it; k back.
+        app.table.select(Some(3));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.table.selected(), Some(4));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.table.selected(), Some(3));
+        // A left click on the line does nothing; a right-click opens the
+        // settings.
+        click(&mut app, (lx, ly), false);
+        assert!(matches!(app.mode, Mode::Normal));
+        click(&mut app, (lx, ly), true);
+        assert!(matches!(app.mode, Mode::Dividers(_)));
+    }
+
+    /// Each sort by time has its own times; name and usage have none.
+    #[test]
+    fn each_time_sort_draws_its_own() {
+        for sort in SORTS {
+            let mut app = timed(&[1, 30]);
+            set(&mut app, SortMode::Activity, &[]);
+            set(&mut app, sort, &["1d"]);
+            app.sort = sort;
+            assert_eq!(lines(&drawn(&mut app)), ["older than 1 day"], "{sort:?}");
+            for other in SORTS.iter().filter(|o| **o != sort) {
+                app.sort = *other;
+                assert!(lines(&drawn(&mut app)).is_empty(), "{other:?}");
+            }
+        }
+        let mut app = timed(&[1, 30]);
+        for sort in [SortMode::Name, SortMode::Usage] {
+            app.sort = sort;
+            assert!(lines(&drawn(&mut app)).is_empty(), "{sort:?}");
+        }
+        // Switched off: none anywhere (the times kept).
+        app.sort = SortMode::Activity;
+        app.config.list.dividers.enabled = false;
+        assert!(lines(&drawn(&mut app)).is_empty());
+        assert_eq!(app.config.list.dividers.activity.len(), 1);
+    }
+
+    #[test]
+    fn several_lines_and_the_edges() {
+        let mut app = timed(&[1, 30, 100, 200]);
+        set(&mut app, SortMode::Activity, &["24h", "3d"]);
+        assert_eq!(
+            lines(&drawn(&mut app)),
+            ["older than 24 hours", "older than 3 days"]
+        );
+        // Oldest first: the same gaps, said for the rows below.
+        let mut app = timed(&[200, 100, 30, 1]);
+        app.reverse = true;
+        set(&mut app, SortMode::Activity, &["24h", "3d"]);
+        assert_eq!(
+            lines(&drawn(&mut app)),
+            ["newer than 3 days", "newer than 24 hours"]
+        );
+        // Every row on one side (the pinned row doesn't count), or none.
+        for hours in [&[1, 2][..], &[30, 40], &[]] {
+            let mut app = timed(hours);
+            assert!(lines(&drawn(&mut app)).is_empty(), "{hours:?}");
+        }
+        // A filtered list: placed among what is shown.
+        let mut app = timed(&[1, 2, 30, 40]);
+        app.sessions
+            .retain(|s| s["name"] != "sess-1" && s["name"] != "sess-2");
+        let rows = drawn(&mut app);
+        assert_eq!(
+            at(&rows, "older than 24 hours").1 + 1,
+            at(&rows, "sess-3").1
+        );
+    }
+
+    /// The groups tab lists a group's sessions in the same order: its
+    /// lines are drawn there too.
+    #[test]
+    fn the_groups_tab_has_them_too() {
+        let mut app = timed(&[1, 30]);
+        app.tab = Tab::Groups;
+        app.all = app.sessions[1..].to_vec();
+        app.overlord_rows = 0;
+        app.regroup();
+        app.group_focus = false;
+        let rows = drawn(&mut app);
+        assert_eq!(lines(&rows), ["older than 24 hours"]);
+        // (The preview's title names the selected session too: the row.)
+        let y = usize::from(at(&rows, "older than 24 hours").1);
+        assert!(rows[y - 1].contains("sess-0"), "{}", rows[y - 1]);
+        assert!(rows[y + 1].contains("sess-1"), "{}", rows[y + 1]);
+    }
+
+    /// Its key, the toolbar's `┄ 24h` and `:dividers` open the dialog on
+    /// the list's sort; esc or a click outside closes it.
+    #[test]
+    fn the_key_and_the_toolbar_open_the_dialog() {
+        let mut app = timed(&[1, 30]);
+        assert!(app.keys.action(&key(KeyCode::Char('-'))) == Some(Action::Dividers));
+        press(&mut app, KeyCode::Char('-'));
+        let d = dialog(&app);
+        assert_eq!((d.row, d.sort()), (1, Some(SortMode::Activity)));
+        let rows = drawn(&mut app);
+        assert!(find(&rows, "Last message ⇅").is_some());
+        click(&mut app, (0, 33), false);
+        assert!(matches!(app.mode, Mode::Normal));
+        // The toolbar shows the sort's times, and opens it.
+        let rows = drawn(&mut app);
+        let (x, y) = at(&rows, "┄ 24h");
+        click(&mut app, (x + 2, y), false);
+        assert!(matches!(app.mode, Mode::Dividers(_)));
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Normal));
+        // On a sort with none, it says so; by name, nothing to show.
+        app.sort = SortMode::User;
+        assert!(find(&drawn(&mut app), "┄ off").is_some());
+        app.sort = SortMode::Name;
+        assert!(find(&drawn(&mut app), "┄").is_none());
+        // On the name sort the dialog opens on the first time sort.
+        app.open_dividers();
+        assert_eq!(dialog(&app).sort(), Some(SortMode::Activity));
+        assert!(find(&drawn(&mut app), "sorted by name: no lines").is_some());
+    }
+
+    fn calls(app: &App) -> Vec<Value> {
+        app.rpc
+            .calls
+            .iter()
+            .filter(|(m, _)| m == "list.dividers")
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+
+    /// Each change is saved at once (`list.dividers`) and applied once
+    /// saved; a failure is said in the dialog and changes nothing.
+    #[test]
+    fn the_dialog_saves_each_change_by_key() {
+        let mut app = timed(&[1, 30]);
+        let saved = json!({"enabled": true, "activity": ["1h", "24h"], "user": [],
+                           "state": [], "created": []});
+        app.rpc.answers.insert("list.dividers".into(), saved);
+        app.open_dividers();
+        // + opens the presets (24h is set: the first free one, 1h), enter
+        // adds it.
+        press(&mut app, KeyCode::Char('+'));
+        assert_eq!(dialog(&app).presets(), ["1h", "4h", "3d", "1w"]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            calls(&app).last().unwrap(),
+            &json!({"sort": "updated", "thresholds": ["1h", "24h"]})
+        );
+        assert_eq!(app.config.list.dividers.activity.len(), 2);
+        // A typed time, refused: said, nothing sent.
+        press(&mut app, KeyCode::Char('a'));
+        for c in "5 parsecs".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(dialog(&app)
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("isn't a time"));
+        assert_eq!(calls(&app).len(), 1);
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.mode, Mode::Dividers(_)),
+            "esc leaves the add line"
+        );
+        // ← to the first chip, x removes it.
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(
+            calls(&app).last().unwrap(),
+            &json!({"sort": "updated", "thresholds": ["24h"]})
+        );
+        // Down to the next sort; up past the first to the switch: space
+        // turns them all off.
+        press(&mut app, KeyCode::Down);
+        assert_eq!(dialog(&app).sort(), Some(SortMode::User));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(calls(&app).last().unwrap(), &json!({"enabled": false}));
+        // The daemon refuses: the dialog says so; the list is unchanged.
+        app.rpc
+            .failures
+            .insert("list.dividers".into(), ("can't write".into(), None));
+        let before = app.config.list.dividers.clone();
+        press(&mut app, KeyCode::Char(' '));
+        assert!(dialog(&app).error.as_deref().unwrap().contains("not saved"));
+        assert_eq!(app.config.list.dividers, before);
+        // Esc closes it.
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    /// Everything in the dialog can be clicked: a sort's "+ add", a
+    /// preset, a chip's ×, the switch.
+    #[test]
+    fn the_dialog_works_by_mouse() {
+        let mut app = timed(&[1, 30]);
+        app.rpc.answers.insert(
+            "list.dividers".into(),
+            json!({"enabled": true, "activity": ["24h"], "user": ["4h"], "state": [],
+                   "created": []}),
+        );
+        app.open_dividers();
+        let rows = drawn(&mut app);
+        let (_, y) = at(&rows, "Last prompt");
+        click(&mut app, (x_in(&rows, y, "+ add"), y), false);
+        let d = dialog(&app);
+        assert_eq!((d.sort(), d.adding.is_some()), (Some(SortMode::User), true));
+        let rows = drawn(&mut app);
+        let (x, y) = at(&rows, " 4h ");
+        click(&mut app, (x + 1, y), false);
+        assert_eq!(
+            calls(&app).last().unwrap(),
+            &json!({"sort": "user", "thresholds": ["4h"]})
+        );
+        assert_eq!(app.config.list.dividers.user.len(), 1);
+        // The chip's × removes it.
+        let rows = drawn(&mut app);
+        let (_, y) = at(&rows, "Last prompt");
+        click(&mut app, (x_in(&rows, y, "4h ×") + 3, y), false);
+        assert_eq!(
+            calls(&app).last().unwrap(),
+            &json!({"sort": "user", "thresholds": []})
+        );
+        // The switch.
+        let rows = drawn(&mut app);
+        click(&mut app, at(&rows, " off "), false);
+        assert_eq!(calls(&app).last().unwrap(), &json!({"enabled": false}));
+        assert!(matches!(app.mode, Mode::Dividers(_)));
+    }
+
+    /// A change made elsewhere (another TUI, the overlord) is drawn at
+    /// once, in the list and an open dialog.
+    #[test]
+    fn a_pushed_change_is_drawn() {
+        let mut app = timed(&[1, 30, 200]);
+        app.open_dividers();
+        app.handle_ui_cmd(json!({"cmd": "list_dividers", "by": "overlord",
+            "dividers": {"enabled": true, "activity": ["1w"], "user": [], "state": [],
+                         "created": []}}));
+        assert_eq!(dialog(&app).cfg.activity, [Threshold::parse("1w").unwrap()]);
+        assert!(app.status_line.contains("overlord"));
+        app.mode = Mode::Normal;
+        assert_eq!(lines(&drawn(&mut app)), ["older than 1 week"]);
+    }
+
+    /// At a phone's width the dialog still shows every row and its keys;
+    /// the add line puts the typing under the presets.
+    #[test]
+    fn the_dialog_fits_a_narrow_screen() {
+        let mut app = timed(&[1, 30]);
+        app.open_dividers();
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Char('9'));
+        let rows = drawn_at(&mut app, 44, 30);
+        for t in [
+            "Last message ⇅",
+            "Last prompt",
+            "Status change",
+            "Created",
+            "or type 9▏",
+            "esc",
+        ] {
+            assert!(find(&rows, t).is_some(), "{t}:\n{}", rows.join("\n"));
+        }
+    }
+}

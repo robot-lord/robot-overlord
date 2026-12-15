@@ -134,7 +134,83 @@ pub fn state(d: &Daemon) -> Result<Value> {
         "overlord_overlay_open": d.overlay.lock().expect("ui mutex").is_some(),
         "current_view": normalize_view(&d.ui_view.lock().expect("ui mutex")),
         "default_view": default_view(d)?,
+        "list_dividers": dividers_view(&d.config().list.dividers),
     }))
+}
+
+/// `list.dividers {sort?, thresholds?, enabled?}`: change the list's
+/// dividers in config.toml (`thresholds` replaces `sort`'s list; `enabled`
+/// switches them all), keeping the rest of the file as the user wrote it,
+/// and tell every TUI that is up. Without a change, what is set. Answers
+/// `[list.dividers]` as it loads now.
+pub fn dividers(d: &Daemon, params: &Value) -> Result<Value> {
+    dividers_at(d, params, &rlord_core::paths::config_path())
+}
+
+/// `dividers` on the config file at `path`.
+fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Value> {
+    use rlord_core::config::{Config, DividerEdit};
+    use rlord_core::dividers::Threshold;
+    let sort = match params.get("sort") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            Some(SortMode::parse(s.trim()).with_context(|| format!("unknown sort '{s}'"))?)
+        }
+        Some(v) => bail!("sort must be a string, not {v}"),
+    };
+    let thresholds = match params.get("thresholds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .map(|v| match v {
+                    Value::String(s) => Threshold::parse(s).map_err(anyhow::Error::msg),
+                    other => bail!("a threshold is a string like \"24h\", not {other}"),
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        Some(v) => bail!("thresholds must be a list like [\"24h\", \"1w\"], not {v}"),
+    };
+    if thresholds.is_some() {
+        match sort {
+            None => bail!("which sort's dividers? (sort: updated, user, state or created)"),
+            Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
+                "the {} sort has no dividers: only the sorts by time do (updated, user, state, created)",
+                m.title()
+            ),
+            Some(_) => {}
+        }
+    }
+    let enabled = match params.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(v) => bail!("enabled must be true or false, not {v}"),
+    };
+    if thresholds.is_none() && enabled.is_none() {
+        return Ok(serde_json::to_value(&d.config().list.dividers)?);
+    }
+    let now = Config::set_dividers_at(
+        path,
+        &DividerEdit {
+            sort,
+            thresholds,
+            enabled,
+        },
+    )?;
+    d.update_config(|c| c.list.dividers = now.clone());
+    // (The TUI that asked gets it too: the same values it applied.)
+    d.ui_push(json!({"cmd": "list_dividers", "dividers": now, "by": params["by"]}));
+    Ok(serde_json::to_value(&now)?)
+}
+
+/// The list's dividers as the overlord reads them: by the sort names its
+/// tools use (`updated` is the last-message sort).
+pub fn dividers_view(c: &rlord_core::dividers::DividerConfig) -> Value {
+    let mut v = json!({"enabled": c.enabled});
+    for m in rlord_core::dividers::SORTS {
+        let list: Vec<String> = c.of(m).iter().map(ToString::to_string).collect();
+        v[m.label()] = json!(list);
+    }
+    v
 }
 
 /// Switch the user's terminal to `tmux_session`. Returns whether the user
@@ -897,6 +973,68 @@ mod provenance_tests {
         let mut m = Map::new();
         keep_base(&mut m, &json!({"base": ""}), &prev);
         assert!(m.get("base").is_none());
+    }
+}
+
+#[cfg(test)]
+mod divider_tests {
+    use super::*;
+    use rlord_core::db::Db;
+
+    /// The overlord's tool and the TUI's dialog change the same section:
+    /// written to config.toml (the rest kept), the daemon's config swapped,
+    /// and every TUI told. A read changes nothing and pushes nothing.
+    #[test]
+    fn dividers_are_saved_and_pushed() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
+        let mut rx = d.notify.subscribe();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["activity"], json!(["24h"]));
+        assert!(rx.try_recv().is_err(), "a read pushes nothing");
+        let v = dividers_at(
+            &d,
+            &json!({"sort": "updated", "thresholds": ["1w", "24h"]}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(v["activity"], json!(["24h", "1w"]));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("theme = \"nord\" # mine\n"), "{text}");
+        assert_eq!(d.config().list.dividers.activity.len(), 2);
+        let push: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(push["notify"], "ui");
+        assert_eq!(push["cmd"]["cmd"], "list_dividers");
+        assert_eq!(push["cmd"]["dividers"]["activity"], json!(["24h", "1w"]));
+        // Off, then another sort by any of its names.
+        dividers_at(&d, &json!({"enabled": false}), &path).unwrap();
+        assert!(!d.config().list.dividers.enabled);
+        dividers_at(
+            &d,
+            &json!({"sort": "last-prompt", "thresholds": ["4h"]}),
+            &path,
+        )
+        .unwrap();
+        let view = dividers_view(&d.config().list.dividers);
+        assert_eq!(
+            view,
+            json!({"enabled": false, "updated": ["24h", "1w"], "user": ["4h"],
+                   "state": [], "created": []})
+        );
+        // Refused, nothing written: a sort without dividers, a bad time, no sort.
+        let before = std::fs::read_to_string(&path).unwrap();
+        for bad in [
+            json!({"sort": "name", "thresholds": ["1h"]}),
+            json!({"sort": "updated", "thresholds": ["soon"]}),
+            json!({"thresholds": ["1h"]}),
+            json!({"sort": "nope", "thresholds": ["1h"]}),
+            json!({"enabled": "yes"}),
+        ] {
+            assert!(dividers_at(&d, &bad, &path).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 }
 

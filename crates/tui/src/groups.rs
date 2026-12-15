@@ -396,6 +396,32 @@ impl App {
                 bar.push((Span::raw(" "), None));
                 bar.push(k);
             }
+            // The sort's dividers, when it is a sort by time: `┄ 24h`
+            // (`┄ off` without any); a click opens their settings.
+            if rlord_core::dividers::key(self.sort).is_some() {
+                let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));
+                let set = self.config.list.dividers.active(self.sort);
+                bar.push((Span::raw("  "), None));
+                bar.push((
+                    Span::styled("┄ ", Style::default().fg(theme::divider())),
+                    open.clone(),
+                ));
+                if tier < 2 {
+                    let (text, style) = if set.is_empty() {
+                        ("off".to_string(), theme::faint())
+                    } else {
+                        (
+                            set.iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            Style::default().fg(theme::accent_dim()),
+                        )
+                    };
+                    bar.push((Span::styled(format!("{text} "), style), open));
+                }
+                bar.extend(key(Action::Dividers));
+            }
             bar.push(sep());
             // What the Usage column shows; a click (or its key) moves it on:
             // turns → tokens → context.

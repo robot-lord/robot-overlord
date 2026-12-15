@@ -265,6 +265,15 @@ impl Daemon {
         }))
     }
 
+    /// Push a UI command to the TUIs that are up now, never parked: a TUI
+    /// that starts later reads what it needs itself (config.toml), and a
+    /// parked command would take the place of one that matters more.
+    pub(crate) fn ui_push(&self, cmd: Value) {
+        let _ = self
+            .notify
+            .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+    }
+
     /// Push a UI command to TUIs; park it for the next TUI if none is up.
     pub(crate) fn ui_cmd(&self, cmd: Value) {
         if self.tui_count() == 0 {
@@ -1377,6 +1386,9 @@ impl Daemon {
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
+            // The list's dividers (`[list.dividers]`): the TUI's dialog and
+            // the overlord's `set_list_dividers`.
+            "list.dividers" => ui::dividers(self, params),
             "update.status" => update_check::status(self),
             // `rlord update --check`: a check now, in the daemon's environment.
             "update.check" => update_check::check_now(self),

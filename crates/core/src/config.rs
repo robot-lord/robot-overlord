@@ -45,6 +45,8 @@ pub struct Keys {
     pub reverse_sort: String,
     /// Cycle what the Usage column shows: turns, tokens, context.
     pub usage: String,
+    /// The list dividers' settings (`[list.dividers]`).
+    pub dividers: String,
     pub filter: String,
     pub toggle_log: String,
     pub describe: String,
@@ -90,6 +92,7 @@ impl Default for Keys {
             sort: "o".into(),
             reverse_sort: "O".into(),
             usage: "U".into(),
+            dividers: "-".into(),
             filter: "/".into(),
             toggle_log: "l".into(),
             describe: "D".into(),
@@ -820,6 +823,8 @@ pub struct Config {
     pub archive: ArchiveConfig,
     pub update: UpdateConfig,
     pub limits: LimitsConfig,
+    /// The session list: its dividers (`[list.dividers]`).
+    pub list: crate::dividers::ListConfig,
 }
 
 /// Sessions stopped by a usage limit.
@@ -930,6 +935,7 @@ impl Default for Config {
             archive: ArchiveConfig::default(),
             update: UpdateConfig::default(),
             limits: LimitsConfig::default(),
+            list: Default::default(),
         }
     }
 }
@@ -1028,10 +1034,95 @@ impl Config {
         write_config(path, &auto_resume_in(&text, on)?)
     }
 
+    /// Change the list's dividers (`[list.dividers]`) in the config file at
+    /// `path` as `edit` says, keeping the rest of it as written. The
+    /// result must load with exactly that, or nothing is written. Returns
+    /// the dividers as they load now.
+    pub fn set_dividers_at(
+        path: &std::path::Path,
+        edit: &DividerEdit,
+    ) -> Result<crate::dividers::DividerConfig> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let (out, now) = dividers_in(&text, edit)?;
+        if out != text {
+            write_config(path, &out)?;
+        }
+        Ok(now)
+    }
+
     /// Commented template written by `rlord config init`; equals the defaults.
     pub fn default_toml() -> String {
         DEFAULT_TOML.to_string()
     }
+}
+
+/// A change to `[list.dividers]`: a time sort's breakpoints (all of them,
+/// replaced), the on/off switch, or both.
+#[derive(Debug, Clone, Default)]
+pub struct DividerEdit {
+    pub sort: Option<crate::db::SortMode>,
+    pub thresholds: Option<Vec<crate::dividers::Threshold>>,
+    pub enabled: Option<bool>,
+}
+
+/// `text` with `edit` made in `[list.dividers]` (see
+/// `Config::set_dividers_at`), and the dividers it loads with.
+fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::dividers::DividerConfig)> {
+    let before = toml::from_str::<Config>(text).context("config.toml doesn't load")?;
+    let mut want = before.list.dividers.clone();
+    let mut doc: toml_edit::DocumentMut = text.parse().context("parsing config.toml")?;
+    // `[list.dividers]`, made as needed: `list = { … }` and `dividers =
+    // { … }` become tables with the same values; a new `[list]` holds only
+    // the subtable, so no empty `[list]` line is written.
+    if let Some(t) = doc.get("list").and_then(|i| i.as_inline_table()).cloned() {
+        doc["list"] = toml_edit::Item::Table(t.into_table());
+    }
+    if !doc.contains_table("list") {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        doc["list"] = toml_edit::Item::Table(t);
+    }
+    let list = doc["list"].as_table_mut().context("[list] isn't a table")?;
+    if let Some(t) = list
+        .get("dividers")
+        .and_then(|i| i.as_inline_table())
+        .cloned()
+    {
+        list["dividers"] = toml_edit::Item::Table(t.into_table());
+    }
+    if !list.contains_table("dividers") {
+        list["dividers"] = toml_edit::table();
+    }
+    let table = list["dividers"]
+        .as_table_mut()
+        .context("[list.dividers] isn't a table")?;
+    if let Some(on) = edit.enabled {
+        set_value_in(table, "enabled", toml_edit::Value::from(on));
+        want.enabled = on;
+    }
+    if let Some(list) = &edit.thresholds {
+        let sort = edit.sort.context("which sort's dividers?")?;
+        let key = crate::dividers::key(sort)
+            .with_context(|| format!("the {} sort has no dividers", sort.title()))?;
+        let mut list = list.clone();
+        crate::dividers::normalize(&mut list);
+        let mut arr = toml_edit::Array::new();
+        for t in &list {
+            arr.push(t.to_string());
+        }
+        set_value_in(table, key, toml_edit::Value::Array(arr));
+        *want.of_mut(sort).expect("a time sort") = list;
+    }
+    let out = doc.to_string();
+    let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
+    if c.list.dividers != want {
+        anyhow::bail!("the dividers didn't take in config.toml");
+    }
+    Ok((out, c.list.dividers))
 }
 
 /// `text` with `[limits] auto_resume = on`, checked to load with it.
@@ -1256,6 +1347,7 @@ toggle_archived = "a"
 sort = "o"
 reverse_sort = "O"
 usage = "U"             # Usage column: turns -> tokens -> context (remembered)
+dividers = "-"          # the list's dividers: where the lines go ([list.dividers])
 filter = "/"
 toggle_log = "l"
 describe = "D"          # edit the description
@@ -1321,6 +1413,18 @@ check = true
 [limits]
 resume_message = "continue"
 # auto_resume = false
+
+# The session list's dividers: a dashed line where its rows get older than
+# a time, for the sorts by time ("older than 24 hours"). Times like "30m",
+# "4h", "24h", "3d", "1w"; several per sort make several lines. In the list,
+# `-` (or a right-click on a line) opens their settings; the overlord can
+# set them too.
+[list.dividers]
+enabled = true
+activity = ["24h"]      # sorted by last message (the default sort)
+user = []               # by last prompt
+state = []              # by status change
+created = []            # by when it was created
 "##;
 
 #[cfg(test)]
@@ -1441,6 +1545,72 @@ mod tests {
         assert_eq!(c.keys.overlord, "M-o");
         assert_eq!(c.session.code_dir, "");
         assert!(c.session.scan_roots().is_empty());
+        assert_eq!(c.keys.dividers, "-");
+        assert_eq!(c.list, crate::dividers::ListConfig::default());
+    }
+
+    #[test]
+    fn dividers_are_saved_keeping_the_file() {
+        use crate::db::SortMode;
+        use crate::dividers::Threshold;
+        let t = |s: &str| Threshold::parse(s).unwrap();
+        let edit = |sort: Option<SortMode>, list: &[&str], enabled| DividerEdit {
+            sort,
+            thresholds: sort.map(|_| list.iter().map(|s| t(s)).collect()),
+            enabled,
+        };
+        // A file without the section: it is added, nothing else moves, and
+        // no empty `[list]` line is written.
+        let text = "# mine\ntheme = \"nord\"   # dark\n\n[keys]\nquit = \"Q\"\n";
+        let (out, c) =
+            dividers_in(text, &edit(Some(SortMode::Activity), &["1w", "24h"], None)).unwrap();
+        assert!(out.starts_with(text), "{out}");
+        assert!(
+            out.contains("[list.dividers]\nactivity = [\"24h\", \"1w\"]"),
+            "{out}"
+        );
+        assert!(!out.contains("[list]\n"), "{out}");
+        assert_eq!(c.activity, [t("24h"), t("1w")]);
+        // Then another sort and the switch: the first edit stays, with the
+        // comment on its line.
+        let mine = out.replace(
+            "activity = [\"24h\", \"1w\"]",
+            "activity = [\"24h\", \"1w\"] # two",
+        );
+        let (out, c) =
+            dividers_in(&mine, &edit(Some(SortMode::User), &["4h"], Some(false))).unwrap();
+        assert!(out.contains("activity = [\"24h\", \"1w\"] # two"), "{out}");
+        assert!(
+            out.contains("user = [\"4h\"]") && out.contains("enabled = false"),
+            "{out}"
+        );
+        assert!(!c.enabled && c.user == [t("4h")]);
+        // An inline table is made a table with the same values.
+        let (out, c) = dividers_in(
+            "list = { dividers = { created = [\"3d\"] } }\n",
+            &edit(None, &[], Some(true)),
+        )
+        .unwrap();
+        assert!(out.contains("[list.dividers]"), "{out}");
+        assert_eq!(c.created, [t("3d")]);
+        // A sort with no dividers, or thresholds without a sort: refused.
+        assert!(dividers_in("", &edit(Some(SortMode::Name), &["1h"], None)).is_err());
+        let no_sort = DividerEdit {
+            thresholds: Some(vec![t("1h")]),
+            ..Default::default()
+        };
+        assert!(dividers_in("", &no_sort).is_err());
+        // Clearing a sort's list writes `[]`.
+        let (out, c) = dividers_in("", &edit(Some(SortMode::Activity), &[], None)).unwrap();
+        assert!(out.contains("activity = []"), "{out}");
+        assert!(c.activity.is_empty());
+        // Written to a file (a missing one is made), and read back the same.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let got =
+            Config::set_dividers_at(&path, &edit(Some(SortMode::State), &["30m"], None)).unwrap();
+        assert_eq!(Config::load_at(&path).unwrap().list.dividers, got);
+        assert_eq!(got.state, [t("30m")]);
     }
 
     #[test]

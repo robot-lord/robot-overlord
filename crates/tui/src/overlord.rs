@@ -703,6 +703,22 @@ impl App {
                 self.pending_select = cmd["select"].as_str().map(str::to_string);
                 self.status_line = "overlord set the view".into();
             }
+            // The list's dividers changed (the dialog here, another TUI, or
+            // the overlord's `set_list_dividers`): drawn from now on.
+            Some("list_dividers") => {
+                if let Ok(c) = serde_json::from_value::<rlord_core::dividers::DividerConfig>(
+                    cmd["dividers"].clone(),
+                ) {
+                    if let Mode::Dividers(d) = &mut self.mode {
+                        d.saved(c.clone());
+                    }
+                    if cmd["by"] == "overlord" {
+                        self.status_line = "the overlord changed the list's dividers".into();
+                    }
+                    self.config.list.dividers = c;
+                    self.dirty = true;
+                }
+            }
             Some("overlord_setup") => self.check_overlord(),
             // Never over something the user is typing into.
             Some("keys") if !matches!(self.mode, Mode::Normal | Mode::Help | Mode::Keys(_)) => {
