@@ -66,7 +66,10 @@ const VIEWS: [(&str, &str); 9] = [
     ("overlord", "Overlord overlay"),
     ("notice-plain", "Error dialog: plain"),
     ("notice-folder", "Error dialog: folder gone"),
-    ("update-list", "Update notice: the list's header"),
+    (
+        "update-list",
+        "Update notice in the header; a paragraph description in the details",
+    ),
     ("update-session", "Update notice: an agent session's bar"),
 ];
 
@@ -279,7 +282,10 @@ fn list_and_overlay_tape(demo: &Path, out: &Path, t: &Theme) -> String {
 /// The error dialog: a plain error (`:resume after limit` on the first
 /// session, which isn't limited: refused, always), then, closed, the folder-gone
 /// dialog (Enter on the session whose worktree was removed, found by the
-/// filter so row order doesn't matter).
+/// filter so row order doesn't matter). Then closed, and the search
+/// cleared (`esc` twice): the restart failed, so the session wasn't
+/// entered and its search stays, and the list remembers it for the next
+/// tape.
 fn notices_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     let o = out.display();
     let n = t.name;
@@ -302,6 +308,10 @@ fn notices_tape(demo: &Path, out: &Path, t: &Theme) -> String {
          Enter\n\
          Sleep 2s\n\
          Screenshot \"{o}/notice-folder-{n}.png\"\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 0.5s\n\
+         Escape\n\
          Sleep 1s\n",
         tape_head(demo, t)
     )
@@ -332,15 +342,18 @@ fn session_tape(demo: &Path, out: &Path, t: &Theme, shot: &SessionShot) -> Strin
     )
 }
 
-/// The update notice: the list (its header), then the session three rows
-/// down opened from it (its bar).
+/// The update notice: the list (its header; the pinned session selected,
+/// its paragraph of description in the details), then the session three
+/// rows down opened from it (its bar).
 fn update_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     let o = out.display();
     let n = t.name;
     format!(
-        "{}Screenshot \"{o}/update-list-{n}.png\"\n\
+        "{}Down 1\n\
          Sleep 1s\n\
-         Down 3\n\
+         Screenshot \"{o}/update-list-{n}.png\"\n\
+         Sleep 1s\n\
+         Down 2\n\
          Sleep 1s\n\
          Enter\n\
          Sleep 2s\n\
