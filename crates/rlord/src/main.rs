@@ -2639,7 +2639,7 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::attention::start(&daemon);
         // Each agent session's bar: its name and status (bar.rs).
         rlord_daemon::bar::start(&daemon);
-        // A new rlord release out? Asked of GitHub once a day.
+        // A new rlord release out? Asked of GitHub every four hours.
         rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.
