@@ -732,6 +732,42 @@ Implementation decisions:
   what's left is to `git rm` this file and keep a residue with the owed
   items below).
 
+### Review round 1 (PR #111)
+
+All ten findings fixed:
+
+1. Enter on a stopped gone-folder row restarts first again
+   (`App::resume_for_attach`): a Claude conversation filed under another
+   folder that is there is followed as before; only a `folder_gone`
+   refusal opens the dialog. `recover::target` now looks at the
+   conversation too, and a new option `conversation` (follow it, the
+   record only, `why: moved`) is the default when it applies.
+2. `rlord move <s> <path>` sends no `how`; the daemon decides
+   (`recover::path_is_recovery`, `Daemon::route_move`): the plain
+   repoint when the conversation is filed under the path already (or
+   there is none), a recovery only when it must follow. The CLI and
+   `move_session` go through the same code.
+3. Branch and commit are also recorded at every stop while the folder
+   is there (`recheck::note_head`: `session.stop` / `archive`,
+   `SessionEnd`, the recheck's and discover's and OpenCode's dead-pane
+   stops).
+4. Recoveries, error reports and options in flight are lists; every
+   answer is handled.
+5. The folder pass runs inside `catch_unwind`; git reads use
+   `latest::run` with a 2 s limit; a pass stops looking after 15 s (the
+   rest wait for the next pass).
+6. `rlord move --restart` restarts also when the session was there
+   already (`restart_after_move`).
+7. A side file at the destination is replaced only when smaller and no
+   newer; otherwise kept.
+8. `folder_recovery` only when asked: `recovery: true` (TUI, CLI), or
+   `"if_gone"` for a marked row (the overlord's `get_session`).
+9. The folder dialog opens at once ("working out the ways back…") and
+   its options come over `spawn_call` (`poll_options`), filling it open
+   or queued; Enter waits for them.
+10. Doc comments of `plan_move` / `plan_recovery` straightened
+    (`recovery_read` shared); the duplicate header in `claude.rs` gone.
+
 Status-line sites, after the change (`grep -n "status_line\s*="
 crates/tui/src`, 78 sites): made notices through `call_for` / `notify`:
 `action()` (stop, restart, archive, unarchive), pin, rename, group

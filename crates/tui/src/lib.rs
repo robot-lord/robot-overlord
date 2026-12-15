@@ -353,13 +353,18 @@ struct App {
     /// this run of them were shown ("1 of 3").
     notices: notice::Queue,
     notices_shown: usize,
-    /// A recovery on its way (`session.move {how}`), and its session.
-    recover_send: Option<notice::RecoverSend>,
-    /// An error sent to the overlord, and its notice (back if it fails).
-    report_send: Option<notice::ReportSend>,
-    /// Restart and attach this session (a recovery done) at the next
-    /// turn of the loop.
-    attach_after: Option<String>,
+    /// Recoveries on their way (`session.move {how}`), with their
+    /// sessions: each answer is handled.
+    recover_send: Vec<notice::RecoverSend>,
+    /// Errors sent to the overlord, with their notices (back if one fails).
+    report_send: Vec<notice::ReportSend>,
+    /// Folder notices' options on their way (`session.get {recovery}`).
+    options_send: Vec<notice::OptionsSend>,
+    /// Folder notices opened so far (each one's `loading` token).
+    notice_seq: u64,
+    /// Restart and attach these sessions (a recovery done) at the next
+    /// turn of the loop: the last one is attached.
+    attach_after: Vec<String>,
     /// A manual-form launch on its way (`session.new` may fetch for a few
     /// seconds: never on this thread), and the form it came from
     /// (`poll_launch`).
@@ -487,9 +492,11 @@ impl App {
             fork_retry: None,
             notices: Default::default(),
             notices_shown: 0,
-            recover_send: None,
-            report_send: None,
-            attach_after: None,
+            recover_send: Vec::new(),
+            report_send: Vec::new(),
+            options_send: Vec::new(),
+            notice_seq: 0,
+            attach_after: Vec::new(),
             setup_reply_flags: None,
             saved_sel: None,
             reported_view: Value::Null,
@@ -1115,8 +1122,9 @@ impl App {
             {
                 self.dirty = true;
             }
-            // A recovery done: restarted and attached, as Enter would have.
-            if let Some(id) = self.attach_after.take() {
+            // A recovery done: restarted and attached, as Enter would have
+            // (several at once: the last one; the others restarted).
+            for id in std::mem::take(&mut self.attach_after) {
                 self.refresh();
                 if self.reselect(&mouse::Target::Session(id)) {
                     self.attach(terminal)?;
@@ -1616,6 +1624,20 @@ impl App {
         Ok(())
     }
 
+    /// Enter on stopped row `s`: restart it (`attach` then opens it). Its
+    /// folder gone is answered by the restart itself: a Claude
+    /// conversation filed under another folder that is there is followed
+    /// as always; else the refusal (`folder_gone`) opens the ways back,
+    /// Recreate first (nothing is recreated unasked). None: not started.
+    fn resume_for_attach(&mut self, s: &Value) -> Option<Value> {
+        let id = s["id"].as_str().unwrap_or("").to_string();
+        let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
+        let v = self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id}))?;
+        self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
+        self.dirty = true;
+        Some(v)
+    }
+
     /// Leave the TUI, hand the terminal to tmux, come back when it detaches.
     fn attach(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         let Some(mut s) = self.selected().cloned() else {
@@ -1641,23 +1663,12 @@ impl App {
             if let Some(t) = s["tmux_session"].as_str() {
                 let _ = tmux::auto_size_window(t);
             }
-        } else if s["folder_gone"] == true && s["status"] == "stopped" {
-            // Its folder is gone: the ways back first (nothing is
-            // recreated unasked; Recreate is the default: Enter twice).
-            self.folder_gone_notice(&s);
-            return Ok(());
         } else if s["status"] == "stopped"
             || !s["tmux_session"].as_str().is_some_and(tmux::has_session)
         {
             // Enter on a stopped (or vanished) session resumes it, then attaches.
-            let id = s["id"].as_str().unwrap_or("").to_string();
-            let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
-            match self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id})) {
-                Some(v) => {
-                    self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
-                    s = v;
-                    self.dirty = true;
-                }
+            match self.resume_for_attach(&s) {
+                Some(v) => s = v,
                 None => return Ok(()),
             }
         }

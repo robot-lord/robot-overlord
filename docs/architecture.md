@@ -396,9 +396,11 @@ shell is: that is where a resume finds it.
 - **Folder history**: `session_folders` keeps every folder a session
   lived in (first row at creation; a session from before the table gets
   its rows at its first move or recheck). While a session runs, the
-  recheck pass keeps the open row's branch and commit current
-  (`Db::note_folder_head`): what a recovery starts from once the worktree
-  is gone. `get_session` shows `folders`, current first, at most 20.
+  recheck pass keeps the open row's branch and commit current, and every
+  stop records them while the folder is still there (`session.stop` /
+  `archive`, `SessionEnd`, a dead pane: `recheck::note_head`; git reads
+  bounded at 2 s each, a pass's folder looks at 15 s) — what a recovery
+  starts from once the worktree is gone. `get_session` shows `folders`, current first, at most 20.
 - **A folder gone is computed, not stored**: `moves::annotate_folders`
   (one stat per listed row, archived rows and overlords skipped) sets
   `folder_gone` on the list's rows; it clears by itself when the folder
@@ -409,17 +411,26 @@ shell is: that is where a resume finds it.
   itself.
 - **Recovery** (`daemon/src/recover.rs`, plain code): the target is the
   row's folder when it is gone, else (Claude) the gone folder its
-  current transcript is filed under. Options from git (no network): the
+  current transcript is filed under. Options from git (no network): a
+  Claude conversation filed under another folder that is there
+  (`conversation`: followed, the record only; the default), the
   same path on its branch when the branch is checked out nowhere
   (`recreate`; a stale registration of a worktree removed with `rm` is
   cleared first, only that one), where its branch is checked out
   (`checkout`), a new branch of the same name at the same path from the
   recorded commit or the base when the branch is gone (`recreate_new`),
   the main checkout (`main`), a named folder (`path`), `archive`. The
-  first of recreate, checkout, recreate_new, path is the default; never
-  archive. `merged` (plain `merge-base --is-ancestor`) only changes the
-  hint. `session.get` carries them as `folder_recovery` (when the row is
-  marked, or asked with `recovery: true`); `session.move {how, path?}`
+  first of conversation, recreate, checkout, recreate_new, path is the
+  default; never archive. A `session.move {path}` without `how` is that
+  recovery only when the session has something to recover and its
+  conversation isn't filed under the path already
+  (`recover::path_is_recovery`); else the plain repoint (the CLI and the
+  overlord agree). The TUI's Enter restarts first (a missed Claude move
+  is followed); only a `folder_gone` refusal opens the dialog, which
+  opens at once and gets its options off the UI thread. `merged` (plain `merge-base --is-ancestor`) only changes the
+  hint. `session.get` carries them as `folder_recovery` only when asked
+  (`recovery: true`, or `"if_gone"` for a marked row: the overlord's
+  `get_session`); `session.move {how, path?}`
   carries one out under the session's lock: stopped sessions only, the
   option re-checked, the folder made or the conversation copied outside
   the DB lock, recorded under it only if the row is unchanged (else the

@@ -575,9 +575,9 @@ pub const RELOCATE_MAX_BYTES: u64 = 2 << 30;
 /// A copy already at the destination: kept when it is at least as large
 /// and no older (the file only ever grows); replaced when smaller and
 /// older (left from an earlier stay); anything else refused. The
-/// transcript is written beside its name and renamed into place. Side
-/// files already there with the same size are skipped; symlinks are not
-/// followed. Past `RELOCATE_MAX_FILES` or `RELOCATE_MAX_BYTES` nothing is
+/// transcript is written beside its name and renamed into place. A side
+/// file already there is replaced only when smaller and no newer, else
+/// kept; symlinks are not followed. Past `RELOCATE_MAX_FILES` or `RELOCATE_MAX_BYTES` nothing is
 /// copied (refused, never half-copied).
 pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<PathBuf> {
     let name = src
@@ -632,8 +632,14 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<PathBuf> {
     let to_side = dir.join(id);
     for (rel, len) in side_files {
         let (from, into) = (side.join(&rel), to_side.join(&rel));
-        if std::fs::metadata(&into).is_ok_and(|m| m.len() == len) {
-            continue;
+        // A side file there already: kept unless it is smaller and no
+        // newer (an earlier copy); never one Claude wrote on since.
+        if let Ok(there) = std::fs::metadata(&into) {
+            let src_t = std::fs::metadata(&from).and_then(|m| m.modified()).ok();
+            let older = there.modified().ok() <= src_t;
+            if !(there.len() < len && older) {
+                continue;
+            }
         }
         if let Some(parent) = into.parent() {
             std::fs::create_dir_all(parent)?;
@@ -671,7 +677,6 @@ fn side_files(dir: &Path) -> Result<Vec<(PathBuf, u64)>> {
     Ok(out)
 }
 
-// ---- sub-agents on disk ----
 // ---- sub-agents on disk ----
 
 /// `<project dir>/<session uuid>/subagents/` for a session transcript path.
@@ -1063,6 +1068,36 @@ mod relocate_tests {
             .to_string();
         assert!(e.contains("isn't older: not overwritten"), "{e}");
         assert_eq!(std::fs::read_to_string(&t.to).unwrap(), "x\n");
+    }
+
+    /// A side file already at the destination is never overwritten when it
+    /// is newer or larger (Claude wrote on there); an older, smaller one
+    /// (an earlier copy) is replaced.
+    #[test]
+    fn side_files_there_already_are_kept_unless_older_and_smaller() {
+        let t = setup();
+        let side = t.to.with_file_name("c-1/subagents");
+        std::fs::create_dir_all(&side).unwrap();
+        let src_a = t.src.with_file_name("c-1/subagents/agent-a.jsonl");
+        at(&src_a, 2_000);
+        let src_m = t.src.with_file_name("c-1/subagents/agent-a.meta.json");
+        at(&src_m, 2_000);
+        // Newer and larger: kept.
+        let a = side.join("agent-a.jsonl");
+        std::fs::write(&a, "a\nmore\n").unwrap();
+        at(&a, 3_000);
+        // Newer but smaller: kept too.
+        let m = side.join("agent-a.meta.json");
+        std::fs::write(&m, "").unwrap();
+        at(&m, 3_000);
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\nmore\n");
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "");
+        // Older and smaller: replaced.
+        std::fs::write(&m, "").unwrap();
+        at(&m, 1_000);
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "{}");
     }
 
     #[test]

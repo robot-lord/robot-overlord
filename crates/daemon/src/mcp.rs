@@ -605,9 +605,9 @@ pub fn tools() -> Value {
             "Fix where a session lives. A session can outlive its worktree: when its folder is gone (`folder_gone` in list_sessions), get_session lists `folder_recovery` options; pass one as `how` (`recreate` puts the worktree back at the same path and is the usual choice) and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
             json!({
                 "session": s(SESSION_REF),
-                "how": {"type": "string", "enum": ["recreate", "recreate_new", "checkout", "main", "path"],
-                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
-                "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under)"),
+                "how": {"type": "string", "enum": ["conversation", "recreate", "recreate_new", "checkout", "main", "path"],
+                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
+                "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under). A path alone for a session whose folder is gone takes its conversation along when it isn't filed there already"),
                 "restart": {"type": "boolean", "description": "Restart it once moved (default false)"},
             }), &["session"]),
     ])
@@ -1052,7 +1052,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "get_session" => {
             let r = session_ref(args)?;
-            let mut s = d.rpc("session.get", json!({"ref": r}))?;
+            let mut s = d.rpc("session.get", json!({"ref": r, "recovery": "if_gone"}))?;
             let id = s["id"].clone();
             s["recent_events"] = d.rpc("session.log", json!({"ref": id, "limit": 15}))?;
             s["subagents"] = d.rpc("session.subagents", json!({"ref": id}))?;

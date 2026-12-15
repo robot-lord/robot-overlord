@@ -79,6 +79,19 @@ pub(crate) struct Notice {
     pub report: Report,
     /// "(1 of 3)", when others wait behind it.
     pub of: Option<(usize, usize)>,
+    /// Its options are still being worked out (`poll_options` fills it).
+    pub loading: Option<u64>,
+}
+
+/// A folder notice's options on their way (`open_folder_notice`).
+pub(crate) struct OptionsSend {
+    rx: std::sync::mpsc::Receiver<std::result::Result<Value, String>>,
+    token: u64,
+    id: String,
+    name: String,
+    title: String,
+    why: Option<String>,
+    report: Report,
 }
 
 /// The folder prompt of `Move…`.
@@ -125,6 +138,7 @@ pub(crate) fn plain(tried: &str, error: &str, session: Option<&str>) -> Notice {
             can_ask: true,
         },
         of: None,
+        loading: None,
     }
 }
 
@@ -165,6 +179,7 @@ pub(crate) fn folder_notice(
             path: None,
         };
         let (key, label, act) = match how {
+            "conversation" => ('f', "Follow it", recover(how)),
             "recreate" | "recreate_new" => ('r', "Recreate", recover(how)),
             "checkout" => ('b', "Its branch", recover(how)),
             "main" => ('h', "Main checkout", recover(how)),
@@ -204,6 +219,7 @@ pub(crate) fn folder_notice(
             ..report
         },
         of: None,
+        loading: None,
     }
 }
 
@@ -303,9 +319,10 @@ impl App {
         }
     }
 
-    /// The folder-gone notice for session `id`: its recovery options
-    /// asked for (`session.get {recovery: true}`). If they can't be had,
-    /// a plain notice.
+    /// The folder-gone notice for session `id`, open at once (the list
+    /// never waits): its recovery options are asked for off the UI thread
+    /// (`session.get {recovery: true}`: git) and fill it when they come
+    /// (`poll_options`). Until then it says it is working them out.
     pub(crate) fn open_folder_notice(
         &mut self,
         id: &str,
@@ -314,54 +331,90 @@ impl App {
         why: Option<String>,
         report: Report,
     ) {
-        match self.call_raw("session.get", json!({"ref": id, "recovery": true})) {
-            Ok(v) if v["folder_recovery"].is_object() => {
-                let n = folder_notice(id, name, title, why, &v["folder_recovery"], report);
-                self.notify(n);
-            }
-            Ok(_) => {
-                // (Back meanwhile: nothing to recover; say what failed.)
-                let mut n = plain(&report.tried, why.as_deref().unwrap_or(""), Some(id));
-                n.title = title;
-                n.report = report;
-                self.notify(n);
-            }
-            Err(e) => {
-                let mut n = plain(
-                    &report.tried,
-                    &why.unwrap_or_else(|| error_text(&e)),
-                    Some(id),
-                );
-                n.title = title;
-                n.report = report;
-                self.notify(n);
-            }
-        }
+        self.notice_seq += 1;
+        let token = self.notice_seq;
+        let body = why.clone().unwrap_or_else(|| {
+            format!("{name}'s folder is gone. The session and its conversation are kept.")
+        });
+        self.notify(Notice {
+            title: title.clone(),
+            body,
+            hint: Some("working out the ways back…".into()),
+            actions: Vec::new(),
+            sel: 0,
+            report: report.clone(),
+            of: None,
+            loading: Some(token),
+        });
+        let rx = self.spawn_call("session.get", json!({"ref": id, "recovery": true}));
+        self.options_send.push(OptionsSend {
+            rx,
+            token,
+            id: id.to_string(),
+            name: name.to_string(),
+            title,
+            why,
+            report,
+        });
     }
 
-    /// Enter on a row whose folder is gone: the folder notice, before any
-    /// restart is tried (the user picks; nothing is recreated unasked).
-    pub(crate) fn folder_gone_notice(&mut self, row: &Value) {
-        let id = row["id"].as_str().unwrap_or("").to_string();
-        let name = row["name"].as_str().unwrap_or("it").to_string();
-        let report = Report {
-            tried: format!("open {name}"),
-            error: format!(
-                "{name}'s folder {} is gone",
-                row["project_path"].as_str().unwrap_or("")
-            ),
-            session: Some(id.clone()),
-            data: None,
-            can_ask: true,
-        };
-        self.open_folder_notice(&id, &name, format!("{name}'s folder is gone"), None, report);
+    /// The recovery options asked for by `open_folder_notice`: each fills
+    /// its notice, open or still waiting (closed meanwhile: dropped).
+    fn poll_options(&mut self) -> bool {
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.options_send.len() {
+            let Some(r) = try_reply(&self.options_send[i].rx, "the request was lost") else {
+                i += 1;
+                continue;
+            };
+            let o = self.options_send.remove(i);
+            let filled = match r {
+                Ok(v) if v["folder_recovery"].is_object() => folder_notice(
+                    &o.id,
+                    &o.name,
+                    o.title,
+                    o.why,
+                    &v["folder_recovery"],
+                    o.report,
+                ),
+                // (Back meanwhile, or not to be had: what failed, plainly.)
+                r => {
+                    let mut n = plain(&o.report.tried, o.why.as_deref().unwrap_or(""), Some(&o.id));
+                    n.title = o.title;
+                    if n.body.is_empty() {
+                        n.body = o.report.error.clone();
+                    }
+                    n.report = o.report;
+                    if let Err(e) = r {
+                        n.hint = Some(format!("couldn't work out the ways back: {e}"));
+                    }
+                    n
+                }
+            };
+            let fill = |n: &mut Notice| {
+                let of = n.of;
+                *n = filled.clone();
+                n.of = of;
+            };
+            match &mut self.mode {
+                Mode::Notice(n) if n.loading == Some(o.token) => fill(n),
+                _ => {
+                    if let Some(n) = self.notices.iter_mut().find(|n| n.loading == Some(o.token)) {
+                        fill(n);
+                    }
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// Open the next waiting notice once the list is back, and take the
     /// answers of a recovery or a report sent. True when the screen
     /// changed.
     pub(crate) fn poll_notices(&mut self) -> bool {
-        let mut changed = self.poll_recover() | self.poll_report();
+        let mut changed = self.poll_recover() | self.poll_report() | self.poll_options();
         if matches!(self.mode, Mode::Normal) {
             if let Some(mut n) = self.notices.pop_front() {
                 self.notices_shown += 1;
@@ -376,52 +429,60 @@ impl App {
         changed
     }
 
+    /// Recoveries sent: each answer handled, whatever order they come in.
     fn poll_recover(&mut self) -> bool {
-        let Some((rx, _, _)) = &self.recover_send else {
-            return false;
-        };
-        let Some(r) = try_reply(rx, "the request was lost") else {
-            return false;
-        };
-        let (_, id, name) = self.recover_send.take().expect("checked");
-        match r {
-            Ok(v) => {
-                self.status_line = format!(
-                    "{name}: in {} now; starting it…",
-                    short(v["to"].as_str().unwrap_or("?"))
-                );
-                // Restarted and attached as Enter would have (the loop,
-                // which has the terminal).
-                self.attach_after = Some(id);
-                self.dirty = true;
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.recover_send.len() {
+            let Some(r) = try_reply(&self.recover_send[i].0, "the request was lost") else {
+                i += 1;
+                continue;
+            };
+            let (_, id, name) = self.recover_send.remove(i);
+            match r {
+                Ok(v) => {
+                    self.status_line = format!(
+                        "{name}: in {} now; starting it…",
+                        short(v["to"].as_str().unwrap_or("?"))
+                    );
+                    // Restarted and attached as Enter would have (the
+                    // loop, which has the terminal).
+                    self.attach_after.push(id);
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    let tried = format!("recover {name}");
+                    let e = e.strip_prefix("daemon error: ").unwrap_or(&e).to_string();
+                    self.notify(plain(&tried, &e, Some(&id)));
+                }
             }
-            Err(e) => {
-                let tried = format!("recover {name}");
-                let e = e.strip_prefix("daemon error: ").unwrap_or(&e).to_string();
-                self.notify(plain(&tried, &e, Some(&id)));
-            }
+            changed = true;
         }
-        true
+        changed
     }
 
+    /// Error reports sent: a failed one brings its notice back.
     fn poll_report(&mut self) -> bool {
-        let Some((rx, _)) = &self.report_send else {
-            return false;
-        };
-        let Some(r) = try_reply(rx, "the request was lost") else {
-            return false;
-        };
-        let (_, mut n) = self.report_send.take().expect("checked");
-        match r {
-            Ok(_) => self.status_line = "sent to the overlord".into(),
-            Err(e) => {
-                // (The notice again, with why; the user can retry.)
-                n.hint = Some(format!("not sent: {e}"));
-                self.status_line = "not sent to the overlord".into();
-                self.notices.push_front(*n);
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.report_send.len() {
+            let Some(r) = try_reply(&self.report_send[i].0, "the request was lost") else {
+                i += 1;
+                continue;
+            };
+            let (_, mut n) = self.report_send.remove(i);
+            match r {
+                Ok(_) => self.status_line = "sent to the overlord".into(),
+                Err(e) => {
+                    // (The notice again, with why; the user can retry.)
+                    n.hint = Some(format!("not sent: {e}"));
+                    self.status_line = "not sent to the overlord".into();
+                    self.notices.push_front(*n);
+                }
             }
+            changed = true;
         }
-        true
+        changed
     }
 
     /// A key on an open notice.
@@ -444,6 +505,8 @@ impl App {
                 n.sel = crate::wrap_step(n.sel, n.actions.len(), true);
                 self.mode = Mode::Notice(n);
             }
+            // (Its options still on their way: it stays open for them.)
+            KeyCode::Enter if n.loading.is_some() => self.mode = Mode::Notice(n),
             KeyCode::Enter => {
                 if let Some(a) = n.actions.get(n.sel).cloned() {
                     self.run_notice_act(a.act);
@@ -503,7 +566,9 @@ impl App {
             params["path"] = json!(p);
         }
         let rx = self.spawn_call("session.move", params);
-        self.recover_send = Some((rx, id.to_string(), name.to_string()));
+        // (Another may be on its way: each is kept and answered.)
+        self.recover_send
+            .push((rx, id.to_string(), name.to_string()));
     }
 
     /// `o`: the error to the active overlord, sent at once; the user lands
@@ -516,7 +581,7 @@ impl App {
             "session": r.session, "data": r.data,
         });
         let rx = self.spawn_call("overlord.report_error", params);
-        self.report_send = Some((rx, n));
+        self.report_send.push((rx, n));
         self.status_line = "sending to the overlord…".into();
         self.land_in_overlord();
     }
@@ -774,9 +839,24 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
     }
 
-    /// A restart refused because the folder is gone opens the ways back,
-    /// Recreate first; Enter sends that recovery off the UI thread, and its
-    /// answer restarts and attaches it.
+    /// The options asked for by an open folder notice: answered with
+    /// `recovery()`'s value.
+    fn answer_options(app: &mut App) {
+        let (m, p, tx) = app
+            .rpc
+            .spawned
+            .iter()
+            .rev()
+            .find(|(m, ..)| m == "session.get")
+            .expect("options asked for");
+        assert_eq!((m.as_str(), &p["recovery"]), ("session.get", &json!(true)));
+        tx.send(Ok(recovery())).unwrap();
+    }
+
+    /// A restart refused because the folder is gone opens the dialog at
+    /// once, "working out the ways back"; the options, asked for off the
+    /// UI thread, fill it, Recreate first; Enter sends that recovery off
+    /// the UI thread, and its answer restarts and attaches it.
     #[test]
     fn a_gone_folder_opens_the_recovery_default_first() {
         let mut app = app();
@@ -787,15 +867,20 @@ mod tests {
                 Some(json!({"code": "folder_gone", "session": "s2", "name": "api"})),
             ),
         );
-        app.rpc.answers.insert("session.get".into(), recovery());
         app.action("session.restart", "restarted");
+        // (No blocking look-up on the UI thread.)
+        assert!(app.rpc.calls.iter().all(|(m, _)| m != "session.get"));
         app.poll_notices();
         let n = open(&app);
         assert_eq!(n.title, "Couldn't restart api");
+        assert!(n.loading.is_some() && n.actions.is_empty());
+        assert_eq!(n.hint.as_deref(), Some("working out the ways back…"));
+        answer_options(&mut app);
+        assert!(app.poll_notices());
+        let n = open(&app);
         assert_eq!(n.body, "api's folder /w/api is gone");
         assert_eq!(n.actions[0].label, "Recreate");
-        let (m, p) = app.rpc.calls.last().unwrap();
-        assert_eq!((m.as_str(), &p["recovery"]), ("session.get", &json!(true)));
+        assert!(n.loading.is_none());
         let Mode::Notice(n) = std::mem::replace(&mut app.mode, Mode::Normal) else {
             unreachable!()
         };
@@ -805,9 +890,9 @@ mod tests {
         assert_eq!(p, &json!({"ref": "s2", "how": "recreate"}));
         tx.send(Ok(json!({"to": "/w/api"}))).unwrap();
         assert!(app.poll_notices());
-        assert_eq!(app.attach_after.as_deref(), Some("s2"));
+        assert_eq!(app.attach_after, ["s2"]);
         // A failed recovery: a second notice.
-        app.attach_after = None;
+        app.attach_after.clear();
         app.recover("s2", "api", "main", None);
         let (_, p, tx) = app.rpc.spawned.last().unwrap();
         assert_eq!(p["how"], "main");
@@ -816,6 +901,28 @@ mod tests {
         app.poll_notices();
         assert_eq!(open(&app).title, "Couldn't recover api");
         assert_eq!(open(&app).body, "main doesn't apply");
+    }
+
+    /// Options that land after the notice was closed are dropped; ones
+    /// for a notice still waiting fill it there.
+    #[test]
+    fn options_fill_the_notice_wherever_it_is() {
+        let mut app = app();
+        app.mode = Mode::Help;
+        app.open_folder_notice("s1", "login-flake", "t".into(), None, Report::default());
+        answer_options(&mut app);
+        app.poll_notices();
+        assert!(matches!(app.mode, Mode::Help));
+        assert_eq!(app.notices[0].actions.len(), 4, "filled while waiting");
+        // Closed before its options came: nothing reopens.
+        app.notices.clear();
+        app.mode = Mode::Normal;
+        app.open_folder_notice("s1", "login-flake", "t".into(), None, Report::default());
+        app.poll_notices();
+        app.mode = Mode::Normal;
+        answer_options(&mut app);
+        app.poll_notices();
+        assert!(matches!(app.mode, Mode::Normal));
     }
 
     /// Each key sends its option; `m` asks for a folder first.
@@ -828,9 +935,14 @@ mod tests {
             ('x', None),
         ] {
             let mut app = app();
-            app.rpc.answers.insert("session.get".into(), recovery());
-            let row = app.sessions[0].clone();
-            app.folder_gone_notice(&row);
+            app.open_folder_notice(
+                "s1",
+                "login-flake",
+                "login-flake's folder is gone".into(),
+                None,
+                Report::default(),
+            );
+            answer_options(&mut app);
             app.poll_notices();
             assert_eq!(open(&app).title, "login-flake's folder is gone");
             let Mode::Notice(n) = std::mem::replace(&mut app.mode, Mode::Normal) else {
@@ -857,17 +969,84 @@ mod tests {
         }
     }
 
-    /// Enter on a row whose folder is gone opens the notice before any
-    /// restart (nothing recreated unasked).
+    /// Enter on a stopped row whose folder is gone restarts it first: a
+    /// Claude conversation filed under another folder that is there is
+    /// followed as before (the restart answers); only a refusal opens the
+    /// dialog.
     #[test]
-    fn enter_on_a_gone_folder_restarts_nothing() {
+    fn enter_on_a_gone_folder_tries_the_restart_first() {
         let mut app = app();
-        app.rpc.answers.insert("session.get".into(), recovery());
         let row = app.sessions[0].clone();
-        app.folder_gone_notice(&row);
-        assert!(app.rpc.calls.iter().all(|(m, _)| m != "session.restart"));
+        app.rpc.answers.insert(
+            "session.restart".into(),
+            json!({"id": "s1", "name": "login-flake", "tmux_session": "rlord_s1",
+                   "project_path": "/w/elsewhere"}),
+        );
+        let v = app.resume_for_attach(&row).expect("followed");
+        assert_eq!(v["project_path"], "/w/elsewhere");
+        assert_eq!(app.rpc.calls.last().unwrap().0, "session.restart");
         app.poll_notices();
-        assert_eq!(open(&app).actions.len(), 4);
+        assert!(matches!(app.mode, Mode::Normal), "no dialog");
+        // Refused (the folder is really gone): the dialog.
+        app.rpc.answers.remove("session.restart");
+        app.rpc.failures.insert(
+            "session.restart".into(),
+            (
+                "login-flake's folder /w/login is gone".into(),
+                Some(json!({"code": "folder_gone", "session": "s1", "name": "login-flake"})),
+            ),
+        );
+        assert!(app.resume_for_attach(&row).is_none());
+        app.poll_notices();
+        assert!(open(&app).loading.is_some());
+    }
+
+    /// Two recoveries (or reports) on their way at once: both answers are
+    /// handled, in whatever order they come.
+    #[test]
+    fn every_recovery_and_report_in_flight_is_answered() {
+        let mut app = app();
+        app.recover("s1", "login-flake", "recreate", None);
+        app.recover("s2", "api", "main", None);
+        assert_eq!(app.recover_send.len(), 2);
+        let txs: Vec<_> = app
+            .rpc
+            .spawned
+            .iter()
+            .map(|(_, _, tx)| tx.clone())
+            .collect();
+        txs[1].send(Ok(json!({"to": "/w"}))).unwrap();
+        txs[0].send(Err("daemon error: no".into())).unwrap();
+        app.poll_notices();
+        assert_eq!(app.attach_after, ["s2"]);
+        assert!(app.recover_send.is_empty());
+        assert_eq!(open(&app).title, "Couldn't recover login-flake");
+        // Reports: both kept, both answered.
+        let mut app = super::tests::app();
+        for body in ["one", "two"] {
+            app.notify(plain("stop api", body, Some("s2")));
+            app.poll_notices();
+            let Mode::Notice(n) = std::mem::replace(&mut app.mode, Mode::Normal) else {
+                unreachable!()
+            };
+            app.handle_notice(key(KeyCode::Char('o')), n);
+        }
+        assert_eq!(app.report_send.len(), 2);
+        let txs: Vec<_> = app
+            .rpc
+            .spawned
+            .iter()
+            .filter(|(m, ..)| m == "overlord.report_error")
+            .map(|(_, _, tx)| tx.clone())
+            .collect();
+        txs[0].send(Err("down".into())).unwrap();
+        txs[1].send(Err("down".into())).unwrap();
+        app.poll_notices();
+        assert!(app.report_send.is_empty());
+        assert_eq!(
+            app.notices.len() + usize::from(matches!(app.mode, Mode::Notice(_))),
+            2
+        );
     }
 
     /// `o` sends the report at once and lands in the overlord; a failed

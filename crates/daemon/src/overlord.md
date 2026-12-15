@@ -153,7 +153,8 @@ session.
 - `move_session` — fix where a session lives. A session outlives its
   worktree: when its folder is gone (`folder_gone`), `get_session` lists
   `folder_recovery`; pass its first option as `how` unless the user named
-  another. `recreate` (the worktree back at the same path) is the usual
+  another. `conversation` (its conversation is in a folder that is
+  there) or `recreate` (the worktree back at the same path) is the usual
   one and touches no agent's files; another folder (`checkout`, `main`,
   `path`) works for Claude and Codex only (OpenCode: recreate or archive).
   Its hint says when the branch is merged: suggest archiving then, never

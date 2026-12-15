@@ -1255,35 +1255,39 @@ fn main() -> Result<()> {
                 .map(std::path::absolute)
                 .transpose()?
                 .map(|p| p.to_string_lossy().into_owned());
-            let how = move_how(&r#ref, recreate, main, path.is_some())?;
-            let mut params = json!({"ref": r#ref, "path": path});
-            if let Some(h) = how {
-                params["how"] = json!(h);
-            }
-            let r = call("session.move", params)?;
+            let how = match (recreate, main) {
+                (_, true) => Some("main"),
+                (true, _) => {
+                    let s = call("session.get", json!({"ref": r#ref, "recovery": true}))?;
+                    Some(recreate_how(&r#ref, &s)?)
+                }
+                _ => None,
+            };
+            let r = call("session.move", move_params(&r#ref, path.as_deref(), how))?;
             let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+            let restart_ref = restart_after_move(restart, &r#ref, &r);
             if r["already"] == true {
                 println!("{} is already at {}: nothing changed", g("name"), g("to"));
-                return Ok(());
-            }
-            println!(
-                "moved {}: {} → {} (branch {})",
-                g("name"),
-                g("from"),
-                g("to"),
-                g("branch")
-            );
-            match r["conversation"].as_str() {
-                Some("none") => {
-                    println!("no conversation of it there yet: its next start begins a new one")
-                }
-                Some("copied") => println!(
+            } else {
+                println!(
+                    "moved {}: {} → {} (branch {})",
+                    g("name"),
+                    g("from"),
+                    g("to"),
+                    g("branch")
+                );
+                match r["conversation"].as_str() {
+                    Some("none") => {
+                        println!("no conversation of it there yet: its next start begins a new one")
+                    }
+                    Some("copied") => println!(
                     "its conversation was copied there (the original stays): a restart resumes it"
                 ),
-                _ => println!("its conversation is there: a restart resumes it"),
+                    _ => println!("its conversation is there: a restart resumes it"),
+                }
             }
-            if restart {
-                let r = call("session.restart", json!({"ref": g("moved")}))?;
+            if let Some(r) = restart_ref {
+                let r = call("session.restart", json!({"ref": r})).map_err(with_recovery_lines)?;
                 println!("restarted {}", r["name"].as_str().unwrap_or("?"));
             }
             Ok(())
@@ -2437,29 +2441,29 @@ fn latest_cmd(
     Ok(v)
 }
 
-/// `rlord move`'s `how`: `--recreate` (the worktree back at the same path:
-/// `recreate`, or `recreate_new` when its branch is gone too), `--main`,
-/// or a path for a session whose folder is gone (`path`: continue there).
-/// None: the plain move (repoint to where its conversation is).
-fn move_how(r: &str, recreate: bool, main: bool, path: bool) -> Result<Option<&'static str>> {
-    if main {
-        return Ok(Some("main"));
+/// `rlord move`'s request. A path alone sets no `how`: the daemon tells
+/// a plain repoint (its conversation already filed there) from a recovery
+/// to that folder (`recover::path_is_recovery`), the same way for the
+/// overlord's `move_session`.
+fn move_params(r: &str, path: Option<&str>, how: Option<&str>) -> Value {
+    let mut params = json!({"ref": r, "path": path});
+    if let Some(h) = how {
+        params["how"] = json!(h);
     }
-    if !recreate && !path {
-        return Ok(None);
-    }
-    let s = call("session.get", json!({"ref": r, "recovery": recreate}))?;
-    if !recreate {
-        return Ok((s["folder_gone"] == true).then_some("path"));
-    }
+    params
+}
+
+/// `--recreate`'s `how` from session `s` (`session.get {recovery: true}`):
+/// `recreate`, or `recreate_new` when its branch is gone too.
+fn recreate_how(r: &str, s: &Value) -> Result<&'static str> {
     let offered = |h: &str| {
         s["folder_recovery"]["options"]
             .as_array()
             .is_some_and(|a| a.iter().any(|o| o["how"] == h))
     };
     match (offered("recreate"), offered("recreate_new")) {
-        (true, _) => Ok(Some("recreate")),
-        (false, true) => Ok(Some("recreate_new")),
+        (true, _) => Ok("recreate"),
+        (false, true) => Ok("recreate_new"),
         _ if s["folder_recovery"].is_null() => {
             anyhow::bail!("{r}'s folder is there: nothing to recreate")
         }
@@ -2475,6 +2479,12 @@ fn move_how(r: &str, recreate: bool, main: bool, path: bool) -> Result<Option<&'
             )
         }
     }
+}
+
+/// `--restart`: the session to restart after `session.move` answered
+/// `answer` (asked for `r`), also when it was where it should be already.
+fn restart_after_move(restart: bool, r: &str, answer: &Value) -> Option<String> {
+    restart.then(|| answer["moved"].as_str().unwrap_or(r).to_string())
 }
 
 /// A refused restart because its folder is gone (`folder_gone`): the
@@ -3462,6 +3472,59 @@ fn lineage_lines(s: &Value) -> String {
         out.push_str(&format!("  forks      {}\n", forks.join(", ")));
     }
     out
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    /// A path alone leaves the choice to the daemon (plain repoint or
+    /// recovery), as the overlord's `move_session` does.
+    #[test]
+    fn a_path_alone_sets_no_how() {
+        assert_eq!(
+            move_params("s", Some("/w/b"), None),
+            json!({"ref": "s", "path": "/w/b"})
+        );
+        assert_eq!(move_params("s", None, Some("main"))["how"], "main");
+    }
+
+    /// `--restart` restarts also when it was where it should be already.
+    #[test]
+    fn restart_follows_even_an_already_there_move() {
+        let already = json!({"already": true, "name": "s", "to": "/w/b"});
+        assert_eq!(
+            restart_after_move(true, "s", &already).as_deref(),
+            Some("s")
+        );
+        let moved = json!({"moved": "01s", "name": "s"});
+        assert_eq!(
+            restart_after_move(true, "s", &moved).as_deref(),
+            Some("01s")
+        );
+        assert_eq!(restart_after_move(false, "s", &moved), None);
+    }
+
+    #[test]
+    fn recreate_picks_the_offered_way_back() {
+        let s = |hows: &[&str]| {
+            let o: Vec<Value> = hows.iter().map(|h| json!({"how": h})).collect();
+            json!({"folder_recovery": {"folder": "/w/x", "options": o}})
+        };
+        assert_eq!(
+            recreate_how("s", &s(&["recreate", "main"])).unwrap(),
+            "recreate"
+        );
+        assert_eq!(
+            recreate_how("s", &s(&["recreate_new"])).unwrap(),
+            "recreate_new"
+        );
+        assert!(recreate_how("s", &s(&["path", "archive"])).is_err());
+        assert!(recreate_how("s", &json!({}))
+            .unwrap_err()
+            .to_string()
+            .contains("is there"));
+    }
 }
 
 #[cfg(test)]

@@ -504,19 +504,28 @@ impl Daemon {
         ))
     }
 
-    /// `session.move`'s checks for `params` (`moves::plan_move`), never
-    /// under the DB lock.
+    /// Session `r` as a recovery reads it: the row, its transcript path
+    /// and its open folder-history row (one short DB hold).
+    fn recovery_read(
+        &self,
+        r: &str,
+    ) -> Result<(
+        rlord_core::types::Session,
+        Option<String>,
+        Option<rlord_core::db::FolderRow>,
+    )> {
+        let db = self.db();
+        let s = db.resolve_ref(r)?;
+        let stored = db.transcript_source(&s.id)?;
+        let open = db.folders_of(&s.id)?.into_iter().next();
+        Ok((s, stored, open))
+    }
+
     /// A `session.move {how}` (a session whose folder is gone, put back
     /// or moved on: `recover.rs`), its slow part: git, the copy. Under the
     /// session's lock, never under the DB lock.
     fn plan_recovery(&self, params: &Value) -> Result<recover::Plan> {
-        let (s, stored, open) = {
-            let db = self.db();
-            let s = db.resolve_ref(methods::p_str(params, "ref")?)?;
-            let stored = db.transcript_source(&s.id)?;
-            let open = db.folders_of(&s.id)?.into_iter().next();
-            (s, stored, open)
-        };
+        let (s, stored, open) = self.recovery_read(methods::p_str(params, "ref")?)?;
         recover::plan(
             &s,
             stored.as_deref(),
@@ -526,17 +535,40 @@ impl Daemon {
         )
     }
 
+    /// A `session.move {path}` without `how`: a recovery to that folder
+    /// (`how: "path"` set) when the session has something to recover and
+    /// its conversation isn't already filed there
+    /// (`recover::path_is_recovery`); else the plain repoint, as before.
+    fn route_move(&self, params: &mut Value) {
+        let Some(path) = params["path"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            return;
+        };
+        let Some(r) = params["ref"].as_str() else {
+            return;
+        };
+        let Ok((s, stored, open)) = self.recovery_read(r) else {
+            return;
+        };
+        if recover::path_is_recovery(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+            path,
+        ) {
+            params["how"] = json!("path");
+        }
+    }
+
     /// `session.get`'s `folder_recovery` for row `row` (when its folder,
     /// or the one its Claude conversation is filed under, is gone): git
     /// and the disk, outside the DB lock.
     fn folder_recovery(&self, row: &Value) -> Option<Value> {
-        let (s, stored, open) = {
-            let db = self.db();
-            let s = db.resolve_ref(row["id"].as_str()?).ok()?;
-            let stored = db.transcript_source(&s.id).ok().flatten();
-            let open = db.folders_of(&s.id).ok()?.into_iter().next();
-            (s, stored, open)
-        };
+        let (s, stored, open) = self.recovery_read(row["id"].as_str()?).ok()?;
         recover::options(
             &s,
             stored.as_deref(),
@@ -545,6 +577,8 @@ impl Daemon {
         )
     }
 
+    /// `session.move`'s checks for `params` (`moves::plan_move`), never
+    /// under the DB lock.
     fn plan_move(&self, params: &Value) -> Result<moves::MovePlan> {
         let (s, stored) = {
             let db = self.db();
@@ -894,6 +928,9 @@ impl Daemon {
             .flatten();
         // (With `how`: a recovery, which makes the folder or copies the
         // conversation here.)
+        if method == "session.move" && params.get("how").is_none_or(Value::is_null) {
+            self.route_move(&mut params);
+        }
         let recovering =
             method == "session.move" && params.get("how").is_some_and(|h| !h.is_null());
         let recovery_plan = match recovering {
@@ -990,9 +1027,12 @@ impl Daemon {
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
                 let [mut row] = rows;
-                // Its folder is gone (or asked, after a `folder_gone`
-                // refusal): the ways back.
-                if row["folder_gone"] == true || params["recovery"] == true {
+                // The ways back, when asked (git: not on every look):
+                // `recovery: true` (after a `folder_gone` refusal), or
+                // `"if_gone"` (the overlord's get_session) when it is marked.
+                let asked = params["recovery"] == true
+                    || (params["recovery"] == "if_gone" && row["folder_gone"] == true);
+                if asked {
                     if let Some(r) = self.folder_recovery(&row) {
                         row["folder_recovery"] = r;
                     }
@@ -1001,6 +1041,15 @@ impl Daemon {
             }
             (_, r) => r,
         };
+        // Stopped: the commit its folder is on, kept for a recovery once
+        // it is gone (git, after the DB lock).
+        let stopped_by_hook = method == "hook.emit" && r.is_ok() && params["event"] == "SessionEnd";
+        if (matches!(method, "session.stop" | "session.archive") && r.is_ok()) || stopped_by_hook {
+            let r = params[if stopped_by_hook { "instance" } else { "ref" }]
+                .as_str()
+                .unwrap_or("");
+            recheck::note_head_of(self, r);
+        }
         // Archived: write down what it did (once, in the background).
         if method == "session.archive" && r.is_ok() && self.config().archive.summary {
             if let Ok(s) = self.db().resolve_ref(params["ref"].as_str().unwrap_or("")) {

@@ -3,6 +3,8 @@
 //! stay; this module offers the ways back and carries one out, by plain
 //! code (git and the disk; no AI):
 //!
+//! - `conversation`: a Claude conversation filed under another folder that
+//!   is there (rlord missed a move): continue there, as a restart would;
 //! - `recreate`: the worktree put back at the same path on its branch;
 //! - `recreate_new`: its branch is gone too: a new one of the same name at
 //!   the same path, from the commit last seen there or the repo's base;
@@ -42,6 +44,7 @@ use crate::moves::{self, place_of, resolved, Place};
 /// One way back (`options`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
+    Conversation,
     Recreate,
     RecreateNew,
     Checkout,
@@ -53,6 +56,7 @@ pub enum How {
 impl How {
     pub fn name(self) -> &'static str {
         match self {
+            How::Conversation => "conversation",
             How::Recreate => "recreate",
             How::RecreateNew => "recreate_new",
             How::Checkout => "checkout",
@@ -64,6 +68,7 @@ impl How {
 
     pub fn parse(s: &str) -> Option<How> {
         [
+            How::Conversation,
             How::Recreate,
             How::RecreateNew,
             How::Checkout,
@@ -78,7 +83,10 @@ impl How {
     /// Whether it puts the session in another folder (its conversation
     /// has to follow).
     fn elsewhere(self) -> bool {
-        matches!(self, How::Checkout | How::Main | How::Path)
+        matches!(
+            self,
+            How::Conversation | How::Checkout | How::Main | How::Path
+        )
     }
 }
 
@@ -93,6 +101,9 @@ pub struct Target {
     pub branch: Option<String>,
     /// The last commit seen there (its folder history).
     pub head: Option<String>,
+    /// A Claude conversation filed under another folder that is there
+    /// (the row's is gone): where a restart would follow it.
+    pub conversation_at: Option<String>,
 }
 
 /// Session `s`'s `Target`. `open`: its current folder-history row;
@@ -108,20 +119,26 @@ pub fn target(
         return None;
     }
     let open = open.filter(|o| o.to.is_none() && o.path == s.project_path);
+    // (Its Claude conversation, as a restart finds it.)
+    let conv = (s.agent == Agent::Claude.name() && s.agent_session_trust != "scavenged")
+        .then_some(s.agent_session.as_deref())
+        .flatten()
+        .and_then(|id| moves::find_conversation(projects, id, stored));
     if !Path::new(&s.project_path).is_dir() {
+        let conversation_at = conv
+            .as_ref()
+            .and_then(|(_, f)| f.clone())
+            .filter(|f| Path::new(f).is_dir() && resolved(f) != resolved(&s.project_path));
         return Some(Target {
             folder: s.project_path.clone(),
             branch: open
                 .and_then(|o| o.branch.clone())
                 .or_else(|| s.branch.clone()),
             head: open.and_then(|o| o.head.clone()),
+            conversation_at,
         });
     }
-    if s.agent != Agent::Claude.name() || s.agent_session_trust == "scavenged" {
-        return None;
-    }
-    let id = s.agent_session.as_deref()?;
-    let (t, folder) = moves::find_conversation(projects, id, stored)?;
+    let (t, folder) = conv?;
     let folder = folder?;
     if Path::new(&folder).is_dir() || resolved(&folder) == resolved(&s.project_path) {
         return None;
@@ -130,7 +147,43 @@ pub fn target(
         branch: moves::branch_in(&t, &folder),
         folder,
         head: None,
+        conversation_at: None,
     })
+}
+
+/// Whether `session.move {path}` without `how` is a recovery (`how:
+/// "path"`: the conversation goes with it) rather than the plain repoint:
+/// session `s` has something to recover (`target`) and its conversation
+/// isn't already filed under `path` (Claude: its transcript there, or no
+/// conversation on disk at all, which the plain repoint handles too). The
+/// CLI's `rlord move <s> <path>` and the overlord's `move_session` both
+/// go through this, so they agree.
+pub fn path_is_recovery(
+    s: &Session,
+    stored: Option<&str>,
+    projects: &Path,
+    open: Option<&FolderRow>,
+    path: &str,
+) -> bool {
+    if target(s, stored, projects, open).is_none() {
+        return false;
+    }
+    if Agent::parse(&s.agent) != Some(Agent::Claude) {
+        return true;
+    }
+    let p = resolved(path);
+    let id = s
+        .agent_session
+        .as_deref()
+        .filter(|_| s.agent_session_trust != "scavenged");
+    match id.and_then(|id| moves::find_conversation(projects, id, stored)) {
+        None => false,
+        Some((t, f)) => {
+            let here = f.as_deref().is_some_and(|f| resolved(f) == p)
+                || t.parent() == Some(projects.join(claude::project_slug(&p)).as_path());
+            !here
+        }
+    }
 }
 
 /// One option as offered.
@@ -225,6 +278,14 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
     let movable = can_move(&s.agent);
     let t = &out.target;
     let folder = Path::new(&t.folder);
+    // (Its conversation is in a folder that is there: follow it, as a
+    // restart would; the default.)
+    let conversation = t.conversation_at.as_ref().map(|f| Opt {
+        how: How::Conversation,
+        note: format!("its conversation is in {}: continue there", short(f)),
+        to: Some(f.clone()),
+        start: None,
+    });
     let mut recreate = None;
     let mut checkout = None;
     let mut recreate_new = None;
@@ -311,7 +372,7 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
     // branch is, else a new branch at the same path, else another folder.
     // The main checkout isn't offered twice.)
     let main = main.filter(|m| checkout.as_ref().is_none_or(|c| c.to != m.to));
-    let mut options: Vec<Opt> = [recreate, checkout, recreate_new]
+    let mut options: Vec<Opt> = [conversation, recreate, checkout, recreate_new]
         .into_iter()
         .flatten()
         .collect();
@@ -414,7 +475,7 @@ pub fn plan(
     let by = moves::by_of(params)?.to_string();
     let how_s = params["how"].as_str().unwrap_or("");
     let Some(how) = How::parse(how_s) else {
-        bail!("how: recreate, recreate_new, checkout, main or path, not {how_s}");
+        bail!("how: conversation, recreate, recreate_new, checkout, main or path, not {how_s}");
     };
     if how == How::Archive {
         bail!("archive it with session.archive (rlord archive {})", s.name);
@@ -544,6 +605,16 @@ fn relocate(
         out.conversation = "none";
         return Ok(());
     };
+    // (Filed under that folder already: nothing to copy.)
+    if src.parent()
+        == Some(
+            projects
+                .join(claude::project_slug(&resolved(dest)))
+                .as_path(),
+        )
+    {
+        return Ok(());
+    }
     let copied =
         claude::relocate(projects, &src, dest).map_err(|e| anyhow::anyhow!("{}: {e}", s.name))?;
     out.conversation = "copied";
@@ -559,10 +630,10 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
     if s.project_path != plan.from || s.status != Status::Stopped {
         bail!("{} changed meanwhile: try again", plan.name);
     }
-    let why = if plan.how.elsewhere() {
-        "relocated"
-    } else {
-        "recreated"
+    let why = match plan.how {
+        How::Conversation => "moved",
+        h if h.elsewhere() => "relocated",
+        _ => "recreated",
     };
     db.atomically(|| {
         moves::apply_as(
@@ -706,6 +777,70 @@ mod tests {
         let open = db.folders_of(&s.id)?.into_iter().next();
         let p = plan(s, None, open.as_ref(), &params, &r.projects)?;
         commit(db, &p)
+    }
+
+    /// A transcript of `id` filed under folder `cwd`.
+    fn transcript(projects: &Path, cwd: &str, id: &str) -> PathBuf {
+        let dir = projects.join(claude::project_slug(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{id}.jsonl"));
+        let line = json!({"type": "user", "cwd": cwd, "message": {"content": "hi"}});
+        std::fs::write(&p, format!("{line}\n")).unwrap();
+        p
+    }
+
+    /// The row's folder is gone but its Claude conversation is filed under
+    /// another folder that is there (rlord missed a move): following it is
+    /// the default, as a restart would, and it moves the record only.
+    #[test]
+    fn a_conversation_in_a_folder_that_is_there_is_followed() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        transcript(&r.projects, &r.repo, "c-1");
+        let t = target(&s, None, &r.projects, None).unwrap();
+        assert_eq!(t.conversation_at.as_deref(), Some(r.repo.as_str()));
+        let got = recovery(&s, t);
+        assert_eq!(hows(&got)[0], "conversation");
+        let v = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "conversation"})).unwrap();
+        assert_eq!(
+            (v["to"].as_str(), v["conversation"].as_str()),
+            (Some(r.repo.as_str()), Some("here"))
+        );
+        assert_eq!(db.folders_of("s").unwrap()[1].why.as_deref(), Some("moved"));
+        // Nothing copied: its transcript was there already.
+        let copies = claude::transcripts_of_id_in(&r.projects, "c-1");
+        assert_eq!(copies.len(), 1);
+    }
+
+    /// `move {path}` without `how`: the plain repoint when its conversation
+    /// is filed under the path already (or there is none), a recovery
+    /// (`how: "path"`) when it has to follow; never for a folder that is
+    /// there with nothing to recover.
+    #[test]
+    fn a_path_is_a_recovery_only_when_the_conversation_must_follow() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        let other = r.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other = other.to_string_lossy().into_owned();
+        // Folder there: never.
+        assert!(!path_is_recovery(&s, None, &r.projects, None, &other));
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        // No conversation on disk: the plain repoint handles it.
+        assert!(!path_is_recovery(&s, None, &r.projects, None, &other));
+        // Filed under the path already: plain.
+        transcript(&r.projects, &other, "c-1");
+        assert!(!path_is_recovery(&s, None, &r.projects, None, &other));
+        // Filed elsewhere (its old folder): it must follow: a recovery.
+        let p2 = r.projects.join("x");
+        transcript(&p2, &r.wt, "c-1");
+        assert!(path_is_recovery(&s, None, &p2, None, &other));
+        // Codex: nothing to find on disk; a gone folder makes it a recovery.
+        let cx = mk(&db, "cx", "codex", &r);
+        assert!(path_is_recovery(&cx, None, &r.projects, None, &other));
     }
 
     #[test]

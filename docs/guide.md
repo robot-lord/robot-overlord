@@ -453,8 +453,9 @@ marks its folder `(gone)` (search `folder:gone` lists them), the details
 say `gone · enter to recover`, and `rlord attention` names a running one.
 rlord does nothing about it by itself.
 
-Press `enter` on it (stopped) and a dialog offers the ways back, the
-usual one first:
+Press `enter` on it (stopped): if its Claude conversation is filed under
+another folder that is there, rlord follows it as always; otherwise a
+dialog opens at once and lists the ways back, the usual one first:
 
 - `r` **Recreate**: the worktree back at the same path on its branch (a
   new branch of the same name, from its last commit or the main branch,

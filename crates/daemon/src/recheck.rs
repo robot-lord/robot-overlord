@@ -71,8 +71,14 @@ pub fn start(d: &Arc<Daemon>) {
         loop {
             let only_starting = !wakes.is_multiple_of(FULL_EVERY);
             if !only_starting {
-                if let Err(e) = folders(&d, &mut missing, &look_folder) {
-                    tracing::debug!(error = %e, "looking at session folders");
+                // (A panic here must not end the checker either.)
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    folders(&d, &mut missing, &look_folder)
+                }));
+                match r {
+                    Ok(Err(e)) => tracing::debug!(error = %e, "looking at session folders"),
+                    Err(_) => tracing::warn!("looking at session folders panicked"),
+                    Ok(Ok(_)) => {}
                 }
             }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -122,15 +128,56 @@ pub(crate) type FolderLook = Option<(Option<String>, Option<String>)>;
 
 /// `FolderLook` from the disk and git.
 fn look_folder(p: &str) -> FolderLook {
+    use rlord_core::latest::{run, GitEnv};
     if !std::path::Path::new(p).is_dir() {
         return None;
     }
-    Some((
-        rlord_core::git::checked_out_branch(p),
-        rlord_core::git::head_commit(p)
+    // (Each git read bounded: a slow disk or a huge repo gives up, never
+    // holds the checker.)
+    let git = |args: &[&str]| {
+        run(&GitEnv::default(), std::path::Path::new(p), args, GIT_LOOK)
             .ok()
-            .map(|h| h.trim().to_string()),
+            .filter(|o| o.ok && !o.text().is_empty())
+            .map(|o| o.text().to_string())
+    };
+    Some((
+        git(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        git(&["rev-parse", "--verify", "HEAD"]),
     ))
+}
+
+/// The longest one git read of a folder look may take.
+const GIT_LOOK: Duration = Duration::from_secs(2);
+
+/// How long one pass's folder looks may take in all: past it, the rest
+/// wait for the next pass (their counts unchanged).
+const FOLDERS_BUDGET: Duration = Duration::from_secs(15);
+
+/// Session `s` just stopped (any way: the user, its hooks, a dead pane):
+/// the branch and commit its folder is on, kept for a later recovery
+/// while the folder is still there to read (the checker's last look may
+/// be a minute old). Git outside the DB lock; best effort.
+pub(crate) fn note_head(d: &Daemon, s: &Session) {
+    if crate::overlord::is_overlord_role(&s.role) {
+        return;
+    }
+    let Some((branch, head)) = look_folder(&s.project_path) else {
+        return;
+    };
+    if let Err(e) =
+        d.db()
+            .note_folder_head(&s.id, &s.project_path, branch.as_deref(), head.as_deref())
+    {
+        tracing::debug!(session = %s.id, error = %e, "noting a stopped session's commit");
+    }
+}
+
+/// `note_head` for session `r` (a ref).
+pub(crate) fn note_head_of(d: &Daemon, r: &str) {
+    let s = d.db().resolve_ref(r).ok();
+    if let Some(s) = s {
+        note_head(d, &s);
+    }
 }
 
 /// One look at every running session's folder (not an overlord's; its
@@ -152,8 +199,12 @@ pub(crate) fn folders(
         .collect();
     missing.retain(|id, _| running.iter().any(|s| &s.id == id));
     // (The stats and git outside the DB lock.)
-    let looks: Vec<(&Session, FolderLook)> =
-        running.iter().map(|s| (s, look(&s.project_path))).collect();
+    let started = std::time::Instant::now();
+    let looks: Vec<(&Session, FolderLook)> = running
+        .iter()
+        .take_while(|_| started.elapsed() < FOLDERS_BUDGET)
+        .map(|s| (s, look(&s.project_path)))
+        .collect();
     let now = rlord_core::types::now_ms();
     let mut logged = 0;
     let db = d.db();
@@ -336,7 +387,12 @@ fn stop(
     if !unchanged(&db, s) {
         return Ok(false);
     }
-    crate::discover::stop_from_pane(&db, s, report)
+    let stopped = crate::discover::stop_from_pane(&db, s, report)?;
+    drop(db);
+    if stopped {
+        note_head(d, s);
+    }
+    Ok(stopped)
 }
 
 /// Whether session `s` is still as it was read: its status, when that
