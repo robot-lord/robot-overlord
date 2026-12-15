@@ -272,7 +272,7 @@ enum Command {
         r#ref: String,
         group: String,
     },
-    /// Set a session's one-line description
+    /// Set a session's description (a short paragraph: what it's doing, where it stands, what's next)
     Describe {
         r#ref: String,
         text: Vec<String>,

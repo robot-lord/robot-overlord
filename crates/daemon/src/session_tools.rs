@@ -949,7 +949,7 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
                     let s = &v.session;
                     json!({"name": s.name, "id": s.id, "agent": s.agent,
                            "status": status_of(s), "branch": s.branch, "folder": s.project_path,
-                           "description": clip(&s.description, 200),
+                           "description": clip(&s.description, 600),
                            "notes": clip(&s.notes, 300),
                            "summary": clip(&s.summary, 500),
                            "why": v.why})

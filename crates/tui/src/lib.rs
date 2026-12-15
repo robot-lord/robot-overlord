@@ -2409,7 +2409,8 @@ impl App {
         let sep = || Span::styled("  ·  ", theme::faint());
         let desc = s["description"].as_str().unwrap_or("");
         let mut lines = vec![
-            // Headline: name, status, then the description (what it's doing).
+            // Headline: name, status, then the description (what it's
+            // doing: a short paragraph, wrapped below).
             Line::from(vec![
                 Span::styled(get("name"), Style::default().fg(theme::text()).bold()),
                 Span::raw("   "),
@@ -2422,21 +2423,18 @@ impl App {
                     theme::muted(),
                 ),
             ]),
-            if desc.is_empty() {
-                Line::from(Span::styled(
-                    format!(
-                        "no description — {} to add",
-                        self.keys.label(Action::Describe)
-                    ),
-                    theme::faint().italic(),
-                ))
-            } else {
-                Line::from(Span::styled(
-                    desc.to_string(),
-                    Style::default().fg(theme::yellow()),
-                ))
-            },
         ];
+        if desc.trim().is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "no description — {} to add",
+                    self.keys.label(Action::Describe)
+                ),
+                theme::faint().italic(),
+            )));
+        } else {
+            lines.extend(description_lines(desc));
+        }
         // The status in words, and any background shells (the chip is
         // in the headline; remote and agents have their own rows).
         for (label, l) in statustext::describe_status(s, rlord_core::types::now_ms()) {
@@ -2789,6 +2787,7 @@ impl App {
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
+        use unicode_width::UnicodeWidthStr;
         let prompt = match &self.mode {
             Mode::Normal => None,
             Mode::Filter(b) => Some(format!(
@@ -2851,6 +2850,19 @@ impl App {
             let (text, hints) = match rest.find("   (") {
                 Some(i) => (&rest[..i], &rest[i..]),
                 None => (rest, ""),
+            };
+            // A long entry (a paragraph of description) on one row: the
+            // hints go first, then its start, so the end being typed
+            // stays in view.
+            let room = (line1_area.width as usize).saturating_sub(if label.is_empty() {
+                0
+            } else {
+                label.chars().count() + 3
+            });
+            let (text, hints) = if text.width() + hints.width() <= room {
+                (text.to_string(), hints)
+            } else {
+                (input_tail(text, room), "")
             };
             let mut spans = Vec::new();
             if !label.is_empty() {
@@ -3083,6 +3095,42 @@ fn updated_at(s: &Value) -> Option<i64> {
 
 /// The details pane's forks line for row `s`: the names when loaded for it
 /// (`loaded`), else how many it has (`fork_count`); None with none.
+/// A session's description in the details pane: a short paragraph, one
+/// `Line` per line it has (the pane's `Paragraph` wraps each), in the
+/// description's colour.
+fn description_lines(desc: &str) -> Vec<Line<'static>> {
+    let style = Style::default().fg(theme::desc());
+    desc.trim()
+        .lines()
+        .map(|l| Line::from(Span::styled(l.trim_end().to_string(), style)))
+        .collect()
+}
+
+/// What's typed in a one-row input (a description, a search) as it fits
+/// in `room` columns: whole, else its end after a `…` (the cursor is at
+/// the end, so that is the part being typed).
+fn input_tail(text: &str, room: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let w = |s: &str| s.chars().map(|c| c.width().unwrap_or(0)).sum::<usize>();
+    if w(text) <= room {
+        return text.to_string();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in text.chars().rev() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > room {
+            break;
+        }
+        used += cw;
+        tail.push(c);
+    }
+    std::iter::once('…').chain(tail.into_iter().rev()).collect()
+}
+
 fn forks_line(s: &Value, loaded: Option<&[String]>) -> Option<String> {
     let count = s["fork_count"].as_u64().unwrap_or(0);
     if count == 0 {
@@ -4297,6 +4345,46 @@ mod tests {
             narrow.contains(" new ") && narrow.contains(" quit ") && narrow.contains(" overlord "),
             "{narrow}"
         );
+    }
+
+    /// A paragraph of description wraps over the details pane's rows, in
+    /// the description's blue; the one-row input shows its end.
+    #[test]
+    fn a_long_description_wraps_and_the_input_clips() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        let desc = "Moving checkout onto the new design system components. \
+                    The cart and payment steps are done and tested. \
+                    Next: the address form, then the confirmation page; \
+                    blocked on the copy for the error states.";
+        app.sessions = vec![json!({"id": "01a", "name": "checkout", "status": "idle",
+                                   "agent": "claude", "description": desc})];
+        app.table.select(Some(0));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+        term.draw(|f| app.draw_details(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..30)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect();
+        let with = |w: &str| rows.iter().position(|r| r.contains(w));
+        let (first, last) = (with("Moving").unwrap(), with("error states.").unwrap());
+        assert!(last >= first + 3, "wrapped over rows: {rows:#?}");
+        // Nothing of it clipped, and the rest of the card below it.
+        assert!(with("blocked on").is_some() && with("groups").unwrap() > last);
+        let x = rows[first].find("Moving").unwrap();
+        let x = rows[first][..x].chars().count() as u16;
+        assert_eq!(buf[(x, first as u16)].fg, theme::desc());
+        assert_ne!(theme::desc(), theme::yellow());
+        assert_ne!(theme::desc(), theme::cyan());
+        // Several lines of it: each its own row.
+        assert_eq!(description_lines("one\ntwo\n").len(), 2);
+
+        assert_eq!(input_tail("short", 10), "short");
+        assert_eq!(input_tail("a long description", 8), "…ription");
+        assert_eq!(input_tail("abc", 0), "");
+        // Wide characters count double.
+        assert_eq!(input_tail("日本語の説明", 5), "…説明");
     }
 
     /// Entering a session from a search clears the search (typed filters
