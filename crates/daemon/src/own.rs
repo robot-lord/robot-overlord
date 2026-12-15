@@ -35,7 +35,10 @@
 //! transcript, then its hook) within `SAME_TURN_MS` of the first is
 //! still rlord's; any later prompt, or one told the same way, is the
 //! user's. One whose paste failed is taken back (`unmark`); one never
-//! matched is dropped after `TEXT_TTL_MS`.
+//! matched is dropped after `TEXT_TTL_MS`. A command rlord types
+//! (`/compact`, `Source::Compact`) is marked too, but its marker matches
+//! only a prompt with its text, and lives `COMMAND_TTL_MS`: agents
+//! mostly don't report a slash command as a prompt.
 
 use anyhow::Result;
 use serde_json::{json, Map, Value};
@@ -65,6 +68,13 @@ const SAME_TURN_MS: i64 = 5_000;
 /// Clock slack: a prompt stamped this much before the marker (written
 /// right before the paste) is still that paste's.
 const SLACK_MS: i64 = 1_000;
+/// A command's marker (`Source::Compact`, `/compact`): matched only by
+/// its text, for this long. Claude Code doesn't report its slash
+/// commands as prompts at all (no `UserPromptSubmit` for `/compact`,
+/// checked live on 2.1.348); Codex isn't checked. So the marker mostly
+/// dies unused, and must not take any other prompt for rlord's
+/// meanwhile.
+const COMMAND_TTL_MS: i64 = 60_000;
 /// Markers kept per session (the oldest go first).
 const MAX_PER_SESSION: usize = 8;
 
@@ -78,7 +88,8 @@ pub enum Source {
     /// The first prompt of a session another session launched (its
     /// words, not the user's).
     Launch,
-    /// `/compact`, typed for `compact_session` (compact.rs).
+    /// `/compact`, typed for `compact_session` (compact.rs). Its marker
+    /// is a command's: by text only, short-lived (`COMMAND_TTL_MS`).
     Compact,
 }
 
@@ -90,6 +101,20 @@ impl Source {
             Source::Launch => "launch",
             Source::Compact => "compact",
         }
+    }
+
+    /// Whether its marker is a command's (`COMMAND_TTL_MS`).
+    fn command(self) -> bool {
+        self == Source::Compact
+    }
+}
+
+/// How long marker `x` can match a prompt.
+fn ttl(x: &Value) -> i64 {
+    if x["command"] == true {
+        COMMAND_TTL_MS
+    } else {
+        TEXT_TTL_MS
     }
 }
 
@@ -139,7 +164,7 @@ fn prune(m: &mut Map<String, Value>, now: i64) -> bool {
         };
         let before = list.len();
         list.retain(|x| {
-            let fresh = x["at"].as_i64().is_some_and(|at| now - at <= TEXT_TTL_MS);
+            let fresh = x["at"].as_i64().is_some_and(|at| now - at <= ttl(x));
             let told = x["claimed_at"]
                 .as_i64()
                 .is_some_and(|at| now - at > SAME_TURN_MS);
@@ -164,10 +189,14 @@ pub fn mark(db: &Db, id: &str, text: &str, source: Source, now: i64) -> Result<i
             .filter_map(|x| x["at"].as_i64())
             .max()
             .map_or(now, |last| now.max(last + 1));
-        list.push(json!({
+        let mut x = json!({
             "at": at, "source": source.name(), "hash": PromptMark::hash_of(text),
             "chars": text.chars().count(), "lines": text.trim().contains('\n'),
-        }));
+        });
+        if source.command() {
+            x["command"] = json!(true);
+        }
+        list.push(x);
         if list.len() > MAX_PER_SESSION {
             let extra = list.len() - MAX_PER_SESSION;
             list.drain(..extra);
@@ -200,6 +229,11 @@ fn matches(x: &Value, text: Option<&PromptMark>, at: i64, via: Via) -> bool {
         return false;
     };
     let same_text = text.is_some_and(|t| x["hash"].as_str() == Some(t.hash.as_str()));
+    // A command's: its own text, while it lives, and nothing else.
+    if x["command"] == true {
+        let fresh = (-SLACK_MS..=COMMAND_TTL_MS).contains(&(at - marked));
+        return same_text && fresh && x["via"].as_str() != Some(via.name());
+    }
     // Another text, but the agent may have changed rlord's on the way: a
     // long paste, or one of several lines reported with a placeholder in
     // it. Never for a short one-line paste ("continue"), whatever the
@@ -501,6 +535,36 @@ mod tests {
             prompt(&db, "s2", None, 20_100, Via::Hook).unwrap().0,
             "prompt_submitted"
         );
+    }
+
+    /// `/compact`'s marker matches only its own text, briefly: never a
+    /// prompt told without its text, nor another one, and it is gone a
+    /// minute on (Claude doesn't report the command at all).
+    #[test]
+    fn a_commands_marker_matches_only_its_text_briefly() {
+        let db = db();
+        let cmd = PromptMark::of("/compact");
+        mark(&db, "s1", "/compact", Source::Compact, 10_000).unwrap();
+        assert_eq!(
+            prompt(&db, "s1", None, 11_000, Via::Transcript).unwrap().0,
+            "prompt_submitted"
+        );
+        let other = PromptMark::of("fix the build");
+        assert_eq!(
+            prompt(&db, "s1", Some(&other), 11_000, Via::Hook)
+                .unwrap()
+                .0,
+            "prompt_submitted"
+        );
+        let late = 10_000 + COMMAND_TTL_MS + 1;
+        assert_eq!(
+            prompt(&db, "s1", Some(&cmd), late, Via::Hook).unwrap().0,
+            "prompt_submitted"
+        );
+        assert!(db.kv_map(KEY).unwrap().get("s1").is_none(), "pruned");
+        mark(&db, "s1", "/compact", Source::Compact, 20_000).unwrap();
+        let (kind, source) = prompt(&db, "s1", Some(&cmd), 21_000, Via::Hook).unwrap();
+        assert_eq!((kind, source.as_deref()), ("rlord_prompt", Some("compact")));
     }
 
     /// A failed paste takes its marker back; one never matched expires.

@@ -1854,30 +1854,47 @@ including when the active one hits a usage limit.
   `rlord compact`): agents compact only when told from their input, and
   the overlord never types into a pane, so rlord does it the agent's own
   way: Claude Code, and Codex in its pane, get `/compact` typed at the
-  idle prompt (`send::type_checked`, marked `own::Source::Compact`; a
-  Claude draft is never stashed for it, no turn follows to restore it);
-  Codex on its background server gets `thread/compact/start {threadId}`
-  (`codex_server::compact`); OpenCode gets `POST
-  /api/session/<id>/compact {delivery: "queue"}` (`Service::compact`).
-  Each is what that agent's own `/compact` does (OpenCode 2.2.7 and
-  Codex 0.169.0, from their route tables and protocol). Only at "your
-  turn" with `type_into`'s screen checks passing on every route
-  (`send::screen_holds`: at its prompt, no draft, nobody typing, not
-  typed into in the last 10s); mid-turn, needs-you, stopped, starting,
-  error, limited, archived and the overlord are refused. While it runs
-  (kv `compacting`) messages for the session wait as for a turn: a
-  direct send is refused or queued (`when_idle`), the tick and the Stop
-  claim pass it over. `then` (+ `context`) is queued as a `when_idle`
-  message, so it goes once the compaction is over. Over: Claude's
-  `SessionStart` with `source: "compact"` (Codex lists that source too;
-  a `PostCompact` hook counts if one is installed), OpenCode's
+  idle prompt as keys, then Enter (`send::type_checked`, `How::Keys`;
+  marked `own::Source::Compact`, a marker matched only by that text for
+  a minute; a Claude draft is never stashed for it, no turn follows to
+  restore it); Codex on its background server gets
+  `thread/compact/start {threadId}` (`codex_server::compact`); OpenCode
+  gets `POST /api/session/<id>/compact {delivery: "queue"}`
+  (`Service::compact`). Each is what that agent's own `/compact` does
+  (OpenCode 2.2.7 and Codex 0.169.0, from their route tables and
+  protocol; Claude Code 2.1.348 checked live: typed keys and a paste
+  both run it, it reports no `UserPromptSubmit` for it, and fires
+  `PreCompact`, `SessionStart` `source: "compact"` and `PostCompact`).
+  Only at "your turn" with `type_into`'s screen checks passing on every
+  route (`How::Look`, nothing typed: at its prompt, no draft, nobody
+  typing, not typed into in the last 10s); mid-turn, needs-you, stopped,
+  starting, error, limited, archived and the overlord are refused. While
+  it runs (kv `compacting`) messages for the session wait as for a turn:
+  `send::compaction_hold`, asked by every path that sends a session
+  anything (a direct send is refused or queued with `when_idle`, the
+  tick's `next` holds queued ones, the Stop claim passes it over, and
+  `type_checked`, which every typing path goes through, a limit resume
+  included, types nothing but the compaction itself). `then` (+
+  `context`) is queued as a `when_idle` message before the agent is
+  asked (taken back if asking fails), so it goes once the compaction is
+  over and nothing after the ask can lose it; a failure after the ask
+  answers success with a `warning`. Over: Claude's `SessionStart` with
+  `source: "compact"` (Codex lists that source too; a `PostCompact`
+  hook counts if one is installed), OpenCode's
   `session.compaction.ended` / `failed` events, or a compaction line in
   the transcript after where it ended at the request
   (`Agent::compaction_marks`, raw JSON so quoted text never matches,
-  read in bounded steps on the send tick). Given up, releasing the
-  messages, with no sign it started in 2 minutes (Claude's `PreCompact`,
-  OpenCode's `session.compaction.started`), none it ended in 15, or the
-  session stopped, errored, archived or gone. Logged as
+  read on the send tick from the last look, at most its newest 1 MiB; a
+  file shorter than before is taken as rewritten and read on from its
+  new end). Given up, releasing the messages: no sign it started in 2
+  minutes (Claude's `PreCompact`, OpenCode's
+  `session.compaction.started`); none it ended in 3 where there is no
+  start sign (Codex: a typed `/compact` its TUI didn't take shows
+  nothing; released messages still wait for "your turn" and the screen
+  checks) or in 15 otherwise; the session stopped, errored, is
+  restarting (`Starting`, another process in its pane, a `SessionStart`
+  of another source), hit a usage limit, was archived or is gone. The
+  tick acts only on the request it looked at (its `at`). Logged as
   `compact_requested` / `compact_done` / `compact_failed`. Hidden from
   worker sessions; in `agents::SEND_TOOLS`.
 - **Fresh restarts** (`overlord::start_fresh_keeper`): once a minute, an

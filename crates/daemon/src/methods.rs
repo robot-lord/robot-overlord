@@ -2333,6 +2333,13 @@ fn hook_emit_in(
                 "SessionStart" if payload["source"] == "compact" => {
                     crate::compact::finished(db, &s.id, "hook", now).map(drop)
                 }
+                // Any other start (a new process, a resume, a clear):
+                // that compaction won't end. (Not one replayed late.)
+                "SessionStart" if live => {
+                    let how = payload["source"].as_str().unwrap_or("unknown");
+                    let why = format!("the session started again (SessionStart: {how})");
+                    crate::compact::failed(db, &s.id, &why, now).map(drop)
+                }
                 _ => Ok(()),
             };
             if let Err(e) = r {

@@ -938,6 +938,9 @@ fn main() -> Result<()> {
             if r["then"].is_string() {
                 println!("{name}: the work goes once it is done");
             }
+            if let Some(w) = r["warning"].as_str() {
+                eprintln!("{name}: warning: {w}");
+            }
             Ok(())
         }
         Command::StashDismiss { session } => {

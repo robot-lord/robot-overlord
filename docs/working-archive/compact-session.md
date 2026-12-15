@@ -8,24 +8,36 @@ back"). The full working doc is in git history
 
 ## Owed
 
-- **Live checks.** Nothing was run against a real agent; the routes come
-  from the installed binaries' schemas and route tables (OpenCode 2.2.7,
-  Codex 0.169.0) and Claude's hooks rlord already installs. Check, with
-  throwaway sessions:
-  - Claude Code: a pasted `/compact` + Enter runs the command, fires
-    `PreCompact` and then `SessionStart` with `source: "compact"`, and
-    whether it reports a `UserPromptSubmit` for it (rlord marks it as its
-    own, `own::Source::Compact`, either way).
-  - Codex in its pane: the TUI takes a pasted `/compact` + Enter as the
-    command (not as text sent to the model); whether Codex fires
-    `SessionStart` with `source: "compact"` (its schema lists it); the
-    rollout gets `context_compacted` / `compacted`.
+- **Live checks.** Claude Code is checked (below). Codex and OpenCode
+  aren't: the routes come from the installed binaries' schemas and
+  route tables (OpenCode 2.2.7, Codex 0.169.0). Check, with throwaway
+  sessions:
+  - Codex in its pane: the TUI takes `/compact` typed as keys + Enter
+    as the command (not as text sent to the model); whether Codex fires
+    `SessionStart` with `source: "compact"` (its schema lists it) and
+    whether it reports a `UserPromptSubmit` for it (rlord marks it
+    briefly, by text only, either way); the rollout gets
+    `context_compacted` / `compacted`; how long a real compaction takes
+    against the 3-minute give-up.
   - Codex daemon mode: `thread/compact/start` from rlord's small client,
     for a thread a TUI client holds, starts the compaction and the TUI
     shows it.
   - OpenCode: `POST /api/session/<id>/compact {delivery: "queue"}`
     answers 200, and the `session.compaction.*` events carry `sessionID`
     at the top of `data`.
+  - Through rlord end to end (a real `rlord compact` on a scratch Claude
+    session): only the pieces were checked live, by hand, below.
+- **Claude Code live check (2026-12-15, Claude Code 2.1.348).** Run
+  directly in a scratch tmux server, one `say hi` each, then `/compact`
+  + Enter: typed as keys (`send-keys -l`, as rlord now types it) and,
+  in a second run, as a bracketed paste. Both ran the compaction. Hooks
+  (logged by a scratch `--settings` file): `SessionStart startup`,
+  `UserPromptSubmit` for `say hi` only (none for `/compact`),
+  `PreCompact trigger: manual`, `SessionStart source: compact`,
+  `PostCompact trigger: manual`. Transcript: a
+  `"subtype":"compact_boundary"` line, an `"isCompactSummary":true`
+  line, and a `<command-name>/compact</command-name>` user line (which
+  `human_prompt` skips).
 - **Mid-turn compaction**: refused today (the overlord sends the work
   with `send_to_session when_idle`). Queuing the compaction itself until
   the turn ends would need an order between it and messages already
@@ -33,4 +45,5 @@ back"). The full working doc is in git history
 - **Codex `PreCompact` / `PostCompact` hooks** aren't installed (new
   entries would need the user to trust them again in `/hooks`). With
   them, a Codex compaction's start would be seen too, and the 2-minute
-  "no sign it started" give-up could apply to Codex.
+  "no sign it started" give-up could replace Codex's 3-minute
+  "not seen finished" one.
