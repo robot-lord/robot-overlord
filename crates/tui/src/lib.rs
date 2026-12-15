@@ -1126,8 +1126,7 @@ impl App {
             // (several at once: the last one; the others restarted), once
             // the list is in front again.
             if let Some(id) = self.take_attach_after() {
-                self.refresh();
-                if self.reselect(&mouse::Target::Session(id)) {
+                if self.select_recovered(&id) {
                     self.attach(terminal)?;
                 }
                 self.dirty = true;
@@ -1639,6 +1638,24 @@ impl App {
             self.resume_for_attach(&row);
         }
         last
+    }
+
+    /// A recovered session to open: selected in the list (true: the caller
+    /// attaches it). Not in the list as it is filtered (`folder:gone`, a
+    /// search): restarted all the same, and said on the status line.
+    fn select_recovered(&mut self, id: &str) -> bool {
+        self.refresh();
+        if self.reselect(&mouse::Target::Session(id.to_string())) {
+            return true;
+        }
+        let row = json!({"id": id, "name": id});
+        if let Some(v) = self.resume_for_attach(&row) {
+            self.status_line = format!(
+                "started {} (not in the list as it is filtered)",
+                v["name"].as_str().unwrap_or(id)
+            );
+        }
+        false
     }
 
     /// Enter on stopped row `s`: restart it (`attach` then opens it). Its

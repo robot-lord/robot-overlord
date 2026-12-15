@@ -2655,7 +2655,7 @@ fn attention_text(r: &Value) -> String {
         .unwrap_or_default()
     {
         out.push_str(&format!(
-            "folder gone {}: {} (rlord move {} --recreate)\n",
+            "folder gone {}: {} (stop it, then rlord move {} --recreate)\n",
             g["name"].as_str().unwrap_or("?"),
             g["folder"].as_str().unwrap_or(""),
             g["name"].as_str().unwrap_or("?"),
@@ -3582,6 +3582,13 @@ mod tests {
         assert_eq!(
             super::attention_text(&json!({"queue": []})),
             "nothing waiting\n"
+        );
+        // A running session whose folder is gone: stop it first.
+        let t = super::attention_text(&json!({"queue": [],
+            "folder_gone": [{"name": "web", "folder": "/w/web"}]}));
+        assert!(
+            t.contains("folder gone web: /w/web (stop it, then rlord move web --recreate)"),
+            "{t}"
         );
     }
 

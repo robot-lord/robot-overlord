@@ -156,18 +156,35 @@ pub fn checked_out_elsewhere(repo: &str, branch: &str, except: &Path) -> Option<
         })
 }
 
+/// Whether `repo` has the worktree at `dir` locked (`git worktree lock`:
+/// often a removable drive that isn't mounted, not a removed worktree).
+pub fn worktree_locked(repo: &str, dir: &Path) -> bool {
+    let want = canonical_path(dir);
+    crate::latest::worktree_list(&crate::latest::GitEnv::default(), Path::new(repo))
+        .map(|l| {
+            l.iter()
+                .any(|e| e.locked && canonical_path(Path::new(&e.path)) == want)
+        })
+        .unwrap_or(false)
+}
+
 /// Clear `repo`'s registration of a worktree at `dir` whose folder is
 /// gone (removed with `rm`, not `git worktree remove`): `git worktree add`
 /// refuses that path until it is cleared. Only that registration; no
-/// repo-wide prune. Returns whether one was cleared.
+/// repo-wide prune. A locked one is refused, never forced: its folder may
+/// be on a drive that isn't mounted. Returns whether one was cleared.
 pub fn clear_missing_worktree(repo: &str, dir: &Path) -> Result<bool> {
     if dir.exists() || !worktree_registered(repo, dir) {
         return Ok(false);
     }
+    if worktree_locked(repo, dir) {
+        bail!(
+            "its worktree is locked (git worktree unlock {} if the drive is gone for good)",
+            dir.display()
+        );
+    }
     let dir_s = dir.to_string_lossy();
-    git(&[
-        "-C", repo, "worktree", "remove", "--force", "--force", &dir_s,
-    ])?;
+    git(&["-C", repo, "worktree", "remove", "--force", &dir_s])?;
     Ok(true)
 }
 

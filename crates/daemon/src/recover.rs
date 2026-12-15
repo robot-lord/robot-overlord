@@ -101,6 +101,9 @@ pub struct Target {
     pub branch: Option<String>,
     /// The last commit seen there (its folder history).
     pub head: Option<String>,
+    /// The first commit seen there (its folder history): `head` differs
+    /// when its checkout moved (commits made there).
+    pub first_head: Option<String>,
     /// A Claude conversation filed under another folder that is there
     /// (the row's is gone): where a restart would follow it.
     pub conversation_at: Option<String>,
@@ -135,6 +138,7 @@ pub fn target(
                 .and_then(|o| o.branch.clone())
                 .or_else(|| s.branch.clone()),
             head: open.and_then(|o| o.head.clone()),
+            first_head: open.and_then(|o| o.first_head.clone()),
             conversation_at,
         });
     }
@@ -147,6 +151,7 @@ pub fn target(
         branch: moves::branch_in(&t, &folder),
         folder,
         head: None,
+        first_head: None,
         conversation_at: None,
     })
 }
@@ -205,8 +210,11 @@ pub struct Recovery {
     pub repo: Option<String>,
     /// The repo's base branch (`main`), when it can be told.
     pub base: Option<String>,
-    /// Its branch (or last commit) is in the base already.
+    /// Its own commits are in the base already (`merged_rule`).
     pub merged: bool,
+    /// Its worktree's registration is locked (a drive not mounted?): it
+    /// isn't put back.
+    pub locked: bool,
     /// In order; the first is the default (never `archive`).
     pub options: Vec<Opt>,
 }
@@ -250,6 +258,23 @@ fn base_of(repo: &str) -> Option<(String, String)> {
     Some((name, commit))
 }
 
+/// Whether branch `b` had commits made on it (its reflog has a
+/// `commit…` entry): "merged" is said only of a branch with work of its
+/// own, never of one that was only created (its tip is the base's
+/// already). No reflog (git can't say): no.
+fn made_commits(env: &GitEnv, repo: &Path, b: &str) -> bool {
+    let r = format!("refs/heads/{b}");
+    latest::run(
+        env,
+        repo,
+        &["reflog", "show", "--format=%gs", &r],
+        latest::PLUMBING,
+    )
+    .ok()
+    .filter(|o| o.ok)
+    .is_some_and(|o| o.stdout.lines().any(|l| l.starts_with("commit")))
+}
+
 /// Which agents can go to another folder: Claude (its transcript is
 /// copied) and Codex (resumed by id). Not OpenCode: its server keeps the
 /// session's folder.
@@ -264,6 +289,7 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
         repo: repo_of(s, &t),
         base: None,
         merged: false,
+        locked: false,
         options: Vec::new(),
         target: t,
     };
@@ -290,12 +316,16 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
         let rp = Path::new(&repo);
         let base = base_of(&repo);
         out.base = base.as_ref().map(|(n, _)| n.clone());
+        // (Locked: not put back, never forced; it may be on a drive that
+        // isn't mounted.)
+        out.locked = git::worktree_locked(&repo, folder);
         match t.branch.as_deref() {
             Some(b) if git::branch_exists(&repo, b) => {
-                out.merged = base
-                    .as_ref()
-                    .is_some_and(|(_, c)| latest::is_ancestor(&env, rp, b, c));
+                out.merged = base.as_ref().is_some_and(|(_, c)| {
+                    latest::is_ancestor(&env, rp, b, c) && made_commits(&env, rp, b)
+                });
                 match git::checked_out_elsewhere(&repo, b, folder) {
+                    None if out.locked => {}
                     None => {
                         recreate = Some(Opt {
                             how: How::Recreate,
@@ -326,8 +356,11 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
                     .head
                     .as_deref()
                     .and_then(|h| latest::commit_of(&env, rp, h));
+                // (Its checkout moved there, from the first commit seen to
+                // the last: commits of its own, now in the base.)
+                let moved = t.first_head.is_some() && t.first_head != t.head;
                 out.merged = match (&head, &base) {
-                    (Some(h), Some((_, c))) => latest::is_ancestor(&env, rp, h, c),
+                    (Some(h), Some((_, c))) => moved && latest::is_ancestor(&env, rp, h, c),
                     _ => false,
                 };
                 let start = match (head, &base) {
@@ -337,7 +370,7 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
                     }
                     (None, None) => None,
                 };
-                if let Some((from, commit)) = start {
+                if let (Some((from, commit)), false) = (start, out.locked) {
                     recreate_new = Some(Opt {
                         how: How::RecreateNew,
                         note: format!("branch {b} is gone: a new one from {from} at the same path"),
@@ -401,6 +434,10 @@ impl Recovery {
             .map(|o| json!({"how": o.how.name(), "note": o.note, "to": o.to}))
             .collect();
         let hint = match (&self.base, self.merged) {
+            _ if self.locked => Some(format!(
+                "its worktree is locked (git worktree unlock {} if the drive is gone for good)",
+                self.target.folder
+            )),
             (Some(b), true) => Some(format!(
                 "its branch is merged into {b}: archive it if the work is done"
             )),
@@ -460,6 +497,8 @@ pub struct Plan {
     made: Made,
     /// Its conversation: `here` (nothing to do), `copied`, or `none`.
     conversation: &'static str,
+    /// Its status when planned (it must be the same at commit).
+    status: Status,
     /// A Claude transcript moved to: (from, to, copied now), for its
     /// source and read position (a copy kept as it was keeps its own).
     copied: Option<(PathBuf, PathBuf, bool)>,
@@ -485,7 +524,7 @@ pub fn plan(
     if how == How::Archive {
         bail!("archive it with session.archive (rlord archive {})", s.name);
     }
-    if s.status != Status::Stopped {
+    if has_live_pane(s) {
         bail!("{} is running: stop it first", s.name);
     }
     if how.elsewhere() && Agent::parse(&s.agent) == Some(Agent::OpenCode) {
@@ -544,6 +583,7 @@ pub fn plan(
         how,
         by,
         made: Made::Nothing,
+        status: s.status,
         conversation: "here",
         copied: None,
     };
@@ -569,6 +609,18 @@ pub fn plan(
         relocate(s, stored, projects, &dest, &mut out)?;
     }
     Ok(out)
+}
+
+/// Whether session `s` has an agent running in a pane: a status other
+/// than stopped or error, and its tmux session there with its pane alive.
+/// A session in `error` (its start failed) or whose pane is gone has
+/// none, and can be recovered. Asks tmux: never under the DB lock.
+fn has_live_pane(s: &Session) -> bool {
+    use rlord_core::tmux;
+    !matches!(s.status, Status::Stopped | Status::Error)
+        && s.tmux_session
+            .as_deref()
+            .is_some_and(|t| tmux::has_session(t) && tmux::format(t, "#{pane_dead}") != "1")
 }
 
 /// The `path` param of a `how: "path"`: an absolute folder that is there.
@@ -632,7 +684,7 @@ fn relocate(
 /// calls `undo` once the DB lock is released.
 pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
     let s = db.resolve_ref(&plan.id)?;
-    if s.project_path != plan.from || s.status != Status::Stopped {
+    if s.project_path != plan.from || s.status != plan.status {
         bail!("{} changed meanwhile: try again", plan.name);
     }
     let why = match plan.how {
@@ -907,6 +959,51 @@ mod tests {
         assert_eq!((c[0].1.offset, c[0].1.turns), (99, 9));
     }
 
+    /// A session in `error` (its start failed: no pane) or "running" with
+    /// no pane left is recovered: the test is the pane, not the status.
+    #[test]
+    fn a_session_with_no_live_pane_is_recovered() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "claude", &r);
+        db.set_status("s", Status::Error, 3).unwrap();
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let s = db.resolve_ref("s").unwrap();
+        assert_eq!(s.status, Status::Error);
+        plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate"})).unwrap();
+        assert!(Path::new(&r.wt).is_dir());
+        // Idle on record, its tmux session gone: recovered too.
+        mk(&db, "t", "codex", &r);
+        db.set_status("t", Status::Idle, 4).unwrap();
+        let mut s2 = db.resolve_ref("t").unwrap();
+        s2.project_path = "/nonexistent/rlord-gone".into();
+        s2.tmux_session = Some("rlord-no-such-session".into());
+        assert!(!has_live_pane(&s2));
+    }
+
+    /// A locked worktree (a drive not mounted?) is never put back or
+    /// forced: not offered, and refused if asked, saying how to unlock it.
+    #[test]
+    fn a_locked_worktree_is_not_put_back() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.repo, &["worktree", "lock", &r.wt]);
+        std::fs::remove_dir_all(&r.wt).unwrap();
+        let got = rec(&s, &r);
+        assert!(got.locked);
+        assert!(!hows(&got).contains(&"recreate"), "{:?}", hows(&got));
+        assert!(got.to_json()["hint"]
+            .as_str()
+            .unwrap()
+            .contains("git worktree unlock"));
+        let e = git::clear_missing_worktree(&r.repo, Path::new(&r.wt))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("is locked"), "{e}");
+        assert!(git_in(&r.repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+    }
+
     #[test]
     fn a_folder_that_is_there_has_nothing_to_recover() {
         let r = repo();
@@ -1023,9 +1120,15 @@ mod tests {
         let r = repo();
         let db = Db::open_in_memory().unwrap();
         let s = mk(&db, "s", "claude", &r);
+        // Only created, no commit of its own: never "merged".
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        assert!(!rec(&s, &r).merged);
+        // A commit on it, merged into main: merged.
+        git_in(&r.repo, &["worktree", "add", "-q", &r.wt, "feat/x"]);
+        git_in(&r.wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_in(&r.repo, &["merge", "-q", "--ff-only", "feat/x"]);
         git_in(&r.repo, &["worktree", "remove", &r.wt]);
         let got = rec(&s, &r);
-        // feat/x has nothing main hasn't: merged.
         assert!(got.merged);
         let v = got.to_json();
         assert_eq!(v["default"], "recreate");
@@ -1072,8 +1175,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("what does: recreate"), "{e}");
+        // An agent alive in its pane (a scratch tmux server): refused.
         let mut running = s.clone();
         running.status = Status::Idle;
+        let pane = format!("rlord-recover-{}", std::process::id());
+        rlord_core::tmux::new_session(&pane, &r.repo, "sleep 30").unwrap();
+        running.tmux_session = Some(pane.clone());
         let e = plan(
             &running,
             None,
@@ -1083,6 +1190,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
+        let _ = rlord_core::tmux::kill_session(&pane);
         assert!(e.contains("stop it first"), "{e}");
         let p = plan(&s, None, None, &json!({"how": "recreate"}), &r.projects).unwrap();
         assert!(Path::new(&r.wt).is_dir());

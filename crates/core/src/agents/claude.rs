@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::transcript::{transcript_stats, Title, Usage};
@@ -18,16 +18,16 @@ pub fn mint_session_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// `~/.claude` or `$CLAUDE_CONFIG_DIR`.
+/// `~/.claude` or `$CLAUDE_CONFIG_DIR`. In a test binary always its
+/// scratch one (`paths::test_root`), whatever the environment says.
 pub fn config_dir() -> PathBuf {
+    if crate::tmux::in_test_binary() {
+        return crate::paths::test_root().join("claude");
+    }
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            // (A test never reads the user's own Claude folder.)
-            if crate::tmux::in_test_binary() {
-                return crate::paths::test_root().join("claude");
-            }
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default()
@@ -624,7 +624,6 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<Relocated> {
             RELOCATE_MAX_BYTES >> 20
         );
     }
-    std::fs::create_dir_all(&dir)?;
     let copy_it = match std::fs::metadata(&to) {
         Err(_) => true,
         Ok(there) => {
@@ -641,16 +640,14 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<Relocated> {
             }
         }
     };
-    if copy_it {
-        let tmp = dir.join(format!("{}.rlord-tmp", name.to_string_lossy()));
-        std::fs::copy(src, &tmp)?;
-        std::fs::rename(&tmp, &to)?;
-    }
+    // What goes over: side files first, the transcript last (a resume
+    // finds it only once its side files are there). A side file there
+    // already is kept unless it is smaller and no newer (an earlier copy);
+    // never one Claude wrote on since.
     let to_side = dir.join(id);
+    let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (rel, len) in side_files {
         let (from, into) = (side.join(&rel), to_side.join(&rel));
-        // A side file there already: kept unless it is smaller and no
-        // newer (an earlier copy); never one Claude wrote on since.
         if let Ok(there) = std::fs::metadata(&into) {
             let src_t = std::fs::metadata(&from).and_then(|m| m.modified()).ok();
             let older = there.modified().ok() <= src_t;
@@ -658,15 +655,71 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<Relocated> {
                 continue;
             }
         }
-        if let Some(parent) = into.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&from, &into)?;
+        plan.push((from, into));
     }
+    if copy_it {
+        plan.push((src.to_path_buf(), to.clone()));
+    }
+    copy_all(&plan)?;
     Ok(Relocated {
         path: to,
         copied: copy_it,
     })
+}
+
+/// Copy each `(from, into)`: all to temporary names beside their places
+/// first (unique to this call), then renamed into place in order. If any
+/// copy fails, what this call made goes (its temporary files, the
+/// folders it created, files it had already put in place that weren't
+/// there before) and nothing else; the error is returned.
+fn copy_all(plan: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tag = format!("rlord-tmp-{}-{nanos}", std::process::id());
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut staged: Vec<(PathBuf, &PathBuf, bool)> = Vec::new();
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let mut run = || -> Result<()> {
+        for (from, into) in plan {
+            if let Some(parent) = into.parent() {
+                // (The folders this call makes, outermost first.)
+                let mut missing: Vec<PathBuf> = parent
+                    .ancestors()
+                    .take_while(|a| !a.exists())
+                    .map(Path::to_path_buf)
+                    .collect();
+                missing.reverse();
+                std::fs::create_dir_all(parent)?;
+                dirs.extend(missing);
+            }
+            let name = into.file_name().unwrap_or_default().to_string_lossy();
+            let tmp = into.with_file_name(format!("{name}.{tag}"));
+            staged.push((tmp.clone(), into, into.exists()));
+            std::fs::copy(from, &tmp).with_context(|| format!("copying {}", from.display()))?;
+        }
+        for (tmp, into, existed) in &staged {
+            std::fs::rename(tmp, into)?;
+            if !existed {
+                placed.push(into.to_path_buf());
+            }
+        }
+        Ok(())
+    };
+    let r = run();
+    if r.is_err() {
+        for (tmp, ..) in &staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+        for p in &placed {
+            let _ = std::fs::remove_file(p);
+        }
+        for d in dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    r
 }
 
 /// The regular files under `dir` (relative paths, sizes), symlinks not
@@ -1124,6 +1177,31 @@ mod relocate_tests {
         at(&m, 1_000);
         relocate(&t.projects, &t.src, &t.dest).unwrap();
         assert_eq!(std::fs::read_to_string(&m).unwrap(), "{}");
+    }
+
+    /// A side file that can't be copied: nothing of the conversation is
+    /// left at the destination (no transcript, no side files, no
+    /// temporary files, no folders this call made); the source is as it
+    /// was.
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = setup();
+        let bad = t.src.with_file_name("c-1/subagents/agent-a.meta.json");
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // (Root reads anything: nothing to test then.)
+        if std::fs::read(&bad).is_ok() {
+            return;
+        }
+        let before = std::fs::read(&t.src).unwrap();
+        assert!(relocate(&t.projects, &t.src, &t.dest).is_err());
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!t.to.exists(), "no half conversation");
+        assert!(
+            !t.to.parent().unwrap().exists(),
+            "the folders it made are gone"
+        );
+        assert_eq!(std::fs::read(&t.src).unwrap(), before);
     }
 
     #[test]

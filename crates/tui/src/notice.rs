@@ -1026,6 +1026,30 @@ mod tests {
         assert!(app.attach_after.is_empty());
     }
 
+    /// A recovered session filtered out of the list is started all the
+    /// same and said so; one in the list is selected for attaching.
+    #[test]
+    fn a_recovered_session_out_of_the_list_is_started_anyway() {
+        let mut app = app();
+        app.rpc
+            .answers
+            .insert("session.restart".into(), json!({"name": "hidden"}));
+        assert!(!app.select_recovered("s9"));
+        assert!(app
+            .rpc
+            .calls
+            .iter()
+            .any(|(m, p)| m == "session.restart" && p["ref"] == "s9"));
+        assert!(
+            app.status_line.starts_with("started hidden"),
+            "{}",
+            app.status_line
+        );
+        // In the list: selected, for the loop to attach.
+        assert!(app.select_recovered("s1"));
+        assert_eq!(app.selected_id().as_deref(), Some("s1"));
+    }
+
     /// A folder notice's report still says the folder is gone, with the
     /// options (what the overlord's report lists).
     #[test]

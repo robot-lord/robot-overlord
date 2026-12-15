@@ -122,6 +122,8 @@ pub struct FolderRow {
     pub workspace_path: Option<String>,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// The first commit seen here (`head` differs: its checkout moved).
+    pub first_head: Option<String>,
     /// When it came here (ms; None: before rlord kept history).
     pub from: Option<i64>,
     /// When it left (ms; None: it is still here).
@@ -1195,8 +1197,8 @@ impl Db {
             }
             self.conn.execute(
                 "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
-                                              branch, head, entered_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                              branch, head, first_head, entered_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
                 params![
                     id,
                     to.project_path,
@@ -1237,16 +1239,16 @@ impl Db {
         self.atomically(|| {
             let n = self.conn.execute(
                 "UPDATE session_folders SET branch = coalesce(?3, branch), \
-                   head = coalesce(?4, head) \
+                   head = coalesce(?4, head), first_head = coalesce(first_head, ?4) \
                  WHERE session_id = ?1 AND path = ?2 AND left_at IS NULL",
                 params![id, path, branch, head],
             )?;
             if n == 0 {
                 self.conn.execute(
                     "INSERT INTO session_folders (session_id, path, repo_path, workspace_path, \
-                                                  branch, head) \
+                                                  branch, head, first_head) \
                      SELECT id, project_path, repo_path, workspace_path, \
-                            coalesce(?3, branch), ?4 \
+                            coalesce(?3, branch), ?4, ?4 \
                      FROM sessions WHERE id = ?1 AND project_path = ?2 \
                        AND NOT EXISTS (SELECT 1 FROM session_folders \
                                        WHERE session_id = ?1 AND left_at IS NULL)",
@@ -1262,7 +1264,7 @@ impl Db {
     pub fn folders_of(&self, id: &str) -> Result<Vec<FolderRow>> {
         let mut st = self.conn.prepare_cached(
             "SELECT path, repo_path, workspace_path, branch, head, entered_at, left_at, \
-                    left_why, by \
+                    left_why, by, first_head \
              FROM session_folders WHERE session_id = ?1 \
              ORDER BY left_at IS NOT NULL, id DESC LIMIT ?2",
         )?;
@@ -1277,6 +1279,7 @@ impl Db {
                 to: r.get(6)?,
                 why: r.get(7)?,
                 by: r.get(8)?,
+                first_head: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

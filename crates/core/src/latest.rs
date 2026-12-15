@@ -654,6 +654,8 @@ pub struct Entry {
     pub branch: Option<String>,
     /// Git calls it prunable: its folder is gone or broken.
     pub prunable: bool,
+    /// Locked (`git worktree lock`: often a drive that isn't mounted).
+    pub locked: bool,
 }
 
 /// Every worktree in `git worktree list --porcelain`, the main one first.
@@ -678,6 +680,8 @@ pub fn parse_worktrees(list: &str) -> Vec<Entry> {
             e.branch = Some(b.to_string());
         } else if l.starts_with("prunable") {
             e.prunable = true;
+        } else if l == "locked" || l.starts_with("locked ") {
+            e.locked = true;
         }
     }
     out

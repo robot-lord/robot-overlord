@@ -430,17 +430,26 @@ shell is: that is where a resume finds it.
   (`recover::path_is_recovery`); else the plain repoint (the CLI and the
   overlord agree). The TUI's Enter restarts first (a missed Claude move
   is followed); only a `folder_gone` refusal opens the dialog, which
-  opens at once and gets its options off the UI thread. `merged` (plain `merge-base --is-ancestor`) only changes the
-  hint. `session.get` carries them as `folder_recovery` only when asked
+  opens at once and gets its options off the UI thread. A locked
+  worktree registration (a drive not mounted?) is never put back or
+  forced: no recreate option, a hint with `git worktree unlock`.
+  `merged` only changes the hint, and is said only of work of its own
+  now in the base: an existing branch whose reflog has a commit and
+  whose tip is in the base; a gone branch whose checkout moved (first
+  commit seen there differs from the last) to a commit in the base.
+  `session.get` carries them as `folder_recovery` only when asked
   (`recovery: true`, or `"if_gone"` for a marked row: the overlord's
   `get_session`); `session.move {how, path?}`
-  carries one out under the session's lock: stopped sessions only, the
+  carries one out under the session's lock: only with no agent alive in
+  its pane (stopped, `error`, or its pane gone: the pane is the test, not
+  the status), the
   option re-checked, the folder made or the conversation copied outside
   the DB lock, recorded under it only if the row is unchanged (else the
   worktree it made is removed: the branch too only if it made that).
 - **The one place rlord writes into an agent's storage**: a Claude
-  recovery to another folder copies the transcript (written beside its
-  name, then renamed) and its `<id>/` side directory (symlinks not
+  recovery to another folder copies its `<id>/` side directory and then
+  the transcript (each to a temporary name first, then renamed in that
+  order; a failed copy removes what the call made; symlinks not
   followed; past 5,000 files or 2 GB nothing is copied). Copy only: the
   original is never moved, edited or deleted. A copy already there is
   kept when at least as large and no older, replaced when smaller and
@@ -2576,10 +2585,12 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
   overlord (`overlord.report_error`, facts by plain code), none when the
   overlord is what failed. Hints and successes stay on the status line;
   forms keep their own errors.
-- **Tests never reach the user's rlord**: in a cargo test binary
-  (`tmux::in_test_binary`) `paths::data_dir` and `runtime_dir` resolve to
-  a per-process scratch root whatever the environment says, and
-  `client_call` refuses a socket under the user's rlord folders.
+- **Tests never reach the user's rlord or agents**: in a cargo test
+  binary (`tmux::in_test_binary`) `paths::data_dir`, `runtime_dir` and
+  `config_path`, Claude's config dir, Codex's home and OpenCode's XDG
+  dirs all resolve under a per-process scratch root (`paths::test_root`;
+  `with_test_root` sets one per thread) whatever the environment says,
+  and `client_call` refuses a socket under the user's rlord folders.
 
 ## Phased plan
 

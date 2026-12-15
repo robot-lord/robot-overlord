@@ -12,6 +12,7 @@ CREATE TABLE session_folders (
   workspace_path TEXT,
   branch         TEXT,                -- last seen here
   head           TEXT,                -- last commit seen here (may be NULL)
+  first_head     TEXT,                -- first commit seen here (did it move?)
   entered_at     INTEGER,             -- ms epoch; NULL: before rlord kept history
   left_at        INTEGER,             -- ms epoch; NULL: the current one
   left_why       TEXT,                -- moved | recreated | relocated
@@ -19,4 +20,3 @@ CREATE TABLE session_folders (
 );
 
 CREATE INDEX session_folders_session ON session_folders (session_id, id);
-CREATE INDEX session_folders_path ON session_folders (path);

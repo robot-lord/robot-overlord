@@ -51,9 +51,35 @@ fn real_data_dir() -> PathBuf {
         .join("robot-overlord")
 }
 
-/// A test binary's own scratch root: `<temp>/rlord-test-<pid>`.
-pub(crate) fn test_root() -> PathBuf {
-    std::env::temp_dir().join(format!("rlord-test-{}", std::process::id()))
+thread_local! {
+    /// A test's own scratch root, for this thread only (`with_test_root`).
+    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A test binary's own scratch root: the one `with_test_root` set on this
+/// thread, else `<temp>/rlord-test-<pid>`. In a test binary, rlord's data
+/// and runtime folders and every agent's folder (Claude's config dir,
+/// Codex's home, OpenCode's XDG dirs) resolve under it, whatever the
+/// environment says.
+pub fn test_root() -> PathBuf {
+    TEST_ROOT
+        .with(|r| r.borrow().clone())
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("rlord-test-{}", std::process::id())))
+}
+
+/// Run `f` with `test_root` (on this thread) at `dir`: a test that needs
+/// agents' folders of its own (in a test binary only; elsewhere it has no
+/// effect on where anything resolves).
+pub fn with_test_root<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> T {
+    TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.to_path_buf()));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_ROOT.with(|r| *r.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    f()
 }
 
 /// Runtime root for the daemon socket: `$XDG_RUNTIME_DIR/robot-overlord`,
@@ -111,6 +137,25 @@ pub fn config_path() -> PathBuf {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    /// Every agent's folder in a test binary is under its scratch root,
+    /// whatever the environment says; a test can set its own.
+    #[test]
+    fn a_test_never_resolves_an_agents_own_folder() {
+        let root = test_root();
+        for p in [
+            crate::agents::claude::config_dir(),
+            crate::agents::codex::home(),
+            crate::agents::opencode::db_path(),
+        ] {
+            assert!(p.starts_with(&root), "{}", p.display());
+        }
+        let dir = std::path::Path::new("/nonexistent/rlord-own-root");
+        with_test_root(dir, || {
+            assert!(crate::agents::claude::config_dir().starts_with(dir));
+        });
+        assert!(crate::agents::claude::config_dir().starts_with(&root));
+    }
 
     /// A test binary's socket and data are its own scratch ones, never
     /// the user's rlord's (whatever XDG_DATA_HOME or HOME say).
