@@ -530,6 +530,14 @@ overlord hand-off stand on their own.
 
 ## Owed, not in this PR unless trivial
 
+- The Codex live check (see "Live checks"), and a resume on Codex's
+  shared server after a relocation.
+- `paths::config_path()` still resolves to the user's `~/.config` in a
+  test binary (see "Incident and guard").
+- The CLI's `rlord move --recreate` / `<path>` and the MCP `restart`
+  have unit coverage only through the daemon's `recover` tests; no CLI
+  test drives them.
+
 - `list_sessions` filter by folder (`folder:<path>`), so the overlord or
   a session can ask "who lives in this worktree?" before removing it.
 - A "folders" section in the details pane showing the history.
@@ -689,6 +697,42 @@ Implementation decisions:
   off the UI thread, then the loop restarts and attaches
   (`attach_after`); a failed one is a second notice). Steps 6 and 7 are
   one commit (one module).
+
+- [x] 8. Ask the overlord (`overlord.report_error`,
+  `ask::format_error_report`: the error clipped to 1,000 characters, the
+  session's agent/status/branch/repo, the gone folder with its options,
+  up to three earlier folders; `o` sends at once and lands in the
+  overlord; a failed send brings the notice back with `not sent: …`; no
+  `o` when the overlord is what failed).
+- [x] 9. Overlord surface (`move_session` takes `how` and `restart`;
+  `list_sessions` rows carry `folder_gone` and the query takes
+  `folder:gone`; `get_session` describes `folders` and
+  `folder_recovery`; `attention`'s `folder_gone`; `overlord.md`: two
+  routing rows plus the plain-repoint row reworded, the `move_session`
+  paragraph, the `attention` line, an `[rlord error report]` section; a
+  test that every request header rlord sends is in `overlord.md`).
+  Classification unchanged (`move_session` mutating, not pre-approved,
+  not hidden, no worker wording).
+- [x] 10. UI shots and docs. `notice-plain` (`:resume after limit` on a
+  session that isn't limited: always refused) and `notice-folder` (one
+  more made-up session, set up by `ui_shots.rs`'s `GONE_SESSION` glue
+  rather than `demo.sh`, so the docs screenshots that also use the demo
+  don't change). The list marks a gone folder `(gone)` in the warning
+  colour; the details say `gone · enter to recover` (`stop it to
+  recover` while it runs). `docs/guide.md` ("When a session's folder is
+  gone", "When something fails"), `docs/architecture.md` (the per-agent
+  table's new column, folder history, the gone annotation, recovery, the
+  copy rule, `session_folders` in "State model", typed errors / the
+  notice / the test guard in "Failure model", `move_session` in the MCP
+  section), `moves.rs`' module comment, a `folder_recovery` example in
+  `CLAUDE.md`.
+- [x] 11. (Partly.) 1.27.0 with `Cargo.lock`; fmt, clippy `-D warnings`,
+  `cargo test --workspace` and `cargo xtask ui-shots` pass. Not done
+  (the user's go-ahead first): the PR, `/code-review`, the Dependabot
+  subagent, publishing the shots page, and reconciling this doc (most of
+  it is already promoted into `docs/architecture.md` and `docs/guide.md`;
+  what's left is to `git rm` this file and keep a residue with the owed
+  items below).
 
 Status-line sites, after the change (`grep -n "status_line\s*="
 crates/tui/src`, 78 sites): made notices through `call_for` / `notify`:
