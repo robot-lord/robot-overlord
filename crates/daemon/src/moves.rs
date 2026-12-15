@@ -491,6 +491,9 @@ pub fn apply_as(
             by,
             ts,
         )?;
+        // (A gone folder noted by the checker belongs to the old place:
+        // no `folder_back` for the new one.)
+        db.kv_delete(&crate::recheck::folder_gone_key(id))?;
         db.insert_event(
             id,
             ts,

@@ -768,6 +768,40 @@ All ten findings fixed:
 10. Doc comments of `plan_move` / `plan_recovery` straightened
     (`recovery_read` shared); the duplicate header in `claude.rs` gone.
 
+### Review round 2 (PR #111)
+
+All ten findings fixed:
+
+1. Blocker: `save_transcript_cursors`, `prune_transcript_cursors` and
+   `clear_transcript_cursors` opened their own `unchecked_transaction`,
+   so a Claude recovery that carried a read position failed inside
+   `commit`'s `atomically`. All three now go through `atomically`
+   (nesting-aware); `Db` has no other `unchecked_transaction` but
+   `atomically`'s own. Every `atomically` block of this PR checked:
+   only single statements and nesting-aware methods inside. Tests: the
+   recovery test now seeds a cursor and runs a `main` recovery end to
+   end; `cursor_writes_nest_inside_atomically` (core).
+2. Recovered sessions: only the last is attached, the others
+   restarted, and only with the list in front (`take_attach_after`).
+3. `recovery: "if_gone"` uses the restart's own test
+   (`recover::target`): a Claude conversation filed under a gone folder
+   counts. `claude::config_dir()` now resolves to the test binary's
+   scratch root when `CLAUDE_CONFIG_DIR` is unset (tests never read
+   `~/.claude`), which the daemon-level test relies on.
+4. A folder notice's report keeps `code: folder_gone` (and the
+   refusal's data), with the options added.
+5. The folder pass runs after the pane pass, round robin from where the
+   last one stopped.
+6. Stop-time git (`note_head_of`) runs on its own thread after the
+   answer.
+7. Git skipped when the checkout's `logs/HEAD` (else `HEAD`) mtime
+   hasn't changed since the last read.
+8. Any repoint (`apply_as`) clears kv `folder_gone:<id>`.
+9. `claude::relocate` says whether it copied (`Relocated`); a kept copy
+   keeps its own read position.
+10. `~` / `~/…` through `config::expand_tilde` / `contract_tilde`; the
+    two `short()` copies are gone.
+
 Status-line sites, after the change (`grep -n "status_line\s*="
 crates/tui/src`, 78 sites): made notices through `call_for` / `notify`:
 `action()` (stop, restart, archive, unarchive), pin, rename, group

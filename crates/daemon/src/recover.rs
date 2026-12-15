@@ -211,14 +211,6 @@ pub struct Recovery {
     pub options: Vec<Opt>,
 }
 
-/// `~` for the home folder, for the modal's lines.
-fn short(p: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&format!("{h}/")) => format!("~{}", &p[h.len()..]),
-        _ => p.to_string(),
-    }
-}
-
 /// The main repo of `t`: the row's, when it is there; else that of the
 /// nearest existing folder above the gone one (a worktree under
 /// `<repo>/.worktrees/` finds its repo that way).
@@ -282,7 +274,10 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
     // restart would; the default.)
     let conversation = t.conversation_at.as_ref().map(|f| Opt {
         how: How::Conversation,
-        note: format!("its conversation is in {}: continue there", short(f)),
+        note: format!(
+            "its conversation is in {}: continue there",
+            rlord_core::config::contract_tilde(f)
+        ),
         to: Some(f.clone()),
         start: None,
     });
@@ -304,7 +299,10 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
                     None => {
                         recreate = Some(Opt {
                             how: How::Recreate,
-                            note: format!("put the worktree back at {} on {b}", short(&t.folder)),
+                            note: format!(
+                                "put the worktree back at {} on {b}",
+                                rlord_core::config::contract_tilde(&t.folder)
+                            ),
                             to: None,
                             start: None,
                         })
@@ -312,7 +310,10 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
                     Some((at, true)) if movable => {
                         checkout = Some(Opt {
                             how: How::Checkout,
-                            note: format!("{b} is checked out at {}: continue there", short(&at)),
+                            note: format!(
+                                "{b} is checked out at {}: continue there",
+                                rlord_core::config::contract_tilde(&at)
+                            ),
                             to: Some(at),
                             start: None,
                         })
@@ -350,7 +351,10 @@ pub fn recovery(s: &Session, t: Target) -> Recovery {
         if movable && resolved(&repo) != resolved(&t.folder) && Path::new(&repo).is_dir() {
             main = Some(Opt {
                 how: How::Main,
-                note: format!("continue in the main checkout {}", short(&repo)),
+                note: format!(
+                    "continue in the main checkout {}",
+                    rlord_core::config::contract_tilde(&repo)
+                ),
                 to: Some(repo.clone()),
                 start: None,
             });
@@ -456,8 +460,9 @@ pub struct Plan {
     made: Made,
     /// Its conversation: `here` (nothing to do), `copied`, or `none`.
     conversation: &'static str,
-    /// A Claude transcript copied: (from, to), for its read position.
-    copied: Option<(PathBuf, PathBuf)>,
+    /// A Claude transcript moved to: (from, to, copied now), for its
+    /// source and read position (a copy kept as it was keeps its own).
+    copied: Option<(PathBuf, PathBuf, bool)>,
 }
 
 /// `session.move {ref, how, path?, by?}`: put session `s` (stopped, not
@@ -615,10 +620,10 @@ fn relocate(
     {
         return Ok(());
     }
-    let copied =
+    let r =
         claude::relocate(projects, &src, dest).map_err(|e| anyhow::anyhow!("{}: {e}", s.name))?;
     out.conversation = "copied";
-    out.copied = Some((src, copied));
+    out.copied = Some((src, r.path, r.copied));
     Ok(())
 }
 
@@ -635,7 +640,7 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
         h if h.elsewhere() => "relocated",
         _ => "recreated",
     };
-    db.atomically(|| {
+    let seed = db.atomically(|| {
         moves::apply_as(
             db,
             &s.id,
@@ -645,11 +650,15 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
             why,
             &plan.by,
         )?;
-        if let Some((from, to)) = &plan.copied {
-            carry_transcript(db, &s.id, from, to)?;
+        match &plan.copied {
+            Some((from, to, fresh)) => carry_transcript(db, &s.id, from, to, *fresh),
+            None => Ok(None),
         }
-        Ok(())
     })?;
+    // (In memory once the DB has it.)
+    if let Some(seed) = seed {
+        rlord_core::agents::transcript::seed_cursors(vec![seed]);
+    }
     Ok(json!({
         "moved": s.id,
         "name": s.name,
@@ -661,24 +670,34 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
     }))
 }
 
-/// Session `id`'s transcript is now `to` (a copy of `from`): its source,
-/// and `from`'s read position carried over (the same bytes), so stats and
-/// search don't count the conversation twice.
-fn carry_transcript(db: &Db, id: &str, from: &Path, to: &Path) -> Result<()> {
+/// Session `id`'s transcript is now `to`: its source; and, when `to` was
+/// copied from `from` just now (`fresh`), `from`'s read position carried
+/// over (the same bytes), so stats and search don't count the
+/// conversation twice. A copy kept as it was keeps its own position.
+/// Returns the position to load into memory once committed.
+fn carry_transcript(
+    db: &Db,
+    id: &str,
+    from: &Path,
+    to: &Path,
+    fresh: bool,
+) -> Result<Option<(PathBuf, rlord_core::agents::transcript::CursorState)>> {
     use std::os::unix::fs::MetadataExt;
     db.upsert_transcript_source(id, &to.to_string_lossy())?;
+    if !fresh {
+        return Ok(None);
+    }
     let from_s = from.to_string_lossy();
     let Some((_, mut st)) = db.transcript_cursors_for(&[&from_s])?.into_iter().next() else {
-        return Ok(());
+        return Ok(None);
     };
     let Ok(meta) = std::fs::metadata(to) else {
-        return Ok(());
+        return Ok(None);
     };
     st.ino = meta.ino();
     st.offset = st.offset.min(meta.len());
     db.save_transcript_cursors(&[(to.to_path_buf(), st.clone())])?;
-    rlord_core::agents::transcript::seed_cursors(vec![(to.to_path_buf(), st)]);
-    Ok(())
+    Ok(Some((to.to_path_buf(), st)))
 }
 
 /// Undo what a `plan` made when its `commit` failed: the worktree it put
@@ -841,6 +860,51 @@ mod tests {
         // Codex: nothing to find on disk; a gone folder makes it a recovery.
         let cx = mk(&db, "cx", "codex", &r);
         assert!(path_is_recovery(&cx, None, &r.projects, None, &other));
+    }
+
+    /// A copy already at the destination that is further along is kept,
+    /// and so is its own read position: the source's doesn't overwrite it.
+    #[test]
+    fn a_kept_copy_keeps_its_own_read_position() {
+        use rlord_core::agents::transcript::CursorState;
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        let src = transcript(&r.projects, &r.wt, "c-1");
+        let dest_dir = r.projects.join(claude::project_slug(&r.repo));
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let dest = dest_dir.join("c-1.jsonl");
+        // Further along there (larger, newer).
+        let src_text = std::fs::read_to_string(&src).unwrap();
+        std::fs::write(&dest, format!("{src_text}{src_text}")).unwrap();
+        let mine = CursorState {
+            offset: 99,
+            turns: 9,
+            ..Default::default()
+        };
+        let theirs = CursorState {
+            offset: 5,
+            turns: 1,
+            ..Default::default()
+        };
+        db.save_transcript_cursors(&[(dest.clone(), mine), (src.clone(), theirs)])
+            .unwrap();
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let stored = src.to_string_lossy().into_owned();
+        // (Its conversation is under the main checkout now: the
+        // `conversation` option; `main` goes the same way.)
+        let p = plan(
+            &s,
+            Some(&stored),
+            None,
+            &json!({"how": "main"}),
+            &r.projects,
+        )
+        .unwrap();
+        commit(&db, &p).unwrap();
+        let dest_s = dest.to_string_lossy().into_owned();
+        let c = db.transcript_cursors_for(&[&dest_s]).unwrap();
+        assert_eq!((c[0].1.offset, c[0].1.turns), (99, 9));
     }
 
     #[test]
@@ -1049,6 +1113,18 @@ mod tests {
         std::fs::write(old_dir.join("c-1/subagents/agent-a.jsonl"), "{}\n").unwrap();
         db.upsert_transcript_source("s", &src.to_string_lossy())
             .unwrap();
+        // A read position for it (stats read it): carried to the copy,
+        // inside the commit's transaction.
+        let cursor = rlord_core::agents::transcript::CursorState {
+            offset: 10,
+            turns: 4,
+            ..Default::default()
+        };
+        db.save_transcript_cursors(&[(src.clone(), cursor)])
+            .unwrap();
+        // The checker had noted the folder gone: cleared by the recovery.
+        db.kv_set(&crate::recheck::folder_gone_key("s"), &r.wt)
+            .unwrap();
         git_in(&r.repo, &["worktree", "remove", &r.wt]);
         let before = std::fs::read(&src).unwrap();
         let stored = src.to_string_lossy().into_owned();
@@ -1067,6 +1143,14 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), before);
         assert_eq!(std::fs::read(&src).unwrap(), before, "the original stays");
         assert!(new_dir.join("c-1/subagents/agent-a.jsonl").is_file());
+        let dest_s = dest.to_string_lossy().into_owned();
+        let carried = db.transcript_cursors_for(&[&dest_s]).unwrap();
+        assert_eq!(carried.len(), 1, "the read position carried");
+        assert_eq!((carried[0].1.offset, carried[0].1.turns), (10, 4));
+        assert_eq!(
+            db.kv_get(&crate::recheck::folder_gone_key("s")).unwrap(),
+            None
+        );
         assert_eq!(
             db.transcript_source("s").unwrap().as_deref(),
             Some(dest.to_string_lossy().as_ref())

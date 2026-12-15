@@ -1027,11 +1027,13 @@ impl Daemon {
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
                 let [mut row] = rows;
-                // The ways back, when asked (git: not on every look):
+                // The ways back, when asked (not on every look):
                 // `recovery: true` (after a `folder_gone` refusal), or
-                // `"if_gone"` (the overlord's get_session) when it is marked.
-                let asked = params["recovery"] == true
-                    || (params["recovery"] == "if_gone" && row["folder_gone"] == true);
+                // `"if_gone"` (the overlord's get_session). Either way
+                // only when something is gone, by the restart's own test
+                // (`recover::target`: its folder, or the folder its Claude
+                // conversation is filed under); git only then.
+                let asked = params["recovery"] == true || params["recovery"] == "if_gone";
                 if asked {
                     if let Some(r) = self.folder_recovery(&row) {
                         row["folder_recovery"] = r;
@@ -2850,6 +2852,53 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("refused"), "{e}");
+    }
+
+    /// The overlord's `get_session` (`recovery: "if_gone"`) gets the ways
+    /// back also for a Claude session whose own folder is there but whose
+    /// conversation is filed under a folder that is gone (what a restart
+    /// refuses with `folder_gone`); none when nothing is gone.
+    #[test]
+    fn if_gone_covers_a_conversation_filed_under_a_gone_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(tmp.path()).unwrap();
+        let here_s = here.to_string_lossy().into_owned();
+        let gone = here.join("gone").to_string_lossy().into_owned();
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        let id = format!("ifgone-{}", std::process::id());
+        d.db()
+            .insert_session(&rlord_core::db::NewSession {
+                id: "01ig",
+                name: "ig",
+                agent: "claude",
+                agent_session: Some(&id),
+                project_path: &here_s,
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        let ask = || {
+            d.rpc("session.get", json!({"ref": "01ig", "recovery": "if_gone"}))
+                .unwrap()
+        };
+        assert!(ask()["folder_recovery"].is_null(), "nothing gone");
+        // (The test binary's own scratch Claude folder: never the user's.)
+        let projects = rlord_core::agents::claude::projects_dir();
+        if let Some(h) = std::env::var_os("HOME") {
+            assert!(!projects.starts_with(std::path::Path::new(&h).join(".claude")));
+        }
+        let dir = projects.join(rlord_core::agents::claude::project_slug(&gone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({"type": "user", "cwd": gone});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        let v = ask();
+        assert_eq!(v["folder_recovery"]["folder"], gone.as_str(), "{v}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A typed error crosses the socket with its data: the client gets a

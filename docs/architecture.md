@@ -398,9 +398,12 @@ shell is: that is where a resume finds it.
   its rows at its first move or recheck). While a session runs, the
   recheck pass keeps the open row's branch and commit current, and every
   stop records them while the folder is still there (`session.stop` /
-  `archive`, `SessionEnd`, a dead pane: `recheck::note_head`; git reads
-  bounded at 2 s each, a pass's folder looks at 15 s) — what a recovery
-  starts from once the worktree is gone. `get_session` shows `folders`, current first, at most 20.
+  `archive`, `SessionEnd` on a thread of their own, after the answer; a
+  dead pane: `recheck::note_head`) — what a recovery starts from once the
+  worktree is gone. The checker's folder looks run after its pane pass,
+  round robin within a 15 s budget, each git read bounded at 2 s, and
+  skip git when the checkout's `logs/HEAD` hasn't changed since the last
+  read. Any repoint clears the checker's `folder_gone` mark. `get_session` shows `folders`, current first, at most 20.
 - **A folder gone is computed, not stored**: `moves::annotate_folders`
   (one stat per listed row, archived rows and overlords skipped) sets
   `folder_gone` on the list's rows; it clears by itself when the folder
@@ -441,8 +444,10 @@ shell is: that is where a resume finds it.
   followed; past 5,000 files or 2 GB nothing is copied). Copy only: the
   original is never moved, edited or deleted. A copy already there is
   kept when at least as large and no older, replaced when smaller and
-  older, else refused. The transcript source and its read position move
-  to the copy, so stats and search don't count it twice. Same-path
+  older, else refused; a side file there is replaced only when smaller
+  and no newer. The transcript source moves to the copy, and the read
+  position with it when the copy was made now (a kept copy keeps its
+  own), so stats and search don't count it twice. Same-path
   recovery touches no agent's storage.
 
 ### Codex on its shared background server (daemon mode)

@@ -52,7 +52,7 @@ fn real_data_dir() -> PathBuf {
 }
 
 /// A test binary's own scratch root: `<temp>/rlord-test-<pid>`.
-fn test_root() -> PathBuf {
+pub(crate) fn test_root() -> PathBuf {
     std::env::temp_dir().join(format!("rlord-test-{}", std::process::id()))
 }
 

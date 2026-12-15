@@ -556,8 +556,8 @@ impl Db {
     /// Run `f` in one transaction: every write it makes through this `Db`
     /// commits together if it returns `Ok`, and none of them if it fails.
     /// Inside another `atomically` it joins that transaction (the outer one
-    /// commits or drops everything). `f` must not call a method that opens
-    /// its own transaction with `unchecked_transaction`.
+    /// commits or drops everything). Every multi-statement write here goes
+    /// through it, so any of them can run inside another.
     pub fn atomically<T>(&self, f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         if !self.conn.is_autocommit() {
             return f();
@@ -993,33 +993,34 @@ impl Db {
         if cursors.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.unchecked_transaction()?;
-        for (p, c) in cursors {
-            tx.execute(
-                "INSERT OR REPLACE INTO transcript_cursors \
+        // (Joins a transaction already open: `atomically`.)
+        self.atomically(|| {
+            for (p, c) in cursors {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO transcript_cursors \
                    (path, ino, offset, input_tokens, output_tokens, first_at, last_at, ended, \
                     version, turns, tokens, context, window, model) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    p.to_string_lossy(),
-                    c.ino as i64,
-                    c.offset as i64,
-                    c.input_tokens,
-                    c.output_tokens,
-                    c.first,
-                    c.last,
-                    c.ended as i64,
-                    STATS_PARSE_VERSION,
-                    c.turns as i64,
-                    c.tokens,
-                    c.context as i64,
-                    c.window.map(|w| w as i64),
-                    c.model
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+                    params![
+                        p.to_string_lossy(),
+                        c.ino as i64,
+                        c.offset as i64,
+                        c.input_tokens,
+                        c.output_tokens,
+                        c.first,
+                        c.last,
+                        c.ended as i64,
+                        STATS_PARSE_VERSION,
+                        c.turns as i64,
+                        c.tokens,
+                        c.context as i64,
+                        c.window.map(|w| w as i64),
+                        c.model
+                    ],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Startup upkeep: drop positions from older counting logic, for
@@ -1029,29 +1030,30 @@ impl Db {
     /// `counted` marks them, and the next count from the transcript
     /// overwrites them; an archived session's when it is next viewed.)
     pub fn prune_transcript_cursors(&self, keep: usize) -> Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut gone = tx.execute(
-            "DELETE FROM transcript_cursors WHERE version != ?1",
-            [STATS_PARSE_VERSION],
-        )?;
-        let paths: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT path FROM transcript_cursors")?;
-            let it = stmt.query_map([], |r| r.get(0))?;
-            it.collect::<std::result::Result<_, _>>()?
-        };
-        {
-            let mut del = tx.prepare("DELETE FROM transcript_cursors WHERE path = ?1")?;
-            for p in paths.iter().filter(|p| !Path::new(p).exists()) {
-                gone += del.execute([p])?;
+        self.atomically(|| {
+            let tx = &self.conn;
+            let mut gone = tx.execute(
+                "DELETE FROM transcript_cursors WHERE version != ?1",
+                [STATS_PARSE_VERSION],
+            )?;
+            let paths: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT path FROM transcript_cursors")?;
+                let it = stmt.query_map([], |r| r.get(0))?;
+                it.collect::<std::result::Result<_, _>>()?
+            };
+            {
+                let mut del = tx.prepare("DELETE FROM transcript_cursors WHERE path = ?1")?;
+                for p in paths.iter().filter(|p| !Path::new(p).exists()) {
+                    gone += del.execute([p])?;
+                }
             }
-        }
-        gone += tx.execute(
-            "DELETE FROM transcript_cursors WHERE rowid NOT IN \
+            gone += tx.execute(
+                "DELETE FROM transcript_cursors WHERE rowid NOT IN \
              (SELECT rowid FROM transcript_cursors ORDER BY rowid DESC LIMIT ?1)",
-            [keep as i64],
-        )?;
-        tx.commit()?;
-        Ok(gone)
+                [keep as i64],
+            )?;
+            Ok(gone)
+        })
     }
 
     /// Forget all read positions, and mark every sub-agent's token totals
@@ -1059,11 +1061,11 @@ impl Db {
     /// overwrites them (`rlord reset --rescan`). Totals of agents whose
     /// transcript is gone stay as they are (nothing to recount them from).
     pub fn clear_transcript_cursors(&self) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("UPDATE subagents SET counted = 0", [])?;
-        tx.execute("DELETE FROM transcript_cursors", [])?;
-        tx.commit()?;
-        Ok(())
+        self.atomically(|| {
+            self.conn.execute("UPDATE subagents SET counted = 0", [])?;
+            self.conn.execute("DELETE FROM transcript_cursors", [])?;
+            Ok(())
+        })
     }
 
     /// Saved positions (current parse version) of these transcripts, to
@@ -2875,6 +2877,24 @@ mod tests {
         assert_eq!(f[0].path, format!("/f/{}", FOLDERS_SHOWN + 4));
         assert_eq!(f[0].to, None);
         assert_eq!(f[1].path, format!("/f/{}", FOLDERS_SHOWN + 3));
+    }
+
+    /// Every multi-statement write joins an open transaction (no nested
+    /// BEGIN): cursor saves, prunes and clears inside `atomically`.
+    #[test]
+    fn cursor_writes_nest_inside_atomically() {
+        let db = Db::open_in_memory().unwrap();
+        let c = CursorState {
+            offset: 3,
+            ..Default::default()
+        };
+        db.atomically(|| {
+            db.save_transcript_cursors(&[(PathBuf::from("/nonexistent/a"), c.clone())])?;
+            assert_eq!(db.transcript_cursors_for(&["/nonexistent/a"])?.len(), 1);
+            db.prune_transcript_cursors(10)?;
+            db.clear_transcript_cursors()
+        })
+        .unwrap();
     }
 
     #[test]

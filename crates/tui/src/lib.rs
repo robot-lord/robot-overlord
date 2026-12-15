@@ -1123,8 +1123,9 @@ impl App {
                 self.dirty = true;
             }
             // A recovery done: restarted and attached, as Enter would have
-            // (several at once: the last one; the others restarted).
-            for id in std::mem::take(&mut self.attach_after) {
+            // (several at once: the last one; the others restarted), once
+            // the list is in front again.
+            if let Some(id) = self.take_attach_after() {
                 self.refresh();
                 if self.reselect(&mouse::Target::Session(id)) {
                     self.attach(terminal)?;
@@ -1622,6 +1623,22 @@ impl App {
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// The recovered session to attach now (the loop attaches it): only
+    /// with the list in front (a form or dialog open: they wait), the
+    /// last one recovered; the ones before it are restarted, not opened.
+    fn take_attach_after(&mut self) -> Option<String> {
+        if !matches!(self.mode, Mode::Normal) || self.attach_after.is_empty() {
+            return None;
+        }
+        let mut ids = std::mem::take(&mut self.attach_after);
+        let last = ids.pop();
+        for id in ids {
+            let row = json!({"id": id, "name": id});
+            self.resume_for_attach(&row);
+        }
+        last
     }
 
     /// Enter on stopped row `s`: restart it (`attach` then opens it). Its

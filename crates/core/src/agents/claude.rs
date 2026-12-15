@@ -24,6 +24,10 @@ pub fn config_dir() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
+            // (A test never reads the user's own Claude folder.)
+            if crate::tmux::in_test_binary() {
+                return crate::paths::test_root().join("claude");
+            }
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default()
@@ -579,7 +583,17 @@ pub const RELOCATE_MAX_BYTES: u64 = 2 << 30;
 /// file already there is replaced only when smaller and no newer, else
 /// kept; symlinks are not followed. Past `RELOCATE_MAX_FILES` or `RELOCATE_MAX_BYTES` nothing is
 /// copied (refused, never half-copied).
-pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<PathBuf> {
+/// What `relocate` left at the destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relocated {
+    /// The transcript the conversation resumes from now.
+    pub path: PathBuf,
+    /// It was copied from the source now (false: a copy already there,
+    /// at least as far along, was kept as it is).
+    pub copied: bool,
+}
+
+pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<Relocated> {
     let name = src
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("{} has no file name", src.display()))?;
@@ -592,7 +606,10 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<PathBuf> {
     let dir = projects.join(project_slug(&real));
     let to = dir.join(name);
     if to == src {
-        return Ok(to);
+        return Ok(Relocated {
+            path: to,
+            copied: false,
+        });
     }
     let meta = std::fs::metadata(src)?;
     let side = src.with_file_name(id);
@@ -646,7 +663,10 @@ pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<PathBuf> {
         }
         std::fs::copy(&from, &into)?;
     }
-    Ok(to)
+    Ok(Relocated {
+        path: to,
+        copied: copy_it,
+    })
 }
 
 /// The regular files under `dir` (relative paths, sizes), symlinks not
@@ -1027,7 +1047,13 @@ mod relocate_tests {
         let t = setup();
         let before = std::fs::read(&t.src).unwrap();
         let src_time = std::fs::metadata(&t.src).unwrap().modified().unwrap();
-        assert_eq!(relocate(&t.projects, &t.src, &t.dest).unwrap(), t.to);
+        assert_eq!(
+            relocate(&t.projects, &t.src, &t.dest).unwrap(),
+            Relocated {
+                path: t.to.clone(),
+                copied: true
+            }
+        );
         assert_eq!(std::fs::read(&t.to).unwrap(), before);
         assert_eq!(std::fs::read(&t.src).unwrap(), before);
         assert_eq!(
@@ -1058,7 +1084,7 @@ mod relocate_tests {
         // Larger and newer: Claude went on there; kept as it is.
         std::fs::write(&t.to, "line one\nline two\nline three\n").unwrap();
         at(&t.to, 3_000);
-        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert!(!relocate(&t.projects, &t.src, &t.dest).unwrap().copied);
         assert!(std::fs::read_to_string(&t.to).unwrap().contains("three"));
         // Smaller but newer: another conversation's history, refused.
         std::fs::write(&t.to, "x\n").unwrap();

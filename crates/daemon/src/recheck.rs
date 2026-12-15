@@ -66,21 +66,10 @@ pub fn start(d: &Arc<Daemon>) {
     let d = Arc::clone(d);
     std::thread::spawn(move || {
         let mut gone = Gone::new();
-        let mut missing = Missing::new();
+        let mut missing = Missing::watching();
         let mut wakes: u32 = 0;
         loop {
             let only_starting = !wakes.is_multiple_of(FULL_EVERY);
-            if !only_starting {
-                // (A panic here must not end the checker either.)
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    folders(&d, &mut missing, &look_folder)
-                }));
-                match r {
-                    Ok(Err(e)) => tracing::debug!(error = %e, "looking at session folders"),
-                    Err(_) => tracing::warn!("looking at session folders panicked"),
-                    Ok(Ok(_)) => {}
-                }
-            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pass(
                     &d,
@@ -94,6 +83,18 @@ pub fn start(d: &Arc<Daemon>) {
                 Ok(Err(e)) => tracing::debug!(error = %e, "re-checking panes"),
                 Err(_) => tracing::warn!("re-checking panes panicked"),
                 Ok(Ok(_)) => {}
+            }
+            // The folders after the panes (a slow folder never delays a
+            // dead pane's stop). A panic here must not end the checker.
+            if !only_starting {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    folders(&d, &mut missing, &look_folder)
+                }));
+                match r {
+                    Ok(Err(e)) => tracing::debug!(error = %e, "looking at session folders"),
+                    Err(_) => tracing::warn!("looking at session folders panicked"),
+                    Ok(Ok(_)) => {}
+                }
             }
             wakes = wakes.wrapping_add(1);
             std::thread::sleep(WAKE);
@@ -114,8 +115,60 @@ fn checked(s: &Session) -> bool {
         }
 }
 
-/// Missing looks in a row at each running session's folder, by id.
-pub(crate) type Missing = HashMap<String, u8>;
+/// The folder looks' memory: missing looks in a row per session, where
+/// the next pass starts (round robin: a pass cut short by its budget
+/// goes on from there next time), and each folder's git stamp when its
+/// commit was last read (unchanged: no git, nothing written).
+pub(crate) struct Missing {
+    missing: HashMap<String, u8>,
+    next: usize,
+    stamps: HashMap<String, std::time::SystemTime>,
+    stamp: fn(&str) -> Option<std::time::SystemTime>,
+}
+
+impl Missing {
+    /// No git stamps (tests: every look reads).
+    pub(crate) fn new() -> Self {
+        Missing {
+            missing: HashMap::new(),
+            next: 0,
+            stamps: HashMap::new(),
+            stamp: |_| None,
+        }
+    }
+
+    /// The checker's: stamps from the folder's git (`git_stamp`).
+    fn watching() -> Self {
+        Missing {
+            stamp: git_stamp,
+            ..Missing::new()
+        }
+    }
+}
+
+/// When folder `p`'s checkout last moved: its git dir's `logs/HEAD`
+/// (appended at every commit, checkout or reset), else `HEAD`. A file
+/// read and two stats; None when it can't be told (then git is asked).
+fn git_stamp(p: &str) -> Option<std::time::SystemTime> {
+    let dot = std::path::Path::new(p).join(".git");
+    let dir = if dot.is_dir() {
+        dot
+    } else {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let g = std::path::PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        if g.is_absolute() {
+            g
+        } else {
+            std::path::Path::new(p).join(g)
+        }
+    };
+    let m = |f: &str| {
+        std::fs::metadata(dir.join(f))
+            .and_then(|m| m.modified())
+            .ok()
+    };
+    m("logs/HEAD").or_else(|| m("HEAD"))
+}
 
 /// The kv key set while session `id`'s folder is gone (`folders`).
 pub(crate) fn folder_gone_key(id: &str) -> String {
@@ -172,12 +225,16 @@ pub(crate) fn note_head(d: &Daemon, s: &Session) {
     }
 }
 
-/// `note_head` for session `r` (a ref).
+/// `note_head` for session `r` (a ref), on a thread of its own: a stop's
+/// answer never waits on git. Best effort (no daemon handle: skipped).
 pub(crate) fn note_head_of(d: &Daemon, r: &str) {
-    let s = d.db().resolve_ref(r).ok();
-    if let Some(s) = s {
-        note_head(d, &s);
-    }
+    let Some(s) = d.db().resolve_ref(r).ok() else {
+        return;
+    };
+    let Some(d) = d.me.upgrade() else {
+        return;
+    };
+    std::thread::spawn(move || note_head(&d, &s));
 }
 
 /// One look at every running session's folder (not an overlord's; its
@@ -188,7 +245,7 @@ pub(crate) fn note_head_of(d: &Daemon, r: &str) {
 /// Returns how many events were logged.
 pub(crate) fn folders(
     d: &Daemon,
-    missing: &mut Missing,
+    watch: &mut Missing,
     look: &dyn Fn(&str) -> FolderLook,
 ) -> Result<usize> {
     let running: Vec<Session> = d
@@ -197,23 +254,49 @@ pub(crate) fn folders(
         .into_iter()
         .filter(|s| !crate::overlord::is_overlord_role(&s.role))
         .collect();
-    missing.retain(|id, _| running.iter().any(|s| &s.id == id));
-    // (The stats and git outside the DB lock.)
+    watch
+        .missing
+        .retain(|id, _| running.iter().any(|s| &s.id == id));
+    watch
+        .stamps
+        .retain(|id, _| running.iter().any(|s| &s.id == id));
+    // (The stats and git outside the DB lock; round robin from where the
+    // last pass stopped, within the budget.)
+    let n = running.len();
+    let start = if n == 0 { 0 } else { watch.next % n };
     let started = std::time::Instant::now();
-    let looks: Vec<(&Session, FolderLook)> = running
-        .iter()
-        .take_while(|_| started.elapsed() < FOLDERS_BUDGET)
-        .map(|s| (s, look(&s.project_path)))
-        .collect();
+    let mut looks: Vec<(&Session, Look)> = Vec::new();
+    for s in running.iter().cycle().skip(start).take(n) {
+        if started.elapsed() >= FOLDERS_BUDGET {
+            break;
+        }
+        let stamp = (watch.stamp)(&s.project_path);
+        let l = match stamp {
+            Some(t) if watch.stamps.get(&s.id) == Some(&t) => Look::Unchanged,
+            _ => match look(&s.project_path) {
+                None => Look::Gone,
+                Some((b, h)) => {
+                    if let Some(t) = stamp {
+                        watch.stamps.insert(s.id.clone(), t);
+                    }
+                    Look::Here(b, h)
+                }
+            },
+        };
+        looks.push((s, l));
+    }
+    watch.next = if n == 0 { 0 } else { (start + looks.len()) % n };
     let now = rlord_core::types::now_ms();
     let mut logged = 0;
     let db = d.db();
     for (s, here) in looks {
         let key = folder_gone_key(&s.id);
         let noted = db.kv_get(&key)?.is_some();
-        if let Some((branch, head)) = here {
-            missing.remove(&s.id);
-            db.note_folder_head(&s.id, &s.project_path, branch.as_deref(), head.as_deref())?;
+        if !matches!(here, Look::Gone) {
+            watch.missing.remove(&s.id);
+            if let Look::Here(branch, head) = &here {
+                db.note_folder_head(&s.id, &s.project_path, branch.as_deref(), head.as_deref())?;
+            }
             if noted {
                 db.atomically(|| {
                     db.kv_delete(&key)?;
@@ -224,9 +307,9 @@ pub(crate) fn folders(
             }
             continue;
         }
-        let n = missing.entry(s.id.clone()).or_insert(0);
-        *n = n.saturating_add(1);
-        if *n >= 2 && !noted {
+        let c = watch.missing.entry(s.id.clone()).or_insert(0);
+        *c = c.saturating_add(1);
+        if *c >= 2 && !noted {
             db.atomically(|| {
                 db.kv_set(&key, &s.project_path)?;
                 let p = serde_json::json!({"folder": s.project_path});
@@ -242,6 +325,14 @@ pub(crate) fn folders(
         d.changed();
     }
     Ok(logged)
+}
+
+/// One folder look's outcome.
+enum Look {
+    Gone,
+    /// There, its git unchanged since the last read: nothing to note.
+    Unchanged,
+    Here(Option<String>, Option<String>),
 }
 
 /// Dead looks in a row at one session's agent pane.
@@ -504,6 +595,34 @@ mod tests {
         folders(&d, &mut missing, &is_dir).unwrap();
         there.set(false);
         assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 0);
+    }
+
+    /// A folder whose git hasn't moved since its last read isn't read
+    /// again; a pass goes on round robin from where the last one stopped.
+    #[test]
+    fn an_unchanged_folder_is_not_read_again() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        add(&d.db(), "a", "claude", Status::Idle, 5);
+        add(&d.db(), "b", "claude", Status::Idle, 5);
+        let reads = std::cell::Cell::new(0);
+        let look = |_: &str| {
+            reads.set(reads.get() + 1);
+            Some((Some("x".to_string()), Some("abc".to_string())))
+        };
+        let mut w = Missing {
+            stamp: |_| Some(std::time::UNIX_EPOCH),
+            ..Missing::new()
+        };
+        folders(&d, &mut w, &look).unwrap();
+        assert_eq!(reads.get(), 2);
+        folders(&d, &mut w, &look).unwrap();
+        assert_eq!(reads.get(), 2, "unchanged: no git");
+        // No stamp (git can't be told): read every time.
+        let mut w = Missing::new();
+        folders(&d, &mut w, &look).unwrap();
+        folders(&d, &mut w, &look).unwrap();
+        assert_eq!(reads.get(), 6);
+        assert_eq!(w.next, 0, "all looked: back to the start");
     }
 
     /// No dead pane's report (tests never ask tmux).

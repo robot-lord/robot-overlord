@@ -142,14 +142,6 @@ pub(crate) fn plain(tried: &str, error: &str, session: Option<&str>) -> Notice {
     }
 }
 
-/// `~` for the home folder.
-fn short(p: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&format!("{h}/")) => format!("~{}", &p[h.len()..]),
-        _ => p.to_string(),
-    }
-}
-
 /// The folder-gone notice for session `row` (`id`, `name`) from its
 /// `folder_recovery` (`session.get`): one action per option, the default
 /// first. `title` and `why` say what happened.
@@ -165,7 +157,7 @@ pub(crate) fn folder_notice(
     let body = why.unwrap_or_else(|| {
         format!(
             "Its folder {} is gone. The session and its conversation are kept.",
-            short(folder)
+            rlord_core::config::contract_tilde(folder)
         )
     });
     let mut actions = Vec::new();
@@ -214,8 +206,19 @@ pub(crate) fn folder_notice(
         hint: recovery["hint"].as_str().map(str::to_string),
         actions,
         sel: 0,
+        // (Still a gone folder for the report, with its options: the
+        // refusal's own data kept, the ways back added.)
         report: Report {
-            data: Some(recovery.clone()),
+            data: Some({
+                let mut d = match &report.data {
+                    Some(Value::Object(m)) => Value::Object(m.clone()),
+                    _ => json!({}),
+                };
+                d["code"] = json!("folder_gone");
+                d["options"] = recovery["options"].clone();
+                d["folder"] = recovery["folder"].clone();
+                d
+            }),
             ..report
         },
         of: None,
@@ -443,7 +446,7 @@ impl App {
                 Ok(v) => {
                     self.status_line = format!(
                         "{name}: in {} now; starting it…",
-                        short(v["to"].as_str().unwrap_or("?"))
+                        rlord_core::config::contract_tilde(v["to"].as_str().unwrap_or("?"))
                     );
                     // Restarted and attached as Enter would have (the
                     // loop, which has the terminal).
@@ -596,10 +599,7 @@ impl App {
                     self.mode = Mode::MovePath(m);
                     return Ok(());
                 }
-                let p = match p.strip_prefix("~/") {
-                    Some(rest) => format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()),
-                    None => p.to_string(),
-                };
+                let p = rlord_core::config::expand_tilde(p);
                 self.recover(&m.id, &m.name, "path", Some(p));
             }
             KeyCode::Backspace => {
@@ -999,6 +999,87 @@ mod tests {
         assert!(app.resume_for_attach(&row).is_none());
         app.poll_notices();
         assert!(open(&app).loading.is_some());
+    }
+
+    /// Recovered sessions are opened only with the list in front, and only
+    /// the last one; the others are restarted.
+    #[test]
+    fn only_the_last_recovery_is_attached_and_only_from_the_list() {
+        let mut app = app();
+        app.rpc
+            .answers
+            .insert("session.restart".into(), json!({"name": "login-flake"}));
+        app.attach_after = vec!["s1".into(), "s2".into()];
+        app.mode = Mode::Help;
+        assert_eq!(app.take_attach_after(), None, "deferred");
+        assert_eq!(app.attach_after.len(), 2);
+        app.mode = Mode::Normal;
+        assert_eq!(app.take_attach_after().as_deref(), Some("s2"));
+        let restarts: Vec<&Value> = app
+            .rpc
+            .calls
+            .iter()
+            .filter(|(m, _)| m == "session.restart")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(restarts, [&json!({"ref": "s1"})]);
+        assert!(app.attach_after.is_empty());
+    }
+
+    /// A folder notice's report still says the folder is gone, with the
+    /// options (what the overlord's report lists).
+    #[test]
+    fn a_folder_notice_reports_the_gone_folder() {
+        let mut app = app();
+        app.open_folder_notice(
+            "s1",
+            "login-flake",
+            "t".into(),
+            None,
+            Report {
+                data: Some(json!({"code": "folder_gone", "name": "login-flake"})),
+                can_ask: true,
+                ..Default::default()
+            },
+        );
+        answer_options(&mut app);
+        app.poll_notices();
+        let Mode::Notice(n) = std::mem::replace(&mut app.mode, Mode::Normal) else {
+            unreachable!()
+        };
+        app.handle_notice(key(KeyCode::Char('o')), n);
+        let (_, p, _) = app
+            .rpc
+            .spawned
+            .iter()
+            .find(|(m, ..)| m == "overlord.report_error")
+            .unwrap();
+        assert_eq!(p["data"]["code"], "folder_gone");
+        assert_eq!(p["data"]["name"], "login-flake");
+        assert_eq!(p["data"]["options"][0]["how"], "recreate");
+    }
+
+    /// The folder prompt expands `~` and `~/…` (the shared helpers).
+    #[test]
+    fn the_folder_prompt_expands_the_home_folder() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let home = home.to_string_lossy().into_owned();
+        for (typed, want) in [("~", home.clone()), ("~/w/x", format!("{home}/w/x"))] {
+            let mut app = app();
+            let m = Box::new(MovePath {
+                id: "s1".into(),
+                name: "login-flake".into(),
+                buf: typed.into(),
+            });
+            app.handle_move_path(key(KeyCode::Enter), m).unwrap();
+            assert_eq!(app.rpc.spawned.last().unwrap().1["path"], want.as_str());
+        }
+        assert_eq!(
+            rlord_core::config::contract_tilde(&format!("{home}/w/x")),
+            "~/w/x"
+        );
     }
 
     /// Two recoveries (or reports) on their way at once: both answers are
