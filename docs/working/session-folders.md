@@ -620,6 +620,15 @@ Implementation decisions:
 - `Db::atomically` joins an outer transaction when one is open (it was
   documented as not re-entrant), so `insert_session`, `set_place` and
   `moves::apply_as` can each be atomic and still nest.
+- The branch and commit on the open folder row are refreshed by the
+  recheck full pass (about once a minute) while the session runs, not at
+  stop: a worktree removed under a running session has no HEAD left to
+  read when it stops, and every way a session ends (hook, reconcile,
+  user) is covered by one place.
+- `attention` reason: `attention.list` gains a `folder_gone` list
+  (`{session, name, folder, reason: "folder gone"}`) next to `cant_tell`,
+  rather than a queue entry kind: the queue's entries announce and settle,
+  which a gone folder doesn't need. `rlord attention` prints it.
 - A session made before the history gets its open row at its first stop
   (`Db::note_folder_head`, `entered_at` NULL) as well as at its first
   move: that is recording the current folder, not a backfill, and it
@@ -629,3 +638,7 @@ Implementation decisions:
 
 - [x] 1. History table (`0015_session_folders.sql`, `Db::set_place` /
   `note_folder_head` / `folders_of`, `folders` on `session.get`).
+- [x] 2. Gone annotation (`moves::annotate_folders` in `annotate_status`,
+  `folder:gone` as `SessionQuery::folder_gone`, recheck's
+  `folder_gone` / `folder_back`, `attention.list`'s `folder_gone` list,
+  `folder_gone` on `list_sessions` rows).

@@ -914,6 +914,10 @@ impl Daemon {
                 if let Some((taken, others)) = &status_filter {
                     rows.retain(|r| shown_status_matches(r, taken, others));
                 }
+                // (`folder:gone`: computed by the annotation, not stored.)
+                if params["folder_gone"] == true {
+                    rows.retain(|r| r["folder_gone"] == true);
+                }
                 usage::list(self, &params, &mut rows);
                 Ok(Value::Array(rows))
             }
@@ -1720,6 +1724,7 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     }
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    moves::annotate_folders(rows);
     annotate_shown(d, rows);
 }
 
@@ -3262,7 +3267,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ev.payload,
-            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook"})
+            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook", "why": "moved"})
         );
         // Worked out from a row that has moved on since: not applied.
         let mut stale = to_b();

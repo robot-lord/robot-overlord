@@ -630,6 +630,7 @@ impl App {
             "project": q.project,
             "group": q.group,
             "search": q.search,
+            "folder_gone": q.folder_gone,
         })
     }
 

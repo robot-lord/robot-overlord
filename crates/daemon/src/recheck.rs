@@ -17,6 +17,16 @@
 //! died while starting is a failed start (`discover::stop_from_pane`)
 //! within seconds, with the same two-looks rule.
 //!
+//! The full pass also looks at each running session's folder: missing on
+//! two passes in a row (a removed worktree), it logs `folder_gone` once
+//! (kv `folder_gone:<id>`), and `folder_back` when it returns. Nothing is
+//! stopped, moved or sent: the list marks the row (`moves::annotate_folders`)
+//! and `attention.list` names it. While the folder is there, its branch
+//! and commit are kept on the session's folder history
+//! (`Db::note_folder_head`): what a recovery starts from once the
+//! worktree is gone (it can't be read then). One stat and two quick git
+//! reads per running session.
+//!
 //! Bounded: one `tmux list-panes -a` a pass (a fast pass only while
 //! something is starting), and two more for each stop. No tmux call is
 //! made under the DB lock; a session is stopped only if it is still as
@@ -56,9 +66,15 @@ pub fn start(d: &Arc<Daemon>) {
     let d = Arc::clone(d);
     std::thread::spawn(move || {
         let mut gone = Gone::new();
+        let mut missing = Missing::new();
         let mut wakes: u32 = 0;
         loop {
             let only_starting = !wakes.is_multiple_of(FULL_EVERY);
+            if !only_starting {
+                if let Err(e) = folders(&d, &mut missing, &look_folder) {
+                    tracing::debug!(error = %e, "looking at session folders");
+                }
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pass(
                     &d,
@@ -90,6 +106,91 @@ fn checked(s: &Session) -> bool {
             Some(Agent::Codex) => !crate::discover::is_unhooked(s),
             Some(Agent::OpenCode) | None => false,
         }
+}
+
+/// Missing looks in a row at each running session's folder, by id.
+pub(crate) type Missing = HashMap<String, u8>;
+
+/// The kv key set while session `id`'s folder is gone (`folders`).
+pub(crate) fn folder_gone_key(id: &str) -> String {
+    format!("folder_gone:{id}")
+}
+
+/// A look at a session's folder: None when it isn't a directory, else the
+/// branch and commit checked out there (each None when git can't say).
+pub(crate) type FolderLook = Option<(Option<String>, Option<String>)>;
+
+/// `FolderLook` from the disk and git.
+fn look_folder(p: &str) -> FolderLook {
+    if !std::path::Path::new(p).is_dir() {
+        return None;
+    }
+    Some((
+        rlord_core::git::checked_out_branch(p),
+        rlord_core::git::head_commit(p)
+            .ok()
+            .map(|h| h.trim().to_string()),
+    ))
+}
+
+/// One look at every running session's folder (not an overlord's; its
+/// folder is rlord's). `look`: the folder's `FolderLook` (tests pass
+/// their own). Missing on two looks in a row: `folder_gone` logged once;
+/// there again after that: `folder_back`; there: its branch and commit
+/// noted. Only the folder history, events and the kv key are written.
+/// Returns how many events were logged.
+pub(crate) fn folders(
+    d: &Daemon,
+    missing: &mut Missing,
+    look: &dyn Fn(&str) -> FolderLook,
+) -> Result<usize> {
+    let running: Vec<Session> = d
+        .db()
+        .running_sessions()?
+        .into_iter()
+        .filter(|s| !crate::overlord::is_overlord_role(&s.role))
+        .collect();
+    missing.retain(|id, _| running.iter().any(|s| &s.id == id));
+    // (The stats and git outside the DB lock.)
+    let looks: Vec<(&Session, FolderLook)> =
+        running.iter().map(|s| (s, look(&s.project_path))).collect();
+    let now = rlord_core::types::now_ms();
+    let mut logged = 0;
+    let db = d.db();
+    for (s, here) in looks {
+        let key = folder_gone_key(&s.id);
+        let noted = db.kv_get(&key)?.is_some();
+        if let Some((branch, head)) = here {
+            missing.remove(&s.id);
+            db.note_folder_head(&s.id, &s.project_path, branch.as_deref(), head.as_deref())?;
+            if noted {
+                db.atomically(|| {
+                    db.kv_delete(&key)?;
+                    let p = serde_json::json!({"folder": s.project_path});
+                    db.insert_event(&s.id, now, "folder_back", &p.to_string())
+                })?;
+                logged += 1;
+            }
+            continue;
+        }
+        let n = missing.entry(s.id.clone()).or_insert(0);
+        *n = n.saturating_add(1);
+        if *n >= 2 && !noted {
+            db.atomically(|| {
+                db.kv_set(&key, &s.project_path)?;
+                let p = serde_json::json!({"folder": s.project_path});
+                db.insert_event(&s.id, now, "folder_gone", &p.to_string())
+            })?;
+            tracing::info!(session = %s.id, folder = %s.project_path, "session folder gone");
+            logged += 1;
+        }
+    }
+    drop(db);
+    // (The list shows the mark: clients refetch.)
+    if logged > 0 {
+        d.changed();
+    }
+    Ok(logged)
 }
 
 /// Dead looks in a row at one session's agent pane.
@@ -283,6 +384,70 @@ mod tests {
         };
         db.set_status(id, before, 1).unwrap();
         db.set_status(id, status, at).unwrap();
+    }
+
+    /// A running session's folder missing on two full passes in a row is
+    /// logged once, and its return once; an overlord's and a stopped
+    /// session's folders aren't looked at.
+    #[test]
+    fn a_gone_folder_is_logged_once_and_its_return_too() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        add(&d.db(), "s", "codex", Status::Idle, 5);
+        add(&d.db(), "off", "claude", Status::Idle, 5);
+        d.db().set_status("off", Status::Stopped, 6).unwrap();
+        add(&d.db(), "o", "claude", Status::Idle, 5);
+        d.db()
+            .set_role("o", crate::overlord::ROLE, "overlord")
+            .unwrap();
+        let there = std::cell::Cell::new(false);
+        let is_dir = |_: &str| {
+            there
+                .get()
+                .then(|| (Some("feat/x".to_string()), Some("abc123".to_string())))
+        };
+        let mut missing = Missing::new();
+        let kinds = |id: &str| -> Vec<String> {
+            d.db()
+                .list_events(id, 10)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.kind)
+                .filter(|k| k.starts_with("folder_"))
+                .collect()
+        };
+        // One look: not yet.
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 0);
+        assert!(kinds("s").is_empty());
+        // Two: logged, once.
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 1);
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 0);
+        assert_eq!(kinds("s"), ["folder_gone"]);
+        assert_eq!(
+            d.db().kv_get(&folder_gone_key("s")).unwrap().as_deref(),
+            Some("/tmp")
+        );
+        assert!(kinds("off").is_empty() && kinds("o").is_empty());
+        // Back: logged once, the key cleared.
+        there.set(true);
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 1);
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 0);
+        let mut k = kinds("s");
+        k.sort();
+        assert_eq!(k, ["folder_back", "folder_gone"]);
+        assert_eq!(d.db().kv_get(&folder_gone_key("s")).unwrap(), None);
+        // While there: its branch and commit kept for a later recovery.
+        let f = d.db().folders_of("s").unwrap();
+        assert_eq!(
+            (f[0].branch.as_deref(), f[0].head.as_deref()),
+            (Some("feat/x"), Some("abc123"))
+        );
+        // A look with the folder there in between starts the count again.
+        there.set(false);
+        folders(&d, &mut missing, &is_dir).unwrap();
+        there.set(true);
+        folders(&d, &mut missing, &is_dir).unwrap();
+        there.set(false);
+        assert_eq!(folders(&d, &mut missing, &is_dir).unwrap(), 0);
     }
 
     /// No dead pane's report (tests never ask tmux).

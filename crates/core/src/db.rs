@@ -261,11 +261,14 @@ pub struct SessionQuery {
     /// Include the overlord session (excluded by default: clients show it
     /// as a special row, not as one of the fleet).
     pub include_overlord: bool,
+    /// Only sessions whose folder is gone (`folder:gone`). Not stored: the
+    /// daemon matches it after annotating the rows (`folder_gone`).
+    pub folder_gone: bool,
 }
 
 impl SessionQuery {
     /// Apply a rich search string: `tag:wip status:waiting,idle proj:wait2
-    /// agent:claude group:work sort:user free words…`. Tokens set the typed
+    /// agent:claude group:work folder:gone sort:user free words…`. Tokens set the typed
     /// filters; everything else becomes the free-text `search`.
     pub fn apply_search_text(&mut self, text: &str) {
         let mut free: Vec<&str> = Vec::new();
@@ -280,6 +283,7 @@ impl SessionQuery {
                     self.project = Some(v.to_string())
                 }
                 Some(("group" | "g", v)) if !v.is_empty() => self.group = Some(v.to_string()),
+                Some(("folder", "gone")) => self.folder_gone = true,
                 Some(("sort" | "o", v)) if !v.is_empty() => {
                     if let Some(m) = SortMode::parse(v) {
                         self.sort = m;
@@ -3109,6 +3113,11 @@ mod tests {
         let mut q = SessionQuery::default();
         q.apply_search_text("zzz");
         assert!(db.sessions(&q).unwrap().is_empty());
+        // `folder:gone` is a flag for the daemon, not free text.
+        let mut q = SessionQuery::default();
+        q.apply_search_text("folder:gone wip");
+        assert!(q.folder_gone);
+        assert_eq!(q.search.as_deref(), Some("wip"));
 
         // Reverse flips the order.
         let fwd = db

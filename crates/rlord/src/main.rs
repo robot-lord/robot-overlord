@@ -1039,7 +1039,7 @@ fn main() -> Result<()> {
                 "archived": archived_mode, "status": q.status, "tag": q.tag,
                 "agent": q.agent, "project": q.project, "name": q.name,
                 "group": q.group, "search": q.search, "sort": q.sort.label(),
-                "reverse": q.reverse,
+                "reverse": q.reverse, "folder_gone": q.folder_gone,
             });
             if let Some(u) = usage {
                 params["usage"] = json!(u.label());
@@ -2541,6 +2541,18 @@ fn attention_text(r: &Value) -> String {
     }
     if let Some(n) = r["more"].as_u64().filter(|n| *n > 0) {
         out.push_str(&format!("… and {n} more\n"));
+    }
+    for g in r["folder_gone"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        out.push_str(&format!(
+            "folder gone {}: {} (rlord move {} --recreate)\n",
+            g["name"].as_str().unwrap_or("?"),
+            g["folder"].as_str().unwrap_or(""),
+            g["name"].as_str().unwrap_or("?"),
+        ));
     }
     for c in r["cant_tell"]
         .as_array()

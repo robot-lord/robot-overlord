@@ -108,6 +108,24 @@ pub fn from_hook(s: &Session, payload: &Value) -> Option<String> {
     Path::new(&folder).is_dir().then_some(folder)
 }
 
+/// `folder_gone: true` on each listed row whose folder isn't a directory
+/// (a removed worktree, a deleted folder). Computed, never stored: it
+/// clears by itself when the folder comes back. Not a status. Archived
+/// rows and overlords are skipped. One stat per row; no git, and never
+/// under the DB lock (`annotate_status`).
+pub fn annotate_folders(rows: &mut [Value]) {
+    for r in rows {
+        let skip = !r["archived_at"].is_null() || r["role"].as_str().is_some_and(is_overlord_role);
+        let gone = !skip
+            && r["project_path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty() && !Path::new(p).is_dir());
+        if gone {
+            r["folder_gone"] = json!(true);
+        }
+    }
+}
+
 /// What a restart does about the session's folder (`restart_place`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Restart {
@@ -659,6 +677,25 @@ mod tests {
             "transcript_path": d.projects.join(claude::project_slug(filed_for))
                 .join("c-1.jsonl").to_string_lossy(),
         })
+    }
+
+    #[test]
+    fn a_row_whose_folder_is_gone_is_marked() {
+        let d = dirs();
+        let gone = format!("{}/gone", d.a);
+        let mut rows = vec![
+            json!({"id": "here", "project_path": d.b, "role": ""}),
+            json!({"id": "gone", "project_path": gone, "role": ""}),
+            json!({"id": "arch", "project_path": gone, "role": "", "archived_at": 5}),
+            json!({"id": "o", "project_path": gone, "role": crate::overlord::ROLE}),
+        ];
+        annotate_folders(&mut rows);
+        let marked: Vec<&str> = rows
+            .iter()
+            .filter(|r| r["folder_gone"] == true)
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, ["gone"]);
     }
 
     #[test]

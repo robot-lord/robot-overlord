@@ -754,6 +754,11 @@ fn summarize(s: &Value) -> Value {
     if live_forks > 0 {
         row["live_forks"] = json!(live_forks);
     }
+    // Its folder is gone (a removed worktree): get_session has the
+    // recovery options.
+    if s["folder_gone"] == true {
+        row["folder_gone"] = json!(true);
+    }
     for (k, v) in status_fields(s) {
         row[k] = v;
     }
@@ -1033,6 +1038,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                     "reverse": args.get("reverse").and_then(Value::as_bool).unwrap_or(false),
                     "status": q.status, "tag": q.tag, "agent": q.agent,
                     "project": q.project, "group": q.group, "search": q.search,
+                    "folder_gone": q.folder_gone,
                 }),
             )?;
             let rows: Vec<Value> = list
