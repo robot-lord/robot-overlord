@@ -1299,6 +1299,8 @@ impl Daemon {
             "setup.import_answer" => import_offer::answer(self, params),
             "ui.confirm_setup" => setup::confirm(self, params),
             "overlord.setup_request" => ask::setup_request(self, params),
+            // The error dialog's "ask the overlord" (`tui/src/notice.rs`).
+            "overlord.report_error" => ask::report_error(self, params),
             // (Cheap, and not `ui.`: the overlay asks twice a second, and
             // a `ui.` call wakes the attention watcher.)
             "overlord.outbox" => Ok(self.outbox.view()),

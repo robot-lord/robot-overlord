@@ -15,6 +15,10 @@
 //! a `[rlord setup request]`: the overlord answers with `confirm_setup`,
 //! and the user's confirm on the form saves it (no second round).
 //!
+//! `overlord.report_error` is the error dialog's `o`
+//! (`tui/src/notice.rs`): an error the user hit, sent as an
+//! `[rlord error report]` with the session's facts read by plain code.
+//!
 //! Each form opens the overlord's overlay as it sends. While its message
 //! is on its way, and for a moment after (`deliver`), the overlay's top
 //! row says the form only sent the overlord a message (`Outbox`). (Not
@@ -474,9 +478,164 @@ pub fn format_setup_request(p: &Value) -> Result<String> {
     Ok(m)
 }
 
+/// `overlord.report_error {title, action, text, session?, data?}`: an
+/// error the user hit in the list, sent to the active overlord at once
+/// (the error dialog's `o`). The session's facts are read here (plain
+/// code), so the overlord has nothing to dig for.
+pub fn report_error(d: &Daemon, params: &Value) -> Result<Value> {
+    let session = match params["session"].as_str() {
+        Some(r) => {
+            let db = d.db();
+            match db.resolve_ref(r) {
+                Ok(s) => {
+                    let folders = db.folders_of(&s.id).unwrap_or_default();
+                    Some((s, folders))
+                }
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    let text = format_error_report(params, session.as_ref().map(|(s, f)| (s, f.as_slice())));
+    deliver(d, "Your error report", &text)
+}
+
+/// The most of an error's text a report carries.
+const REPORT_ERROR_CHARS: usize = 1_000;
+
+/// The `[rlord error report]` message: what the user tried, what failed,
+/// and, for a session, its agent, status, branch and repo, whether its
+/// folder is gone (with what rlord can do about it), and its earlier
+/// folders. No transcript, no file contents.
+pub fn format_error_report(
+    p: &Value,
+    session: Option<(&rlord_core::types::Session, &[rlord_core::db::FolderRow])>,
+) -> String {
+    let tried = p["action"]
+        .as_str()
+        .or(p["title"].as_str())
+        .unwrap_or("something");
+    let text = rlord_core::agents::transcript::clip(
+        p["text"].as_str().unwrap_or("").trim(),
+        REPORT_ERROR_CHARS,
+    );
+    let mut m = String::from("[rlord error report]\n");
+    match &session {
+        Some((s, _)) => m += &format!("The user tried: {tried} (session {})\n", s.id),
+        None => m += &format!("The user tried: {tried}\n"),
+    }
+    m += &format!("It failed: {text}\n");
+    if let Some((s, folders)) = session {
+        let mut facts = vec![s.agent.clone(), s.status.as_str().to_string()];
+        if let Some(b) = &s.branch {
+            facts.push(format!("branch {b}"));
+        }
+        if let Some(r) = &s.repo_path {
+            facts.push(format!("repo {r}"));
+        }
+        m += &format!("Session: {}\n", facts.join(", "));
+        let gone =
+            !std::path::Path::new(&s.project_path).is_dir() || p["data"]["code"] == "folder_gone";
+        if gone {
+            let hows: Vec<&str> = p["data"]["options"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|o| o["how"].as_str()).collect())
+                .unwrap_or_default();
+            m += &if hows.is_empty() {
+                "Folder: gone. get_session lists what rlord can do (folder_recovery)\n".to_string()
+            } else {
+                format!("Folder: gone. Options rlord can do: {}\n", hows.join(", "))
+            };
+        }
+        let earlier: Vec<String> = folders
+            .iter()
+            .filter(|f| f.to.is_some())
+            .take(3)
+            .map(|f| {
+                let until =
+                    f.to.map(|t| rlord_core::timefmt::fmt_ts(t)[..10].to_string());
+                format!("{} (until {})", f.path, until.unwrap_or_default())
+            })
+            .collect();
+        if !earlier.is_empty() {
+            m += &format!("Earlier folders: {}\n", earlier.join("; "));
+        }
+    }
+    m += "Ask: fix it if one rlord tool call does, else tell me what to do.";
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_report_says_what_failed_and_is_clipped() {
+        // Without a session: what was tried, what failed, the ask.
+        let m = format_error_report(
+            &json!({"title": "Couldn't switch the overlord", "action": "switch the overlord",
+                    "text": "codex isn't installed"}),
+            None,
+        );
+        assert_eq!(
+            m,
+            "[rlord error report]\nThe user tried: switch the overlord\n\
+             It failed: codex isn't installed\n\
+             Ask: fix it if one rlord tool call does, else tell me what to do."
+        );
+        // A session's: its facts, its gone folder with the options, its
+        // earlier folders; a long error clipped.
+        let db = rlord_core::db::Db::open_in_memory().unwrap();
+        db.insert_session(&rlord_core::db::NewSession {
+            id: "01s",
+            name: "login",
+            agent: "claude",
+            agent_session: None,
+            project_path: "/nonexistent/rlord/a",
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: Some("/nonexistent/rlord"),
+            workspace_path: None,
+            branch: Some("login-flake"),
+            role: "",
+        })
+        .unwrap();
+        db.set_place(
+            "01s",
+            &rlord_core::db::NewPlace {
+                project_path: "/nonexistent/rlord/b",
+                ..Default::default()
+            },
+            "moved",
+            "hook",
+            1_764_547_200_000,
+        )
+        .unwrap();
+        let s = db.resolve_ref("01s").unwrap();
+        let f = db.folders_of("01s").unwrap();
+        let m = format_error_report(
+            &json!({"action": "restart login", "text": "x".repeat(3000),
+                    "data": {"code": "folder_gone",
+                             "options": [{"how": "recreate"}, {"how": "path"}]}}),
+            Some((&s, &f)),
+        );
+        assert!(
+            m.contains("The user tried: restart login (session 01s)"),
+            "{m}"
+        );
+        assert!(m.contains("Session: claude, starting\n"), "{m}");
+        assert!(
+            m.contains("Folder: gone. Options rlord can do: recreate, path"),
+            "{m}"
+        );
+        assert!(
+            m.contains("Earlier folders: /nonexistent/rlord/a (until 2025-12-01)"),
+            "{m}"
+        );
+        let failed = m.lines().find(|l| l.starts_with("It failed:")).unwrap();
+        assert!(failed.chars().count() < 1_020, "{}", failed.len());
+    }
 
     #[test]
     fn setup_request_message() {
