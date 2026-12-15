@@ -406,6 +406,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Compact a session's context, the agent's own way (Claude Code and
+    /// Codex: `/compact` typed at its idle prompt; Codex's and OpenCode's
+    /// servers: asked there). Only at "your turn" with an empty input.
+    Compact {
+        /// Session (id, prefix or name)
+        session: String,
+        /// Work to send once the compaction is done (queued, framed as
+        /// the overlord's `send_to_session`)
+        #[arg(long)]
+        then: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// A Claude session's draft that rlord stashed and couldn't put back
     /// (`⎘` on its row) is dealt with: forget it, so rlord may stash
     /// drafts in that session again. (Seeing the draft back in its box
@@ -901,6 +914,30 @@ fn main() -> Result<()> {
                         format!("the overlord is now on {agent} (its conversation as you left it)"),
                 }
             );
+            Ok(())
+        }
+        Command::Compact {
+            session,
+            then,
+            json,
+        } => {
+            let r = call("session.compact", json!({"ref": session, "then": then}))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                return Ok(());
+            }
+            let name = r["session"].as_str().unwrap_or("?");
+            let pct = match r["context_pct_before"].as_u64() {
+                Some(p) => format!(" (context {p}% full)"),
+                None => String::new(),
+            };
+            match r["via"].as_str() {
+                Some("already") => println!("{name}: already compacting"),
+                _ => println!("{name}: compacting{pct}"),
+            }
+            if r["then"].is_string() {
+                println!("{name}: the work goes once it is done");
+            }
             Ok(())
         }
         Command::StashDismiss { session } => {

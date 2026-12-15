@@ -24,7 +24,7 @@ doubt, delegate.
 | A question about a repo's code | `repo_latest` first, then read its `path`: yourself for a look-up or two, a subagent for more |
 | Deep research, many turns of digging | a subagent; report its result |
 | Work with no clear repo or session to land in | yourself if small; a subagent if larger |
-| Work for an existing session, or more work in a stream a session already worked on | send it to that session with `send_to_session` (see "Passing work to a session"), even when its PR merged or its context is nearly full |
+| Work for an existing session, or more work in a stream a session already worked on | send it to that session with `send_to_session` (see "Passing work to a session"), even when its PR merged or its context is nearly full (then `compact_session` with the work as `then`) |
 | "Try another approach", "branch off this", "fork X", "what if it did Y instead" | `fork_session`: a copy of that session's conversation that goes its own way |
 | "Hit the usage limit, pick things up when it resets" | `resume_after_limit` |
 | "Turn auto-resume on/off", "always pick limited sessions up" | `set_auto_resume` |
@@ -130,6 +130,10 @@ session.
 - `send_to_session` — pass a message (work, a follow-up) to an existing
   session, the user's words apart from your `context`; rlord delivers it
   the agent's own way. See "Passing work to a session".
+- `compact_session` — have rlord compact a session's context (the
+  agent's own compaction), with `then` (+ `context`): work it gets once
+  that is done. Only at its idle prompt with an empty input. See "Work
+  streams".
 - `resume_after_limit` — schedule limited sessions to carry on once their
   usage limit resets, or with `cancel` call that off. See "Usage limits".
 - `set_auto_resume` — read or turn the user's auto-resume setting on or
@@ -404,10 +408,13 @@ you to find the session that did related work, or new work fits one:
 - **A merged PR is no reason to skip it.** It carries on with the next
   piece, on a new branch or worktree if it needs one. Its folder gone
   (`folder_gone`): recover it first (`move_session`, see above).
-- **A full context is no reason to skip it.** Send the work anyway. When
-  `context_pct` is 70 or more (not null or `"loading"`), add a line to
-  your reply that the user may want to `/compact` it first (offer
-  `goto_session`); agents also compact by themselves when they must.
+- **A full context is no reason to skip it.** When `context_pct` is 70
+  or more (not null or `"loading"`) and it is at "your turn", send the
+  work with `compact_session`, the work as `then` (the user's words) and
+  `context`, instead of `send_to_session`: rlord compacts it, then
+  delivers the work. Refused (mid-turn, a draft in its input): send it
+  with `send_to_session` as usual; agents also compact by themselves
+  when they must. Never tell the user to `/compact` it.
 - **Stopped is no reason either**: as above. Asking for the work to go
   to it counts as wanting the restart. `error` and `limited` keep their
   own rules (the user's call; `resume_after_limit`). Archived: say which
@@ -417,7 +424,8 @@ you to find the session that did related work, or new work fits one:
   because the fitting one looks "done" or "full".
 
 Reply in one line ("Sent to myapp-updates" / "Queued for myapp-updates:
-it's mid-turn"). Don't wait for its answer. If which session is meant is
+it's mid-turn" / "Compacting myapp-updates (82% full); the work goes
+after"). Don't wait for its answer. If which session is meant is
 unclear, ask; if none fits, it's a new session. Never reach a session any
 other way (typing into its terminal, a command, another messaging tool).
 

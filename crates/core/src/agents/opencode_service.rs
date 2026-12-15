@@ -378,6 +378,26 @@ impl Service {
         }
     }
 
+    /// Compact session `id`'s context (`POST /api/session/{id}/compact`,
+    /// body `{delivery: "queue"}`: OpenCode 2.2.7 admits it to the
+    /// session's inbox, behind anything already queued there; `steer`, its
+    /// default, would run it at the next step of a running turn). Its
+    /// TUI's `/compact` asks the same. Its progress comes as events
+    /// (`session.compaction.started` / `ended` / `failed`). Ok once
+    /// admitted.
+    pub fn compact(&self, id: &str) -> Result<()> {
+        if !is_session_id(id) {
+            bail!("not an OpenCode session id");
+        }
+        self.json(
+            "POST",
+            &format!("/api/session/{id}/compact"),
+            Some(&serde_json::json!({ "delivery": "queue" })),
+            Duration::from_secs(10),
+        )
+        .map(|_| ())
+    }
+
     /// Text generated from session `id`'s context without adding to its
     /// history (`POST /api/session/{id}/generate`): the session's own
     /// model answers, and only its token totals change.
@@ -708,6 +728,9 @@ pub const EVENT_TYPES: &[&str] = &[
     "form.created",
     "form.replied",
     "form.cancelled",
+    "session.compaction.started",
+    "session.compaction.ended",
+    "session.compaction.failed",
 ];
 
 /// What an event says about a session.
@@ -727,6 +750,17 @@ pub enum Signal {
     Asked(String),
     /// That one was answered or withdrawn.
     Answered(String),
+    /// Its context is being compacted (by request or by itself), or that
+    /// is over.
+    Compaction(Compaction),
+}
+
+/// A compaction's step (`Signal::Compaction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compaction {
+    Started,
+    Ended,
+    Failed,
 }
 
 /// (session id, what the event says about it); None for events that say
@@ -752,6 +786,10 @@ pub fn map_event(v: &Value) -> Option<(String, Signal)> {
         "session.inbox.enqueued" if data["item"]["type"] == "user" => {
             Signal::Prompt(data["item"]["payload"]["text"].as_str().map(PromptMark::of))
         }
+        // (OpenCode 2.2.7: `{sessionID, reason: "auto" | "manual", …}`.)
+        "session.compaction.started" => Signal::Compaction(Compaction::Started),
+        "session.compaction.ended" => Signal::Compaction(Compaction::Ended),
+        "session.compaction.failed" => Signal::Compaction(Compaction::Failed),
         "permission.asked" => Signal::Asked(id("perm", &data["id"])?),
         "permission.replied" => Signal::Answered(id("perm", &data["requestID"])?),
         "form.created" => {
@@ -957,6 +995,16 @@ mod tests {
         assert_eq!(status("busy"), Some(Signal::Busy));
         assert_eq!(status("retry"), Some(Signal::Busy));
         assert_eq!(status("idle"), Some(Signal::Ended));
+        // A compaction's steps, whoever asked for it.
+        for (ty, step) in [
+            ("session.compaction.started", Compaction::Started),
+            ("session.compaction.ended", Compaction::Ended),
+            ("session.compaction.failed", Compaction::Failed),
+        ] {
+            assert!(EVENT_TYPES.contains(&ty));
+            let got = map_event(&ev(ty, json!({"sessionID": s, "reason": "manual"})));
+            assert_eq!(got, Some((s.into(), Signal::Compaction(step))), "{ty}");
+        }
         // A permission request and a question form block; their answers
         // (or a form's withdrawal) unblock, each by its own id.
         assert_eq!(
@@ -1151,6 +1199,25 @@ mod tests {
             req.ends_with(r#"{"delivery":"queue","text":"and the footer"}"#),
             "{req}"
         );
+    }
+
+    /// A compaction goes to the session's inbox behind what is queued
+    /// there; a refusal (409) is an error.
+    #[test]
+    fn a_compaction_is_queued_on_the_server() {
+        let (svc, asked) = serve(vec![
+            ok(r#"{"data":{"id":"inb_1","type":"compaction"}}"#),
+            "HTTP/1.1 409 Conflict\r\ncontent-length: 2\r\n\r\n{}".into(),
+        ]);
+        svc.compact("ses_1a").unwrap();
+        let req = asked.recv().unwrap();
+        assert!(
+            req.starts_with("POST /api/session/ses_1a/compact HTTP/1.1\r\n"),
+            "{req}"
+        );
+        assert!(req.ends_with(r#"{"delivery":"queue"}"#), "{req}");
+        assert!(svc.compact("ses_1a").is_err());
+        assert!(svc.compact("ses_1a/../x").is_err());
     }
 
     #[test]

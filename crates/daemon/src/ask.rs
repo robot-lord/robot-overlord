@@ -219,6 +219,7 @@ pub fn send(d: &Daemon, text: &str) -> Result<Value> {
                     // (The user's own message: a draft of theirs in the
                     // overlord's pane is theirs to merge.)
                     draft: false,
+                    stash: true,
                     // (And its prompt is theirs: not marked as rlord's.)
                     source: None,
                 };

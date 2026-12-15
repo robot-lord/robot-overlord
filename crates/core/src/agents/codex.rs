@@ -333,6 +333,13 @@ pub(crate) const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("SessionEnd", None),
 ];
 
+/// What a rollout line written by a compaction has in it, as raw JSON
+/// (quotes unescaped: never text inside a string): the `compacted` item
+/// (`{"timestamp":…,"type":"compacted","payload":…}`) and the
+/// `context_compacted` event.
+pub(crate) const COMPACTION_MARKS: &[&str] =
+    &[r#""type":"compacted""#, r#""type":"context_compacted""#];
+
 // ---- Codex's thread index ----
 
 /// A row of Codex's `threads` table.

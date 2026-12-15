@@ -254,6 +254,15 @@ pub(crate) const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("SubagentStop", None),
 ];
 
+/// What a transcript line written by a compaction has in it, as raw JSON
+/// (quotes unescaped: never text inside a string): the boundary Claude
+/// Code writes (`{"type":"system","subtype":"compact_boundary",…}`) and
+/// the summary that follows it.
+pub(crate) const COMPACTION_MARKS: &[&str] = &[
+    r#""subtype":"compact_boundary""#,
+    r#""isCompactSummary":true"#,
+];
+
 // ---- reading transcript lines (see `transcript::Line`) ----
 
 /// A prompt the human typed (not tool results, meta, summaries, or command

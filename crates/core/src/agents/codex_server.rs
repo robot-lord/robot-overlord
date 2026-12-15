@@ -15,7 +15,7 @@
 //!   carry no `"jsonrpc"` field.
 //!
 //! The client is deliberately small and only reads, except
-//! `turn/interrupt`: one connection per call, every wait bounded, nothing
+//! `turn/interrupt` and `thread/compact/start`: one connection per call, every wait bounded, nothing
 //! subscribed (no `thread/resume`), so no notification or approval request
 //! for a thread is ever addressed to it.
 
@@ -237,6 +237,17 @@ pub fn interrupt(socket: &Path, thread: &str) -> Result<Interrupted> {
         LIMIT,
     )?;
     Ok(Interrupted::Asked)
+}
+
+/// Compact the thread's context (`thread/compact/start {threadId}`, in
+/// 0.169.0's protocol): the daemon runs the compaction as the thread's
+/// next task, as the TUI's `/compact` asks it to. Returns once the daemon
+/// has the request; the compaction's end is read elsewhere (hooks, the
+/// rollout).
+pub fn compact(socket: &Path, thread: &str) -> Result<()> {
+    let mut c = Client::connect(socket, LIMIT)?;
+    c.request("thread/compact/start", json!({"threadId": thread}), LIMIT)?;
+    Ok(())
 }
 
 /// Each step of a call (connect, one request) waits at most this.
@@ -593,7 +604,7 @@ mod tests {
         let l = UnixListener::bind(&sock).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
-            for conn in l.incoming().take(2) {
+            for conn in l.incoming().take(3) {
                 let mut s = conn.unwrap();
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -657,6 +668,7 @@ mod tests {
             Some(ThreadState::Active { waiting: false })
         );
         assert_eq!(interrupt(&sock, "t-1").unwrap(), Interrupted::Asked);
+        compact(&sock, "t-1").unwrap();
         let seen: Vec<String> = rx.try_iter().collect();
         assert_eq!(
             seen,
@@ -667,10 +679,14 @@ mod tests {
                 "initialize",
                 "initialized",
                 "thread/turns/list",
-                "turn/interrupt"
+                "turn/interrupt",
+                "initialize",
+                "initialized",
+                "thread/compact/start"
             ]
         );
-        // No daemon there: nothing to say.
+        // No daemon there: nothing to say, nothing compacted.
         assert_eq!(thread_state(&dir.path().join("none.sock"), "t-1"), None);
+        assert!(compact(&dir.path().join("none.sock"), "t-1").is_err());
     }
 }

@@ -121,7 +121,6 @@ runs a command.
 | Effort | `--effort` | `model_reasoning_effort` | none |
 | Remote Control | yes | no | no |
 | Passing work to a session | `send_to_session` | `send_to_session` | `send_to_session` |
-
 - Nothing is written to your own agent config: Codex gets its settings as
   command-line overrides (its folder is trusted for that run only), and
   OpenCode reads the config file in the overlord's own folder.
@@ -175,6 +174,16 @@ runs a command.
   else, or binds `chat:stash` to any other key, rlord leaves the stash
   alone and a draft holds messages as before. Codex and OpenCode have no
   stash: a draft holds.
+- **A session whose context is nearly full** (70% or more) still gets
+  the next piece of its work stream. When it is at "your turn", the
+  overlord has rlord compact it first (`compact_session`), the agent's
+  own way: `/compact` typed at a Claude Code or Codex session's prompt,
+  or asked of Codex's or OpenCode's background server. The work waits
+  and goes once the compaction is over. Only with nothing typed in its
+  input and nobody typing in it; mid-turn, the work is just sent (the
+  agent compacts by itself when it must). Messages to a session wait
+  while it compacts. `rlord compact <session> [--then "…"]` does the
+  same from your shell.
 - `rlord overlord ask` (and the list's `n` form) won't type into the
   overlord while it waits on you, or while its screen shows a dialog: its
   Enter would answer it. Answer it first.
@@ -186,10 +195,11 @@ runs a command.
   not arbitrary content. Prompt injection would take a setup very
   different from the one rlord is built for. Codex's read-only sandbox
   stops the overlord's shell commands reaching rlord's tmux socket, but not
-  this tool. `[overlord] confirm_sends = true` makes each send (and `resume_after_limit`) ask, for
-  anyone who wants that (Claude then lists rlord's tools one by one without
-  `send_to_session` and `resume_after_limit`; Codex sets both tools'
-  `approval_mode = "prompt"`; OpenCode adds an ask rule for each).
+  this tool. `[overlord] confirm_sends = true` makes each send (and
+  `compact_session`, `resume_after_limit`, `set_auto_resume`) ask, for
+  anyone who wants that (Claude then lists rlord's tools one by one
+  without them; Codex sets their `approval_mode = "prompt"`; OpenCode
+  adds an ask rule for each).
 - The agent of the first overlord is chosen when it is set up
   (`[overlord] agent` applies only while there is none yet). An overlord
   never changes agent; you switch to another agent's overlord instead.

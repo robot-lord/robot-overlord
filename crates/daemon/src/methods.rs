@@ -2323,6 +2323,22 @@ fn hook_emit_in(
             db.insert_event(&s.id, now, kind, &detail.to_string())?;
         }
         follow_now()?;
+        // A compaction rlord asked for (compact.rs), in the session's own
+        // conversation: begun, or over (then what waits for it goes).
+        // Before the Stop claim below. Best effort.
+        if whose != Whose::Other {
+            let r = match event {
+                "PreCompact" => crate::compact::started(db, &s.id),
+                "PostCompact" => crate::compact::finished(db, &s.id, "hook", now).map(drop),
+                "SessionStart" if payload["source"] == "compact" => {
+                    crate::compact::finished(db, &s.id, "hook", now).map(drop)
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                tracing::warn!(session = %s.id, event, error = %e, "a compaction at a hook");
+            }
+        }
         // The session's own Stop while overlord messages wait for it: the
         // hook's answer carries them on (`send::stop_claim`). Last, after
         // every fallible step: an event that failed leaves no claim. The

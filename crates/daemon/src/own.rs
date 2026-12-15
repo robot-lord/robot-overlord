@@ -78,6 +78,8 @@ pub enum Source {
     /// The first prompt of a session another session launched (its
     /// words, not the user's).
     Launch,
+    /// `/compact`, typed for `compact_session` (compact.rs).
+    Compact,
 }
 
 impl Source {
@@ -86,6 +88,7 @@ impl Source {
             Source::Send => "send",
             Source::Resume => "resume",
             Source::Launch => "launch",
+            Source::Compact => "compact",
         }
     }
 }

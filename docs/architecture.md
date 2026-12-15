@@ -1057,8 +1057,10 @@ shell gets.
   `mark_reviewed`, `recall`, the form answers `confirm_setup` /
   `confirm_new_session`, `propose_session` (its form's submit counts as
   the overlord's proposal), `set_auto_resume`, `resume_after_limit`
-  (overlord upkeep that fans out to every limited session), the import
-  flow, and the
+  (overlord upkeep that fans out to every limited session),
+  `compact_session` (it throws away detail of another session's context,
+  the overlord's call when it routes work; a worker is mid-turn while it
+  calls, so can't compact itself), the import flow, and the
   overlord's own `search_history` / `read_history`). Descriptions in the
   overlord's voice are replaced (`WORKER_WORDING`); every `session`
   parameter offers `self`; `annotations.readOnlyHint` is true exactly for
@@ -1317,7 +1319,7 @@ A small skill/CLAUDE.md snippet documents the tools and conventions
 ### CLI
 
 Thin UDS client, ~1 round-trip per command: `rlord ls` (rich table,
-`--sort last-agent-msg --status waiting --tag foo`), `new`, `fork`, `setup`, `attach`, `send`,
+`--sort last-agent-msg --status waiting --tag foo`), `new`, `fork`, `setup`, `attach`, `send`, `compact`,
 `restart`, `archive`, `rename`, `move`, `tag`, `log <id>` (event history), `doctor`,
 `daemon`. Also the plumbing subcommands: `hook emit`, `mcp`,
 `claude install-hooks`, `codex install-notify`.
@@ -1491,7 +1493,7 @@ prompt, a prompt for anything that writes or runs a command.
 
 | | MCP server and its tools | Everything else | Subagents |
 |---|---|---|---|
-| Claude | `--mcp-config <folder>/mcp.json`, `--allowedTools mcp__rlord,Read,Grep,Glob` (with `confirm_sends`: rlord's tools listed without `send_to_session` and `resume_after_limit`) | asks | `.claude/agents/*.md` |
+| Claude | `--mcp-config <folder>/mcp.json`, `--allowedTools mcp__rlord,Read,Grep,Glob` (with `confirm_sends`: rlord's tools listed without `agents::SEND_TOOLS`) | asks | `.claude/agents/*.md` |
 | Codex | `-c mcp_servers.rlord.{command,args,env_vars}`, `default_tools_approval_mode="approve"` (`codex::overlord_args`) | `-c sandbox_mode="read-only"`, `-c approval_policy="on-request"`, `-c check_for_update_on_startup=false` | `.codex/agents/*.toml` |
 | OpenCode | `<folder>/opencode.json`: `mcp.servers.rlord` (`opencode::overlord_config`); no flags | its `permissions`: `*` asks, then `read`/`glob`/`grep`, rlord's own subagents by name, `rlord_*` allow (last match wins); repeated under `agents.<name>`, except rlord's subagents: `*` asks, then only their own rlord tools | `.opencode/agents/*.md` |
 
@@ -1525,14 +1527,14 @@ Things that are not visible at the call site:
   own data and the user's requests, not arbitrary content. So it can type
   into sessions without asking. That is what lets it orchestrate. Prompt
   injection would take a setup very different from the one rlord is built
-  for. `[overlord] confirm_sends = true` makes each send (and `resume_after_limit`) ask, for anyone
+  for. `[overlord] confirm_sends = true` makes each send (and `compact_session`, `resume_after_limit`, `set_auto_resume`) ask, for anyone
   who wants that (`write_files`): Claude lists rlord's tools one by one in
   `--allowedTools` without them (`claude_allowed_tools`); Codex adds
   `mcp_servers.rlord.tools.<tool>.approval_mode="prompt"` for each
   (checked live on 0.167.2: Codex asks "Allow the rlord MCP server to run
-  tool send_to_session?"); OpenCode adds an ask rule for
-  `rlord_send_to_session` and `rlord_resume_after_limit` after `rlord_*`.
-  Both tools are `agents::SEND_TOOLS`.
+  tool send_to_session?"); OpenCode adds an ask rule for each
+  (`rlord_send_to_session`, …) after `rlord_*`. They are
+  `agents::SEND_TOOLS`.
 - **Codex's folder trust is passed as a whole table**
   (`-c 'projects={"<dir>"={trust_level="trusted"}}'`): a dotted override
   path can't hold a quoted key, and without trust Codex stops at a "trust
@@ -1847,6 +1849,37 @@ including when the active one hits a usage limit.
   findings as `context` and `related`, never inside the prompt ("Session
   background"); `overlord.md` says so, and a test checks it no longer
   asks for one combined prompt.
+- **Compacting a session** (`daemon/src/compact.rs`, MCP
+  `compact_session`, method `session.compact {ref, then, context}`,
+  `rlord compact`): agents compact only when told from their input, and
+  the overlord never types into a pane, so rlord does it the agent's own
+  way: Claude Code, and Codex in its pane, get `/compact` typed at the
+  idle prompt (`send::type_checked`, marked `own::Source::Compact`; a
+  Claude draft is never stashed for it, no turn follows to restore it);
+  Codex on its background server gets `thread/compact/start {threadId}`
+  (`codex_server::compact`); OpenCode gets `POST
+  /api/session/<id>/compact {delivery: "queue"}` (`Service::compact`).
+  Each is what that agent's own `/compact` does (OpenCode 2.2.7 and
+  Codex 0.169.0, from their route tables and protocol). Only at "your
+  turn" with `type_into`'s screen checks passing on every route
+  (`send::screen_holds`: at its prompt, no draft, nobody typing, not
+  typed into in the last 10s); mid-turn, needs-you, stopped, starting,
+  error, limited, archived and the overlord are refused. While it runs
+  (kv `compacting`) messages for the session wait as for a turn: a
+  direct send is refused or queued (`when_idle`), the tick and the Stop
+  claim pass it over. `then` (+ `context`) is queued as a `when_idle`
+  message, so it goes once the compaction is over. Over: Claude's
+  `SessionStart` with `source: "compact"` (Codex lists that source too;
+  a `PostCompact` hook counts if one is installed), OpenCode's
+  `session.compaction.ended` / `failed` events, or a compaction line in
+  the transcript after where it ended at the request
+  (`Agent::compaction_marks`, raw JSON so quoted text never matches,
+  read in bounded steps on the send tick). Given up, releasing the
+  messages, with no sign it started in 2 minutes (Claude's `PreCompact`,
+  OpenCode's `session.compaction.started`), none it ended in 15, or the
+  session stopped, errored, archived or gone. Logged as
+  `compact_requested` / `compact_done` / `compact_failed`. Hidden from
+  worker sessions; in `agents::SEND_TOOLS`.
 - **Fresh restarts** (`overlord::start_fresh_keeper`): once a minute, an
   overlord idle past `[overlord] fresh_after_mins` is restarted on a fresh
   conversation (`session_fresh`), so its context doesn't grow without end.
