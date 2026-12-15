@@ -1181,8 +1181,8 @@ check failed. With no daemon running it checks itself, in your shell.
 A daemon started by launchd (`scripts/install-launchd.sh`) or systemd
 doesn't see your shell's environment: its `PATH` is the one written into
 its unit when it was installed, and it has no proxy settings. rlord also
-looks for `gh` and `curl` in `/opt/homebrew/bin`, `/usr/local/bin` and
-`/usr/bin`. Behind a proxy, give the daemon the variables `curl` and `gh`
+asks your login shell where `gh` and `curl` are, and looks in
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. Behind a proxy, give the daemon the variables `curl` and `gh`
 read (`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`):
 
 - launchd: add them to the plist's `EnvironmentVariables`

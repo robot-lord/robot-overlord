@@ -1754,7 +1754,6 @@ impl App {
         let Some(name) = s["tmux_session"].as_str() else {
             return Ok(());
         };
-        self.entered(s["id"].as_str());
         let target = format!("={name}");
         if tmux::inside_rlord() {
             // Inside rlord's tmux: switch this client; the TUI keeps running
@@ -1762,10 +1761,8 @@ impl App {
             if let Some(home) = tmux::current_session() {
                 let _ = tmux::set_home(&home);
             }
-            if let Err(e) = tmux::switch_client(name) {
-                let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
-                self.notify(notice::plain(&tried, &format!("{e:#}"), s["id"].as_str()));
-            }
+            let r = tmux::switch_client(name).map_err(|e| format!("{e:#}"));
+            self.opened(&s, r);
             return Ok(());
         }
         // Outside tmux there is no home session: the back key must detach.
@@ -1776,16 +1773,27 @@ impl App {
             .status();
         *terminal = init_terminal();
         terminal.clear()?;
-        if let Err(e) = status {
-            let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
-            self.notify(notice::plain(
-                &tried,
-                &format!("attach failed: {e}"),
-                s["id"].as_str(),
-            ));
-        }
+        let r = match status {
+            Ok(st) if st.success() => Ok(()),
+            Ok(st) => Err(format!("attach failed: tmux exited with {st}")),
+            Err(e) => Err(format!("attach failed: {e}")),
+        };
+        self.opened(&s, r);
         self.dirty = true;
         Ok(())
+    }
+
+    /// The switch to (or attach of) session `s` is done: the search goes
+    /// (`entered`) only once it worked; a failure is a notice, and the
+    /// search stays for another try.
+    fn opened(&mut self, s: &Value, r: std::result::Result<(), String>) {
+        match r {
+            Ok(()) => self.entered(s["id"].as_str()),
+            Err(e) => {
+                let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
+                self.notify(notice::plain(&tried, &e, s["id"].as_str()));
+            }
+        }
     }
 
     /// Pick the palette for config `theme` and the system's appearance.
@@ -4453,7 +4461,15 @@ mod tests {
         app.sort = SortMode::Name;
         app.tab = Tab::Groups;
         app.dirty = false;
-        app.entered(Some("01b"));
+        // The switch (or attach) failed: the search stays, and it says so.
+        let row = json!({"id": "01b", "name": "b"});
+        app.opened(&row, Err("can't find session: =rlord-b".into()));
+        assert_eq!(app.filter, "auth tag:web");
+        assert_eq!(app.pending_select, None);
+        assert_eq!(app.notices.len(), 1, "a notice");
+        assert!(app.status_line.contains("can't find session"));
+        // It worked: the search goes.
+        app.opened(&row, Ok(()));
         assert!(app.filter.is_empty());
         assert_eq!(app.query()["search"], Value::Null, "{}", app.query());
         assert_eq!(app.query()["tag"], Value::Null);

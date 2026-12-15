@@ -248,7 +248,7 @@ pub fn forget_notice(d: &Daemon) {
 }
 
 /// `notice`, from a DB already held (not kept).
-pub fn notice_in(db: &Db, cfg: &Config) -> Option<Notice> {
+fn notice_in(db: &Db, cfg: &Config) -> Option<Notice> {
     let install = Install::own();
     notice_from(
         &status_in(db, cfg, install).ok()?,

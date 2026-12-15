@@ -2093,9 +2093,10 @@ hours old (`releases::INTERVAL_MS`) or was on another channel
 (`update_check:channel`), asks GitHub for the releases
 (`rlord_core::releases::fetch`: `gh release list`, else on any gh error
 `curl` to the public API; each cut off after 10 s, no lock held). Each
-command is the one on the daemon's PATH, else the first in
-`releases::FOLDERS` (`/opt/homebrew/bin`, `/usr/local/bin`, …): a launchd
-or systemd daemon has the PATH its unit was written with. They get the
+command is the one on the daemon's PATH, else where the user's login
+shell finds it (`agents::install::resolve`: cached, time-limited), else
+the first in `releases::FOLDERS` (`/opt/homebrew/bin`, `/usr/local/bin`,
+…): a launchd or systemd daemon has the PATH its unit was written with. They get the
 daemon's environment as it is, so a proxy in `HTTPS_PROXY`/`ALL_PROXY`
 works; a launchd daemon has none unless its plist or `launchctl setenv`
 gives it one (the guide's "Updating").
@@ -2140,8 +2141,8 @@ notice is shown in two places:
   socket file's inode; the socket's path is asked of tmux once, then
   only the file is read). It counts as set only when those commands went
   in; else the next pass tries again. While the socket's path is unknown
-  it is pushed whenever due; while the server is known to be down, not. The
-  overlord's bar sets them with its own style (`profile::Work`). With
+  it is pushed whenever due; while the server is known to be down, not.
+  `bar.rs` is their only writer; syncing the overlord's bar only wakes it. With
   the whole profile, rlord keeps a record of the columns it added to the
   user's `status-right-length` (`@rlord-right-added`), so the room for
   the keys and the notice is added once, however often the bar is set.

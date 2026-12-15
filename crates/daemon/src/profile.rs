@@ -126,10 +126,6 @@ pub fn sync(db: &Db, cfg: &Config, s: &Session, refresh: bool) -> Result<()> {
     // (On the overlord's open path: the appearance as cached.)
     let mut work = Work {
         dark: rlord_core::themes::system_is_dark_cached(),
-        // (Only the overlord's bar sets it.)
-        update: overlord::is_overlord_role(&s.role)
-            .then(|| crate::update_check::notice_in(db, cfg))
-            .flatten(),
         ..Default::default()
     };
     work.plan(cfg, s, name, want, &now, refresh);
@@ -153,10 +149,10 @@ struct Work<'a> {
     hints: Option<Vec<tmux_bar::Hint>>,
     /// The system's appearance, for the overlord's bar.
     dark: bool,
-    /// The update notice (`update_check::notice`): set again with the
-    /// overlord's bar, in the same batch (its server may be new; the
-    /// agent bars' rebuilds have `bar.rs` push it).
-    update: Option<crate::update_check::Notice>,
+    /// An overlord's bar was set: its server may be new, without the
+    /// update notice. `bar.rs`, its only writer, is woken: a pass sees a
+    /// new server (`tmux::server_identity`) and pushes it.
+    overlord_styled: bool,
 }
 
 impl<'a> Work<'a> {
@@ -194,11 +190,7 @@ impl<'a> Work<'a> {
         if overlord {
             self.batch
                 .extend(overlord::style_cmds(cfg, name, self.dark));
-            self.batch.extend(tmux::update_notice_cmds(
-                self.update
-                    .as_ref()
-                    .map(|n| (n.version.as_str(), n.command)),
-            ));
+            self.overlord_styled = true;
             self.batch.extend(tmux::name_window_cmds(&window, &s.name));
             return;
         }
@@ -254,6 +246,9 @@ impl<'a> Work<'a> {
         note(tmux::run_batch(&own));
         for name in rebuilt {
             crate::bar::forget(name);
+        }
+        if self.overlord_styled {
+            crate::bar::wake();
         }
         match failed.into_iter().next() {
             Some((_, e)) => Err(e),
@@ -343,12 +338,6 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
         })
         .collect()
     };
-    // The update notice, for the overlords' bars only (kept by the daemon).
-    let update = plans
-        .iter()
-        .any(|(s, _)| overlord::is_overlord_role(&s.role))
-        .then(|| crate::update_check::notice(d))
-        .flatten();
     // Whether any agent session gets the whole profile (`any_full`).
     let full = m == ProfileMode::Full
         || plans.iter().any(|(s, w)| {
@@ -366,7 +355,6 @@ pub fn sync_all(d: &Daemon, refresh: bool) {
     };
     let mut work = Work {
         dark: rlord_core::themes::system_is_dark_fresh(),
-        update,
         ..Default::default()
     };
     for (s, want) in &plans {

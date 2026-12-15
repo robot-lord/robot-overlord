@@ -20,7 +20,8 @@
 //! be gone from the server (an agent bar set up again: `forget`; a new
 //! tmux server, told by its socket: `tmux::server_identity`), in the same
 //! batch as the sessions' text, and counted as pushed only when it went
-//! in. The overlord's bar sets it with its own (`profile::Work`).
+//! in. This is its only writer: a sync of the overlord's bar
+//! (`profile::Work`) only wakes the thread.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};

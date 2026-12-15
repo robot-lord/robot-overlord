@@ -17,9 +17,17 @@ the details pane, in the theme's `desc` blue.
   limit). A proxy needs the launchd plist's `EnvironmentVariables` or
   `launchctl setenv` (the guide's "Updating"); rlord's install scripts
   were left alone (no install migrations).
-- **One writer of `@rlord-update`.** Both `bar.rs` and the overlord's
-  path in `profile.rs` (`Work`) set it; make `bar.rs` the only writer
-  (the overlord's sync would `bar::forget`-style ask for a push).
+- **Inode reuse.** `tmux::server_identity` tells a new tmux server by
+  its socket file's device and inode; a filesystem that reuses inodes at
+  once (ext4 can) may give a new server the old one's, and the notice
+  would then wait for the next change. Add the server's pid or start
+  time (one tmux call, only when the inode is seen again after a gap).
+- **Two notice caches.** `Daemon::update_notice` keeps the notice and
+  `bar.rs`'s `State::update` keeps what was pushed; fold them into one.
+- **Spawns in `set_hint_bar`.** A whole-profile bar reads
+  `status-right-length` and `@rlord-right-added` with two more
+  `show-options` per session; read them in `tmux::session_now`'s one
+  listing instead.
 - **Duplicated helpers.** `update_check::should_warn` is shaped like
   `releases::due`; `releases::first_words` like `transcript::clip`;
   `update_check::check_here` repeats `check_now_with`'s report. Share

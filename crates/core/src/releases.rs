@@ -194,15 +194,16 @@ pub const FOLDERS: [&str; 4] = [
     "/home/linuxbrew/.linuxbrew/bin",
 ];
 
-/// The command to run: `on_path` (the one on PATH), else the first
-/// `name` in `FOLDERS` (`is_exe` says whether a path is a command).
-/// None: none anywhere.
+/// The command to run: `found` (where PATH or the user's login shell
+/// has it: `agents::install::resolve`), else, last, the first `name` in
+/// `FOLDERS` (`is_exe` says whether a path is a command). None: none
+/// anywhere.
 pub fn find_command(
     name: &str,
-    on_path: Option<std::path::PathBuf>,
+    found: Option<std::path::PathBuf>,
     is_exe: impl Fn(&Path) -> bool,
 ) -> Option<std::path::PathBuf> {
-    on_path.or_else(|| {
+    found.or_else(|| {
         FOLDERS
             .iter()
             .map(|d| Path::new(d).join(name))
@@ -217,9 +218,20 @@ pub fn find_command(
 pub fn fetch() -> Result<Fetched> {
     let tmp = scratch_dir();
     fetch_with(|program, args| {
-        use crate::agents::install::{is_exe, on_path};
-        let exe = find_command(program, on_path(program), is_exe)
-            .with_context(|| format!("not found on PATH or in {}", FOLDERS.join(", ")))?;
+        use crate::agents::install::{is_exe, on_path, resolve};
+        // PATH, then the user's login shell (cached, time-limited; never
+        // from a test binary), then the usual folders.
+        let found = if crate::tmux::in_test_binary() {
+            on_path(program)
+        } else {
+            resolve(program)
+        };
+        let exe = find_command(program, found, is_exe).with_context(|| {
+            format!(
+                "not found on PATH, by your login shell, or in {}",
+                FOLDERS.join(", ")
+            )
+        })?;
         std::fs::create_dir_all(&tmp)?;
         let errs = crate::process::unique_file(&tmp, "err");
         let mut cmd = Command::new(&exe);
@@ -252,8 +264,10 @@ pub fn scratch_dir() -> std::path::PathBuf {
 
 /// What a command said on stderr, for an error: its first non-empty line
 /// (`curl: (6) Could not resolve host: …`; gh's "please run: gh auth
-/// login"), clipped.
+/// login"), clipped. Redacted (`redact`) before it is clipped: a clip
+/// through a URL's credentials would hide them from it.
 fn first_words(stderr: &str) -> String {
+    let stderr = redact(stderr);
     let line = stderr
         .lines()
         .map(str::trim)
@@ -669,6 +683,17 @@ mod tests {
             "To get started with GitHub CLI, please run:  gh auth login"
         );
         assert_eq!(first_words(&"x".repeat(300)).chars().count(), 201);
+        // A password long enough that the clip would cut through it.
+        let long = format!(
+            "curl: (7) proxy http://me:{}@proxy.corp:8080 refused",
+            "s3cret".repeat(40)
+        );
+        let w = first_words(&long);
+        assert!(!w.contains("s3cret"), "{w}");
+        assert!(
+            w.starts_with("curl: (7) proxy http://***@proxy.corp:8080"),
+            "{w}"
+        );
     }
 
     #[test]
