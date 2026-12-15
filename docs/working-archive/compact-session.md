@@ -69,3 +69,19 @@ back"). The full working doc is in git history
   them, a Codex compaction's start would be seen too, and the 2-minute
   "no sign it started" give-up could replace Codex's 3-minute
   "not seen finished" one.
+
+### From the last review pass (PR #113 at f01787e, merged with these open)
+
+- The `How::Look` pre-check doesn't refuse a Claude session already
+  compacting from a user-typed `/compact` (no `UserPromptSubmit`, status
+  stays Idle). Consult `claude::compacting_shown` there.
+- `moved_on` ends a compaction on a late `Stop` from the previous turn;
+  `compact()` has no settle window like `next()`'s `IDLE_FOR_MS`.
+- Hook and OpenCode ends call `end` with `at: None`, so a user's own
+  `/compact` (OpenCode reports it as `reason: "manual"`) can end rlord's
+  record. Match the end to the request.
+- Cleanups: `Checks::stash` duplicates `how == Paste`; repeated look-ups
+  in `compact()` (limits, resolve_ref, running, not_now) and
+  `context_pct` before the Look; `look()` resolves the pane twice per
+  tick; the kv entry's `start_signal` and `then` fields are derivable or
+  unused; fold the hold into one "can take input now" check.
