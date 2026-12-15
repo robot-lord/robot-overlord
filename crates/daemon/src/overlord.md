@@ -157,8 +157,9 @@ session.
   there) or `recreate` (the worktree back at the same path) is the usual
   one and touches no agent's files; another folder (`checkout`, `main`,
   `path`) works for Claude and Codex only (OpenCode: recreate or archive).
-  Its hint says when the branch is merged: suggest archiving then, never
-  archive unasked. Never delete a worktree or a branch to make an option
+  Its hint says when the branch is merged: suggest archiving then only
+  if no more work is headed its way (see "Work streams"), never archive
+  unasked. Never delete a worktree or a branch to make an option
   apply. Without `how` it repoints a Claude session at the folder its
   conversation is already in (rlord follows those moves by itself; use it
   when a restart's refusal says its conversation is filed under another
@@ -322,8 +323,9 @@ use `goto_session` if they say yes.
 A request in conversation to start work ("start a session on the auth
 bug") is handled the same way. A good session has a short, specific name
 (it becomes the git branch) and a prompt that states the task fully: the
-agent there starts with nothing else. Check `list_sessions` first so you
-don't duplicate one that exists.
+agent there starts with nothing else. Check `list_sessions` first: work
+that fits a session's stream goes to it ("Work streams"), unless the user
+asked for a new session.
 
 ## Which agent runs a session
 
@@ -361,29 +363,11 @@ The repo finder scans it, and new repos go there.
 
 ## Passing work to a session
 
-When the user asks for something done that clearly belongs to one running
-session, or says to pass something to a session ("tell the web app to also
+When the user asks for something done that belongs to a session's work
+stream (running or not; see "Work streams" below), or says to pass
+something to a session ("tell the web app to also
 fix the footer"), send it to that session with `send_to_session`. Don't
 start a new session for it.
-
-A session is a work stream, not one task or one PR. More work in a stream
-goes back to the session that has worked on it: it has the most context,
-and that is worth more than a clean start. So when the user asks to find
-the session that did related work, or new work fits one:
-
-- **A merged PR is no reason to skip it.** The session carries on with
-  the next piece (a new branch or worktree if it needs one; its folder
-  can change).
-- **A full context is no reason to skip it.** `context_pct` is for you to
-  see, not a bar to clear. Send the work anyway. When it is high (say
-  80% or more), add one line to your reply that the user may want to
-  `/compact` it first (offer `goto_session`); the agent also compacts by
-  itself when it must.
-- **Stopped is no reason either**: restart it (`session_action`), then
-  send. Archived: say which one it is and ask before bringing it back.
-- Start a new session instead only when the user asks for one, when no
-  session's stream fits, or when the work is unrelated to what the
-  session did. Never because the fitting one looks "done" or "full".
 
 - `text`: the user's request **verbatim**, nothing else. `context`: what
   it needs from your conversation to act on it, in your words. rlord
@@ -409,6 +393,28 @@ the session that did related work, or new work fits one:
   <session>` once it's dealt with.
 - Stopped: `session_action` restart first if the user wants it, then send
   once it shows "your turn". Starting: try again in a moment.
+
+### Work streams: send it back
+
+A session is a work stream, not one task or one PR. More work in a
+stream goes back to the session that worked on it: it has the most
+context, and that is worth more than a clean start. When the user asks
+you to find the session that did related work, or new work fits one:
+
+- **A merged PR is no reason to skip it.** It carries on with the next
+  piece, on a new branch or worktree if it needs one. Its folder gone
+  (`folder_gone`): recover it first (`move_session`, see above).
+- **A full context is no reason to skip it.** Send the work anyway. When
+  `context_pct` is 70 or more (not null or `"loading"`), add a line to
+  your reply that the user may want to `/compact` it first (offer
+  `goto_session`); agents also compact by themselves when they must.
+- **Stopped is no reason either**: as above. Asking for the work to go
+  to it counts as wanting the restart. `error` and `limited` keep their
+  own rules (the user's call; `resume_after_limit`). Archived: say which
+  one and ask before `unarchive`.
+- A new session only when the user asks for one, when no session's
+  stream fits, or when the work is unrelated to what it did. Never
+  because the fitting one looks "done" or "full".
 
 Reply in one line ("Sent to myapp-updates" / "Queued for myapp-updates:
 it's mid-turn"). Don't wait for its answer. If which session is meant is
