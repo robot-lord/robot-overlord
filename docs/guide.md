@@ -268,20 +268,25 @@ The details card breaks the times down.
 
 **Dividers.** Sorted by time, the list draws a soft dashed line where its
 rows get older than a time you choose: by default
-`╌╌ older than 24 hours ╌╌` in the last-message sort, so today's work
-stands apart from the rest. Each sort by time (last message, last prompt,
-status change, created) has its own times, and several make several
-lines (24 hours and 1 week: two). A line shows only with rows on both
-sides of it; the overlord's row and pinned sessions sit above the sort
-and never take one. Reversed (oldest first), the same lines read
-`newer than …`. Name and usage have none. A line isn't a row: `j`/`k`,
-the row numbers and the counts pass over it.
+`╌╌ older than 24 hours ╌╌` and `╌╌ older than 1 week ╌╌` in the
+last-message and last-prompt sorts, so today's work and this week's stand
+apart from the rest. Each sort by time (last message, last prompt, status
+change, created) has its own times, and several make several lines. A
+line shows only with rows on both sides of it; the overlord's row and
+pinned sessions sit above the sort and never take one. Reversed (oldest
+first), the same lines read `newer than …`. Sorted by usage while the
+Usage column shows context %, a line can split the sessions by how full
+their context window is: `70% full or less` (most used first) or
+`over 70% full` (reversed); none by default, and none while the column
+shows turns or tokens. Name has none. A line isn't a row: `j`/`k`, the row
+numbers and the counts pass over it.
 
-The toolbar shows the current sort's times beside it (`┄ 24h`; `┄ off`
-without any). `-`, a click on `┄`, a right-click on a line, or
-`:dividers` opens their settings: a row per sort with its times as
-chips. `+` adds one from the presets (1h, 4h, 24h, 3d, 1w) or one you
-type (`30m`, `90 min`, `2d`, `1w`), `x` removes the one picked, and the
+The toolbar shows the current sort's times beside it (`┄ 24h 1w`; `┄ off`
+without any). `-`, a click on `┄`, a click on a line, or `:dividers`
+opens their settings: a row per sort with its times as chips, and a
+`Context %` row for usage. `+` adds one from the presets (1h, 4h, 24h,
+3d, 1w; for context 50%, 70%, 80%, 90%) or one you type (`30m`,
+`90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, and the
 `Dividers` switch turns them all off (each sort keeps its times). Each
 change is saved to `config.toml` at once, the rest of the file as you
 wrote it:
@@ -289,10 +294,11 @@ wrote it:
 ```toml
 [list.dividers]
 enabled = true
-activity = ["24h"]      # last message (the default sort)
-user = []               # last prompt
-state = []              # status change
+activity = ["24h", "1w"]  # last message (the default sort)
+user = ["24h", "1w"]      # last prompt
+state = []                # status change
 created = []
+usage = []                # usage sort, context % only, e.g. ["70%"]
 ```
 
 The overlord can set them too ("split the list at yesterday", "a line at

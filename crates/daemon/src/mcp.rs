@@ -437,12 +437,12 @@ pub fn tools() -> Value {
                 "show": b("Take the user to the list (default true)"),
             }), &[]),
         tool("set_list_dividers",
-            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\"), drawn when the list is sorted by time (updated, user, state, created; not name or usage). Each of those sorts has its own thresholds; several make several lines. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
+            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
             json!({
-                "sort": {"type": "string", "enum": ["updated", "user", "state", "created"],
-                         "description": "Which sort's dividers `thresholds` sets (updated = last message, the default sort)"},
+                "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
+                         "description": "Which sort's dividers `thresholds` sets (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
                 "thresholds": {"type": "array", "items": {"type": "string"},
-                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; [] removes its dividers"},
+                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers"},
                 "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
             }), &[]),
         tool("find_repos",
@@ -2018,8 +2018,8 @@ mod tests {
     fn list_dividers_read_by_sort_name() {
         let db = rlord_core::db::Db::open_in_memory().unwrap();
         let d = crate::Daemon::new(db, Default::default());
-        let want = json!({"enabled": true, "updated": ["24h"], "user": [], "state": [],
-                          "created": []});
+        let want = json!({"enabled": true, "updated": ["24h", "1w"], "user": ["24h", "1w"],
+                          "state": [], "created": [], "usage": []});
         let v = call(&d, "set_list_dividers", &json!({})).unwrap();
         assert_eq!(v["list_dividers"], want);
         assert_eq!(crate::ui::dividers_view(&d.config().list.dividers), want);

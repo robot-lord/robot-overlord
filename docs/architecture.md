@@ -2159,14 +2159,20 @@ navigation bindings), `[list.dividers]` (the list's lines at a time back).
 ### List dividers (`core/src/dividers.rs`, `tui/src/dividers.rs`)
 
 Where the lines go is plain code over the rows the list shows
-(`dividers::place`): per threshold, the first gap where the sorted rows
-cross `now - threshold` (a row exactly at it is on the newer side), only
-with rows on both sides; rows outside the sort (the overlord's, pinned
-ones, any without a time) never take or split one; two in one gap show
-as the one that says more about the rows below. Only the sorts by time
-have them (`dividers::key`). The time per row is the one its sort orders
-by (`tui/src/dividers.rs` `sort_time`, the same as the time column), so
-the lines agree with the daemon's order.
+(`dividers::place`): per breakpoint, the first gap where the sorted rows
+cross it, only with rows on both sides; rows outside the sort (the
+overlord's, pinned ones, any without a value) never take or split one;
+two in one gap show as the one that says more about the rows below. A
+row's value is the one its sort orders by: for the sorts by time the
+time column's (`tui/src/dividers.rs` `sort_time`; a row is past
+`now - threshold` when strictly older), for usage its context %
+(past `70%` when at most that full), so the lines agree with the
+daemon's order. Usage lines are drawn only while the Usage column shows
+context % (`DividerConfig::active`); name has none (`dividers::key`).
+A breakpoint is a `Threshold` or a `Percent` (`Breakpoint`); each sort's
+list takes only its own kind. A label says what the rows below the line
+are: `older than 24 hours` (`newer than …` reversed), `70% full or less`
+(`over 70% full` reversed).
 
 A line is not a row: the row above it gets a one-line bottom margin and
 the line is painted into that gap after the table (as the overlord row's

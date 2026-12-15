@@ -398,9 +398,15 @@ impl App {
             }
             // The sort's dividers, when it is a sort by time: `┄ 24h`
             // (`┄ off` without any); a click opens their settings.
-            if rlord_core::dividers::key(self.sort).is_some() {
+            // (Usage: only while its column shows context %.)
+            let has_lines = match self.sort {
+                SortMode::Name => false,
+                SortMode::Usage => self.usage == UsageMetric::Context,
+                _ => true,
+            };
+            if has_lines {
                 let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));
-                let set = self.config.list.dividers.active(self.sort);
+                let set = self.config.list.dividers.active(self.sort, self.usage);
                 bar.push((Span::raw("  "), None));
                 bar.push((
                     Span::styled("┄ ", Style::default().fg(theme::divider())),

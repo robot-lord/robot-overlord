@@ -150,7 +150,7 @@ pub fn dividers(d: &Daemon, params: &Value) -> Result<Value> {
 /// `dividers` on the config file at `path`.
 fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Value> {
     use rlord_core::config::{Config, DividerEdit};
-    use rlord_core::dividers::Threshold;
+    use rlord_core::dividers::Breakpoint;
     let sort = match params.get("sort") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => {
@@ -158,28 +158,33 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         }
         Some(v) => bail!("sort must be a string, not {v}"),
     };
+    // (Read by the sort they're for: times, or percentages for usage.)
     let thresholds = match params.get("thresholds") {
         None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => Some(
-            a.iter()
-                .map(|v| match v {
-                    Value::String(s) => Threshold::parse(s).map_err(anyhow::Error::msg),
-                    other => bail!("a threshold is a string like \"24h\", not {other}"),
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
+        Some(Value::Array(a)) => {
+            let m = match sort {
+                None => bail!(
+                    "which sort's dividers? (sort: updated, user, state, created or usage)"
+                ),
+                Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
+                    "the {} sort has no dividers: the sorts by time do (updated, user, state, created), and usage (context %)",
+                    m.title()
+                ),
+                Some(m) => m,
+            };
+            Some(
+                a.iter()
+                    .map(|v| match v {
+                        Value::String(s) => Breakpoint::parse_for(m, s).map_err(anyhow::Error::msg),
+                        other => {
+                            bail!("a threshold is a string like \"24h\" or \"70%\", not {other}")
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )
+        }
         Some(v) => bail!("thresholds must be a list like [\"24h\", \"1w\"], not {v}"),
     };
-    if thresholds.is_some() {
-        match sort {
-            None => bail!("which sort's dividers? (sort: updated, user, state or created)"),
-            Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
-                "the {} sort has no dividers: only the sorts by time do (updated, user, state, created)",
-                m.title()
-            ),
-            Some(_) => {}
-        }
-    }
     let enabled = match params.get("enabled") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(b)) => Some(*b),
@@ -206,8 +211,8 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
 /// tools use (`updated` is the last-message sort).
 pub fn dividers_view(c: &rlord_core::dividers::DividerConfig) -> Value {
     let mut v = json!({"enabled": c.enabled});
-    for m in rlord_core::dividers::SORTS {
-        let list: Vec<String> = c.of(m).iter().map(ToString::to_string).collect();
+    for m in rlord_core::dividers::ROWS {
+        let list: Vec<String> = c.points(m).iter().map(ToString::to_string).collect();
         v[m.label()] = json!(list);
     }
     v
@@ -992,22 +997,22 @@ mod divider_tests {
         std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
         let mut rx = d.notify.subscribe();
         let read = dividers_at(&d, &json!({}), &path).unwrap();
-        assert_eq!(read["activity"], json!(["24h"]));
+        assert_eq!(read["activity"], json!(["24h", "1w"]));
         assert!(rx.try_recv().is_err(), "a read pushes nothing");
         let v = dividers_at(
             &d,
-            &json!({"sort": "updated", "thresholds": ["1w", "24h"]}),
+            &json!({"sort": "updated", "thresholds": ["3d", "24h"]}),
             &path,
         )
         .unwrap();
-        assert_eq!(v["activity"], json!(["24h", "1w"]));
+        assert_eq!(v["activity"], json!(["24h", "3d"]));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("theme = \"nord\" # mine\n"), "{text}");
         assert_eq!(d.config().list.dividers.activity.len(), 2);
         let push: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(push["notify"], "ui");
         assert_eq!(push["cmd"]["cmd"], "list_dividers");
-        assert_eq!(push["cmd"]["dividers"]["activity"], json!(["24h", "1w"]));
+        assert_eq!(push["cmd"]["dividers"]["activity"], json!(["24h", "3d"]));
         // Off, then another sort by any of its names.
         dividers_at(&d, &json!({"enabled": false}), &path).unwrap();
         assert!(!d.config().list.dividers.enabled);
@@ -1017,17 +1022,21 @@ mod divider_tests {
             &path,
         )
         .unwrap();
+        // Usage: percentages.
+        dividers_at(&d, &json!({"sort": "usage", "thresholds": ["70%"]}), &path).unwrap();
         let view = dividers_view(&d.config().list.dividers);
         assert_eq!(
             view,
-            json!({"enabled": false, "updated": ["24h", "1w"], "user": ["4h"],
-                   "state": [], "created": []})
+            json!({"enabled": false, "updated": ["24h", "3d"], "user": ["4h"],
+                   "state": [], "created": [], "usage": ["70%"]})
         );
         // Refused, nothing written: a sort without dividers, a bad time, no sort.
         let before = std::fs::read_to_string(&path).unwrap();
         for bad in [
             json!({"sort": "name", "thresholds": ["1h"]}),
             json!({"sort": "updated", "thresholds": ["soon"]}),
+            json!({"sort": "usage", "thresholds": ["24h"]}),
+            json!({"sort": "updated", "thresholds": ["70%"]}),
             json!({"thresholds": ["1h"]}),
             json!({"sort": "nope", "thresholds": ["1h"]}),
             json!({"enabled": "yes"}),

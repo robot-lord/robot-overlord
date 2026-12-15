@@ -1060,12 +1060,12 @@ impl Config {
     }
 }
 
-/// A change to `[list.dividers]`: a time sort's breakpoints (all of them,
+/// A change to `[list.dividers]`: a sort's breakpoints (all of them,
 /// replaced), the on/off switch, or both.
 #[derive(Debug, Clone, Default)]
 pub struct DividerEdit {
     pub sort: Option<crate::db::SortMode>,
-    pub thresholds: Option<Vec<crate::dividers::Threshold>>,
+    pub thresholds: Option<Vec<crate::dividers::Breakpoint>>,
     pub enabled: Option<bool>,
 }
 
@@ -1108,14 +1108,13 @@ fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::divider
         let sort = edit.sort.context("which sort's dividers?")?;
         let key = crate::dividers::key(sort)
             .with_context(|| format!("the {} sort has no dividers", sort.title()))?;
-        let mut list = list.clone();
-        crate::dividers::normalize(&mut list);
+        want.set_points(sort, list.clone())
+            .map_err(anyhow::Error::msg)?;
         let mut arr = toml_edit::Array::new();
-        for t in &list {
+        for t in want.points(sort) {
             arr.push(t.to_string());
         }
         set_value_in(table, key, toml_edit::Value::Array(arr));
-        *want.of_mut(sort).expect("a time sort") = list;
     }
     let out = doc.to_string();
     let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
@@ -1416,15 +1415,17 @@ resume_message = "continue"
 
 # The session list's dividers: a dashed line where its rows get older than
 # a time, for the sorts by time ("older than 24 hours"). Times like "30m",
-# "4h", "24h", "3d", "1w"; several per sort make several lines. In the list,
-# `-` (or a right-click on a line) opens their settings; the overlord can
-# set them too.
+# "4h", "24h", "3d", "1w"; several per sort make several lines, each shown
+# only with rows on both sides of it. In the list, `-` (or a click on a
+# line) opens their settings; the overlord can set them too.
 [list.dividers]
 enabled = true
-activity = ["24h"]      # sorted by last message (the default sort)
-user = []               # by last prompt
-state = []              # by status change
-created = []            # by when it was created
+activity = ["24h", "1w"]  # sorted by last message (the default sort)
+user = ["24h", "1w"]      # by last prompt
+state = []                # by status change
+created = []              # by when it was created
+usage = []                # by usage, while the Usage column shows context %:
+                          # how full, e.g. ["70%"] ("70% full or less")
 "##;
 
 #[cfg(test)]
@@ -1552,11 +1553,17 @@ mod tests {
     #[test]
     fn dividers_are_saved_keeping_the_file() {
         use crate::db::SortMode;
-        use crate::dividers::Threshold;
+        use crate::dividers::{Breakpoint, Threshold};
         let t = |s: &str| Threshold::parse(s).unwrap();
         let edit = |sort: Option<SortMode>, list: &[&str], enabled| DividerEdit {
             sort,
-            thresholds: sort.map(|_| list.iter().map(|s| t(s)).collect()),
+            thresholds: sort.map(|m| {
+                list.iter()
+                    .map(|s| {
+                        Breakpoint::parse_for(m, s).unwrap_or_else(|_| Breakpoint::Age(t("1h")))
+                    })
+                    .collect()
+            }),
             enabled,
         };
         // A file without the section: it is added, nothing else moves, and
@@ -1596,7 +1603,7 @@ mod tests {
         // A sort with no dividers, or thresholds without a sort: refused.
         assert!(dividers_in("", &edit(Some(SortMode::Name), &["1h"], None)).is_err());
         let no_sort = DividerEdit {
-            thresholds: Some(vec![t("1h")]),
+            thresholds: Some(vec![Breakpoint::Age(t("1h"))]),
             ..Default::default()
         };
         assert!(dividers_in("", &no_sort).is_err());
@@ -1611,6 +1618,17 @@ mod tests {
             Config::set_dividers_at(&path, &edit(Some(SortMode::State), &["30m"], None)).unwrap();
         assert_eq!(Config::load_at(&path).unwrap().list.dividers, got);
         assert_eq!(got.state, [t("30m")]);
+        // Usage takes percentages; a time there is refused.
+        let (out, c) =
+            dividers_in("", &edit(Some(SortMode::Usage), &["80%", "70%"], None)).unwrap();
+        assert!(out.contains("usage = [\"70%\", \"80%\"]"), "{out}");
+        assert_eq!(c.usage.len(), 2);
+        let bad = DividerEdit {
+            sort: Some(SortMode::Usage),
+            thresholds: Some(vec![Breakpoint::Age(t("1h"))]),
+            enabled: None,
+        };
+        assert!(dividers_in("", &bad).is_err());
     }
 
     #[test]

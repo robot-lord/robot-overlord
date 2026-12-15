@@ -1,6 +1,6 @@
 //! List dividers in the TUI: where the dashed lines go in the session
-//! list, and their settings dialog (`-`, a right-click on a line, the
-//! toolbar's `┄ 24h`, `:dividers`).
+//! list, and their settings dialog (`-`, a click on a line, the toolbar's
+//! `┄ 24h 1w`, `:dividers`).
 //!
 //! The lines aren't rows: the row above one gets a one-line bottom margin
 //! and the line is painted into it (`App::draw_list`), so moving, numbers
@@ -12,14 +12,15 @@
 
 use super::*;
 use ratatui::widgets::Clear;
-use rlord_core::dividers::{self, DividerConfig, Placed, Threshold, PRESETS, SORTS};
+use rlord_core::dividers::{self, Breakpoint, DividerConfig, Placed, ROWS};
 
 /// What a click on a divider, the toolbar's element or the dialog does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Click {
-    /// Open the dialog (the toolbar's `┄ 24h`).
+    /// Open the dialog (the toolbar's `┄ 24h 1w`).
     Open,
-    /// A divider line in the list: a right-click opens the dialog.
+    /// A divider line in the list: a click (either button) opens the
+    /// dialog.
     Line,
     /// The on/off switch.
     Switch,
@@ -46,7 +47,8 @@ pub(crate) struct Adding {
 pub(crate) struct DividerDialog {
     /// `[list.dividers]` as last saved.
     pub cfg: DividerConfig,
-    /// 0: the switch; 1..=4: `SORTS[row - 1]`.
+    /// 0: the switch; 1..=5: `ROWS[row - 1]` (the sorts by time, then
+    /// usage).
     pub row: usize,
     /// On a sort's row: the focused chip, or (its count) "+ add".
     pub col: usize,
@@ -63,14 +65,14 @@ pub(crate) enum Change {
     Close,
     Enabled(bool),
     /// A sort's whole list, as it should be.
-    Set(SortMode, Vec<Threshold>),
+    Set(SortMode, Vec<Breakpoint>),
 }
 
 impl DividerDialog {
     pub(crate) fn new(cfg: DividerConfig, current: SortMode) -> Self {
         // On the list's sort when it has dividers, else the first.
-        let row = SORTS.iter().position(|m| *m == current).unwrap_or(0) + 1;
-        let col = cfg.of(SORTS[row - 1]).len();
+        let row = ROWS.iter().position(|m| *m == current).unwrap_or(0) + 1;
+        let col = cfg.points(ROWS[row - 1]).len();
         DividerDialog {
             cfg,
             row,
@@ -83,15 +85,21 @@ impl DividerDialog {
 
     /// The sort of the focused row (None on the switch).
     pub(crate) fn sort(&self) -> Option<SortMode> {
-        self.row.checked_sub(1).map(|i| SORTS[i])
+        self.row.checked_sub(1).map(|i| ROWS[i])
     }
 
-    fn list(&self) -> &[Threshold] {
-        self.sort().map_or(&[], |m| self.cfg.of(m))
+    fn list(&self) -> Vec<Breakpoint> {
+        self.sort().map_or(Vec::new(), |m| self.cfg.points(m))
+    }
+
+    /// `s` as a breakpoint of the focused sort.
+    fn parse(&self, s: &str) -> Result<Breakpoint, String> {
+        let sort = self.sort().ok_or("pick a sort first")?;
+        Breakpoint::parse_for(sort, s)
     }
 
     fn focus(&mut self, row: usize) {
-        self.row = row.min(SORTS.len());
+        self.row = row.min(ROWS.len());
         self.col = self.list().len();
         self.adding = None;
     }
@@ -99,18 +107,31 @@ impl DividerDialog {
     /// The presets the add line offers for the focused sort: those it
     /// doesn't have yet.
     pub(crate) fn presets(&self) -> Vec<&'static str> {
-        let have: Vec<i64> = self.list().iter().map(Threshold::millis).collect();
-        PRESETS
+        let Some(sort) = self.sort() else {
+            return Vec::new();
+        };
+        let have = self.list();
+        dividers::presets(sort)
             .iter()
             .copied()
-            .filter(|p| !have.contains(&Threshold::parse(p).expect("preset").millis()))
+            .filter(|p| {
+                let b = self.parse(p).expect("preset");
+                // (The same line written another way counts: 1d is 24h.)
+                let mut both = vec![b.clone()];
+                both.extend(have.iter().cloned());
+                dividers::normalize(&mut both);
+                both.len() > have.len()
+            })
             .collect()
     }
 
     fn start_adding(&mut self) {
         let presets = self.presets();
-        // 24h when it's free: the usual first line.
-        let preset = presets.iter().position(|p| *p == "24h").unwrap_or(0);
+        // 24h (or 70%) when it's free: the usual first line.
+        let preset = presets
+            .iter()
+            .position(|p| *p == "24h" || *p == "70%")
+            .unwrap_or(0);
         self.adding = Some(Adding {
             preset,
             text: String::new(),
@@ -118,11 +139,11 @@ impl DividerDialog {
     }
 
     /// The focused sort's list with `t` added.
-    fn with(&self, t: Threshold) -> Change {
+    fn with(&self, t: Breakpoint) -> Change {
         let Some(sort) = self.sort() else {
             return Change::None;
         };
-        let mut list = self.list().to_vec();
+        let mut list = self.list();
         list.push(t);
         dividers::normalize(&mut list);
         Change::Set(sort, list)
@@ -132,7 +153,7 @@ impl DividerDialog {
         let Some(sort) = self.sort() else {
             return Change::None;
         };
-        let mut list = self.list().to_vec();
+        let mut list = self.list();
         if i >= list.len() {
             return Change::None;
         }
@@ -147,14 +168,14 @@ impl DividerDialog {
         };
         let t = if a.text.trim().is_empty() {
             match self.presets().get(a.preset) {
-                Some(p) => Threshold::parse(p).expect("preset"),
+                Some(p) => self.parse(p).expect("preset"),
                 None => {
-                    self.error = Some("type a time: every preset is set".into());
+                    self.error = Some("type one: every preset is set".into());
                     return Change::None;
                 }
             }
         } else {
-            match Threshold::parse(&a.text) {
+            match self.parse(&a.text) {
                 Ok(t) => t,
                 Err(e) => {
                     self.error = Some(e);
@@ -162,7 +183,11 @@ impl DividerDialog {
                 }
             }
         };
-        if self.list().iter().any(|o| o.millis() == t.millis()) {
+        let mut both = self.list();
+        let had = both.len();
+        both.push(t.clone());
+        dividers::normalize(&mut both);
+        if both.len() == had {
             self.error = Some(format!("{t} is set already"));
             return Change::None;
         }
@@ -176,8 +201,8 @@ impl DividerDialog {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         self.error = None;
         // The add line takes typing first.
+        let n = self.presets().len().max(1);
         if let Some(a) = &mut self.adding {
-            let n = PRESETS.len().max(1);
             match k.code {
                 KeyCode::Esc => self.adding = None,
                 KeyCode::Enter => return self.add(),
@@ -193,7 +218,7 @@ impl DividerDialog {
                 // (A time is short: twelve characters hold "90 minutes".)
                 KeyCode::Char(c)
                     if !ctrl
-                        && (c.is_ascii_alphanumeric() || c == ' ')
+                        && (c.is_ascii_alphanumeric() || c == ' ' || c == '%')
                         && a.text.chars().count() < 12 =>
                 {
                     a.text.push(c)
@@ -206,7 +231,7 @@ impl DividerDialog {
             }
             return Change::None;
         }
-        let rows = SORTS.len() + 1;
+        let rows = ROWS.len() + 1;
         let len = self.list().len();
         match k.code {
             KeyCode::Esc => return Change::Close,
@@ -281,7 +306,7 @@ impl DividerDialog {
             }
             Click::Preset(i) => match self.presets().get(i) {
                 Some(p) => {
-                    let t = Threshold::parse(p).expect("preset");
+                    let t = self.parse(p).expect("preset");
                     self.adding = None;
                     self.with(t)
                 }
@@ -364,25 +389,30 @@ impl Built {
 }
 
 impl App {
-    /// Where the list's dividers go now: the time sorts' breakpoints over
-    /// the rows shown (the overlord's and pinned rows sit above the sort).
+    /// Where the list's dividers go now: the sort's breakpoints over the
+    /// rows shown (the overlord's and pinned rows sit above the sort).
+    /// Usage has them only while its column shows context %.
     pub(crate) fn placed_dividers(&self) -> Vec<Placed> {
-        let th = self.config.list.dividers.active(self.sort);
-        if th.is_empty() {
+        let points = self.config.list.dividers.active(self.sort, self.usage);
+        if points.is_empty() {
             return Vec::new();
         }
-        let times: Vec<Option<i64>> = self
+        let values: Vec<Option<i64>> = self
             .sessions
             .iter()
             .map(|s| {
                 if is_overlord_role(s) || s["pinned"].as_bool().unwrap_or(false) {
                     None
+                } else if self.sort == SortMode::Usage {
+                    Usage::from_json(&s["usage"])
+                        .and_then(|u| u.context_pct())
+                        .map(|p| p as i64)
                 } else {
                     sort_time(s, self.sort)
                 }
             })
             .collect();
-        dividers::place(&times, rlord_core::types::now_ms(), th, self.reverse)
+        dividers::place(&values, rlord_core::types::now_ms(), &points, self.reverse)
     }
 
     /// A divider line in the list, `width` wide from the list's left
@@ -395,12 +425,12 @@ impl App {
         let rest = usize::from(width).saturating_sub(lead + label.chars().count());
         Line::from(vec![
             Span::styled("╌".repeat(lead), dash),
-            Span::styled(label, theme::muted()),
+            Span::styled(label, dash),
             Span::styled("╌".repeat(rest), dash),
         ])
     }
 
-    /// `-`, a right-click on a divider, the toolbar's `┄`, `:dividers`.
+    /// `-`, a click on a divider, the toolbar's `┄`, `:dividers`.
     pub(crate) fn open_dividers(&mut self) {
         self.mode = Mode::Dividers(Box::new(DividerDialog::new(
             self.config.list.dividers.clone(),
@@ -421,8 +451,8 @@ impl App {
     pub(crate) fn click_dividers(&mut self, c: Click, right: bool) {
         match c {
             Click::Open if !right => self.open_dividers(),
-            Click::Line if right => self.open_dividers(),
-            Click::Open | Click::Line => {}
+            Click::Line => self.open_dividers(),
+            Click::Open => {}
             c => match std::mem::replace(&mut self.mode, Mode::Normal) {
                 Mode::Dividers(mut d) => {
                     let ch = d.click(c);
@@ -517,16 +547,21 @@ impl App {
             (choice(!on, "off"), Some(Click::Switch)),
         ]);
         b.text(Line::from(""));
-        // One row per time sort: its thresholds as chips, then "+ add".
-        for (i, m) in SORTS.iter().enumerate() {
+        // One row per sort: its breakpoints as chips, then "+ add". Usage
+        // last, a line apart (another kind: how full, not how old).
+        for (i, m) in ROWS.iter().enumerate() {
             let row = i + 1;
             let focused = d.row == row;
+            if *m == SortMode::Usage {
+                b.text(Line::from(""));
+            }
             let mut spans = vec![(bar(focused), None)];
             let name = match m {
                 SortMode::Activity => "Last message",
                 SortMode::User => "Last prompt",
                 SortMode::State => "Status change",
-                _ => "Created",
+                SortMode::Created => "Created",
+                _ => "Context %",
             };
             // (The list's sort: its name, then ⇅, as the toolbar has it.)
             if *m == d.current {
@@ -546,7 +581,7 @@ impl App {
             } else {
                 spans.push((label(focused, name, !on), Some(Click::Row(row))));
             }
-            let list = d.cfg.of(*m);
+            let list = d.cfg.points(*m);
             for (j, t) in list.iter().enumerate() {
                 let sel = focused && d.col == j && d.adding.is_none();
                 let chip = if sel {
@@ -575,6 +610,12 @@ impl App {
                 ),
                 Some(Click::Add(row)),
             ));
+            if *m == SortMode::Usage && room >= 56 {
+                spans.push((
+                    Span::styled("  usage sort, context % only", theme::faint()),
+                    None,
+                ));
+            }
             b.line(spans);
             // The add line, under its sort.
             if focused {
@@ -700,6 +741,7 @@ impl App {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use rlord_core::dividers::{Threshold, SORTS};
 
     const H: i64 = 3_600_000;
 
@@ -799,8 +841,11 @@ mod tests {
     }
 
     fn set(app: &mut App, sort: SortMode, list: &[&str]) {
-        *app.config.list.dividers.of_mut(sort).unwrap() =
-            list.iter().map(|s| Threshold::parse(s).unwrap()).collect();
+        let list = list
+            .iter()
+            .map(|s| Breakpoint::parse_for(sort, s).unwrap())
+            .collect();
+        app.config.list.dividers.set_points(sort, list).unwrap();
     }
 
     fn dialog(app: &App) -> &DividerDialog {
@@ -810,8 +855,9 @@ mod tests {
         }
     }
 
-    /// The default: last message, a line at 24 hours, in the gap between
-    /// the rows, not a row of its own. Moving, row numbers and the count
+    /// The default: last message, lines at 24 hours and a week (only the
+    /// first has rows past it here), in the gap between the rows, not a
+    /// row of its own. Moving, row numbers and the count
     /// pass over it; the mouse finds the rows under it where they are.
     #[test]
     fn a_divider_sits_between_rows_and_is_no_row() {
@@ -834,12 +880,19 @@ mod tests {
         assert_eq!(app.table.selected(), Some(4));
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.table.selected(), Some(3));
-        // A left click on the line does nothing; a right-click opens the
-        // settings.
+        // A click on the line, either button, opens the settings.
         click(&mut app, (lx, ly), false);
-        assert!(matches!(app.mode, Mode::Normal));
+        assert!(matches!(app.mode, Mode::Dividers(_)));
+        app.mode = Mode::Normal;
+        drawn(&mut app);
         click(&mut app, (lx, ly), true);
         assert!(matches!(app.mode, Mode::Dividers(_)));
+        // Rows past a week: its line too, under the 24-hour one.
+        let mut app = timed(&[1, 30, 200]);
+        assert_eq!(
+            lines(&drawn(&mut app)),
+            ["older than 24 hours", "older than 1 week"]
+        );
     }
 
     /// Each sort by time has its own times; name and usage have none.
@@ -847,7 +900,9 @@ mod tests {
     fn each_time_sort_draws_its_own() {
         for sort in SORTS {
             let mut app = timed(&[1, 30]);
-            set(&mut app, SortMode::Activity, &[]);
+            for m in SORTS {
+                set(&mut app, m, &[]);
+            }
             set(&mut app, sort, &["1d"]);
             app.sort = sort;
             assert_eq!(lines(&drawn(&mut app)), ["older than 1 day"], "{sort:?}");
@@ -856,7 +911,10 @@ mod tests {
                 assert!(lines(&drawn(&mut app)).is_empty(), "{other:?}");
             }
         }
+        // Last prompt has lines by default too.
         let mut app = timed(&[1, 30]);
+        app.sort = SortMode::User;
+        assert_eq!(lines(&drawn(&mut app)), ["older than 24 hours"]);
         for sort in [SortMode::Name, SortMode::Usage] {
             app.sort = sort;
             assert!(lines(&drawn(&mut app)).is_empty(), "{sort:?}");
@@ -865,7 +923,35 @@ mod tests {
         app.sort = SortMode::Activity;
         app.config.list.dividers.enabled = false;
         assert!(lines(&drawn(&mut app)).is_empty());
-        assert_eq!(app.config.list.dividers.activity.len(), 1);
+        assert_eq!(app.config.list.dividers.activity.len(), 2);
+    }
+
+    /// Sorted by usage, a line where rows get less full than a context %:
+    /// only while the Usage column shows context (off by default).
+    #[test]
+    fn the_usage_sort_splits_by_context() {
+        let mut app = timed(&[1, 2, 3]);
+        // Fullest first, as the daemon sorts them (200k window).
+        for (s, ctx) in app.sessions[2..].iter_mut().zip([180_000, 150_000, 40_000]) {
+            s["usage"] = json!({"turns": 3, "tokens": 9, "context": ctx, "window": 200_000});
+        }
+        app.sort = SortMode::Usage;
+        app.usage = UsageMetric::Context;
+        assert!(lines(&drawn(&mut app)).is_empty(), "off by default");
+        set(&mut app, SortMode::Usage, &["70%"]);
+        let rows = drawn(&mut app);
+        assert_eq!(lines(&rows), ["70% full or less"]);
+        assert_eq!(at(&rows, "70% full or less").1 + 1, at(&rows, "sess-2").1);
+        assert!(find(&rows, "┄ 70%").is_some());
+        // Least used first: said for the fuller rows below.
+        app.sessions[2..].reverse();
+        app.reverse = true;
+        assert_eq!(lines(&drawn(&mut app)), ["over 70% full"]);
+        // Turns or tokens in the column: no line, nothing in the toolbar.
+        app.usage = UsageMetric::Turns;
+        let rows = drawn(&mut app);
+        assert!(lines(&rows).is_empty());
+        assert!(find(&rows, "┄").is_none());
     }
 
     #[test]
@@ -933,13 +1019,13 @@ mod tests {
         assert!(matches!(app.mode, Mode::Normal));
         // The toolbar shows the sort's times, and opens it.
         let rows = drawn(&mut app);
-        let (x, y) = at(&rows, "┄ 24h");
+        let (x, y) = at(&rows, "┄ 24h 1w");
         click(&mut app, (x + 2, y), false);
         assert!(matches!(app.mode, Mode::Dividers(_)));
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
         // On a sort with none, it says so; by name, nothing to show.
-        app.sort = SortMode::User;
+        app.sort = SortMode::State;
         assert!(find(&drawn(&mut app), "┄ off").is_some());
         app.sort = SortMode::Name;
         assert!(find(&drawn(&mut app), "┄").is_none());
@@ -964,17 +1050,17 @@ mod tests {
     fn the_dialog_saves_each_change_by_key() {
         let mut app = timed(&[1, 30]);
         let saved = json!({"enabled": true, "activity": ["1h", "24h"], "user": [],
-                           "state": [], "created": []});
+                           "state": [], "created": [], "usage": []});
         app.rpc.answers.insert("list.dividers".into(), saved);
         app.open_dividers();
-        // + opens the presets (24h is set: the first free one, 1h), enter
-        // adds it.
+        // + opens the presets (24h and 1w are set: the first free one,
+        // 1h), enter adds it.
         press(&mut app, KeyCode::Char('+'));
-        assert_eq!(dialog(&app).presets(), ["1h", "4h", "3d", "1w"]);
+        assert_eq!(dialog(&app).presets(), ["1h", "4h", "3d"]);
         press(&mut app, KeyCode::Enter);
         assert_eq!(
             calls(&app).last().unwrap(),
-            &json!({"sort": "updated", "thresholds": ["1h", "24h"]})
+            &json!({"sort": "updated", "thresholds": ["1h", "24h", "1w"]})
         );
         assert_eq!(app.config.list.dividers.activity.len(), 2);
         // A typed time, refused: said, nothing sent.
@@ -1044,7 +1130,7 @@ mod tests {
         click(&mut app, (x + 1, y), false);
         assert_eq!(
             calls(&app).last().unwrap(),
-            &json!({"sort": "user", "thresholds": ["4h"]})
+            &json!({"sort": "user", "thresholds": ["4h", "24h", "1w"]})
         );
         assert_eq!(app.config.list.dividers.user.len(), 1);
         // The chip's × removes it.
@@ -1054,6 +1140,16 @@ mod tests {
         assert_eq!(
             calls(&app).last().unwrap(),
             &json!({"sort": "user", "thresholds": []})
+        );
+        // Usage's row takes percentages.
+        let rows = drawn(&mut app);
+        let (_, y) = at(&rows, "Context %");
+        click(&mut app, (x_in(&rows, y, "+ add"), y), false);
+        let rows = drawn(&mut app);
+        click(&mut app, at(&rows, " 70% "), false);
+        assert_eq!(
+            calls(&app).last().unwrap(),
+            &json!({"sort": "usage", "thresholds": ["70%"]})
         );
         // The switch.
         let rows = drawn(&mut app);
@@ -1091,6 +1187,7 @@ mod tests {
             "Last prompt",
             "Status change",
             "Created",
+            "Context %",
             "or type 9▏",
             "esc",
         ] {

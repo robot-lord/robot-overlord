@@ -22,10 +22,11 @@
 //! an agent session's bar shot, then taken out again (`UPDATE_OFF`).
 //! Then the list's dividers: four sessions aged past 24 hours (one past a
 //! week; `AGED`, moved back by `age_sql` and forward again before the next
-//! theme), the list with
-//! its default line at 24 hours (the toolbar's `┄ 24h` beside the sort),
-//! their dialog (`-`), its add line on the `1w` preset, and the list again
-//! with both lines once it's added.
+//! theme), the list with its default lines at 24 hours and a week (the
+//! toolbar's `┄ 24h 1w` beside the sort), their dialog (`-`), its add line
+//! on the `3d` preset, the list with its three lines once it's added, and
+//! the usage sort by context % with a line at 50% (the Usage column put
+//! back to its default after).
 //! The PNGs and `index.html` (images inline, dark and light side by side)
 //! land in the output folder (default `target/ui-shots`).
 
@@ -66,7 +67,7 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 13] = [
+const VIEWS: [(&str, &str); 14] = [
     ("list", "Session list"),
     ("session", "Agent session: Claude Code, iris bar"),
     ("session-codex", "Agent session: Codex, teal bar"),
@@ -81,11 +82,18 @@ const VIEWS: [(&str, &str); 13] = [
     ("update-session", "Update notice: an agent session's bar"),
     (
         "dividers-list",
-        "List dividers: the line at 24 hours (and ┄ 24h by the sort)",
+        "List dividers: the default lines at 24 hours and 1 week (┄ 24h 1w by the sort)",
     ),
     ("dividers-dialog", "List dividers: their dialog (-)"),
     ("dividers-add", "List dividers: adding one from the presets"),
-    ("dividers-two", "List dividers: 24 hours and 1 week"),
+    (
+        "dividers-more",
+        "List dividers: 24 hours, 3 days and 1 week",
+    ),
+    (
+        "dividers-usage",
+        "List dividers: sorted by usage, context %, a line at 50%",
+    ),
 ];
 
 /// Some sessions moved further back for the dividers' shots, so the list
@@ -421,10 +429,14 @@ fn update_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     )
 }
 
-/// The list's dividers: the list (its line at 24 hours, `┄ 24h` in the
-/// toolbar), their dialog (`-`), the add line (`+`, then `→` three times:
-/// past 1h, 4h and 3d to 1w), and, added and closed, the list with both
-/// lines.
+/// The list's dividers: the list (its lines at 24 hours and a week,
+/// `┄ 24h 1w` in the toolbar), their dialog (`-`), the add line (`+`, then
+/// `→` twice: past 1h and 4h to 3d), and, added and closed, the list with
+/// three lines. Then sorted by usage with the column on context % (both
+/// through the launcher), the dialog opens on its `Context %` row: `+`,
+/// `←` from 70% to 50%, added and closed, shot; and the column's measure
+/// forgotten again (`:usage default`: it is kept across restarts, and the
+/// next theme's shots show turns).
 fn dividers_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     let o = out.display();
     let n = t.name;
@@ -437,7 +449,7 @@ fn dividers_tape(demo: &Path, out: &Path, t: &Theme) -> String {
          Sleep 1s\n\
          Type \"+\"\n\
          Sleep 0.5s\n\
-         Right 3\n\
+         Right 2\n\
          Sleep 1s\n\
          Screenshot \"{o}/dividers-add-{n}.png\"\n\
          Sleep 1s\n\
@@ -445,7 +457,37 @@ fn dividers_tape(demo: &Path, out: &Path, t: &Theme) -> String {
          Sleep 1s\n\
          Escape\n\
          Sleep 1.5s\n\
-         Screenshot \"{o}/dividers-two-{n}.png\"\n\
+         Screenshot \"{o}/dividers-more-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"sort usage\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage context\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \"-\"\n\
+         Sleep 1s\n\
+         Type \"+\"\n\
+         Sleep 0.5s\n\
+         Left\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/dividers-usage-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage default\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
          Sleep 1s\n",
         tape_head(demo, t)
     )
@@ -534,11 +576,17 @@ mod tests {
             "dividers-list",
             "dividers-dialog",
             "dividers-add",
-            "dividers-two",
+            "dividers-more",
+            "dividers-usage",
         ]
         .map(|s| v.find(&format!("{s}-dark.png")).unwrap());
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{v}");
-        assert!(v.contains("Type \"-\"") && v.contains("Right 3"));
+        assert!(v.contains("Type \"-\"") && v.contains("Right 2"));
+        // The Usage column's measure is forgotten after its shot.
+        assert!(
+            v.find("dividers-usage-dark.png") < v.find("Type \"usage default\""),
+            "{v}"
+        );
         // Aged and put back by the same amounts.
         let (back, fwd) = (age_sql(-1), age_sql(1));
         assert!(

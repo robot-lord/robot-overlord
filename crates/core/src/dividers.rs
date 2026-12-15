@@ -1,16 +1,20 @@
 //! List dividers: a dashed line in the session list where its rows get
-//! older than a time (`[list.dividers]` in config.toml).
+//! older than a time, or (sorted by usage, context %) less full than a
+//! percentage (`[list.dividers]` in config.toml).
 //!
-//! Only the time sorts have them (last message, last prompt, status change,
+//! The sorts by time have them (last message, last prompt, status change,
 //! created): their rows run newest first (or oldest first, reversed), so
-//! "24 hours ago" falls between two rows. This module is the plain logic:
-//! the durations (`Threshold`), the config section (`DividerConfig`), and
-//! where the lines go in a sorted list (`place`). The TUI draws them; the
-//! daemon's `list.dividers` saves them.
+//! "24 hours ago" falls between two rows. So does the usage sort while the
+//! Usage column shows context %: its rows run fullest first. Name has none.
+//! This module is the plain logic: the breakpoints (`Threshold`,
+//! `Percent`), the config section (`DividerConfig`), and where the lines go
+//! in a sorted list (`place`). The TUI draws them; the daemon's
+//! `list.dividers` saves them.
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::SortMode;
+use crate::usage::UsageMetric;
 
 /// One breakpoint: a duration back from now, as the user wrote it in the
 /// short form (`30m`, `4h`, `24h`, `3d`, `1w`).
@@ -131,12 +135,94 @@ impl From<Threshold> for String {
     }
 }
 
-/// Shortest first, one per length (`24h` and `1d` are the same line: the
+/// A breakpoint of the usage sort: how full the context window is, as
+/// config.toml has it (`70%`). Only drawn while the Usage column shows
+/// context %.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Percent(u8);
+
+impl Percent {
+    /// `70%`, also `70` or `70 %`: 1 to 99.
+    pub fn parse(s: &str) -> Result<Percent, String> {
+        let t = s.trim();
+        let n = t.strip_suffix('%').unwrap_or(t).trim();
+        let bad = || format!("\"{t}\" isn't a percentage: write it like 70%");
+        let n: u8 = n.parse().map_err(|_| bad())?;
+        if !(1..=99).contains(&n) {
+            return Err(format!("\"{t}\": a percentage from 1% to 99%"));
+        }
+        Ok(Percent(n))
+    }
+
+    pub fn value(self) -> u8 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Percent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}%", self.0)
+    }
+}
+
+impl TryFrom<String> for Percent {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        Percent::parse(&s)
+    }
+}
+
+impl From<Percent> for String {
+    fn from(p: Percent) -> String {
+        p.to_string()
+    }
+}
+
+/// One line's breakpoint, whichever sort it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Breakpoint {
+    /// A time back from now (the sorts by time).
+    Age(Threshold),
+    /// How full the context window is (the usage sort, context %).
+    Full(Percent),
+}
+
+impl Breakpoint {
+    /// `s` as a breakpoint of `sort`: a time for the sorts by time, a
+    /// percentage for usage.
+    pub fn parse_for(sort: SortMode, s: &str) -> Result<Breakpoint, String> {
+        match sort {
+            SortMode::Usage => Percent::parse(s).map(Breakpoint::Full),
+            SortMode::Name => Err("the name sort has no dividers".into()),
+            _ => Threshold::parse(s).map(Breakpoint::Age),
+        }
+    }
+
+    /// Smallest first: how far back, or how full.
+    fn order(&self) -> i64 {
+        match self {
+            Breakpoint::Age(t) => t.millis(),
+            Breakpoint::Full(p) => i64::from(p.0),
+        }
+    }
+}
+
+impl std::fmt::Display for Breakpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Breakpoint::Age(t) => t.fmt(f),
+            Breakpoint::Full(p) => p.fmt(f),
+        }
+    }
+}
+
+/// Smallest first, one per value (`24h` and `1d` are the same line: the
 /// first written stays).
-pub fn normalize(list: &mut Vec<Threshold>) {
+pub fn normalize(list: &mut Vec<Breakpoint>) {
     let mut seen = std::collections::HashSet::new();
-    list.retain(|t| seen.insert(t.millis()));
-    list.sort_by_key(Threshold::millis);
+    list.retain(|b| seen.insert(b.order()));
+    list.sort_by_key(Breakpoint::order);
 }
 
 /// `[list]`: how the session list looks beyond its columns.
@@ -146,8 +232,8 @@ pub struct ListConfig {
     pub dividers: DividerConfig,
 }
 
-/// `[list.dividers]`: the breakpoints of each time sort, and a switch for
-/// all of them.
+/// `[list.dividers]`: the breakpoints of each sort that has them, and a
+/// switch for all of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DividerConfig {
@@ -159,21 +245,25 @@ pub struct DividerConfig {
     /// Status change.
     pub state: Vec<Threshold>,
     pub created: Vec<Threshold>,
+    /// The usage sort, while the Usage column shows context %.
+    pub usage: Vec<Percent>,
 }
 
 impl Default for DividerConfig {
     fn default() -> Self {
+        let t = |s: &str| Threshold::parse(s).expect("valid");
         DividerConfig {
             enabled: true,
-            activity: vec![Threshold::parse("24h").expect("valid")],
-            user: Vec::new(),
+            activity: vec![t("24h"), t("1w")],
+            user: vec![t("24h"), t("1w")],
             state: Vec::new(),
             created: Vec::new(),
+            usage: Vec::new(),
         }
     }
 }
 
-/// The time sorts, in the order the dialog lists them.
+/// The sorts by time, in the order the dialog lists them.
 pub const SORTS: [SortMode; 4] = [
     SortMode::Activity,
     SortMode::User,
@@ -181,49 +271,94 @@ pub const SORTS: [SortMode; 4] = [
     SortMode::Created,
 ];
 
-/// The config key of a time sort's list (`activity`); None for a sort
-/// with no dividers.
+/// Every sort with dividers, in the dialog's order: the sorts by time,
+/// then usage (context % only).
+pub const ROWS: [SortMode; 5] = [
+    SortMode::Activity,
+    SortMode::User,
+    SortMode::State,
+    SortMode::Created,
+    SortMode::Usage,
+];
+
+/// The presets the dialog offers for usage, in order.
+pub const PRESETS_FULL: [&str; 4] = ["50%", "70%", "80%", "90%"];
+
+/// The dialog's presets for `sort`.
+pub fn presets(sort: SortMode) -> &'static [&'static str] {
+    match sort {
+        SortMode::Usage => &PRESETS_FULL,
+        _ => &PRESETS,
+    }
+}
+
+/// The config key of a sort's list (`activity`); None for a sort with no
+/// dividers.
 pub fn key(sort: SortMode) -> Option<&'static str> {
     match sort {
         SortMode::Activity => Some("activity"),
         SortMode::User => Some("user"),
         SortMode::State => Some("state"),
         SortMode::Created => Some("created"),
-        SortMode::Name | SortMode::Usage => None,
+        SortMode::Usage => Some("usage"),
+        SortMode::Name => None,
     }
 }
 
 impl DividerConfig {
-    /// A time sort's breakpoints as set (also while switched off); empty
-    /// for the others.
-    pub fn of(&self, sort: SortMode) -> &[Threshold] {
+    /// A sort's breakpoints as set (also while switched off); empty for
+    /// name.
+    pub fn points(&self, sort: SortMode) -> Vec<Breakpoint> {
+        let ages = |v: &[Threshold]| v.iter().cloned().map(Breakpoint::Age).collect();
         match sort {
-            SortMode::Activity => &self.activity,
-            SortMode::User => &self.user,
-            SortMode::State => &self.state,
-            SortMode::Created => &self.created,
-            SortMode::Name | SortMode::Usage => &[],
+            SortMode::Activity => ages(&self.activity),
+            SortMode::User => ages(&self.user),
+            SortMode::State => ages(&self.state),
+            SortMode::Created => ages(&self.created),
+            SortMode::Usage => self.usage.iter().copied().map(Breakpoint::Full).collect(),
+            SortMode::Name => Vec::new(),
         }
     }
 
-    /// Where `sort`'s list is kept; None for a sort with no dividers.
-    pub fn of_mut(&mut self, sort: SortMode) -> Option<&mut Vec<Threshold>> {
+    /// Set a sort's breakpoints (normalized). Refused for a sort without
+    /// dividers, or a breakpoint of the wrong kind for it.
+    pub fn set_points(&mut self, sort: SortMode, mut list: Vec<Breakpoint>) -> Result<(), String> {
+        normalize(&mut list);
+        let wrong = || format!("those breakpoints aren't for the {} sort", sort.title());
+        let ages = || -> Result<Vec<Threshold>, String> {
+            list.iter()
+                .map(|b| match b {
+                    Breakpoint::Age(t) => Ok(t.clone()),
+                    Breakpoint::Full(_) => Err(wrong()),
+                })
+                .collect()
+        };
         match sort {
-            SortMode::Activity => Some(&mut self.activity),
-            SortMode::User => Some(&mut self.user),
-            SortMode::State => Some(&mut self.state),
-            SortMode::Created => Some(&mut self.created),
-            SortMode::Name | SortMode::Usage => None,
+            SortMode::Activity => self.activity = ages()?,
+            SortMode::User => self.user = ages()?,
+            SortMode::State => self.state = ages()?,
+            SortMode::Created => self.created = ages()?,
+            SortMode::Usage => {
+                self.usage = list
+                    .iter()
+                    .map(|b| match b {
+                        Breakpoint::Full(p) => Ok(*p),
+                        Breakpoint::Age(_) => Err(wrong()),
+                    })
+                    .collect::<Result<_, _>>()?
+            }
+            SortMode::Name => return Err("the name sort has no dividers".into()),
         }
+        Ok(())
     }
 
-    /// What the list draws for `sort`: its breakpoints, none while off.
-    pub fn active(&self, sort: SortMode) -> &[Threshold] {
-        if self.enabled {
-            self.of(sort)
-        } else {
-            &[]
+    /// What the list draws for `sort`: none while off, and for usage only
+    /// while the Usage column shows context % (`metric`).
+    pub fn active(&self, sort: SortMode, metric: UsageMetric) -> Vec<Breakpoint> {
+        if !self.enabled || (sort == SortMode::Usage && metric != UsageMetric::Context) {
+            return Vec::new();
         }
+        self.points(sort)
     }
 }
 
@@ -231,73 +366,86 @@ impl DividerConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub before: usize,
-    pub threshold: Threshold,
-    /// The list runs oldest first: the rows below are the newer ones.
+    pub point: Breakpoint,
+    /// The list runs the other way (oldest or least used first): the rows
+    /// below are the newer or the fuller ones.
     pub reverse: bool,
 }
 
 impl Placed {
     /// What the line says about the rows below it.
     pub fn label(&self) -> String {
-        format!(
-            "{} than {}",
-            if self.reverse { "newer" } else { "older" },
-            self.threshold.words()
-        )
+        match &self.point {
+            Breakpoint::Age(t) => format!(
+                "{} than {}",
+                if self.reverse { "newer" } else { "older" },
+                t.words()
+            ),
+            Breakpoint::Full(p) if self.reverse => format!("over {p} full"),
+            Breakpoint::Full(p) => format!("{p} full or less"),
+        }
     }
 }
 
-/// Where `thresholds`' dividers go in a list sorted by time. `times[i]` is
-/// row i's time in the sort (ms), None for a row that isn't part of the
-/// sort (the overlord's, a pinned one, one with no time). Rows run newest
-/// first, or oldest first with `reverse`. A row is older than a threshold
-/// when it is strictly further back than `now - threshold`.
+/// Where `points`' dividers go in a sorted list. `values[i]` is row i's
+/// value in the sort: its time (ms) for the sorts by time, its context %
+/// for usage; None for a row that isn't part of the sort (the overlord's,
+/// a pinned one, one with no value). Rows run newest (or fullest) first,
+/// the other way with `reverse`.
 ///
-/// Each threshold's line goes in the first gap where the sorted rows cross
-/// it, and only when there are rows on both sides. Two lines in the same
-/// gap show as one: the one that says more about the rows below it (the
-/// longer newest first, the shorter oldest first). In list order.
+/// A row is past a breakpoint when it is strictly older than the time
+/// back from `now`, or at most that full: the side the rows reach second
+/// in their natural order. Each line goes in the first gap where the
+/// sorted rows cross its breakpoint, and only with rows on both sides. Two
+/// lines in the same gap show as one: the one that says more about the
+/// rows below it. In list order.
 pub fn place(
-    times: &[Option<i64>],
+    values: &[Option<i64>],
     now: i64,
-    thresholds: &[Threshold],
+    points: &[Breakpoint],
     reverse: bool,
 ) -> Vec<Placed> {
-    let mut out: Vec<Placed> = Vec::new();
-    for t in thresholds {
-        let older = |ms: i64| now - ms > t.millis();
-        // The previous sorted row, and which side of the line it was on.
+    let mut out: Vec<(Placed, i64)> = Vec::new();
+    for b in points {
+        // Past it: below `cut`. `rank`: how much a line says about the
+        // rows past it (further back; less full).
+        let (cut, rank) = match b {
+            Breakpoint::Age(t) => (now - t.millis(), t.millis()),
+            Breakpoint::Full(p) => (i64::from(p.0) + 1, -i64::from(p.0)),
+        };
         let mut prev: Option<bool> = None;
         let mut at = None;
-        for (i, time) in times.iter().enumerate() {
-            let Some(ms) = time else { continue };
-            let side = older(*ms);
+        for (i, v) in values.iter().enumerate() {
+            let Some(v) = v else { continue };
+            let past = *v < cut;
             if let Some(p) = prev {
-                // Newest first the rows go newer → older; reversed, older
-                // → newer.
-                if p != side && side != reverse {
+                // Naturally the rows go not past → past; reversed, back.
+                if p != past && past != reverse {
                     at = Some(i);
                     break;
                 }
             }
-            prev = Some(side);
+            prev = Some(past);
         }
         let Some(before) = at else { continue };
-        let placed = Placed {
-            before,
-            threshold: t.clone(),
-            reverse,
-        };
-        match out.iter_mut().find(|p| p.before == before) {
+        let placed = (
+            Placed {
+                before,
+                point: b.clone(),
+                reverse,
+            },
+            rank,
+        );
+        match out.iter_mut().find(|p| p.0.before == before) {
             Some(p) => {
-                let longer = placed.threshold.millis() > p.threshold.millis();
-                if longer != reverse {
+                if (placed.1 > p.1) != reverse {
                     *p = placed;
                 }
             }
             None => out.push(placed),
         }
     }
+    let mut out: Vec<Placed> = out.into_iter().map(|(p, _)| p).collect();
     out.sort_by_key(|p| p.before);
     out
 }
@@ -308,6 +456,14 @@ mod tests {
 
     fn t(s: &str) -> Threshold {
         Threshold::parse(s).unwrap()
+    }
+
+    fn a(s: &str) -> Breakpoint {
+        Breakpoint::Age(t(s))
+    }
+
+    fn f(s: &str) -> Breakpoint {
+        Breakpoint::Full(Percent::parse(s).unwrap())
     }
 
     const H: i64 = 3_600_000;
@@ -347,8 +503,24 @@ mod tests {
     }
 
     #[test]
+    fn percentages_parse() {
+        for (s, v) in [("70%", 70), ("70", 70), (" 5 % ", 5), ("99%", 99)] {
+            assert_eq!(Percent::parse(s).unwrap().value(), v, "{s}");
+        }
+        assert_eq!(Percent::parse("70").unwrap().to_string(), "70%");
+        for bad in ["", "0%", "100%", "-5%", "70.5%", "lots", "24h"] {
+            assert!(Percent::parse(bad).is_err(), "{bad:?}");
+        }
+        // Each sort takes its own kind.
+        assert_eq!(Breakpoint::parse_for(SortMode::Usage, "70%"), Ok(f("70%")));
+        assert!(Breakpoint::parse_for(SortMode::Usage, "24h").is_err());
+        assert!(Breakpoint::parse_for(SortMode::User, "70%").is_err());
+        assert!(Breakpoint::parse_for(SortMode::Name, "24h").is_err());
+    }
+
+    #[test]
     fn normalize_sorts_and_drops_the_same_length() {
-        let mut v = vec![t("1w"), t("24h"), t("1d"), t("4h"), t("7d")];
+        let mut v = vec![a("1w"), a("24h"), a("1d"), a("4h"), a("7d")];
         normalize(&mut v);
         assert_eq!(
             v.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -360,13 +532,13 @@ mod tests {
     fn a_divider_goes_where_the_rows_cross_it() {
         let rows = ago(&[Some(1), Some(5), Some(30), Some(50)]);
         assert_eq!(
-            at(&place(&rows, NOW, &[t("24h")], false)),
+            at(&place(&rows, NOW, &[a("24h")], false)),
             [(2, "older than 24 hours".to_string())]
         );
         // Oldest first: the same gap, said for the newer rows below it.
         let rev = ago(&[Some(50), Some(30), Some(5), Some(1)]);
         assert_eq!(
-            at(&place(&rev, NOW, &[t("24h")], true)),
+            at(&place(&rev, NOW, &[a("24h")], true)),
             [(2, "newer than 24 hours".to_string())]
         );
     }
@@ -374,29 +546,29 @@ mod tests {
     #[test]
     fn no_divider_with_every_row_on_one_side() {
         let newer = ago(&[Some(1), Some(2), Some(3)]);
-        assert!(place(&newer, NOW, &[t("24h")], false).is_empty());
+        assert!(place(&newer, NOW, &[a("24h")], false).is_empty());
         let older = ago(&[Some(30), Some(40)]);
-        assert!(place(&older, NOW, &[t("24h")], false).is_empty());
-        assert!(place(&[], NOW, &[t("24h")], false).is_empty());
+        assert!(place(&older, NOW, &[a("24h")], false).is_empty());
+        assert!(place(&[], NOW, &[a("24h")], false).is_empty());
         assert!(place(&ago(&[Some(1), Some(30)]), NOW, &[], false).is_empty());
         // One row: nothing to divide.
-        assert!(place(&ago(&[Some(30)]), NOW, &[t("24h")], false).is_empty());
+        assert!(place(&ago(&[Some(30)]), NOW, &[a("24h")], false).is_empty());
     }
 
     #[test]
     fn a_row_exactly_at_the_threshold_is_on_the_newer_side() {
         let rows = vec![Some(NOW - H), Some(NOW - 24 * H), Some(NOW - 24 * H - 1)];
-        assert_eq!(at(&place(&rows, NOW, &[t("24h")], false))[0].0, 2);
+        assert_eq!(at(&place(&rows, NOW, &[a("24h")], false))[0].0, 2);
         // Ties among rows: the line goes after the last of the newer.
         let rows = vec![Some(NOW - 24 * H), Some(NOW - 24 * H), Some(NOW - 25 * H)];
-        assert_eq!(at(&place(&rows, NOW, &[t("24h")], false))[0].0, 2);
+        assert_eq!(at(&place(&rows, NOW, &[a("24h")], false))[0].0, 2);
     }
 
     #[test]
     fn several_thresholds_each_get_a_line() {
         let rows = ago(&[Some(1), Some(30), Some(100), Some(200)]);
         assert_eq!(
-            at(&place(&rows, NOW, &[t("24h"), t("3d")], false)),
+            at(&place(&rows, NOW, &[a("24h"), a("3d")], false)),
             [
                 (1, "older than 24 hours".to_string()),
                 (2, "older than 3 days".to_string())
@@ -406,12 +578,12 @@ mod tests {
         // rows below.
         let rows = ago(&[Some(1), Some(200)]);
         assert_eq!(
-            at(&place(&rows, NOW, &[t("24h"), t("1w")], false)),
+            at(&place(&rows, NOW, &[a("24h"), a("1w")], false)),
             [(1, "older than 1 week".to_string())]
         );
         let rev = ago(&[Some(200), Some(1)]);
         assert_eq!(
-            at(&place(&rev, NOW, &[t("1w"), t("24h")], true)),
+            at(&place(&rev, NOW, &[a("1w"), a("24h")], true)),
             [(1, "newer than 24 hours".to_string())]
         );
     }
@@ -422,29 +594,81 @@ mod tests {
         // time in the middle: the line still goes above the first older
         // sorted row.
         let rows = ago(&[None, None, Some(1), None, Some(30)]);
-        assert_eq!(at(&place(&rows, NOW, &[t("24h")], false))[0].0, 4);
+        assert_eq!(at(&place(&rows, NOW, &[a("24h")], false))[0].0, 4);
         // Only pinned rows newer, the sorted rows all older: no line.
         let rows = ago(&[None, Some(30), Some(40)]);
-        assert!(place(&rows, NOW, &[t("24h")], false).is_empty());
+        assert!(place(&rows, NOW, &[a("24h")], false).is_empty());
+    }
+
+    /// Usage, most used first: the line goes under the fullest, said for
+    /// the rows below it; a row exactly at it is not over it.
+    #[test]
+    fn a_usage_line_splits_by_how_full() {
+        let rows = vec![Some(95), Some(71), Some(70), Some(20), None];
+        assert_eq!(
+            at(&place(&rows, NOW, &[f("70%")], false)),
+            [(2, "70% full or less".to_string())]
+        );
+        let rev = vec![Some(20), Some(70), Some(71), Some(95), None];
+        assert_eq!(
+            at(&place(&rev, NOW, &[f("70%")], true)),
+            [(2, "over 70% full".to_string())]
+        );
+        // Two in one gap: the one that says more about the rows below.
+        let rows = vec![Some(95), Some(20)];
+        assert_eq!(
+            at(&place(&rows, NOW, &[f("50%"), f("80%")], false)),
+            [(1, "50% full or less".to_string())]
+        );
+        let rev = vec![Some(20), Some(95)];
+        assert_eq!(
+            at(&place(&rev, NOW, &[f("50%"), f("80%")], true)),
+            [(1, "over 80% full".to_string())]
+        );
+        // All on one side: none.
+        assert!(place(&[Some(10), Some(20)], NOW, &[f("70%")], false).is_empty());
     }
 
     #[test]
     fn the_config_section_round_trips_as_written() {
         let c: DividerConfig =
-            toml::from_str("activity = [\"24h\", \"1w\"]\nuser = [\"4h\"]\n").unwrap();
+            toml::from_str("activity = [\"24h\", \"1w\"]\nuser = [\"4h\"]\nusage = [\"70%\"]\n")
+                .unwrap();
         assert!(c.enabled);
-        assert_eq!(c.of(SortMode::Activity), [t("24h"), t("1w")]);
-        assert_eq!(c.of(SortMode::User), [t("4h")]);
-        assert!(c.of(SortMode::Name).is_empty());
+        assert_eq!(c.points(SortMode::Activity), [a("24h"), a("1w")]);
+        assert_eq!(c.points(SortMode::User), [a("4h")]);
+        assert_eq!(c.points(SortMode::Usage), [f("70%")]);
+        assert!(c.points(SortMode::Name).is_empty());
         let back = toml::to_string(&c).unwrap();
         assert!(back.contains("activity = [\"24h\", \"1w\"]"), "{back}");
+        assert!(back.contains("usage = [\"70%\"]"), "{back}");
         let err = toml::from_str::<DividerConfig>("activity = [\"soon\"]").unwrap_err();
         assert!(err.to_string().contains("isn't a time"), "{err}");
-        let off = DividerConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        assert!(off.active(SortMode::Activity).is_empty());
-        assert_eq!(off.of(SortMode::Activity), [t("24h")]);
+        assert!(toml::from_str::<DividerConfig>("usage = [\"24h\"]").is_err());
+        // The defaults: 24 hours and 1 week on last message and last
+        // prompt; none for usage.
+        let d = DividerConfig::default();
+        for m in [SortMode::Activity, SortMode::User] {
+            assert_eq!(d.points(m), [a("24h"), a("1w")], "{m:?}");
+        }
+        assert!(d.points(SortMode::Usage).is_empty());
+        // Usage lines only while the column shows context %.
+        let mut c = c;
+        assert_eq!(c.active(SortMode::Usage, UsageMetric::Context), [f("70%")]);
+        assert!(c.active(SortMode::Usage, UsageMetric::Turns).is_empty());
+        assert!(c.active(SortMode::Usage, UsageMetric::Tokens).is_empty());
+        // Off: none anywhere (the values kept).
+        c.enabled = false;
+        assert!(c
+            .active(SortMode::Activity, UsageMetric::Context)
+            .is_empty());
+        assert_eq!(c.points(SortMode::Activity).len(), 2);
+        // A list of the wrong kind is refused.
+        assert!(c.set_points(SortMode::Usage, vec![a("1h")]).is_err());
+        assert!(c.set_points(SortMode::State, vec![f("50%")]).is_err());
+        assert!(c.set_points(SortMode::Name, vec![]).is_err());
+        c.set_points(SortMode::State, vec![a("1w"), a("1h")])
+            .unwrap();
+        assert_eq!(c.state, [t("1h"), t("1w")]);
     }
 }
