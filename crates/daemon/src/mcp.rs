@@ -440,9 +440,13 @@ pub fn tools() -> Value {
             "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
             json!({
                 "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
-                         "description": "Which sort's dividers `thresholds` sets; only with `thresholds` (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
+                         "description": "Which sort's dividers `add`, `remove` or `thresholds` change; only with one of them (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
                 "thresholds": {"type": "array", "items": {"type": "string"},
-                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers"},
+                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers. Prefer add/remove: they change the list as it is now"},
+                "add": {"type": "array", "items": {"type": "string"},
+                        "description": "Thresholds to add to that sort's list as it is now (\"24h\", or \"70%\" for usage)"},
+                "remove": {"type": "array", "items": {"type": "string"},
+                           "description": "Thresholds to take out of that sort's list (\"1d\" removes \"24h\": the same time)"},
                 "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
             }), &[]),
         tool("find_repos",
@@ -1140,7 +1144,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "set_list_dividers" => {
             let mut p = Map::new();
-            for k in ["sort", "thresholds", "enabled"] {
+            for k in ["sort", "thresholds", "add", "remove", "enabled"] {
                 if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                     p.insert(k.into(), v.clone());
                 }
@@ -2030,6 +2034,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{e:#}").contains("no dividers"), "{e:#}");
+        // add/remove are offered (preferred over the whole list).
+        let tool = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "set_list_dividers")
+            .cloned()
+            .unwrap();
+        for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+            assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
+        }
         // A sort with nothing to set is refused, not read.
         let e = call(&d, "set_list_dividers", &json!({"sort": "user"})).unwrap_err();
         assert!(format!("{e:#}").contains("changes nothing"), "{e:#}");

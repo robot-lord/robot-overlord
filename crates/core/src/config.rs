@@ -473,18 +473,15 @@ const MASTERMIND_KEYS: &[(&str, &str)] = &[
 /// written; writes only when something moved, and only if what loads is
 /// unchanged. Returns the keys moved (none: nothing to do, or no file).
 pub fn fold_mastermind_keys_in(path: &std::path::Path) -> Result<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    match fold_mastermind_keys(&text)? {
-        Some((out, moved)) => {
-            write_config(path, &out)?;
-            Ok(moved)
-        }
-        None => Ok(Vec::new()),
+    if !path.exists() {
+        return Ok(Vec::new());
     }
+    edit_config_at(path, |text| {
+        Ok(match fold_mastermind_keys(text)? {
+            Some((out, moved)) => (out, moved),
+            None => (text.to_string(), Vec::new()),
+        })
+    })
 }
 
 /// `text` with the `mastermind_*` keys moved (see `fold_mastermind_keys_in`);
@@ -960,13 +957,9 @@ impl Config {
     /// file, keeping everything else in it as written: comments, order,
     /// other values. The result must still load, or nothing is written.
     pub fn set_value(section: &str, field: &str, value: &str) -> Result<()> {
-        let path = paths::config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(&path, &set_in(&text, section, field, value)?)
+        edit_config_at(&paths::config_path(), |text| {
+            Ok((set_in(text, section, field, value)?, ()))
+        })
     }
 
     /// Save the overlord's agent, model and effort (the setup dialog's
@@ -974,13 +967,9 @@ impl Config {
     /// Keys from the two-session overlord (`mastermind_model`,
     /// `mastermind_effort`) are dropped: the values chosen here replace them.
     pub fn set_overlord(agent: &str, model: &str, effort: &str) -> Result<()> {
-        let path = paths::config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(&path, &set_overlord_in(&text, agent, model, effort)?)
+        edit_config_at(&paths::config_path(), |text| {
+            Ok((set_overlord_in(text, agent, model, effort)?, ()))
+        })
     }
 
     /// Save the code folder (`[session] code_dir`, as given: write it with
@@ -1008,16 +997,13 @@ impl Config {
         roots: RootsEdit,
         auto_resume: Option<bool>,
     ) -> Result<std::path::PathBuf> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        let mut out = set_code_dir_in(&text, code_dir, &roots)?;
-        if let Some(on) = auto_resume {
-            out = auto_resume_in(&out, on)?;
-        }
-        write_config(path, &out)?;
+        edit_config_at(path, |text| {
+            let mut out = set_code_dir_in(text, code_dir, &roots)?;
+            if let Some(on) = auto_resume {
+                out = auto_resume_in(&out, on)?;
+            }
+            Ok((out, ()))
+        })?;
         Ok(path.to_path_buf())
     }
 
@@ -1026,12 +1012,7 @@ impl Config {
     /// written. The result must load with exactly that, or nothing is
     /// written.
     pub fn set_auto_resume_at(path: &std::path::Path, on: bool) -> Result<()> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(path, &auto_resume_in(&text, on)?)
+        edit_config_at(path, |text| Ok((auto_resume_in(text, on)?, ())))
     }
 
     /// Change the list's dividers (`[list.dividers]`) in the config file at
@@ -1042,16 +1023,7 @@ impl Config {
         path: &std::path::Path,
         edit: &DividerEdit,
     ) -> Result<crate::dividers::DividerConfig> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        let (out, now) = dividers_in(&text, edit)?;
-        if out != text {
-            write_config(path, &out)?;
-        }
-        Ok(now)
+        edit_config_at(path, |text| dividers_in(text, edit))
     }
 
     /// Commented template written by `rlord config init`; equals the defaults.
@@ -1122,6 +1094,55 @@ fn auto_resume_in(text: &str, on: bool) -> Result<String> {
         anyhow::bail!("auto_resume didn't take in config.toml");
     }
     Ok(out)
+}
+
+/// Read, edit and write the config file at `path` (a missing one reads
+/// as empty) under an exclusive lock on `config.toml.lock` beside it
+/// (`flock`): every writer of config.toml, in the daemon or the list, goes
+/// through here, so two never lose each other's change. `edit` returns the
+/// new text (checked to load) and what to hand back; the file is written
+/// only when the text changed.
+pub fn edit_config_at<T>(
+    path: &std::path::Path,
+    edit: impl FnOnce(&str) -> Result<(String, T)>,
+) -> Result<T> {
+    let _lock = lock_config(path)?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let (out, r) = edit(&text)?;
+    if out != text {
+        write_config(path, &out)?;
+    }
+    Ok(r)
+}
+
+/// The writers' lock: `config.toml.lock` beside the file (where a
+/// symlinked config points), held (`flock`, exclusive) until dropped.
+fn lock_config(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    if let Some(dir) = path.parent() {
+        crate::private::dir(dir)?;
+    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let lock = real.with_extension("toml.lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock)
+        .with_context(|| format!("opening {}", lock.display()))?;
+    // SAFETY: `flock` on a descriptor this function owns (`f`, open until
+    // it is dropped, which releases the lock).
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("locking {}", lock.display()));
+    }
+    Ok(f)
 }
 
 /// Write the config file's new text (already checked to load).
@@ -1232,7 +1253,10 @@ fn table_at<'a>(
     let mut table = doc.as_table_mut();
     for (i, key) in path.iter().enumerate() {
         if let Some(t) = table.get(key).and_then(|i| i.as_inline_table()).cloned() {
-            table[key] = toml_edit::Item::Table(t.into_table());
+            let mut t = t.into_table();
+            // (Only holding the next table: no header line of its own.)
+            t.set_implicit(i + 1 < path.len());
+            table[key] = toml_edit::Item::Table(t);
         }
         if !table.contains_table(key) {
             let mut t = toml_edit::Table::new();
@@ -1558,6 +1582,37 @@ mod tests {
         assert_eq!(c.list, crate::dividers::ListConfig::default());
     }
 
+    /// Writers at once, through the lock, each keep the other's change; no
+    /// tmp file is left; the lock file sits beside the config.
+    #[test]
+    fn concurrent_writers_never_lose_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    edit_config_at(path, |text| {
+                        // (Slow between read and write: a race would show.)
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        Ok((set_in(text, "session", &format!("k{i}"), "v")?, ()))
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        for i in 0..8 {
+            assert!(text.contains(&format!("k{i} = \"v\"")), "{text}");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["config.toml", "config.toml.lock"]);
+    }
+
     #[test]
     fn dividers_are_saved_keeping_the_file() {
         use crate::db::SortMode;
@@ -1608,6 +1663,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("[list.dividers]"), "{out}");
+        assert!(!out.contains("[list]"), "no empty [list] header: {out}");
         assert_eq!(c.created, [t("3d")]);
         // A sort with no dividers, or thresholds without a sort: refused.
         assert!(dividers_in("", &edit(Some(SortMode::Name), &["1h"], None)).is_err());

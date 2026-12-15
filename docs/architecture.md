@@ -2183,8 +2183,8 @@ Saving is one daemon method, `list.dividers {sort?, thresholds?, add?,
 remove?, enabled?}`, for both the TUI's dialog (which sends one `add` or
 `remove` per change, made against the file as it is then, never a list
 from its own possibly stale copy) and the overlord's `set_list_dividers`
-(`thresholds`: the whole list). A `sort` with nothing to change is
-refused. It edits `[list.dividers]` with `toml_edit` (the rest of the
+(`add`/`remove` too, or `thresholds`: the whole list). A `sort` with nothing to change is
+refused (with `enabled` alone it is ignored: the switch is for every sort). It edits `[list.dividers]` with `toml_edit` (the rest of the
 file as written), checks the result loads with exactly that, swaps the
 daemon's config, and pushes `{cmd: "list_dividers"}` to every TUI that is
 up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a TUI that
@@ -2192,11 +2192,15 @@ starts later reads config.toml and a parked command would take the place
 of one that matters). The dialog applies a change only once the daemon
 has saved it.
 
-Every read-edit-write of config.toml in the daemon (dividers,
-auto-resume, setup, `config.reload`'s read and swap) holds
-`Daemon::config_lock` through the swap and push, so two writers never
-lose each other's change and the config in memory follows the file;
-`write_config` gives each write a tmp file of its own.
+Every writer of config.toml, in the daemon or the list (the key screen,
+the overlord setup dialog), goes through `config::edit_config_at`: it
+holds an exclusive `flock` on `config.toml.lock` beside the file (where a
+symlinked config points) from the read to the rename, so two writers in
+any process never lose each other's change; `write_config` gives each
+write a tmp file of its own. In the daemon, `Daemon::config_lock` is held
+around that and the swap and push after it (dividers, auto-resume, setup,
+`config.reload`'s read and swap), so the config in memory follows the
+file.
 
 ### The update check (`daemon/src/update_check.rs`)
 

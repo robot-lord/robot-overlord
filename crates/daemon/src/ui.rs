@@ -196,14 +196,13 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         Some(v) => bail!("enabled must be true or false, not {v}"),
     };
     let edit = DividerEdit { enabled, ..edit };
-    if !edit.sets_points() {
-        // (A sort alone changes nothing: say so rather than just read.)
+    if !edit.sets_points() && enabled.is_none() {
+        // (A sort alone changes nothing: say so rather than just read.
+        // With `enabled` it is ignored: the switch is for every sort.)
         if sort.is_some() {
             bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
         }
-        if enabled.is_none() {
-            return Ok(serde_json::to_value(&d.config().list.dividers)?);
-        }
+        return Ok(serde_json::to_value(&d.config().list.dividers)?);
     }
     // Read, edit, write, swap and push in one go: another writer waits.
     let _write = d.config_lock();
@@ -1037,6 +1036,10 @@ mod divider_tests {
             json!({"enabled": false, "updated": ["24h", "3d"], "user": ["4h"],
                    "state": [], "created": [], "usage": ["70%"]})
         );
+        // The switch with a sort: the sort is ignored (it is for all).
+        dividers_at(&d, &json!({"sort": "user", "enabled": true}), &path).unwrap();
+        assert!(d.config().list.dividers.enabled);
+        dividers_at(&d, &json!({"enabled": false}), &path).unwrap();
         // Added and removed against the file (the TUI's dialog).
         let v = dividers_at(
             &d,
@@ -1088,9 +1091,13 @@ mod divider_race_tests {
         let c = rlord_core::config::Config::load_at(&path).unwrap();
         assert_eq!(c.list.dividers.state.len(), adds.len(), "{c:?}");
         assert_eq!(d.config().list.dividers, c.list.dividers);
-        // No tmp file left behind.
-        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(left.len(), 1);
+        // No tmp file left behind (the writers' lock file stays).
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["config.toml", "config.toml.lock"]);
     }
 }
 

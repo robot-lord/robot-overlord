@@ -313,6 +313,11 @@ impl DividerDialog {
         self.cfg = cfg;
         let len = self.list().len();
         self.col = if at_add { len } else { self.col.min(len) };
+        // (The add line's pick within the presets still free.)
+        let max = self.presets().len().saturating_sub(1);
+        if let Some(a) = &mut self.adding {
+            a.preset = a.preset.min(max);
+        }
     }
 }
 
@@ -557,13 +562,18 @@ impl App {
                 b.text(Line::from(""));
             }
             let mut spans = vec![(bar(focused), None)];
+            // The sort's own name, capitalized; usage's row is context %.
             let name = match m {
-                SortMode::Activity => "Last message",
-                SortMode::User => "Last prompt",
-                SortMode::State => "Status change",
-                SortMode::Created => "Created",
-                _ => "Context %",
+                SortMode::Usage => "Context %".to_string(),
+                m => {
+                    let t = m.title();
+                    let mut c = t.chars();
+                    c.next()
+                        .map(|f| f.to_uppercase().chain(c).collect())
+                        .unwrap_or_default()
+                }
             };
+            let name = name.as_str();
             // (The list's sort: its name, then ⇅, as the toolbar has it.)
             if *m == d.current {
                 let named = label(focused, name, !on);
@@ -1242,6 +1252,38 @@ mod tests {
             app.hits.at(x + 1, y + 1),
             Some(mouse::Hit::Dividers(Click::Chip(1, 4)))
         );
+    }
+
+    /// A change from elsewhere that takes presets away keeps the add
+    /// line's pick on one that is still there.
+    #[test]
+    fn the_add_line_pick_stays_in_range() {
+        let mut app = timed(&[1, 30]);
+        app.open_dividers();
+        press(&mut app, KeyCode::Char('+'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(dialog(&app).adding.as_ref().unwrap().preset, 2);
+        app.handle_ui_cmd(json!({"cmd": "list_dividers", "dividers": {"enabled": true,
+            "activity": ["1h", "4h", "24h", "1w"], "user": [], "state": [], "created": [],
+            "usage": []}}));
+        let d = dialog(&app);
+        assert_eq!(d.presets(), ["3d"]);
+        assert_eq!(d.adding.as_ref().unwrap().preset, 0);
+    }
+
+    /// A header click compares with the sort the list is in: with a
+    /// `sort:created` token, clicking the time column flips its direction.
+    #[test]
+    fn a_header_click_follows_the_sort_token() {
+        let mut app = timed(&[1, 30]);
+        app.filter = "sort:created".into();
+        let rows = drawn(&mut app);
+        let (x, y) = at(&rows, "Created ▼");
+        click(&mut app, (x, y), false);
+        assert!(app.reverse, "flipped, not switched");
+        // The toolbar says what the list is sorted by.
+        assert!(find(&drawn(&mut app), "⇅ created ▲").is_some());
     }
 
     /// `+` on the switch row adds nothing (no add line there).

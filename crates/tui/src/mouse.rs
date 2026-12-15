@@ -386,7 +386,8 @@ impl App {
             Hit::CycleUsage if !right => self.set_usage(Some(self.usage.next())),
             Hit::Dividers(c) => self.click_dividers(c, right),
             Hit::SortBy(m) if !right => {
-                if self.sort == m {
+                // (Against the sort the list is in: a `sort:` token's too.)
+                if self.list_sort() == m {
                     self.reverse = !self.reverse;
                 } else {
                     self.sort = m;

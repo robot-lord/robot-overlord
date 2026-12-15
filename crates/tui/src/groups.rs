@@ -267,6 +267,8 @@ impl App {
     /// one-row `area` (a short window), the toolbar alone.
     pub(crate) fn draw_bars(&self, f: &mut Frame, area: Rect) {
         let compact = area.height < 4;
+        // The sort the list is in (a `sort:` search token's too).
+        let list_sort = self.list_sort();
         let tab = |t: Tab| -> Span<'static> {
             let active = self.tab == t;
             Span::styled(
@@ -372,10 +374,10 @@ impl App {
                 Span::styled(
                     // (The usage sort names its measure: the Usage
                     // column, which would say, may be hidden for width.)
-                    if self.sort == SortMode::Usage {
+                    if list_sort == SortMode::Usage {
                         format!("{} ", self.usage.title())
                     } else {
-                        format!("{} ", self.sort.title())
+                        format!("{} ", list_sort.title())
                     },
                     // (The quieter accent of the headers it switches.)
                     Style::default().fg(theme::accent_dim()),
@@ -383,7 +385,7 @@ impl App {
                 sort,
             ));
             // The direction: names A→Z, times newest first, unless flipped.
-            let ascending = (self.sort == SortMode::Name) != self.reverse;
+            let ascending = (list_sort == SortMode::Name) != self.reverse;
             bar.push((
                 Span::styled(
                     if ascending { "▲ " } else { "▼ " },
@@ -399,7 +401,7 @@ impl App {
             // The sort's dividers, when it is a sort by time: `┄ 24h`
             // (`┄ off` without any); a click opens their settings.
             // (The sort the list is in: a `sort:` search token's too.)
-            let sort = self.list_sort();
+            let sort = list_sort;
             if rlord_core::dividers::shown_for(sort, self.usage) {
                 let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));
                 let set = self.config.list.dividers.active(sort, self.usage);

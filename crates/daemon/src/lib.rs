@@ -70,8 +70,9 @@ pub struct Daemon {
     /// saves (read it with `config()`).
     config: std::sync::RwLock<Arc<Config>>,
     /// Held across every read-edit-write of config.toml the daemon makes,
-    /// with the swap and push after it (`config_lock`): two writers never
-    /// lose each other's change, and the config in memory follows the file.
+    /// with the swap and push after it (`config_lock`), so the config in
+    /// memory follows the file. (The file itself is locked across
+    /// processes by `config::edit_config_at`.)
     config_write: Mutex<()>,
     /// The repo finder's background disk scan (`repo_scan.rs`).
     repo_scan: repo_scan::Scanner,
@@ -297,9 +298,7 @@ impl Daemon {
             *self.pending_ui.lock().expect("ui mutex") =
                 Some((std::time::Instant::now(), cmd.clone()));
         }
-        let _ = self
-            .notify
-            .send(json!({"notify": "ui", "cmd": cmd}).to_string());
+        self.ui_push(cmd);
     }
 
     /// Internal call that maps method errors to anyhow (used by the MCP layer).

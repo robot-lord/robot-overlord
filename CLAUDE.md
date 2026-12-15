@@ -154,6 +154,10 @@ overlord turn. The fork form (`f`, `tui/src/forkform.rs`) has the same
 shape but no overlord turn and no `confirm_*` tool at all: it forks by
 plain code (`session.fork`), since its few options each have a safe
 default (the user's decision). Give it a `confirm_fork` if options grow.
+The list dividers' dialog (`-`, `tui/src/dividers.rs`) is exempt too: it
+is rlord's own display config, saved directly by plain code
+(`list.dividers`) with no overlord turn and no `confirm_*` tool (the
+user's decision, 2026-12-15).
 
 ## Show visible changes before asking the user to try them
 
