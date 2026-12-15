@@ -134,7 +134,7 @@ pub fn state(d: &Daemon) -> Result<Value> {
         "overlord_overlay_open": d.overlay.lock().expect("ui mutex").is_some(),
         "current_view": normalize_view(&d.ui_view.lock().expect("ui mutex")),
         "default_view": default_view(d)?,
-        "list_dividers": dividers_view(&d.config().list.dividers),
+        "list_dividers": dividers_view(&dividers_now(d, &rlord_core::paths::config_path())?),
     }))
 }
 
@@ -202,7 +202,7 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         if sort.is_some() {
             bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
         }
-        return Ok(serde_json::to_value(&d.config().list.dividers)?);
+        return Ok(serde_json::to_value(dividers_now(d, path)?)?);
     }
     // Read, edit, write, swap and push in one go: another writer waits.
     let _write = d.config_lock();
@@ -211,6 +211,18 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
     // (The TUI that asked gets it too: the same values it applied.)
     d.ui_push(json!({"cmd": "list_dividers", "dividers": now, "by": params["by"]}));
     Ok(serde_json::to_value(&now)?)
+}
+
+/// The dividers as config.toml has them now (another process may have
+/// written it since the daemon last read it): read under the writers' lock
+/// and taken into the daemon's config.
+fn dividers_now(d: &Daemon, path: &std::path::Path) -> Result<rlord_core::dividers::DividerConfig> {
+    let _write = d.config_lock();
+    let now = rlord_core::config::Config::load_at(path)?.list.dividers;
+    if d.config().list.dividers != now {
+        d.update_config(|c| c.list.dividers = now.clone());
+    }
+    Ok(now)
 }
 
 /// The list's dividers as the overlord reads them: by the sort names its
@@ -1004,6 +1016,18 @@ mod divider_tests {
         let mut rx = d.notify.subscribe();
         let read = dividers_at(&d, &json!({}), &path).unwrap();
         assert_eq!(read["activity"], json!(["24h", "1w"]));
+        // A read is from the file: another process's write shows, and is
+        // taken into the daemon's config.
+        std::fs::write(
+            &path,
+            "theme = \"nord\" # mine\n[list.dividers]\nstate = [\"2h\"]\n",
+        )
+        .unwrap();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["state"], json!(["2h"]));
+        assert_eq!(d.config().list.dividers.state.len(), 1);
+        std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
+        dividers_at(&d, &json!({}), &path).unwrap();
         assert!(rx.try_recv().is_err(), "a read pushes nothing");
         let v = dividers_at(
             &d,
@@ -1097,7 +1121,7 @@ mod divider_race_tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, ["config.toml", "config.toml.lock"]);
+        assert_eq!(left, ["config.toml"]);
     }
 }
 

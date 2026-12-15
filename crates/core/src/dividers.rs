@@ -240,19 +240,57 @@ pub struct ListConfig {
 
 /// `[list.dividers]`: the breakpoints of each sort that has them, and a
 /// switch for all of them.
+///
+/// Each list is normalized as it loads (smallest first, one per value:
+/// `24h` and `1d` are one line), as every save writes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DividerConfig {
     pub enabled: bool,
     /// Last message (the default sort).
+    #[serde(deserialize_with = "normalized_ages")]
     pub activity: Vec<Threshold>,
     /// Last prompt.
+    #[serde(deserialize_with = "normalized_ages")]
     pub user: Vec<Threshold>,
     /// Status change.
+    #[serde(deserialize_with = "normalized_ages")]
     pub state: Vec<Threshold>,
+    #[serde(deserialize_with = "normalized_ages")]
     pub created: Vec<Threshold>,
     /// The usage sort, while the Usage column shows context %.
+    #[serde(deserialize_with = "normalized_fulls")]
     pub usage: Vec<Percent>,
+}
+
+/// A list of times as it loads, normalized (`normalize`).
+fn normalized_ages<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Threshold>, D::Error> {
+    let mut v: Vec<Breakpoint> = Vec::<Threshold>::deserialize(d)?
+        .into_iter()
+        .map(Breakpoint::Age)
+        .collect();
+    normalize(&mut v);
+    Ok(v.into_iter()
+        .filter_map(|b| match b {
+            Breakpoint::Age(t) => Some(t),
+            Breakpoint::Full(_) => None,
+        })
+        .collect())
+}
+
+/// A list of percentages as it loads, normalized (`normalize`).
+fn normalized_fulls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Percent>, D::Error> {
+    let mut v: Vec<Breakpoint> = Vec::<Percent>::deserialize(d)?
+        .into_iter()
+        .map(Breakpoint::Full)
+        .collect();
+    normalize(&mut v);
+    Ok(v.into_iter()
+        .filter_map(|b| match b {
+            Breakpoint::Full(p) => Some(p),
+            Breakpoint::Age(_) => None,
+        })
+        .collect())
 }
 
 impl Default for DividerConfig {
@@ -650,6 +688,13 @@ mod tests {
         let back = toml::to_string(&c).unwrap();
         assert!(back.contains("activity = [\"24h\", \"1w\"]"), "{back}");
         assert!(back.contains("usage = [\"70%\"]"), "{back}");
+        // Normalized as it loads: sorted, one per value.
+        let n: DividerConfig = toml::from_str(
+            "activity = [\"1w\", \"24h\", \"1d\"]\nusage = [\"80%\", \"70\", \"70%\"]\n",
+        )
+        .unwrap();
+        assert_eq!(n.activity, [t("24h"), t("1w")]);
+        assert_eq!(n.points(SortMode::Usage), [f("70%"), f("80%")]);
         let err = toml::from_str::<DividerConfig>("activity = [\"soon\"]").unwrap_err();
         assert!(err.to_string().contains("isn't a time"), "{err}");
         assert!(toml::from_str::<DividerConfig>("usage = [\"24h\"]").is_err());

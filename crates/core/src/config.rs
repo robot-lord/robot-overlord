@@ -1026,6 +1026,17 @@ impl Config {
         edit_config_at(path, |text| dividers_in(text, edit))
     }
 
+    /// `rlord config init`: write the commented template to `path`, under
+    /// the writers' lock (`edit_config_at`); refused when a file is there.
+    pub fn init_at(path: &std::path::Path) -> Result<()> {
+        edit_config_at(path, |_| {
+            if path.exists() {
+                anyhow::bail!("{} already exists", path.display());
+            }
+            Ok((DEFAULT_TOML.to_string(), ()))
+        })
+    }
+
     /// Commented template written by `rlord config init`; equals the defaults.
     pub fn default_toml() -> String {
         DEFAULT_TOML.to_string()
@@ -1119,16 +1130,33 @@ pub fn edit_config_at<T>(
     Ok(r)
 }
 
-/// The writers' lock: `config.toml.lock` beside the file (where a
-/// symlinked config points), held (`flock`, exclusive) until dropped.
+/// Where the writers' lock for the config file at `path` lives: rlord's
+/// runtime folder, named by a hash of the file's real path (a symlinked
+/// config, from a dotfiles repo, is the file it points to), so every
+/// writer of that file shares it and nothing is added beside the file.
+pub fn config_lock_path(path: &std::path::Path) -> std::path::PathBuf {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // FNV-1a, 64 bits: the same in every build (the list and the daemon
+    // must agree).
+    let h = real
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    paths::runtime_dir().join(format!("config-{h:016x}.lock"))
+}
+
+/// The writers' lock (`config_lock_path`), held (`flock`, exclusive)
+/// until dropped.
 fn lock_config(path: &std::path::Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
-    if let Some(dir) = path.parent() {
+    let lock = config_lock_path(path);
+    if let Some(dir) = lock.parent() {
         crate::private::dir(dir)?;
     }
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let lock = real.with_extension("toml.lock");
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1610,7 +1638,31 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, ["config.toml", "config.toml.lock"]);
+        assert_eq!(names, ["config.toml"], "nothing beside the file");
+        // The lock is in rlord's runtime folder, one per real file: a
+        // symlink to the config shares its lock.
+        let lock = config_lock_path(&path);
+        assert!(lock.starts_with(paths::runtime_dir()), "{}", lock.display());
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(config_lock_path(&link), lock);
+        assert_ne!(config_lock_path(&dir.path().join("other.toml")), lock);
+    }
+
+    /// `rlord config init` writes the template under the same lock, and
+    /// never over a file that is there.
+    #[test]
+    fn init_writes_the_template_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::init_at(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            Config::default_toml()
+        );
+        std::fs::write(&path, "").unwrap();
+        assert!(Config::init_at(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 
     #[test]
