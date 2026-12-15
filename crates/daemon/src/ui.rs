@@ -158,49 +158,56 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         }
         Some(v) => bail!("sort must be a string, not {v}"),
     };
-    // (Read by the sort they're for: times, or percentages for usage.)
-    let thresholds = match params.get("thresholds") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => {
-            let m = match sort {
-                None => bail!(
-                    "which sort's dividers? (sort: updated, user, state, created or usage)"
-                ),
-                Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
-                    "the {} sort has no dividers: the sorts by time do (updated, user, state, created), and usage (context %)",
-                    m.title()
-                ),
-                Some(m) => m,
-            };
-            Some(
-                a.iter()
-                    .map(|v| match v {
-                        Value::String(s) => Breakpoint::parse_for(m, s).map_err(anyhow::Error::msg),
-                        other => {
-                            bail!("a threshold is a string like \"24h\" or \"70%\", not {other}")
-                        }
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-            )
-        }
-        Some(v) => bail!("thresholds must be a list like [\"24h\", \"1w\"], not {v}"),
+    // A list of breakpoints (`thresholds`: the whole list; `add`,
+    // `remove`: changes against what the file has), read by the sort they
+    // are for: times, or percentages for usage.
+    let list = |k: &str| -> Result<Option<Vec<Breakpoint>>> {
+        let a = match params.get(k) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(a)) => a,
+            Some(v) => bail!("{k} must be a list like [\"24h\", \"1w\"], not {v}"),
+        };
+        let m = match sort {
+            None => bail!("which sort's dividers? (sort: updated, user, state, created or usage)"),
+            Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
+                "the {} sort has no dividers: the sorts by time do (updated, user, state, created), and usage (context %)",
+                m.title()
+            ),
+            Some(m) => m,
+        };
+        a.iter()
+            .map(|v| match v {
+                Value::String(s) => Breakpoint::parse_for(m, s).map_err(anyhow::Error::msg),
+                other => bail!("a threshold is a string like \"24h\" or \"70%\", not {other}"),
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    };
+    let edit = DividerEdit {
+        sort,
+        thresholds: list("thresholds")?,
+        add: list("add")?.unwrap_or_default(),
+        remove: list("remove")?.unwrap_or_default(),
+        enabled: None,
     };
     let enabled = match params.get("enabled") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(b)) => Some(*b),
         Some(v) => bail!("enabled must be true or false, not {v}"),
     };
-    if thresholds.is_none() && enabled.is_none() {
-        return Ok(serde_json::to_value(&d.config().list.dividers)?);
+    let edit = DividerEdit { enabled, ..edit };
+    if !edit.sets_points() {
+        // (A sort alone changes nothing: say so rather than just read.)
+        if sort.is_some() {
+            bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
+        }
+        if enabled.is_none() {
+            return Ok(serde_json::to_value(&d.config().list.dividers)?);
+        }
     }
-    let now = Config::set_dividers_at(
-        path,
-        &DividerEdit {
-            sort,
-            thresholds,
-            enabled,
-        },
-    )?;
+    // Read, edit, write, swap and push in one go: another writer waits.
+    let _write = d.config_lock();
+    let now = Config::set_dividers_at(path, &edit)?;
     d.update_config(|c| c.list.dividers = now.clone());
     // (The TUI that asked gets it too: the same values it applied.)
     d.ui_push(json!({"cmd": "list_dividers", "dividers": now, "by": params["by"]}));
@@ -1030,6 +1037,14 @@ mod divider_tests {
             json!({"enabled": false, "updated": ["24h", "3d"], "user": ["4h"],
                    "state": [], "created": [], "usage": ["70%"]})
         );
+        // Added and removed against the file (the TUI's dialog).
+        let v = dividers_at(
+            &d,
+            &json!({"sort": "updated", "add": ["1h"], "remove": ["1d"]}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(v["activity"], json!(["1h", "3d"]));
         // Refused, nothing written: a sort without dividers, a bad time, no sort.
         let before = std::fs::read_to_string(&path).unwrap();
         for bad in [
@@ -1040,10 +1055,42 @@ mod divider_tests {
             json!({"thresholds": ["1h"]}),
             json!({"sort": "nope", "thresholds": ["1h"]}),
             json!({"enabled": "yes"}),
+            json!({"sort": "updated"}),
+            json!({"add": ["1h"]}),
         ] {
             assert!(dividers_at(&d, &bad, &path).is_err(), "{bad}");
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod divider_race_tests {
+    use super::*;
+    use rlord_core::db::Db;
+
+    /// Writers at once each add their own line: none is lost.
+    #[test]
+    fn concurrent_changes_all_land() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let adds = ["1h", "2h", "3h", "4h", "5h", "6h", "7h", "8h"];
+        std::thread::scope(|s| {
+            for a in adds {
+                let (d, path) = (&d, &path);
+                s.spawn(move || {
+                    dividers_at(d, &json!({"sort": "state", "add": [a]}), path).unwrap()
+                });
+            }
+        });
+        let c = rlord_core::config::Config::load_at(&path).unwrap();
+        assert_eq!(c.list.dividers.state.len(), adds.len(), "{c:?}");
+        assert_eq!(d.config().list.dividers, c.list.dividers);
+        // No tmp file left behind.
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1);
     }
 }
 

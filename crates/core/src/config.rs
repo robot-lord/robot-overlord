@@ -1060,13 +1060,23 @@ impl Config {
     }
 }
 
-/// A change to `[list.dividers]`: a sort's breakpoints (all of them,
-/// replaced), the on/off switch, or both.
+/// A change to `[list.dividers]`: a sort's breakpoints (all of them
+/// replaced, or some added and removed against what the file has now), the
+/// on/off switch, or both.
 #[derive(Debug, Clone, Default)]
 pub struct DividerEdit {
     pub sort: Option<crate::db::SortMode>,
     pub thresholds: Option<Vec<crate::dividers::Breakpoint>>,
+    pub add: Vec<crate::dividers::Breakpoint>,
+    pub remove: Vec<crate::dividers::Breakpoint>,
     pub enabled: Option<bool>,
+}
+
+impl DividerEdit {
+    /// It changes a sort's list.
+    pub fn sets_points(&self) -> bool {
+        self.thresholds.is_some() || !self.add.is_empty() || !self.remove.is_empty()
+    }
 }
 
 /// `text` with `edit` made in `[list.dividers]` (see
@@ -1075,41 +1085,21 @@ fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::divider
     let before = toml::from_str::<Config>(text).context("config.toml doesn't load")?;
     let mut want = before.list.dividers.clone();
     let mut doc: toml_edit::DocumentMut = text.parse().context("parsing config.toml")?;
-    // `[list.dividers]`, made as needed: `list = { … }` and `dividers =
-    // { … }` become tables with the same values; a new `[list]` holds only
-    // the subtable, so no empty `[list]` line is written.
-    if let Some(t) = doc.get("list").and_then(|i| i.as_inline_table()).cloned() {
-        doc["list"] = toml_edit::Item::Table(t.into_table());
-    }
-    if !doc.contains_table("list") {
-        let mut t = toml_edit::Table::new();
-        t.set_implicit(true);
-        doc["list"] = toml_edit::Item::Table(t);
-    }
-    let list = doc["list"].as_table_mut().context("[list] isn't a table")?;
-    if let Some(t) = list
-        .get("dividers")
-        .and_then(|i| i.as_inline_table())
-        .cloned()
-    {
-        list["dividers"] = toml_edit::Item::Table(t.into_table());
-    }
-    if !list.contains_table("dividers") {
-        list["dividers"] = toml_edit::table();
-    }
-    let table = list["dividers"]
-        .as_table_mut()
-        .context("[list.dividers] isn't a table")?;
+    let table = table_at(&mut doc, &["list", "dividers"])?;
     if let Some(on) = edit.enabled {
         set_value_in(table, "enabled", toml_edit::Value::from(on));
         want.enabled = on;
     }
-    if let Some(list) = &edit.thresholds {
+    if edit.sets_points() {
         let sort = edit.sort.context("which sort's dividers?")?;
         let key = crate::dividers::key(sort)
             .with_context(|| format!("the {} sort has no dividers", sort.title()))?;
-        want.set_points(sort, list.clone())
-            .map_err(anyhow::Error::msg)?;
+        // Added and removed against the file as it is now (another writer
+        // may have changed it since the caller looked).
+        let mut list = edit.thresholds.clone().unwrap_or_else(|| want.points(sort));
+        list.extend(edit.add.iter().cloned());
+        list.retain(|b| !edit.remove.iter().any(|r| r.same(b)));
+        want.set_points(sort, list).map_err(anyhow::Error::msg)?;
         let mut arr = toml_edit::Array::new();
         for t in want.points(sort) {
             arr.push(t.to_string());
@@ -1126,7 +1116,7 @@ fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::divider
 
 /// `text` with `[limits] auto_resume = on`, checked to load with it.
 fn auto_resume_in(text: &str, on: bool) -> Result<String> {
-    let out = set_item_in(text, "limits", "auto_resume", toml_edit::Value::from(on))?;
+    let out = set_item_in(text, &["limits"], "auto_resume", toml_edit::Value::from(on))?;
     let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
     if c.limits.auto_resume != Some(on) {
         anyhow::bail!("auto_resume didn't take in config.toml");
@@ -1141,7 +1131,10 @@ fn write_config(path: &std::path::Path, out: &str) -> Result<()> {
     }
     // A symlinked config (a dotfiles repo) is written where it points.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let tmp = path.with_extension("toml.tmp");
+    // (A tmp name of its own: two writers never share one.)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("toml.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, out)?;
     // Keep the file's own permissions (a 0600 config stays 0600).
     if let Ok(m) = std::fs::metadata(&path) {
@@ -1214,28 +1207,43 @@ fn set_code_dir_in(text: &str, code_dir: &str, roots: &RootsEdit) -> Result<Stri
 
 /// `text` with `[section] field = value` set (see `Config::set_value`).
 fn set_in(text: &str, section: &str, field: &str, value: &str) -> Result<String> {
-    set_item_in(text, section, field, toml_edit::Value::from(value))
+    set_item_in(text, &[section], field, toml_edit::Value::from(value))
 }
 
 /// `text` with `[section] field = value` set, any TOML value.
-fn set_item_in(text: &str, section: &str, field: &str, value: toml_edit::Value) -> Result<String> {
+fn set_item_in(text: &str, path: &[&str], field: &str, value: toml_edit::Value) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("parsing {}", paths::config_path().display()))?;
-    // `keys = { … }` becomes a `[keys]` table with the same values.
-    if let Some(t) = doc.get(section).and_then(|i| i.as_inline_table()).cloned() {
-        doc[section] = toml_edit::Item::Table(t.into_table());
-    }
-    if !doc.contains_table(section) {
-        doc[section] = toml_edit::table();
-    }
-    let table = doc[section]
-        .as_table_mut()
-        .with_context(|| format!("[{section}] isn't a table"))?;
-    set_value_in(table, field, value);
+    set_value_in(table_at(&mut doc, path)?, field, value);
     let out = doc.to_string();
     toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
     Ok(out)
+}
+
+/// The table at `path` (`["list", "dividers"]` is `[list.dividers]`),
+/// made as needed. An inline table on the way (`keys = { … }`) becomes a
+/// table with the same values; a table made only to hold the next one is
+/// implicit, so no empty `[list]` line is written.
+fn table_at<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    path: &[&str],
+) -> Result<&'a mut toml_edit::Table> {
+    let mut table = doc.as_table_mut();
+    for (i, key) in path.iter().enumerate() {
+        if let Some(t) = table.get(key).and_then(|i| i.as_inline_table()).cloned() {
+            table[key] = toml_edit::Item::Table(t.into_table());
+        }
+        if !table.contains_table(key) {
+            let mut t = toml_edit::Table::new();
+            t.set_implicit(i + 1 < path.len());
+            table[key] = toml_edit::Item::Table(t);
+        }
+        table = table[key]
+            .as_table_mut()
+            .with_context(|| format!("[{}] isn't a table", path[..=i].join(".")))?;
+    }
+    Ok(table)
 }
 
 /// `table[field] = value`, keeping the line's own comment when the key is
@@ -1565,6 +1573,7 @@ mod tests {
                     .collect()
             }),
             enabled,
+            ..Default::default()
         };
         // A file without the section: it is added, nothing else moves, and
         // no empty `[list]` line is written.
@@ -1626,9 +1635,19 @@ mod tests {
         let bad = DividerEdit {
             sort: Some(SortMode::Usage),
             thresholds: Some(vec![Breakpoint::Age(t("1h"))]),
-            enabled: None,
+            ..Default::default()
         };
         assert!(dividers_in("", &bad).is_err());
+        // Added and removed against the file as it is: 1d removes 24h.
+        let file = "[list.dividers]\nactivity = [\"24h\", \"3d\"]\n";
+        let delta = DividerEdit {
+            sort: Some(SortMode::Activity),
+            add: vec![Breakpoint::Age(t("1h")), Breakpoint::Age(t("3d"))],
+            remove: vec![Breakpoint::Age(t("1d"))],
+            ..Default::default()
+        };
+        let (_, c) = dividers_in(file, &delta).unwrap();
+        assert_eq!(c.activity, [t("1h"), t("3d")]);
     }
 
     #[test]

@@ -69,6 +69,10 @@ pub struct Daemon {
     /// The user's config; `config.reload` swaps it after the key screen
     /// saves (read it with `config()`).
     config: std::sync::RwLock<Arc<Config>>,
+    /// Held across every read-edit-write of config.toml the daemon makes,
+    /// with the swap and push after it (`config_lock`): two writers never
+    /// lose each other's change, and the config in memory follows the file.
+    config_write: Mutex<()>,
     /// The repo finder's background disk scan (`repo_scan.rs`).
     repo_scan: repo_scan::Scanner,
     /// Sessions' look-up calls, rate-limited (`session_tools`).
@@ -144,6 +148,7 @@ impl Daemon {
             me: me.clone(),
             db: Mutex::new(db),
             config: std::sync::RwLock::new(Arc::new(config)),
+            config_write: Mutex::new(()),
             repo_scan: repo_scan::Scanner::default(),
             session_calls: session_tools::Limiter::default(),
             latest: Default::default(),
@@ -245,16 +250,28 @@ impl Daemon {
         self.config.read().expect("config lock").clone()
     }
 
+    /// Take the config writers' lock: hold it from reading config.toml to
+    /// swapping (and pushing) what was written.
+    pub(crate) fn config_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.config_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Re-read config.toml (the key screen saved it) and re-apply what
     /// depends on it: the global keys and each session's key hints.
     pub(crate) fn reload_config(&self) -> Result<Value> {
-        let mut cfg = Config::load()?;
-        // (Not in the file: the `rlord` that opened the list set it. Kept
-        // under the same lock as the swap, so a concurrent set isn't lost.)
-        self.update_config(|c| {
-            cfg.tmux.profile_env = c.tmux.profile_env.take();
-            *c = cfg;
-        });
+        {
+            // (No writer of ours between the read and the swap.)
+            let _write = self.config_lock();
+            let mut cfg = Config::load()?;
+            // (Not in the file: the `rlord` that opened the list set it. Kept
+            // under the same lock as the swap, so a concurrent set isn't lost.)
+            self.update_config(|c| {
+                cfg.tmux.profile_env = c.tmux.profile_env.take();
+                *c = cfg;
+            });
+        }
         let report = self.bind_nav_keys();
         // (The overlords' bars too: `sync_all` restyles them.)
         profile::sync_all(self, false);

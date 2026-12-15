@@ -199,6 +199,12 @@ impl Breakpoint {
         }
     }
 
+    /// The same line, however written (`1d` is `24h`).
+    pub fn same(&self, other: &Breakpoint) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+            && self.order() == other.order()
+    }
+
     /// Smallest first: how far back, or how full.
     fn order(&self) -> i64 {
         match self {
@@ -263,14 +269,6 @@ impl Default for DividerConfig {
     }
 }
 
-/// The sorts by time, in the order the dialog lists them.
-pub const SORTS: [SortMode; 4] = [
-    SortMode::Activity,
-    SortMode::User,
-    SortMode::State,
-    SortMode::Created,
-];
-
 /// Every sort with dividers, in the dialog's order: the sorts by time,
 /// then usage (context % only).
 pub const ROWS: [SortMode; 5] = [
@@ -289,6 +287,16 @@ pub fn presets(sort: SortMode) -> &'static [&'static str] {
     match sort {
         SortMode::Usage => &PRESETS_FULL,
         _ => &PRESETS,
+    }
+}
+
+/// Whether the list draws lines for `sort` with the Usage column on
+/// `metric`: every sort with dividers, usage only while it shows context %.
+pub fn shown_for(sort: SortMode, metric: UsageMetric) -> bool {
+    match sort {
+        SortMode::Name => false,
+        SortMode::Usage => metric == UsageMetric::Context,
+        _ => true,
     }
 }
 
@@ -355,7 +363,7 @@ impl DividerConfig {
     /// What the list draws for `sort`: none while off, and for usage only
     /// while the Usage column shows context % (`metric`).
     pub fn active(&self, sort: SortMode, metric: UsageMetric) -> Vec<Breakpoint> {
-        if !self.enabled || (sort == SortMode::Usage && metric != UsageMetric::Context) {
+        if !self.enabled || !shown_for(sort, metric) {
             return Vec::new();
         }
         self.points(sort)
@@ -667,6 +675,10 @@ mod tests {
         assert!(c.set_points(SortMode::Usage, vec![a("1h")]).is_err());
         assert!(c.set_points(SortMode::State, vec![f("50%")]).is_err());
         assert!(c.set_points(SortMode::Name, vec![]).is_err());
+        assert!(a("1d").same(&a("24h")) && !a("1d").same(&a("1w")));
+        assert!(!f("1%").same(&a("1m")), "another kind");
+        assert!(!shown_for(SortMode::Name, UsageMetric::Context));
+        assert!(shown_for(SortMode::Created, UsageMetric::Turns));
         c.set_points(SortMode::State, vec![a("1w"), a("1h")])
             .unwrap();
         assert_eq!(c.state, [t("1h"), t("1w")]);

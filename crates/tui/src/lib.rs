@@ -2010,13 +2010,15 @@ impl App {
         } = ListCols::for_width(area.width);
         let show_tags = tags_w > 0;
         let sel_w = list_cols::sel_w();
+        // The sort the list is in (a `sort:` search token's too).
+        let list_sort = self.list_sort();
 
         // The sort shows on its column: an arrow (▲ ascending, ▼
         // descending; `reverse` flips it), and the time column shows the time
         // being sorted by (the last message when the sort isn't a time).
-        let arrow_on_name = self.sort == SortMode::Name;
-        let arrow_on_usage = self.sort == SortMode::Usage;
-        let time_label = match self.sort {
+        let arrow_on_name = list_sort == SortMode::Name;
+        let arrow_on_usage = list_sort == SortMode::Usage;
+        let time_label = match list_sort {
             SortMode::Activity | SortMode::Name | SortMode::Usage if compact => "Message",
             SortMode::User if compact => "Prompt",
             SortMode::State if compact => "Status",
@@ -2086,7 +2088,8 @@ impl App {
         // The dividers: each in the gap under the row above it.
         let placed = self.placed_dividers();
         let divider_under = |i: usize| placed.iter().find(|p| p.before == i + 1);
-        let sort = self.sort;
+        // (The time column shows the time the list is in, as the lines.)
+        let sort = list_sort;
         let metric = self.usage;
         let home = std::env::var("HOME").unwrap_or_default();
         let rows: Vec<Row> = self
@@ -2337,7 +2340,7 @@ impl App {
         // The headers of the sortable columns: Name and the time column.
         let (name_x, name_w) = (cols[2].x, cols[2].width);
         let (time_x, time_hw) = (cols[4].x, cols[4].width);
-        let time_sort = match self.sort {
+        let time_sort = match list_sort {
             SortMode::Name | SortMode::Usage => SortMode::Activity,
             m => m,
         };

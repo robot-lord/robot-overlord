@@ -2163,7 +2163,7 @@ Where the lines go is plain code over the rows the list shows
 cross it, only with rows on both sides; rows outside the sort (the
 overlord's, pinned ones, any without a value) never take or split one;
 two in one gap show as the one that says more about the rows below. A
-row's value is the one its sort orders by: for the sorts by time the
+row's value is the one the list is sorted by (`App::list_sort`: a `sort:` search token wins over the view, as in the daemon): for the sorts by time the
 time column's (`tui/src/dividers.rs` `sort_time`; a row is past
 `now - threshold` when strictly older), for usage its context %
 (past `70%` when at most that full), so the lines agree with the
@@ -2179,15 +2179,24 @@ the line is painted into that gap after the table (as the overlord row's
 rule is), so selection, row numbers, digits and counts never see it; the
 mouse rows step over the gap.
 
-Saving is one daemon method, `list.dividers {sort?, thresholds?,
-enabled?}`, for both the TUI's dialog and the overlord's
-`set_list_dividers`: it edits `[list.dividers]` with `toml_edit` (the
-rest of the file as written), checks the result loads with exactly that,
-swaps the daemon's config, and pushes `{cmd: "list_dividers"}` to every
-TUI that is up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a
-TUI that starts later reads config.toml and a parked command would take
-the place of one that matters). The dialog applies a change only once
-the daemon has saved it.
+Saving is one daemon method, `list.dividers {sort?, thresholds?, add?,
+remove?, enabled?}`, for both the TUI's dialog (which sends one `add` or
+`remove` per change, made against the file as it is then, never a list
+from its own possibly stale copy) and the overlord's `set_list_dividers`
+(`thresholds`: the whole list). A `sort` with nothing to change is
+refused. It edits `[list.dividers]` with `toml_edit` (the rest of the
+file as written), checks the result loads with exactly that, swaps the
+daemon's config, and pushes `{cmd: "list_dividers"}` to every TUI that is
+up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a TUI that
+starts later reads config.toml and a parked command would take the place
+of one that matters). The dialog applies a change only once the daemon
+has saved it.
+
+Every read-edit-write of config.toml in the daemon (dividers,
+auto-resume, setup, `config.reload`'s read and swap) holds
+`Daemon::config_lock` through the swap and push, so two writers never
+lose each other's change and the config in memory follows the file;
+`write_config` gives each write a tmp file of its own.
 
 ### The update check (`daemon/src/update_check.rs`)
 

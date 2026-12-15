@@ -440,7 +440,7 @@ pub fn tools() -> Value {
             "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
             json!({
                 "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
-                         "description": "Which sort's dividers `thresholds` sets (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
+                         "description": "Which sort's dividers `thresholds` sets; only with `thresholds` (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
                 "thresholds": {"type": "array", "items": {"type": "string"},
                                "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers"},
                 "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
@@ -2030,6 +2030,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{e:#}").contains("no dividers"), "{e:#}");
+        // A sort with nothing to set is refused, not read.
+        let e = call(&d, "set_list_dividers", &json!({"sort": "user"})).unwrap_err();
+        assert!(format!("{e:#}").contains("changes nothing"), "{e:#}");
         // Hidden from workers: the user's own list.
         assert!(hidden_from_workers("set_list_dividers"));
     }
