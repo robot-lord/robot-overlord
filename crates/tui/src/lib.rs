@@ -1672,6 +1672,21 @@ impl App {
         Some(v)
     }
 
+    /// A session is being entered from the list (Enter, a digit, a click,
+    /// a recovery): the search is done with. Its query (the whole search
+    /// box, typed filters such as `tag:` included, which are one string)
+    /// is cleared, so coming back shows the whole list, with the session
+    /// entered still selected (`pending_select`, applied at the refresh).
+    /// Tab, sort, group and the archived view stay.
+    pub(crate) fn entered(&mut self, id: Option<&str>) {
+        if self.filter.is_empty() {
+            return;
+        }
+        self.filter.clear();
+        self.pending_select = id.map(str::to_string);
+        self.dirty = true;
+    }
+
     /// Leave the TUI, hand the terminal to tmux, come back when it detaches.
     fn attach(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         let Some(mut s) = self.selected().cloned() else {
@@ -1709,6 +1724,7 @@ impl App {
         let Some(name) = s["tmux_session"].as_str() else {
             return Ok(());
         };
+        self.entered(s["id"].as_str());
         let target = format!("={name}");
         if tmux::inside_rlord() {
             // Inside rlord's tmux: switch this client; the TUI keeps running
@@ -4281,6 +4297,34 @@ mod tests {
             narrow.contains(" new ") && narrow.contains(" quit ") && narrow.contains(" overlord "),
             "{narrow}"
         );
+    }
+
+    /// Entering a session from a search clears the search (typed filters
+    /// too: one string) and keeps the session entered selected for when
+    /// the user comes back; the tab, sort and archived view stay.
+    #[test]
+    fn entering_a_session_clears_the_search() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.filter = "auth tag:web".into();
+        app.sort = SortMode::Name;
+        app.tab = Tab::Groups;
+        app.dirty = false;
+        app.entered(Some("01b"));
+        assert!(app.filter.is_empty());
+        assert_eq!(app.query()["search"], Value::Null, "{}", app.query());
+        assert_eq!(app.query()["tag"], Value::Null);
+        assert_eq!(app.pending_select.as_deref(), Some("01b"));
+        assert!(app.dirty, "the list is reloaded unfiltered");
+        assert_eq!(app.sort, SortMode::Name);
+        assert_eq!(app.tab, Tab::Groups);
+        // No search: entering changes nothing.
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app2 = App::new(mpsc::channel().1, Config::default(), keys);
+        app2.entered(Some("01b"));
+        assert_eq!(app2.pending_select, None);
+        assert!(app2.filter.is_empty());
     }
 }
 
