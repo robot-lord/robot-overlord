@@ -97,4 +97,13 @@ breakpoint get one: the time sorts (look back from now).
 
 ## Open questions for the user
 
-(Filled in as they come up.)
+- The look: dashes `╌` in a slate tone (`divider`: 256-colour 103 on
+  rlord-dark and rlord-light), the label in the muted grey. In vhs's font
+  `╌` draws as fine dashes; brighter, or a label in the line's own colour?
+- The key: `-` (plain, unused, reads as a line). Fine, or another?
+- A left click on a line does nothing (right-click opens the settings);
+  should a left click open them too?
+- Lines with every row on one side are hidden (not drawn at the top or
+  bottom of the list).
+- On by default at 24 hours on the last-message sort: the list shots (and
+  the docs' screenshots, when next made) show it.
