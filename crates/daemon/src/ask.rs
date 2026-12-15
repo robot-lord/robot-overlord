@@ -569,6 +569,21 @@ pub fn format_error_report(
 mod tests {
     use super::*;
 
+    /// Every request header rlord types into the overlord is explained in
+    /// its instructions.
+    #[test]
+    fn the_overlord_knows_every_request_header() {
+        let md = include_str!("overlord.md");
+        for h in [
+            "[rlord new-session request]",
+            "[rlord setup request]",
+            "[rlord import request]",
+            "[rlord error report]",
+        ] {
+            assert!(md.contains(h), "{h} not in overlord.md");
+        }
+    }
+
     #[test]
     fn an_error_report_says_what_failed_and_is_clipped() {
         // Without a session: what was tried, what failed, the ask.

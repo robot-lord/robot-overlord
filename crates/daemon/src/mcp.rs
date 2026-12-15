@@ -358,14 +358,14 @@ pub fn tools() -> Value {
         tool("list_sessions",
             "List agent sessions with their meta-context (status, model, repo/branch, tags, description, recent activity). Status is one of: working; needs you (blocked mid-turn on the user: a permission prompt or a question); your turn (its turn is over, the next prompt is the user's); background work (its turn is over but background work it started still runs, `async_tasks` subagents, `async_labels` says what: the user is waiting on the agent; it carries on by itself when they finish. Background shells (dev servers, watchers) don't change the status: `async_shells` lists them); stopped; starting; error; limited (the agent stopped on a usage limit: `limited_until` says when it resets, `limit_reset` that the limit just reset and within a minute it can be sent to again (it carries on by itself only if `resume_scheduled`), `resume_scheduled` whether resume_after_limit will pick it up). The overlord itself is not listed.",
             json!({
-                "query": s("Search: free words match name/project/tag; status:needs (needs you) status:turn (your turn) status:working status:bg (waiting on background work) status:limited (stopped on a usage limit) tag:x proj:x agent:x filter"),
+                "query": s("Search: free words match name/project/tag; status:needs (needs you) status:turn (your turn) status:working status:bg (waiting on background work) status:limited (stopped on a usage limit) folder:gone (its folder is gone) tag:x proj:x agent:x filter"),
                 "archived": {"type": "string", "enum": ["live", "only", "all"], "description": "default live"},
                 "sort": sort.clone(),
                 "usage": usage,
                 "reverse": b("Reverse the sort"),
             }), &[]),
         tool("get_session",
-            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents.",
+            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("read_screen",
             "The text currently on a session's terminal (its live pane), last N lines.",
@@ -540,7 +540,7 @@ pub fn tools() -> Value {
             json!({"order": {"type": "array", "items": {"type": "string"}, "description": "Tags, most important first; [] clears"}}),
             &["order"]),
         tool("attention",
-            "What waits on the user, in order (plain code, no screen or transcript reads): needs_you (blocked on a permission prompt or a question; reason permission|question) oldest first, then your_turn (a finished turn they haven't looked at since; reason finished|failed; prompted_by rlord when rlord sent the prompt) oldest first. Each entry: session, name, kind, reason, since, waited, seen, settled. Also the counts, and cant_tell: live sessions whose needs-you can't be seen (Codex before its hooks are trusted, OpenCode with its server out of reach). The overlord's own sessions are never listed.",
+            "What waits on the user, in order (plain code, no screen or transcript reads): needs_you (blocked on a permission prompt or a question; reason permission|question) oldest first, then your_turn (a finished turn they haven't looked at since; reason finished|failed; prompted_by rlord when rlord sent the prompt) oldest first. Each entry: session, name, kind, reason, since, waited, seen, settled. Also the counts, cant_tell: live sessions whose needs-you can't be seen (Codex before its hooks are trusted, OpenCode with its server out of reach), and folder_gone: running sessions whose folder is gone (a removed worktree; reason \"folder gone\"). The overlord's own sessions are never listed.",
             json!({"limit": {"type": "integer", "description": "Max entries (default 20)"}}),
             &[]),
         tool("triage",
@@ -602,10 +602,13 @@ pub fn tools() -> Value {
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
         tool("move_session",
-            "Repoint a session at the folder its conversation lives in. rlord follows a Claude session that changes worktree by itself; use this when a restart's refusal names `rlord move`, or the user says a session lives elsewhere. Without `path`, rlord finds the conversation on disk. Changes rlord's record only. Claude sessions only; a running session only to where its conversation already is. A conversation filed under a folder that is gone can't be moved: the folder has to be put back (the answer says how).",
+            "Fix where a session lives. A session can outlive its worktree: when its folder is gone (`folder_gone` in list_sessions), get_session lists `folder_recovery` options; pass one as `how` (`recreate` puts the worktree back at the same path and is the usual choice) and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
             json!({
                 "session": s(SESSION_REF),
-                "path": s("Absolute folder to point it at. Omit to use the folder its conversation is filed under"),
+                "how": {"type": "string", "enum": ["recreate", "recreate_new", "checkout", "main", "path"],
+                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
+                "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under)"),
+                "restart": {"type": "boolean", "description": "Restart it once moved (default false)"},
             }), &["session"]),
     ])
 }
@@ -1461,11 +1464,22 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "move_session" => {
             let r = session_ref(args)?;
-            d.rpc(
-                "session.move",
-                json!({"ref": r, "path": arg_str(args, "path"),
-                       "by": if by.session().is_some() { "session" } else { "overlord" }}),
-            )
+            let mut params = json!({"ref": r, "path": arg_str(args, "path"),
+                   "by": if by.session().is_some() { "session" } else { "overlord" }});
+            if let Some(how) = arg_str(args, "how") {
+                params["how"] = json!(how);
+            }
+            let mut v = d.rpc("session.move", params)?;
+            // (Restarted only once moved; a failed restart is its own
+            // error, with the folder already fixed.)
+            if args.get("restart").and_then(Value::as_bool) == Some(true) {
+                let id = v["moved"].as_str().unwrap_or(&r).to_string();
+                v["restarted"] = match d.rpc("session.restart", json!({"ref": id})) {
+                    Ok(_) => json!(true),
+                    Err(e) => json!({"error": format!("{e:#}")}),
+                };
+            }
+            Ok(v)
         }
         other => bail!("unknown tool '{other}'"),
     }
