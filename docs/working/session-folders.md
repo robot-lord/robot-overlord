@@ -642,3 +642,6 @@ Implementation decisions:
   `folder:gone` as `SessionQuery::folder_gone`, recheck's
   `folder_gone` / `folder_back`, `attention.list`'s `folder_gone` list,
   `folder_gone` on `list_sessions` rows).
+- [x] 3. Typed errors (`rpc::Coded`, `data` on the wire error,
+  `client_call` hands it back; `folder_gone` from `missing_folder`,
+  `Restart::Gone` and `plan_move`'s filed-under-gone refusals).

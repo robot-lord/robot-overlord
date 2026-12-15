@@ -655,7 +655,7 @@ impl Daemon {
             ),
             Err(MethodError::Internal(e)) => {
                 tracing::warn!(method = %req.method, error = %e, "method failed");
-                Response::err(id, rpc::ERR_INTERNAL, e.to_string())
+                error_response(id, &e)
             }
         }
     }
@@ -963,6 +963,12 @@ impl Daemon {
         }
         r.map_err(MethodError::Internal)
     }
+}
+
+/// A failed method's answer: its message, and a typed error's `data`.
+fn error_response(id: u64, e: &anyhow::Error) -> Response {
+    let data = rpc::Coded::of(e).map(|c| c.data.clone());
+    Response::err_with(id, rpc::ERR_INTERNAL, e.to_string(), data)
 }
 
 impl Daemon {
@@ -1382,10 +1388,16 @@ pub fn client_call_within(
     StdBufReader::new(&mut stream).read_line(&mut line)?;
     let resp: Value = serde_json::from_str(&line).context("parsing daemon response")?;
     if let Some(err) = resp.get("error") {
-        anyhow::bail!(
+        let message = format!(
             "daemon error: {}",
             err.get("message").and_then(Value::as_str).unwrap_or("?")
         );
+        // (A typed error: handed back as one, for a client that acts on
+        // its code; its message as before.)
+        if let Some(data) = err.get("data").filter(|d| d.is_object()) {
+            return Err(rpc::Coded::new(message, data.clone()).into());
+        }
+        anyhow::bail!(message);
     }
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -2688,6 +2700,49 @@ mod tests {
             send_hook_event_for_reply(&dir.path().join("absent.sock"), &json!({})),
             (HookSent::Unreachable, None)
         );
+    }
+
+    /// A typed error crosses the socket with its data: the client gets a
+    /// `Coded` back (a plain error stays plain), and its message reads as
+    /// any daemon error does (what the CLI prints).
+    #[test]
+    fn a_typed_error_round_trips() {
+        let coded: anyhow::Error = rpc::Coded::new(
+            "s's folder /w/s is gone",
+            json!({"code": "folder_gone", "session": "01s"}),
+        )
+        .into();
+        let wire = |r: Response| {
+            let mut b = serde_json::to_vec(&r).unwrap();
+            b.push(b'\n');
+            b
+        };
+        let typed = wire(error_response(1, &coded));
+        let plain = wire(error_response(1, &anyhow::anyhow!("no")));
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |answer: Vec<u8>| {
+            let sock = dir.path().join("d.sock");
+            let _ = std::fs::remove_file(&sock);
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            let t = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (mut c, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&c).read_line(&mut line).unwrap();
+                c.write_all(&answer).unwrap();
+            });
+            let r = client_call(&sock, "session.restart", json!({"ref": "s"}));
+            t.join().unwrap();
+            r.unwrap_err()
+        };
+        let e = ask(typed);
+        let c = rpc::Coded::of(&e).expect("typed");
+        assert_eq!(c.code(), Some("folder_gone"));
+        assert_eq!(c.data["session"], "01s");
+        assert_eq!(e.to_string(), "daemon error: s's folder /w/s is gone");
+        let e = ask(plain);
+        assert!(rpc::Coded::of(&e).is_none());
+        assert_eq!(e.to_string(), "daemon error: no");
     }
 
     /// A session's own hook gets its background back; a hook from outside

@@ -139,6 +139,24 @@ pub enum Restart {
     Moved(Place),
     /// Don't start: the message says why and what to do.
     Refuse(String),
+    /// Don't start: the folder it needs (`folder`: the row's, or the one
+    /// its conversation is filed under) is gone. A `folder_gone` error
+    /// (`gone_error`), which clients answer with the recovery options.
+    Gone { folder: String, why: String },
+}
+
+/// A refusal because session `s`'s `folder` is gone, as a typed error
+/// (`rpc::Coded`, code `folder_gone`): clients offer the recovery
+/// (`session.get`'s `folder_recovery`, `session.move {how}`).
+pub fn gone_error(s: &Session, folder: &str, why: String) -> anyhow::Error {
+    crate::rpc::Coded::new(
+        why,
+        json!({
+            "code": "folder_gone", "session": s.id, "name": s.name,
+            "agent": s.agent, "folder": folder,
+        }),
+    )
+    .into()
 }
 
 /// Conversation `id`'s transcripts on disk, the likeliest current one
@@ -253,13 +271,19 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
                 Restart::Moved(place_of(&folder))
             }
         }
-        Some((t, folder)) => Restart::Refuse(filed_under_gone(s, &t, &folder)),
+        Some((t, folder)) => Restart::Gone {
+            why: filed_under_gone(s, &t, &folder),
+            folder,
+        },
         None if here => Restart::NoConversation,
-        None => Restart::Refuse(format!(
-            "{}'s folder {} is gone and it has no conversation on disk: \
-             rlord move {} <path>, or archive it.",
-            s.name, s.project_path, s.name
-        )),
+        None => Restart::Gone {
+            folder: s.project_path.clone(),
+            why: format!(
+                "{}'s folder {} is gone and it has no conversation on disk: \
+                 rlord move {} <path>, or archive it.",
+                s.name, s.project_path, s.name
+            ),
+        },
     }
 }
 
@@ -333,10 +357,11 @@ pub(crate) fn settle_restart(
                 out.moved = Some((from, place));
             }
             Restart::Refuse(why) => bail!(why),
+            Restart::Gone { folder, why } => return Err(gone_error(&out.s, &folder, why)),
         }
     }
     if let Some(why) = missing_folder(&out.s) {
-        bail!(why);
+        return Err(gone_error(&out.s, &out.s.project_path, why));
     }
     Ok(out)
 }
@@ -500,7 +525,7 @@ pub fn plan_move(
         }
         None => match &found {
             Some((_, Some(f))) if Path::new(f).is_dir() => resolved(f),
-            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, Some(f))) => return Err(gone_error(s, f, filed_under_gone(s, t, f))),
             Some((t, None)) => bail!(unknown_folder(s, t)),
             None => bail!(
                 "{}'s conversation isn't on disk: give its folder (rlord move {} <path>)",
@@ -524,7 +549,7 @@ pub fn plan_move(
                 s.name,
                 s.name
             ),
-            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, Some(f))) => return Err(gone_error(s, f, filed_under_gone(s, t, f))),
             Some((t, None)) => bail!(unknown_folder(s, t)),
             None => {}
         }
@@ -811,8 +836,14 @@ mod tests {
         stale.outcome = Restart::AsIs;
         let again = settle_restart(&db, s.clone(), false, Some(&stale), &d.projects).unwrap();
         assert_eq!(again.s.project_path, d.b);
-        // A fork still to be made: not looked up, only its folder checked.
-        assert!(settle_restart(&db, s, true, None, &d.projects).is_err());
+        // A fork still to be made: not looked up, only its folder checked,
+        // refused with a `folder_gone` error.
+        let e = settle_restart(&db, s, true, None, &d.projects).unwrap_err();
+        let c = crate::rpc::Coded::of(&e).expect("a typed error");
+        assert_eq!(
+            (c.code(), c.data["folder"].as_str()),
+            (Some("folder_gone"), Some(deleted.as_str()))
+        );
     }
 
     #[test]
@@ -823,7 +854,10 @@ mod tests {
         let s = mk(&db, "s", "claude", Some("c-1"), &d.a, "");
         let t = transcript(&d.projects, &gone, "c-1");
         let refusal = || match restart_place(&d.projects, &s, None) {
-            Restart::Refuse(m) => m,
+            Restart::Gone { folder, why } => {
+                assert_eq!(folder, gone);
+                why
+            }
             other => panic!("expected a refusal, got {other:?}"),
         };
         // The transcript doesn't say its branch: left out, and said so
@@ -851,7 +885,7 @@ mod tests {
         let gone = format!("{}/gone", d.a);
         let s = mk(&db, "s", "claude", Some("c-1"), &gone, "");
         match restart_place(&d.projects, &s, None) {
-            Restart::Refuse(m) => assert!(m.contains("rlord move s <path>"), "{m}"),
+            Restart::Gone { why, .. } => assert!(why.contains("rlord move s <path>"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
         // Every agent: a folder that is gone refuses the restart.
