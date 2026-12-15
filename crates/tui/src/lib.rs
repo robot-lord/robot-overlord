@@ -2463,7 +2463,7 @@ impl App {
                     Span::styled(tilde(&get("project_path")), theme::muted()),
                 ];
                 if s["folder_gone"] == true {
-                    let how = if s["status"] == "stopped" {
+                    let how = if s["status"] == "stopped" || s["status"] == "error" {
                         format!("  gone · {} to recover", self.keys.label(Action::Attach))
                     } else {
                         "  gone · stop it to recover".to_string()

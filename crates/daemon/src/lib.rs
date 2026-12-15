@@ -1087,10 +1087,11 @@ impl Daemon {
     }
 }
 
-/// A failed method's answer: its message, and a typed error's `data`.
+/// A failed method's answer: its message with every cause (`{:#}`, so a
+/// `with_context` doesn't hide why), and a typed error's `data`.
 fn error_response(id: u64, e: &anyhow::Error) -> Response {
     let data = rpc::Coded::of(e).map(|c| c.data.clone());
-    Response::err_with(id, rpc::ERR_INTERNAL, e.to_string(), data)
+    Response::err_with(id, rpc::ERR_INTERNAL, format!("{e:#}"), data)
 }
 
 impl Daemon {

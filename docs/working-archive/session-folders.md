@@ -34,3 +34,22 @@ and the review rounds are in git history
   "folders" section in the details pane; OpenCode relocation if OpenCode
   grows a way to change a session's directory; offering to remove stale
   transcript copies (never automatic).
+
+### From the final review pass (PR #111 at 699e639)
+
+- `recover::target` takes the row's gone folder; a restart checks the
+  conversation's. When both are gone and differ (a missed move A→B),
+  Recreate rebuilds A and the next restart is refused for B.
+- `recheck` git stamps are keyed by session id, not id + folder: a move
+  back to an earlier folder looks unchanged, so the new history row gets
+  no head.
+- `git_stamp` falls back to `HEAD`'s mtime when `logs/HEAD` is missing
+  (no reflog); `HEAD` isn't rewritten on a commit, so the head goes
+  stale.
+- The main-checkout de-duplication compares raw paths (`c.to != m.to`);
+  `/tmp` vs `/private/tmp` on macOS shows both options. Use `resolved()`.
+- `has_live_pane` duplicates `codex_daemon::pane_up`.
+- `restart_look`'s `#[cfg(test)] codex_home = None` is redundant with
+  the test-binary redirect; `recovery: true` and `"if_gone"` behave the
+  same: keep one.
+- `relocate`'s doc comment sits on `struct Relocated`.

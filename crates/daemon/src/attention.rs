@@ -442,12 +442,12 @@ pub fn list(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(v)
 }
 
-/// Live sessions (running or waiting; not the overlord) whose folder is
+/// Live sessions (running or waiting: not stopped or error; not the overlord) whose folder is
 /// gone (`moves::annotate_folders`): what needs the user besides the
 /// queue. Listed only: rlord stops, moves or sends nothing by itself.
 fn folder_gone(rows: &[Value]) -> Vec<Value> {
     rows.iter()
-        .filter(|r| r["folder_gone"] == true && r["status"] != "stopped")
+        .filter(|r| r["folder_gone"] == true && r["status"] != "stopped" && r["status"] != "error")
         .filter(|r| {
             !r["role"]
                 .as_str()
