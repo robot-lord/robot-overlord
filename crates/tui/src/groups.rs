@@ -174,7 +174,12 @@ impl App {
     }
 
     fn save_group_order(&mut self, order: Vec<String>) {
-        if let Some(v) = self.call("tag.order", json!({"order": order})) {
+        if let Some(v) = self.call_for(
+            "reorder the favourite groups",
+            None,
+            "tag.order",
+            json!({"order": order}),
+        ) {
             self.group_order = v["order"]
                 .as_array()
                 .map(|a| {

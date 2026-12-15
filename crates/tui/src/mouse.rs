@@ -441,6 +441,7 @@ impl App {
                         | Mode::Confirm(_)
                         | Mode::Command(_)
                         | Mode::ConfirmQuit
+                        | Mode::Notice(_)
                 ) =>
             {
                 return self.handle_key(esc, terminal)
@@ -475,7 +476,7 @@ impl App {
 
     /// Put the highlight back on what a menu or confirmation is about.
     /// False (with a note) when it is no longer in the list.
-    fn reselect(&mut self, target: &Target) -> bool {
+    pub(crate) fn reselect(&mut self, target: &Target) -> bool {
         let found = match target {
             Target::Session(id) => {
                 let at = self.sessions.iter().position(|s| s["id"] == id.as_str());
@@ -552,6 +553,17 @@ impl App {
         }));
     }
 
+    /// Archive session `id` (`name`), once the user says yes (the error
+    /// dialog's Archive).
+    pub(crate) fn confirm_archive_of(&mut self, id: &str, name: &str) {
+        self.mode = Mode::Confirm(Box::new(Confirm {
+            question: format!("Archive {name}?"),
+            verb: "archive",
+            target: Target::Session(id.to_string()),
+            then: Then::Archive,
+        }));
+    }
+
     /// Go back to the overlord's earlier conversation shown in the
     /// preview, once the user says yes.
     pub(crate) fn confirm_continue(&mut self) {
@@ -597,7 +609,12 @@ impl App {
             Then::Archive => self.action("session.archive", "archived"),
             Then::Continue(conv) => {
                 if self
-                    .call("overlord.continue", json!({"id": conv}))
+                    .call_for(
+                        "go back to that conversation",
+                        None,
+                        "overlord.continue",
+                        json!({"id": conv}),
+                    )
                     .is_some()
                 {
                     self.status_line = "the overlord is back on that conversation".into();
@@ -670,6 +687,10 @@ impl App {
             }
             Mode::Menu(m) => {
                 m.sel = i.min(m.items.len().saturating_sub(1));
+                Some(KeyCode::Enter)
+            }
+            Mode::Notice(n) => {
+                n.sel = i.min(n.actions.len().saturating_sub(1));
                 Some(KeyCode::Enter)
             }
             Mode::Keys(ks) => {

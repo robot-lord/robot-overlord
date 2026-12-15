@@ -269,14 +269,23 @@ impl App {
             Cmd::CancelResume => self.cancel_resume(),
             Cmd::Summarize => {
                 if let Some(id) = self.selected_id() {
-                    if let Some(v) = self.call(
+                    let tried = "write its summary";
+                    if let Some(v) = self.call_for(
+                        tried,
+                        Some(&id),
                         "session.summarize",
                         json!({"sessions": [id], "force": true}),
                     ) {
-                        self.status_line = match v["skipped"][0]["why"].as_str() {
-                            Some(w) => format!("no summary: {w}"),
-                            None => "writing its summary in the background…".into(),
-                        };
+                        match v["skipped"][0]["why"].as_str() {
+                            Some(w) => self.notify(crate::notice::plain(
+                                tried,
+                                &format!("no summary: {w}"),
+                                Some(&id),
+                            )),
+                            None => {
+                                self.status_line = "writing its summary in the background…".into()
+                            }
+                        }
                         self.dirty = true;
                     }
                 }

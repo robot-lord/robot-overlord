@@ -677,6 +677,36 @@ Implementation decisions:
   (`moves::codex_elsewhere`, looked up before the DB lock); OpenCode's
   refusal). Steps 4 and 5 are one commit: they share `recover.rs`.
 
+- [x] 6. The notice component (`tui/src/notice.rs`: `Mode::Notice`, the
+  queue `App::notices` opened by `poll_notices` once the mode is
+  `Normal`, "(1 of 3)", `call_for` / `fail` / `notify`, Esc / `q` /
+  click outside, keycaps and action lines clickable, Quit not trapped).
+- [x] 7. The folder-gone modal (`folder_notice` from `folder_recovery`,
+  keys `r` Recreate, `b` its branch's checkout, `h` main checkout,
+  `m` Move… (a folder prompt, `Mode::MovePath`), `x` Archive (the
+  archive confirmation); Enter on a stopped row marked `folder_gone`
+  opens it without a restart; a refused restart opens it; a recovery runs
+  off the UI thread, then the loop restarts and attaches
+  (`attach_after`); a failed one is a second notice). Steps 6 and 7 are
+  one commit (one module).
+
+Status-line sites, after the change (`grep -n "status_line\s*="
+crates/tui/src`, 78 sites): made notices through `call_for` / `notify`:
+`action()` (stop, restart, archive, unarchive), pin, rename, group
+rename, describe, notes (and `{why}; notes not saved`), attach (the
+overlord's `overlord.ensure`, the restart, `switch_client`, `attach
+failed`), `switch_overlord`, `limits.resume` (and `not scheduled` /
+`not cancelled`), `set_usage`, the launcher's summarize (and `no
+summary`), `overlord.continue`, `couldn't open the overlord`
+(`poll_landing`), and one site the plan didn't name: the favourite
+groups' reorder (`tag.order`, `groups.rs`). Notices about the overlord
+itself (`overlord.ensure`, `switch_overlord`, the landing) have no `o`.
+Left on the status line by the rule: forms' sends (`newform`,
+`forkform`, `setupform`, `importoffer`: they reopen with the error),
+`keyscreen`'s `config.reload` (the key screen shows its own result
+line), `setupform`'s `limits.auto_resume` (inside a form), and every
+success, progress and hint line.
+
 ### Incident and guard (during step 6)
 
 A first draft of a notice test called `App::switch_overlord("codex")`.

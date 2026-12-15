@@ -23,6 +23,7 @@ mod keyscreen;
 mod launcher;
 mod mouse;
 mod newform;
+mod notice;
 mod overlay;
 mod overlord;
 mod record;
@@ -223,6 +224,11 @@ enum Mode {
     Menu(Box<mouse::Menu>),
     /// "Stop web-fix?", before a click does something hard to undo.
     Confirm(Box<mouse::Confirm>),
+    /// The error dialog: something the user asked for didn't happen
+    /// (`notice.rs`).
+    Notice(Box<notice::Notice>),
+    /// The error dialog's `Move…`: which folder to continue in.
+    MovePath(Box<notice::MovePath>),
 }
 
 struct App {
@@ -343,6 +349,17 @@ struct App {
     fork_send: Option<forkform::ForkSend>,
     /// That form with its error, to reopen once nothing else is open.
     fork_retry: Option<Box<forkform::ForkForm>>,
+    /// Error dialogs waiting for the list (`notice.rs`), and how many of
+    /// this run of them were shown ("1 of 3").
+    notices: notice::Queue,
+    notices_shown: usize,
+    /// A recovery on its way (`session.move {how}`), and its session.
+    recover_send: Option<notice::RecoverSend>,
+    /// An error sent to the overlord, and its notice (back if it fails).
+    report_send: Option<notice::ReportSend>,
+    /// Restart and attach this session (a recovery done) at the next
+    /// turn of the loop.
+    attach_after: Option<String>,
     /// A manual-form launch on its way (`session.new` may fetch for a few
     /// seconds: never on this thread), and the form it came from
     /// (`poll_launch`).
@@ -468,6 +485,11 @@ impl App {
             setup_retry: None,
             fork_send: None,
             fork_retry: None,
+            notices: Default::default(),
+            notices_shown: 0,
+            recover_send: None,
+            report_send: None,
+            attach_after: None,
             setup_reply_flags: None,
             saved_sel: None,
             reported_view: Value::Null,
@@ -485,14 +507,22 @@ impl App {
         }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Option<Value> {
+    /// `method` on the daemon, its error handed back (`call_for` makes a
+    /// user action's failure a notice).
+    fn call_raw(&mut self, method: &str, params: Value) -> Result<Value> {
         #[cfg(not(test))]
         let r = client_call(&paths::socket_path(), method, params);
         // (Tests never reach a daemon: recorded, and answered from
         // `rpc.answers` or as if no daemon ran.)
         #[cfg(test)]
         let r = self.rpc.call(method, params);
-        match r {
+        r
+    }
+
+    /// `method` on the daemon; a failure on the status line (look-ups and
+    /// background calls; a user action uses `call_for`).
+    fn call(&mut self, method: &str, params: Value) -> Option<Value> {
+        match self.call_raw(method, params) {
             Ok(v) => Some(v),
             Err(e) => {
                 self.status_line = format!("error: {e:#}");
@@ -529,7 +559,10 @@ impl App {
     /// it replaces keeps running with its conversation.
     pub(crate) fn switch_overlord(&mut self, agent: &str) {
         if let Err(e) = self.try_switch_overlord(agent) {
-            self.status_line = format!("error: {e:#}");
+            // (The overlord is what failed: no "ask the overlord".)
+            let mut n = notice::plain("switch the overlord", &notice::error_text(&e), None);
+            n.report.can_ask = false;
+            self.notify(n);
         }
     }
 
@@ -561,18 +594,28 @@ impl App {
         let Some(id) = self.selected_id() else {
             return;
         };
-        if let Some(v) = self.call("limits.resume", json!({"sessions": [id]})) {
-            self.status_line = match (
+        let tried = "schedule a resume after the limit";
+        if let Some(v) = self.call_for(tried, Some(&id), "limits.resume", json!({"sessions": [id]}))
+        {
+            match (
                 v["scheduled"][0]["at"].as_str(),
                 v["skipped"][0]["why"].as_str(),
             ) {
-                (Some(at), _) => format!(
-                    "it will be sent \"{}\" at {at}, unless you use it first",
-                    v["message"].as_str().unwrap_or("continue")
-                ),
-                (None, Some(why)) => format!("not scheduled: {why}"),
-                _ => "not scheduled".into(),
-            };
+                (Some(at), _) => {
+                    self.status_line = format!(
+                        "it will be sent \"{}\" at {at}, unless you use it first",
+                        v["message"].as_str().unwrap_or("continue")
+                    )
+                }
+                (None, why) => self.notify(notice::plain(
+                    tried,
+                    &format!(
+                        "not scheduled: {}",
+                        why.unwrap_or("the daemon didn't say why")
+                    ),
+                    Some(&id),
+                )),
+            }
             self.dirty = true;
         }
     }
@@ -583,11 +626,21 @@ impl App {
         let Some(id) = self.selected_id() else {
             return;
         };
-        if let Some(v) = self.call("limits.resume", json!({"sessions": [id], "cancel": true})) {
-            self.status_line = match v["skipped"][0]["why"].as_str() {
-                Some(why) => format!("not cancelled: {why}"),
-                None => "resume cancelled: it stays stopped".into(),
-            };
+        let tried = "cancel the scheduled resume";
+        if let Some(v) = self.call_for(
+            tried,
+            Some(&id),
+            "limits.resume",
+            json!({"sessions": [id], "cancel": true}),
+        ) {
+            match v["skipped"][0]["why"].as_str() {
+                Some(why) => self.notify(notice::plain(
+                    tried,
+                    &format!("not cancelled: {why}"),
+                    Some(&id),
+                )),
+                None => self.status_line = "resume cancelled: it stays stopped".into(),
+            }
             self.dirty = true;
         }
     }
@@ -598,10 +651,14 @@ impl App {
     /// the daemon can't, nothing changes and the status line says why.
     pub(crate) fn set_usage(&mut self, m: Option<UsageMetric>) {
         if self
-            .call("ui.usage", json!({"usage": m.map(UsageMetric::label)}))
+            .call_for(
+                "change the Usage column",
+                None,
+                "ui.usage",
+                json!({"usage": m.map(UsageMetric::label)}),
+            )
             .is_none()
         {
-            self.status_line = format!("Usage column not changed: {}", self.status_line);
             return;
         }
         self.usage = m.unwrap_or(self.config.usage);
@@ -1054,7 +1111,16 @@ impl App {
                 || self.poll_landing()
                 || self.poll_import_offer()
                 || self.poll_auto_resume()
+                || self.poll_notices()
             {
+                self.dirty = true;
+            }
+            // A recovery done: restarted and attached, as Enter would have.
+            if let Some(id) = self.attach_after.take() {
+                self.refresh();
+                if self.reselect(&mouse::Target::Session(id)) {
+                    self.attach(terminal)?;
+                }
                 self.dirty = true;
             }
             self.continue_startup();
@@ -1099,6 +1165,8 @@ impl App {
             Mode::Keys(ks) => self.handle_keys(k, ks),
             Mode::Menu(m) => return self.handle_menu(k, m, terminal),
             Mode::Confirm(c) => return self.handle_confirm(k, *c, terminal),
+            Mode::Notice(n) => self.handle_notice(k, n),
+            Mode::MovePath(m) => self.handle_move_path(k, m)?,
             Mode::ConfirmQuit => {
                 if matches!(
                     k.code,
@@ -1229,7 +1297,17 @@ impl App {
                 if let Some(s) = self.selected().cloned() {
                     let pinned = !s["pinned"].as_bool().unwrap_or(false);
                     let id = s["id"].as_str().unwrap_or("").to_string();
-                    self.call("session.pin", json!({"ref": id, "pinned": pinned}));
+                    let tried = format!(
+                        "{} {}",
+                        if pinned { "pin" } else { "unpin" },
+                        s["name"].as_str().unwrap_or("it")
+                    );
+                    self.call_for(
+                        &tried,
+                        Some(&id),
+                        "session.pin",
+                        json!({"ref": id, "pinned": pinned}),
+                    );
                     self.dirty = true;
                 }
             }
@@ -1317,6 +1395,8 @@ impl App {
         self.refresh_preview();
     }
 
+    /// `session.<what>` (stop, restart, archive, unarchive) on the
+    /// selected session; a failure is a notice (`notice.rs`).
     fn action(&mut self, method: &str, verb: &str) {
         if let Some(id) = self.selected_id() {
             let name = self
@@ -1324,7 +1404,12 @@ impl App {
                 .and_then(|s| s["name"].as_str())
                 .unwrap_or("")
                 .to_string();
-            if self.call(method, json!({"ref": id})).is_some() {
+            let what = method.strip_prefix("session.").unwrap_or(method);
+            let tried = format!("{what} {name}");
+            if self
+                .call_for(&tried, Some(&id), method, json!({"ref": id}))
+                .is_some()
+            {
                 self.status_line = format!("{verb} {name}");
             }
             self.dirty = true;
@@ -1376,7 +1461,12 @@ impl App {
                     if let Some(id) = self.selected_id() {
                         if !buf.trim().is_empty()
                             && self
-                                .call("session.rename", json!({"ref": id, "name": buf.trim()}))
+                                .call_for(
+                                    "rename the session",
+                                    Some(&id),
+                                    "session.rename",
+                                    json!({"ref": id, "name": buf.trim()}),
+                                )
                                 .is_some()
                         {
                             self.status_line = format!("renamed to {}", buf.trim());
@@ -1388,7 +1478,12 @@ impl App {
                     let to = buf.trim().trim_start_matches('#').to_string();
                     if let Some(from) = self.group_sel.clone().filter(|g| *g != to) {
                         if self
-                            .call("tag.rename", json!({"from": from, "to": to}))
+                            .call_for(
+                                &format!("rename #{from}"),
+                                None,
+                                "tag.rename",
+                                json!({"from": from, "to": to}),
+                            )
                             .is_some()
                         {
                             self.status_line = format!("group #{from} renamed to #{to}");
@@ -1400,7 +1495,9 @@ impl App {
                 InputKind::Describe => {
                     if let Some(id) = self.selected_id() {
                         if self
-                            .call(
+                            .call_for(
+                                "save the description",
+                                Some(&id),
                                 "session.describe",
                                 json!({"ref": id, "description": buf.trim()}),
                             )
@@ -1494,13 +1591,26 @@ impl App {
         match edit_in_editor(terminal, &format!("notes-{id}.md"), &current) {
             Ok(new) => {
                 if new.trim_end() != current.trim_end() {
-                    self.call("session.notes", json!({"ref": id, "notes": new}));
-                    self.status_line = "notes saved".into();
+                    if self
+                        .call_for(
+                            "save the notes",
+                            Some(&id),
+                            "session.notes",
+                            json!({"ref": id, "notes": new}),
+                        )
+                        .is_some()
+                    {
+                        self.status_line = "notes saved".into();
+                    }
                 } else {
                     self.status_line = "notes unchanged".into();
                 }
             }
-            Err(why) => self.status_line = format!("{why}; notes not saved"),
+            Err(why) => self.notify(notice::plain(
+                "save the notes",
+                &format!("{why}; notes not saved"),
+                Some(&id),
+            )),
         }
         self.dirty = true;
         Ok(())
@@ -1518,19 +1628,31 @@ impl App {
         if is_overlord_role(&s) {
             // Like any session, full screen — started/resumed if needed, and
             // its window handed back from whatever size an overlay set.
-            match self.call("overlord.ensure", json!({})) {
-                Some(v) => s = v,
-                None => return Ok(()),
+            match self.call_raw("overlord.ensure", json!({})) {
+                Ok(v) => s = v,
+                Err(e) => {
+                    // (The overlord is what failed: no "ask the overlord".)
+                    let mut n = notice::plain("open the overlord", &notice::error_text(&e), None);
+                    n.report.can_ask = false;
+                    self.notify(n);
+                    return Ok(());
+                }
             }
             if let Some(t) = s["tmux_session"].as_str() {
                 let _ = tmux::auto_size_window(t);
             }
+        } else if s["folder_gone"] == true && s["status"] == "stopped" {
+            // Its folder is gone: the ways back first (nothing is
+            // recreated unasked; Recreate is the default: Enter twice).
+            self.folder_gone_notice(&s);
+            return Ok(());
         } else if s["status"] == "stopped"
             || !s["tmux_session"].as_str().is_some_and(tmux::has_session)
         {
             // Enter on a stopped (or vanished) session resumes it, then attaches.
             let id = s["id"].as_str().unwrap_or("").to_string();
-            match self.call("session.restart", json!({"ref": id})) {
+            let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
+            match self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id})) {
                 Some(v) => {
                     self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
                     s = v;
@@ -1550,7 +1672,8 @@ impl App {
                 let _ = tmux::set_home(&home);
             }
             if let Err(e) = tmux::switch_client(name) {
-                self.status_line = format!("{e:#}");
+                let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
+                self.notify(notice::plain(&tried, &format!("{e:#}"), s["id"].as_str()));
             }
             return Ok(());
         }
@@ -1563,7 +1686,12 @@ impl App {
         *terminal = init_terminal();
         terminal.clear()?;
         if let Err(e) = status {
-            self.status_line = format!("attach failed: {e}");
+            let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
+            self.notify(notice::plain(
+                &tried,
+                &format!("attach failed: {e}"),
+                s["id"].as_str(),
+            ));
         }
         self.dirty = true;
         Ok(())
@@ -1701,6 +1829,8 @@ impl App {
             Mode::Keys(ks) => self.draw_keys(f, ks),
             Mode::Menu(m) => self.draw_menu(f, m),
             Mode::Confirm(c) => self.draw_confirm(f, c),
+            Mode::Notice(n) => self.draw_notice(f, n),
+            Mode::MovePath(m) => self.draw_move_path(f, m),
             _ => {}
         }
     }
@@ -2611,7 +2741,8 @@ impl App {
             )),
             Mode::Keys(_) => Some("keys — see the key screen".to_string()),
             // The menu sits over the list; the footer stays as it is.
-            Mode::Menu(_) | Mode::Confirm(_) => None,
+            Mode::Menu(_) | Mode::Confirm(_) | Mode::Notice(_) => None,
+            Mode::MovePath(m) => Some(format!("move to: {}▏   (enter: move · esc: cancel)", m.buf)),
         };
         let line2 = if self.status_line.is_empty() {
             Line::raw("")
@@ -3113,6 +3244,9 @@ pub(crate) struct TestRpc {
     pub calls: Vec<(String, Value)>,
     /// What those calls answer, by method (missing: an error).
     pub answers: std::collections::HashMap<String, Value>,
+    /// Methods that fail, with their message and a typed error's data
+    /// (over `answers`).
+    pub failures: std::collections::HashMap<String, (String, Option<Value>)>,
     /// Calls made on another thread, with the sender to answer each.
     #[allow(clippy::type_complexity)]
     pub spawned: Vec<(
@@ -3126,6 +3260,13 @@ pub(crate) struct TestRpc {
 impl TestRpc {
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.calls.push((method.to_string(), params));
+        if let Some((message, data)) = self.failures.get(method) {
+            let message = format!("daemon error: {message}");
+            return Err(match data {
+                Some(d) => rlord_daemon::rpc::Coded::new(message, d.clone()).into(),
+                None => anyhow::anyhow!(message),
+            });
+        }
         self.answers
             .get(method)
             .cloned()
