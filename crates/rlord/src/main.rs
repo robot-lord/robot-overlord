@@ -230,12 +230,25 @@ enum Command {
         r#ref: String,
         name: String,
     },
-    /// Point a Claude session at the folder its conversation lives in
-    /// (rlord's record only; no files move). Without a path, rlord finds
-    /// the conversation on disk and uses its folder
+    /// Fix where a session lives. Its folder gone (a removed worktree):
+    /// `--recreate` puts the worktree back at the same path, `--main`
+    /// continues in the repo's main checkout, a path continues there (a
+    /// Claude conversation is copied; OpenCode only recreates). Otherwise:
+    /// point a Claude session at the folder its conversation lives in
+    /// (rlord's record only; without a path, rlord finds it on disk)
     Move {
         r#ref: String,
         path: Option<std::path::PathBuf>,
+        /// Put the removed worktree back at the same path (a new branch of
+        /// the same name when the branch is gone too)
+        #[arg(long, conflicts_with_all = ["path", "main"])]
+        recreate: bool,
+        /// Continue in the repo's main checkout
+        #[arg(long, conflicts_with = "path")]
+        main: bool,
+        /// Restart it after
+        #[arg(long)]
+        restart: bool,
     },
     /// Add tags to a session
     Tag {
@@ -1193,7 +1206,10 @@ fn main() -> Result<()> {
                      to restart rlord itself use `rlord reset` (or `rlord reset --hard`)"
                 );
             };
-            let r = call("session.restart", json!({"ref": r#ref}))?;
+            let r = match call("session.restart", json!({"ref": r#ref})) {
+                Ok(r) => r,
+                Err(e) => return Err(with_recovery_lines(e)),
+            };
             println!(
                 "restarted {} ({}) — status {}",
                 r["name"].as_str().unwrap_or("?"),
@@ -1228,12 +1244,23 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Move { r#ref, path } => {
-            let path = path.map(std::path::absolute).transpose()?;
-            let r = call(
-                "session.move",
-                json!({"ref": r#ref, "path": path.map(|p| p.to_string_lossy().into_owned())}),
-            )?;
+        Command::Move {
+            r#ref,
+            path,
+            recreate,
+            main,
+            restart,
+        } => {
+            let path = path
+                .map(std::path::absolute)
+                .transpose()?
+                .map(|p| p.to_string_lossy().into_owned());
+            let how = move_how(&r#ref, recreate, main, path.is_some())?;
+            let mut params = json!({"ref": r#ref, "path": path});
+            if let Some(h) = how {
+                params["how"] = json!(h);
+            }
+            let r = call("session.move", params)?;
             let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
             if r["already"] == true {
                 println!("{} is already at {}: nothing changed", g("name"), g("to"));
@@ -1246,10 +1273,18 @@ fn main() -> Result<()> {
                 g("to"),
                 g("branch")
             );
-            if r["conversation"] == "none" {
-                println!("no conversation of it there yet: its next start begins a new one");
-            } else {
-                println!("its conversation is there: a restart resumes it");
+            match r["conversation"].as_str() {
+                Some("none") => {
+                    println!("no conversation of it there yet: its next start begins a new one")
+                }
+                Some("copied") => println!(
+                    "its conversation was copied there (the original stays): a restart resumes it"
+                ),
+                _ => println!("its conversation is there: a restart resumes it"),
+            }
+            if restart {
+                let r = call("session.restart", json!({"ref": g("moved")}))?;
+                println!("restarted {}", r["name"].as_str().unwrap_or("?"));
             }
             Ok(())
         }
@@ -2400,6 +2435,68 @@ fn latest_cmd(
         eprintln!("warning: {}", w.as_str().unwrap_or(""));
     }
     Ok(v)
+}
+
+/// `rlord move`'s `how`: `--recreate` (the worktree back at the same path:
+/// `recreate`, or `recreate_new` when its branch is gone too), `--main`,
+/// or a path for a session whose folder is gone (`path`: continue there).
+/// None: the plain move (repoint to where its conversation is).
+fn move_how(r: &str, recreate: bool, main: bool, path: bool) -> Result<Option<&'static str>> {
+    if main {
+        return Ok(Some("main"));
+    }
+    if !recreate && !path {
+        return Ok(None);
+    }
+    let s = call("session.get", json!({"ref": r, "recovery": recreate}))?;
+    if !recreate {
+        return Ok((s["folder_gone"] == true).then_some("path"));
+    }
+    let offered = |h: &str| {
+        s["folder_recovery"]["options"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|o| o["how"] == h))
+    };
+    match (offered("recreate"), offered("recreate_new")) {
+        (true, _) => Ok(Some("recreate")),
+        (false, true) => Ok(Some("recreate_new")),
+        _ if s["folder_recovery"].is_null() => {
+            anyhow::bail!("{r}'s folder is there: nothing to recreate")
+        }
+        _ => {
+            let names: Vec<&str> = s["folder_recovery"]["options"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|o| o["how"].as_str()).collect())
+                .unwrap_or_default();
+            anyhow::bail!(
+                "{r}'s worktree can't be put back ({}); what can be done: {}",
+                s["folder_recovery"]["folder"].as_str().unwrap_or("?"),
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// A refused restart because its folder is gone (`folder_gone`): the
+/// commands that recover it, after the message.
+fn with_recovery_lines(e: anyhow::Error) -> anyhow::Error {
+    let Some(c) = rlord_daemon::rpc::Coded::of(&e).filter(|c| c.code() == Some("folder_gone"))
+    else {
+        return e;
+    };
+    let name = c.data["name"].as_str().unwrap_or("<session>");
+    let mut lines = vec![format!(
+        "  rlord move {name} --recreate   put its worktree back"
+    )];
+    if c.data["agent"] != "opencode" {
+        lines.push(format!(
+            "  rlord move {name} <path>       continue in another folder"
+        ));
+    }
+    lines.push(format!(
+        "  rlord archive {name}           keep it, out of the list"
+    ));
+    anyhow::anyhow!("{}\n{}", c.message, lines.join("\n"))
 }
 
 fn call(method: &str, params: Value) -> Result<Value> {

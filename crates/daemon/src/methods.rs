@@ -1497,7 +1497,7 @@ pub fn session_restart_with(
     let bg_file = context::file_path(&base, &s.id);
     // With its own read-only look-ups, computed at every start (the token
     // first: its background names it).
-    let own_args = start_args(
+    let mut own_args = start_args(
         db,
         &base,
         &s.id,
@@ -1507,6 +1507,17 @@ pub fn session_restart_with(
         &s.project_path,
         s.codex_daemon,
     );
+    // A Codex thread started in another folder (recovered elsewhere):
+    // Codex would ask which folder to resume in; this one.
+    if refork.is_none()
+        && agent == Agent::Codex
+        && look.is_some_and(|l| l.id == s.id && l.from == s.project_path && l.codex_elsewhere)
+    {
+        own_args.extend([
+            "-c".to_string(),
+            rlord_core::agents::codex::FORK_CWD.to_string(),
+        ]);
+    }
     let rewritten = match context::refresh_file_with(db, &base, &s, renewed_note.as_ref()) {
         Ok(f) => f.is_some(),
         Err(e) => {

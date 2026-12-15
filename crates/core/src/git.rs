@@ -139,6 +139,48 @@ pub fn worktree_add(repo: &str, branch: &str, dir: &Path, start: Option<&str>) -
     Ok(())
 }
 
+/// Where `repo` has `branch` checked out, other than at `except` (the
+/// main checkout or a worktree), and whether that folder is there. None:
+/// nowhere else (or git can't say). A registration whose folder is gone
+/// still counts: `git worktree add` refuses the branch while it is there.
+pub fn checked_out_elsewhere(repo: &str, branch: &str, except: &Path) -> Option<(String, bool)> {
+    let skip = canonical_path(except);
+    let list =
+        crate::latest::worktree_list(&crate::latest::GitEnv::default(), Path::new(repo)).ok()?;
+    list.into_iter()
+        .filter(|e| e.branch.as_deref() == Some(branch))
+        .find(|e| canonical_path(Path::new(&e.path)) != skip)
+        .map(|e| {
+            let there = Path::new(&e.path).is_dir();
+            (e.path, there)
+        })
+}
+
+/// Clear `repo`'s registration of a worktree at `dir` whose folder is
+/// gone (removed with `rm`, not `git worktree remove`): `git worktree add`
+/// refuses that path until it is cleared. Only that registration; no
+/// repo-wide prune. Returns whether one was cleared.
+pub fn clear_missing_worktree(repo: &str, dir: &Path) -> Result<bool> {
+    if dir.exists() || !worktree_registered(repo, dir) {
+        return Ok(false);
+    }
+    let dir_s = dir.to_string_lossy();
+    git(&[
+        "-C", repo, "worktree", "remove", "--force", "--force", &dir_s,
+    ])?;
+    Ok(true)
+}
+
+/// Remove the worktree at `dir` (a folder rlord just put back and nothing
+/// ran in), keeping its branch.
+pub fn worktree_remove(repo: &str, dir: &Path) -> Result<()> {
+    let dir_s = dir.to_string_lossy();
+    git(&[
+        "-C", repo, "worktree", "remove", "--force", "--force", &dir_s,
+    ])?;
+    Ok(())
+}
+
 /// Whether `repo` lists a worktree at `dir`.
 fn worktree_registered(repo: &str, dir: &Path) -> bool {
     let want = canonical_path(dir);

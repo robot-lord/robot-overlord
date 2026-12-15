@@ -1,0 +1,950 @@
+//! A session outlives its folder. When the worktree a session lives in is
+//! removed, the session row, its conversation id and its folder history
+//! stay; this module offers the ways back and carries one out, by plain
+//! code (git and the disk; no AI):
+//!
+//! - `recreate`: the worktree put back at the same path on its branch;
+//! - `recreate_new`: its branch is gone too: a new one of the same name at
+//!   the same path, from the commit last seen there or the repo's base;
+//! - `checkout`: its branch is checked out in another folder: continue
+//!   there;
+//! - `main`: continue in the repo's main checkout;
+//! - `path`: continue in a folder the user names;
+//! - `archive`: keep it, out of the list (`session.archive`, not here).
+//!
+//! Same path is preferred: it touches nothing in any agent's storage.
+//! Another path moves the conversation where its agent looks for it: a
+//! Claude transcript is copied (never moved or deleted:
+//! `claude::relocate`), a Codex thread resumes by id in the new folder,
+//! and an OpenCode session can't go elsewhere (its server keeps the
+//! folder). (Rules: "Sessions that change folder" in
+//! `docs/architecture.md`.)
+//!
+//! `options` is read-only (`session.get`'s `folder_recovery`); `plan`
+//! does the slow part outside the DB lock (git, the copy) and `commit`
+//! records it under the lock only if the row is still as planned (else
+//! `undo` removes the worktree this call made).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+
+use rlord_core::agents::{claude, Agent};
+use rlord_core::db::{Db, FolderRow};
+use rlord_core::git;
+use rlord_core::latest::{self, AskRemote, GitEnv};
+use rlord_core::types::{Session, Status};
+
+use crate::methods::refuse_overlord;
+use crate::moves::{self, place_of, resolved, Place};
+
+/// One way back (`options`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Recreate,
+    RecreateNew,
+    Checkout,
+    Main,
+    Path,
+    Archive,
+}
+
+impl How {
+    pub fn name(self) -> &'static str {
+        match self {
+            How::Recreate => "recreate",
+            How::RecreateNew => "recreate_new",
+            How::Checkout => "checkout",
+            How::Main => "main",
+            How::Path => "path",
+            How::Archive => "archive",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<How> {
+        [
+            How::Recreate,
+            How::RecreateNew,
+            How::Checkout,
+            How::Main,
+            How::Path,
+            How::Archive,
+        ]
+        .into_iter()
+        .find(|h| h.name() == s)
+    }
+
+    /// Whether it puts the session in another folder (its conversation
+    /// has to follow).
+    fn elsewhere(self) -> bool {
+        matches!(self, How::Checkout | How::Main | How::Path)
+    }
+}
+
+/// The folder a recovery is about: the row's, when it is gone; else, for a
+/// Claude session, the folder its conversation is filed under when that
+/// one is gone (rlord missed a move). None: nothing to recover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub folder: String,
+    /// The branch it was on there (its folder history, the row, or the
+    /// transcript), if known.
+    pub branch: Option<String>,
+    /// The last commit seen there (its folder history).
+    pub head: Option<String>,
+}
+
+/// Session `s`'s `Target`. `open`: its current folder-history row;
+/// `stored`: its transcript path; `projects`: Claude's projects
+/// directory. Reads the disk (a stat; for Claude, its transcripts).
+pub fn target(
+    s: &Session,
+    stored: Option<&str>,
+    projects: &Path,
+    open: Option<&FolderRow>,
+) -> Option<Target> {
+    if crate::overlord::is_overlord_role(&s.role) {
+        return None;
+    }
+    let open = open.filter(|o| o.to.is_none() && o.path == s.project_path);
+    if !Path::new(&s.project_path).is_dir() {
+        return Some(Target {
+            folder: s.project_path.clone(),
+            branch: open
+                .and_then(|o| o.branch.clone())
+                .or_else(|| s.branch.clone()),
+            head: open.and_then(|o| o.head.clone()),
+        });
+    }
+    if s.agent != Agent::Claude.name() || s.agent_session_trust == "scavenged" {
+        return None;
+    }
+    let id = s.agent_session.as_deref()?;
+    let (t, folder) = moves::find_conversation(projects, id, stored)?;
+    let folder = folder?;
+    if Path::new(&folder).is_dir() || resolved(&folder) == resolved(&s.project_path) {
+        return None;
+    }
+    Some(Target {
+        branch: moves::branch_in(&t, &folder),
+        folder,
+        head: None,
+    })
+}
+
+/// One option as offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opt {
+    pub how: How,
+    /// The modal's line: what it does, in a few words.
+    pub note: String,
+    /// The folder it goes to (another path: `checkout`, `main`).
+    pub to: Option<String>,
+    /// `recreate_new`: the commit the new branch starts at.
+    pub start: Option<String>,
+}
+
+/// The ways back for a `Target`, worked out from git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub target: Target,
+    pub repo: Option<String>,
+    /// The repo's base branch (`main`), when it can be told.
+    pub base: Option<String>,
+    /// Its branch (or last commit) is in the base already.
+    pub merged: bool,
+    /// In order; the first is the default (never `archive`).
+    pub options: Vec<Opt>,
+}
+
+/// `~` for the home folder, for the modal's lines.
+fn short(p: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && p.starts_with(&format!("{h}/")) => format!("~{}", &p[h.len()..]),
+        _ => p.to_string(),
+    }
+}
+
+/// The main repo of `t`: the row's, when it is there; else that of the
+/// nearest existing folder above the gone one (a worktree under
+/// `<repo>/.worktrees/` finds its repo that way).
+fn repo_of(s: &Session, t: &Target) -> Option<String> {
+    if let Some(r) = s.repo_path.as_deref().filter(|r| Path::new(r).is_dir()) {
+        return Some(r.to_string());
+    }
+    Path::new(&t.folder)
+        .ancestors()
+        .skip(1)
+        .find(|a| a.is_dir())
+        .and_then(|a| git::main_repo_root(&a.to_string_lossy()))
+}
+
+/// The repo's base branch and its newest commit (the remote's copy when
+/// there is one, else the local branch). No network.
+fn base_of(repo: &str) -> Option<(String, String)> {
+    let env = GitEnv::default();
+    let rp = Path::new(repo);
+    let remote = latest::remote_of(&env, rp).ok().and_then(|r| r.ok());
+    let mut failed = false;
+    let (name, _) = latest::default_branch(
+        &env,
+        &env,
+        rp,
+        remote.as_deref(),
+        None,
+        false,
+        AskRemote::Never,
+        &mut failed,
+    )
+    .ok()?;
+    let commit = remote
+        .as_deref()
+        .and_then(|r| latest::commit_of(&env, rp, &format!("refs/remotes/{r}/{name}")))
+        .or_else(|| latest::commit_of(&env, rp, &format!("refs/heads/{name}")))?;
+    Some((name, commit))
+}
+
+/// Which agents can go to another folder: Claude (its transcript is
+/// copied) and Codex (resumed by id). Not OpenCode: its server keeps the
+/// session's folder.
+fn can_move(agent: &str) -> bool {
+    matches!(Agent::parse(agent), Some(Agent::Claude | Agent::Codex))
+}
+
+/// The ways back for session `s` and its `Target` (git; never under the
+/// DB lock).
+pub fn recovery(s: &Session, t: Target) -> Recovery {
+    let mut out = Recovery {
+        repo: repo_of(s, &t),
+        base: None,
+        merged: false,
+        options: Vec::new(),
+        target: t,
+    };
+    let movable = can_move(&s.agent);
+    let t = &out.target;
+    let folder = Path::new(&t.folder);
+    let mut recreate = None;
+    let mut checkout = None;
+    let mut recreate_new = None;
+    let mut main = None;
+    if let Some(repo) = out.repo.clone() {
+        let env = GitEnv::default();
+        let rp = Path::new(&repo);
+        let base = base_of(&repo);
+        out.base = base.as_ref().map(|(n, _)| n.clone());
+        match t.branch.as_deref() {
+            Some(b) if git::branch_exists(&repo, b) => {
+                out.merged = base
+                    .as_ref()
+                    .is_some_and(|(_, c)| latest::is_ancestor(&env, rp, b, c));
+                match git::checked_out_elsewhere(&repo, b, folder) {
+                    None => {
+                        recreate = Some(Opt {
+                            how: How::Recreate,
+                            note: format!("put the worktree back at {} on {b}", short(&t.folder)),
+                            to: None,
+                            start: None,
+                        })
+                    }
+                    Some((at, true)) if movable => {
+                        checkout = Some(Opt {
+                            how: How::Checkout,
+                            note: format!("{b} is checked out at {}: continue there", short(&at)),
+                            to: Some(at),
+                            start: None,
+                        })
+                    }
+                    Some(_) => {}
+                }
+            }
+            Some(b) => {
+                let head = t
+                    .head
+                    .as_deref()
+                    .and_then(|h| latest::commit_of(&env, rp, h));
+                out.merged = match (&head, &base) {
+                    (Some(h), Some((_, c))) => latest::is_ancestor(&env, rp, h, c),
+                    _ => false,
+                };
+                let start = match (head, &base) {
+                    (Some(h), _) => Some((format!("its last commit {}", latest::short(&h)), h)),
+                    (None, Some((n, c))) => {
+                        Some((format!("{n} ({})", latest::short(c)), c.clone()))
+                    }
+                    (None, None) => None,
+                };
+                if let Some((from, commit)) = start {
+                    recreate_new = Some(Opt {
+                        how: How::RecreateNew,
+                        note: format!("branch {b} is gone: a new one from {from} at the same path"),
+                        to: None,
+                        start: Some(commit),
+                    });
+                }
+            }
+            None => {}
+        }
+        if movable && resolved(&repo) != resolved(&t.folder) && Path::new(&repo).is_dir() {
+            main = Some(Opt {
+                how: How::Main,
+                note: format!("continue in the main checkout {}", short(&repo)),
+                to: Some(repo.clone()),
+                start: None,
+            });
+        }
+    }
+    let path = movable.then(|| Opt {
+        how: How::Path,
+        note: "continue in another folder".into(),
+        to: None,
+        start: None,
+    });
+    let archive = Opt {
+        how: How::Archive,
+        note: "keep it, out of the list".into(),
+        to: None,
+        start: None,
+    };
+    // (The default first: the same path when it can be, else where its
+    // branch is, else a new branch at the same path, else another folder.
+    // The main checkout isn't offered twice.)
+    let main = main.filter(|m| checkout.as_ref().is_none_or(|c| c.to != m.to));
+    let mut options: Vec<Opt> = [recreate, checkout, recreate_new]
+        .into_iter()
+        .flatten()
+        .collect();
+    if options.is_empty() {
+        options.extend(path);
+        options.extend(main);
+    } else {
+        options.extend(main);
+        options.extend(path);
+    }
+    options.push(archive);
+    out.options = options;
+    out
+}
+
+impl Recovery {
+    /// `folder_recovery` as `session.get` and the error modal show it.
+    pub fn to_json(&self) -> Value {
+        let options: Vec<Value> = self
+            .options
+            .iter()
+            .map(|o| json!({"how": o.how.name(), "note": o.note, "to": o.to}))
+            .collect();
+        let hint = match (&self.base, self.merged) {
+            (Some(b), true) => Some(format!(
+                "its branch is merged into {b}: archive it if the work is done"
+            )),
+            _ => None,
+        };
+        json!({
+            "folder": self.target.folder,
+            "branch": self.target.branch,
+            "repo": self.repo,
+            "merged": self.merged,
+            "default": self.options.first().map(|o| o.how.name()),
+            "options": options,
+            "hint": hint,
+        })
+    }
+}
+
+/// `folder_recovery` for session `s` (None: its folder is there).
+pub fn options(
+    s: &Session,
+    stored: Option<&str>,
+    projects: &Path,
+    open: Option<&FolderRow>,
+) -> Option<Value> {
+    let t = target(s, stored, projects, open)?;
+    Some(recovery(s, t).to_json())
+}
+
+/// What a recovery made on disk, to undo if it can't be recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Made {
+    Nothing,
+    /// A worktree on a branch that was there already: removed, branch kept.
+    Worktree {
+        repo: String,
+        dir: PathBuf,
+    },
+    /// A worktree and its new branch: both removed.
+    WorktreeAndBranch {
+        repo: String,
+        branch: String,
+        dir: PathBuf,
+    },
+}
+
+/// A `session.move {how}` carried out on disk (`plan`), to record
+/// (`commit`).
+#[derive(Debug)]
+pub struct Plan {
+    id: String,
+    name: String,
+    from: String,
+    place: Place,
+    head: Option<String>,
+    how: How,
+    by: String,
+    made: Made,
+    /// Its conversation: `here` (nothing to do), `copied`, or `none`.
+    conversation: &'static str,
+    /// A Claude transcript copied: (from, to), for its read position.
+    copied: Option<(PathBuf, PathBuf)>,
+}
+
+/// `session.move {ref, how, path?, by?}`: put session `s` (stopped, not
+/// an overlord) back in a folder, outside the DB lock: re-check the
+/// option against git now, make the worktree or copy the conversation.
+/// `open`: its current folder-history row; `stored`: its transcript path.
+pub fn plan(
+    s: &Session,
+    stored: Option<&str>,
+    open: Option<&FolderRow>,
+    params: &Value,
+    projects: &Path,
+) -> Result<Plan> {
+    refuse_overlord(s, "moved")?;
+    let by = moves::by_of(params)?.to_string();
+    let how_s = params["how"].as_str().unwrap_or("");
+    let Some(how) = How::parse(how_s) else {
+        bail!("how: recreate, recreate_new, checkout, main or path, not {how_s}");
+    };
+    if how == How::Archive {
+        bail!("archive it with session.archive (rlord archive {})", s.name);
+    }
+    if s.status != Status::Stopped {
+        bail!("{} is running: stop it first", s.name);
+    }
+    if how.elsewhere() && Agent::parse(&s.agent) == Some(Agent::OpenCode) {
+        bail!(
+            "{} is an OpenCode session: its conversation stays with its folder. \
+             Put the folder back (Recreate) or archive it.",
+            s.name
+        );
+    }
+    let Some(t) = target(s, stored, projects, open) else {
+        bail!(
+            "{}'s folder {} is there: nothing to recover",
+            s.name,
+            s.project_path
+        );
+    };
+    let r = recovery(s, t);
+    let offered = r.options.iter().find(|o| o.how == how).cloned();
+    let opt = match (how, offered) {
+        (How::Path, _) => Opt {
+            how,
+            note: String::new(),
+            to: Some(given_path(params)?),
+            start: None,
+        },
+        (_, Some(o)) => o,
+        (_, None) => {
+            let names: Vec<&str> = r
+                .options
+                .iter()
+                .map(|o| o.how.name())
+                .filter(|n| *n != "archive")
+                .collect();
+            bail!(
+                "{how_s} doesn't apply to {} now; what does: {}",
+                s.name,
+                if names.is_empty() {
+                    "archive it".to_string()
+                } else {
+                    names.join(", ")
+                }
+            );
+        }
+    };
+    let mut out = Plan {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        from: s.project_path.clone(),
+        place: Place {
+            project_path: String::new(),
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+        },
+        head: None,
+        how,
+        by,
+        made: Made::Nothing,
+        conversation: "here",
+        copied: None,
+    };
+    let dest = match how {
+        How::Recreate | How::RecreateNew => {
+            let repo = r.repo.clone().context("no repo to recreate it in")?;
+            let branch = r.target.branch.clone().context("its branch isn't known")?;
+            let dir = PathBuf::from(&r.target.folder);
+            git::clear_missing_worktree(&repo, &dir)?;
+            git::worktree_add(&repo, &branch, &dir, opt.start.as_deref())
+                .with_context(|| format!("putting the worktree back at {}", dir.display()))?;
+            out.made = match how {
+                How::Recreate => Made::Worktree { repo, dir },
+                _ => Made::WorktreeAndBranch { repo, branch, dir },
+            };
+            out.head = opt.start.clone();
+            r.target.folder.clone()
+        }
+        _ => opt.to.clone().context("no folder to go to")?,
+    };
+    out.place = place_of(&dest);
+    if how.elsewhere() {
+        relocate(s, stored, projects, &dest, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// The `path` param of a `how: "path"`: an absolute folder that is there.
+fn given_path(params: &Value) -> Result<String> {
+    let p = params["path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .context("how: path needs path (an absolute folder)")?;
+    if !Path::new(p).is_absolute() {
+        bail!("{p}: give an absolute path");
+    }
+    if !Path::new(p).is_dir() {
+        bail!("{p} is not a folder");
+    }
+    Ok(resolved(p))
+}
+
+/// Make the conversation of session `s` resumable in `dest`: a Claude
+/// transcript (and its side files) copied under `dest`'s project folder;
+/// nothing for Codex (resumed by id: `Agent::resume` answers its
+/// working-directory question).
+fn relocate(
+    s: &Session,
+    stored: Option<&str>,
+    projects: &Path,
+    dest: &str,
+    out: &mut Plan,
+) -> Result<()> {
+    if Agent::parse(&s.agent) != Some(Agent::Claude) {
+        return Ok(());
+    }
+    let id = s
+        .agent_session
+        .as_deref()
+        .filter(|_| s.agent_session_trust != "scavenged");
+    let Some((src, _)) = id.and_then(|id| moves::find_conversation(projects, id, stored)) else {
+        // (Its next start is a new conversation under the same id.)
+        out.conversation = "none";
+        return Ok(());
+    };
+    let copied =
+        claude::relocate(projects, &src, dest).map_err(|e| anyhow::anyhow!("{}: {e}", s.name))?;
+    out.conversation = "copied";
+    out.copied = Some((src, copied));
+    Ok(())
+}
+
+/// Record a `plan` under the DB lock, if session `plan.id` is still where
+/// and as it was (stopped, in the same folder). Else an error: the caller
+/// calls `undo` once the DB lock is released.
+pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
+    let s = db.resolve_ref(&plan.id)?;
+    if s.project_path != plan.from || s.status != Status::Stopped {
+        bail!("{} changed meanwhile: try again", plan.name);
+    }
+    let why = if plan.how.elsewhere() {
+        "relocated"
+    } else {
+        "recreated"
+    };
+    db.atomically(|| {
+        moves::apply_as(
+            db,
+            &s.id,
+            &plan.from,
+            &plan.place,
+            plan.head.as_deref(),
+            why,
+            &plan.by,
+        )?;
+        if let Some((from, to)) = &plan.copied {
+            carry_transcript(db, &s.id, from, to)?;
+        }
+        Ok(())
+    })?;
+    Ok(json!({
+        "moved": s.id,
+        "name": s.name,
+        "from": plan.from,
+        "to": plan.place.project_path,
+        "branch": plan.place.branch,
+        "how": plan.how.name(),
+        "conversation": plan.conversation,
+    }))
+}
+
+/// Session `id`'s transcript is now `to` (a copy of `from`): its source,
+/// and `from`'s read position carried over (the same bytes), so stats and
+/// search don't count the conversation twice.
+fn carry_transcript(db: &Db, id: &str, from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    db.upsert_transcript_source(id, &to.to_string_lossy())?;
+    let from_s = from.to_string_lossy();
+    let Some((_, mut st)) = db.transcript_cursors_for(&[&from_s])?.into_iter().next() else {
+        return Ok(());
+    };
+    let Ok(meta) = std::fs::metadata(to) else {
+        return Ok(());
+    };
+    st.ino = meta.ino();
+    st.offset = st.offset.min(meta.len());
+    db.save_transcript_cursors(&[(to.to_path_buf(), st.clone())])?;
+    rlord_core::agents::transcript::seed_cursors(vec![(to.to_path_buf(), st)]);
+    Ok(())
+}
+
+/// Undo what a `plan` made when its `commit` failed: the worktree it put
+/// back (and the branch, when it made that too). Copied transcripts stay
+/// (harmless: Claude leaves such copies itself). Outside the DB lock.
+pub fn undo(plan: &Plan) {
+    let r = match &plan.made {
+        Made::Nothing => Ok(()),
+        Made::Worktree { repo, dir } => git::worktree_remove(repo, dir),
+        Made::WorktreeAndBranch { repo, branch, dir } => git::worktree_discard(repo, branch, dir),
+    };
+    if let Err(e) = r {
+        tracing::warn!(session = %plan.id, error = %e, "undoing a recovery");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rlord_core::db::NewSession;
+
+    /// A temp repo with one commit on `main`, a worktree `feat/x` at
+    /// `<repo>/.worktrees/x`, and Claude's projects dir.
+    struct Repo {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        repo: String,
+        wt: String,
+        projects: PathBuf,
+    }
+
+    fn git_in(dir: &str, args: &[&str]) -> String {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn repo() -> Repo {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let r = repo.to_string_lossy().into_owned();
+        git_in(&r, &["init", "-q", "-b", "main"]);
+        git_in(&r, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let wt = repo.join(".worktrees/x").to_string_lossy().into_owned();
+        git_in(&r, &["worktree", "add", "-q", "-b", "feat/x", &wt]);
+        Repo {
+            projects: root.join("projects"),
+            root,
+            repo: r,
+            wt,
+            _tmp: tmp,
+        }
+    }
+
+    fn mk(db: &Db, id: &str, agent: &str, r: &Repo) -> Session {
+        db.insert_session(&NewSession {
+            id,
+            name: id,
+            agent,
+            agent_session: Some("c-1"),
+            project_path: &r.wt,
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: Some(&r.repo),
+            workspace_path: Some(&r.wt),
+            branch: Some("feat/x"),
+            role: "",
+        })
+        .unwrap();
+        db.set_status(id, Status::Stopped, 2).unwrap();
+        db.resolve_ref(id).unwrap()
+    }
+
+    fn hows(r: &Recovery) -> Vec<&'static str> {
+        r.options.iter().map(|o| o.how.name()).collect()
+    }
+
+    fn rec(s: &Session, r: &Repo) -> Recovery {
+        recovery(s, target(s, None, &r.projects, None).expect("a target"))
+    }
+
+    fn plan_commit(db: &Db, s: &Session, r: &Repo, params: Value) -> Result<Value> {
+        let open = db.folders_of(&s.id)?.into_iter().next();
+        let p = plan(s, None, open.as_ref(), &params, &r.projects)?;
+        commit(db, &p)
+    }
+
+    #[test]
+    fn a_folder_that_is_there_has_nothing_to_recover() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        assert_eq!(target(&s, None, &r.projects, None), None);
+    }
+
+    /// A removed worktree whose branch is there and checked out nowhere:
+    /// recreate first, then main, path and archive.
+    #[test]
+    fn a_removed_worktree_is_recreated_at_the_same_path() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let got = rec(&s, &r);
+        assert_eq!(hows(&got), ["recreate", "main", "path", "archive"]);
+        let v = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate"})).unwrap();
+        assert_eq!(v["how"], "recreate");
+        assert_eq!(v["conversation"], "here");
+        assert!(Path::new(&r.wt).is_dir());
+        assert_eq!(git::checked_out_branch(&r.wt).as_deref(), Some("feat/x"));
+        let f = db.folders_of("s").unwrap();
+        assert_eq!(f[1].why.as_deref(), Some("recreated"));
+        assert_eq!(f[0].path, r.wt);
+        // Removed with `rm` (git still lists it): cleared, then recreated.
+        let s = db.resolve_ref("s").unwrap();
+        std::fs::remove_dir_all(&r.wt).unwrap();
+        assert_eq!(hows(&rec(&s, &r))[0], "recreate");
+        plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate"})).unwrap();
+        assert!(Path::new(&r.wt).is_dir());
+    }
+
+    /// The branch is checked out in the main checkout: `checkout` (not
+    /// `recreate`), for agents that can go elsewhere; OpenCode can't.
+    #[test]
+    fn a_branch_checked_out_elsewhere_offers_that_folder() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "codex", &r);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        git_in(&r.repo, &["checkout", "-q", "feat/x"]);
+        let got = rec(&s, &r);
+        assert_eq!(hows(&got), ["checkout", "path", "archive"]);
+        assert_eq!(got.options[0].to.as_deref(), Some(r.repo.as_str()));
+        let v = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "checkout"})).unwrap();
+        assert_eq!(v["to"], r.repo);
+        assert_eq!(
+            db.folders_of("s").unwrap()[1].why.as_deref(),
+            Some("relocated")
+        );
+        let oc = mk(&db, "oc", "opencode", &r);
+        assert_eq!(hows(&rec(&oc, &r)), ["archive"]);
+        let e = plan_commit(&db, &oc, &r, json!({"ref": "oc", "how": "main"}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("OpenCode session"), "{e}");
+    }
+
+    /// The branch is gone too: a new one of the same name at the same
+    /// path, from the commit last seen there when it still exists, else
+    /// from the base; merged into the base is said.
+    #[test]
+    fn a_deleted_branch_starts_again_from_its_last_commit_or_the_base() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let head = git_in(&r.wt, &["rev-parse", "HEAD"]);
+        db.note_folder_head("s", &r.wt, Some("feat/x"), Some(&head))
+            .unwrap();
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        git_in(&r.repo, &["branch", "-D", "feat/x"]);
+        let open = db.folders_of("s").unwrap().into_iter().next();
+        let got = recovery(&s, target(&s, None, &r.projects, open.as_ref()).unwrap());
+        assert_eq!(hows(&got)[0], "recreate_new");
+        assert!(
+            got.options[0].note.contains("its last commit"),
+            "{:?}",
+            got.options[0]
+        );
+        assert!(!got.merged);
+        plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate_new"})).unwrap();
+        assert_eq!(git_in(&r.wt, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git::checked_out_branch(&r.wt).as_deref(), Some("feat/x"));
+        // Its commit gone too (never seen): from main, and merged (main has
+        // it all).
+        let s = db.resolve_ref("s").unwrap();
+        git_in(&r.repo, &["worktree", "remove", "--force", &r.wt]);
+        git_in(&r.repo, &["branch", "-D", "feat/x"]);
+        db.note_folder_head(
+            "s",
+            &r.wt,
+            None,
+            Some("0000000000000000000000000000000000000000"),
+        )
+        .unwrap();
+        let open = db.folders_of("s").unwrap().into_iter().next();
+        let got = recovery(&s, target(&s, None, &r.projects, open.as_ref()).unwrap());
+        assert!(
+            got.options[0].note.contains("from main"),
+            "{:?}",
+            got.options[0]
+        );
+        // Merged: its last commit (gone) can't say; the branch gone and no
+        // commit: not claimed.
+        assert!(!got.merged);
+        assert!(got.to_json()["hint"].is_null());
+    }
+
+    #[test]
+    fn a_merged_branch_hints_archive_but_never_defaults_to_it() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let got = rec(&s, &r);
+        // feat/x has nothing main hasn't: merged.
+        assert!(got.merged);
+        let v = got.to_json();
+        assert_eq!(v["default"], "recreate");
+        assert!(
+            v["hint"].as_str().unwrap().contains("merged into main"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn not_a_repo_offers_another_folder_or_archive() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let gone = r.root.join("plain/gone").to_string_lossy().into_owned();
+        db.insert_session(&NewSession {
+            id: "p",
+            name: "p",
+            agent: "claude",
+            agent_session: None,
+            project_path: &gone,
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: None,
+            workspace_path: None,
+            branch: None,
+            role: "",
+        })
+        .unwrap();
+        let s = db.resolve_ref("p").unwrap();
+        assert_eq!(hows(&rec(&s, &r)), ["path", "archive"]);
+    }
+
+    /// A recovery that no longer applies is refused, naming what does; a
+    /// running session is refused; a row that changed between plan and
+    /// commit undoes the worktree the plan made (its branch kept).
+    #[test]
+    fn a_stale_or_running_recovery_is_refused_and_undone() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let e = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate_new"}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("what does: recreate"), "{e}");
+        let mut running = s.clone();
+        running.status = Status::Idle;
+        let e = plan(
+            &running,
+            None,
+            None,
+            &json!({"how": "recreate"}),
+            &r.projects,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("stop it first"), "{e}");
+        let p = plan(&s, None, None, &json!({"how": "recreate"}), &r.projects).unwrap();
+        assert!(Path::new(&r.wt).is_dir());
+        db.set_status("s", Status::Idle, 9).unwrap();
+        assert!(commit(&db, &p)
+            .unwrap_err()
+            .to_string()
+            .contains("changed meanwhile"));
+        undo(&p);
+        assert!(!Path::new(&r.wt).exists());
+        assert!(git::branch_exists(&r.repo, "feat/x"));
+        assert_eq!(db.resolve_ref("s").unwrap().project_path, r.wt);
+    }
+
+    /// Claude to another folder: its transcript and side files are copied
+    /// under the new folder's project directory (the original untouched),
+    /// its source repointed, and a restart then resumes it as is.
+    #[test]
+    fn a_claude_session_moved_elsewhere_takes_a_copy_of_its_conversation() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        let old_dir = r.projects.join(claude::project_slug(&r.wt));
+        std::fs::create_dir_all(old_dir.join("c-1/subagents")).unwrap();
+        let src = old_dir.join("c-1.jsonl");
+        let line = json!({"type": "user", "cwd": r.wt, "message": {"content": "hi"}});
+        std::fs::write(&src, format!("{line}\n")).unwrap();
+        std::fs::write(old_dir.join("c-1/subagents/agent-a.jsonl"), "{}\n").unwrap();
+        db.upsert_transcript_source("s", &src.to_string_lossy())
+            .unwrap();
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let before = std::fs::read(&src).unwrap();
+        let stored = src.to_string_lossy().into_owned();
+        let p = plan(
+            &s,
+            Some(&stored),
+            None,
+            &json!({"how": "main"}),
+            &r.projects,
+        )
+        .unwrap();
+        let v = commit(&db, &p).unwrap();
+        assert_eq!(v["conversation"], "copied");
+        let new_dir = r.projects.join(claude::project_slug(&r.repo));
+        let dest = new_dir.join("c-1.jsonl");
+        assert_eq!(std::fs::read(&dest).unwrap(), before);
+        assert_eq!(std::fs::read(&src).unwrap(), before, "the original stays");
+        assert!(new_dir.join("c-1/subagents/agent-a.jsonl").is_file());
+        assert_eq!(
+            db.transcript_source("s").unwrap().as_deref(),
+            Some(dest.to_string_lossy().as_ref())
+        );
+        let s = db.resolve_ref("s").unwrap();
+        assert_eq!(s.project_path, r.repo);
+        let dest_s = dest.to_string_lossy().into_owned();
+        assert_eq!(
+            moves::restart_place(&r.projects, &s, Some(&dest_s)),
+            moves::Restart::AsIs
+        );
+        // Its hooks there aren't taken for another move.
+        let hook = json!({"session_id": "c-1", "cwd": r.repo, "transcript_path": dest_s});
+        assert_eq!(moves::from_hook(&s, &hook), None);
+    }
+}

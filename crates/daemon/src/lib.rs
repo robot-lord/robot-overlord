@@ -23,6 +23,7 @@ pub mod profile;
 pub mod reason;
 pub mod recall;
 pub mod recheck;
+pub mod recover;
 pub mod remote;
 pub mod repo_latest;
 mod repo_scan;
@@ -490,8 +491,14 @@ impl Daemon {
         if overlord::is_overlord_role(&s.role) {
             return None;
         }
-        Some(moves::prepare(
+        // (Tests never read the machine's Codex home.)
+        #[cfg(not(test))]
+        let codex_home = Some(rlord_core::agents::codex::home());
+        #[cfg(test)]
+        let codex_home: Option<std::path::PathBuf> = None;
+        Some(moves::prepare_with(
             &rlord_core::agents::claude::projects_dir(),
+            codex_home.as_deref(),
             &s,
             stored.as_deref(),
         ))
@@ -499,6 +506,45 @@ impl Daemon {
 
     /// `session.move`'s checks for `params` (`moves::plan_move`), never
     /// under the DB lock.
+    /// A `session.move {how}` (a session whose folder is gone, put back
+    /// or moved on: `recover.rs`), its slow part: git, the copy. Under the
+    /// session's lock, never under the DB lock.
+    fn plan_recovery(&self, params: &Value) -> Result<recover::Plan> {
+        let (s, stored, open) = {
+            let db = self.db();
+            let s = db.resolve_ref(methods::p_str(params, "ref")?)?;
+            let stored = db.transcript_source(&s.id)?;
+            let open = db.folders_of(&s.id)?.into_iter().next();
+            (s, stored, open)
+        };
+        recover::plan(
+            &s,
+            stored.as_deref(),
+            open.as_ref(),
+            params,
+            &rlord_core::agents::claude::projects_dir(),
+        )
+    }
+
+    /// `session.get`'s `folder_recovery` for row `row` (when its folder,
+    /// or the one its Claude conversation is filed under, is gone): git
+    /// and the disk, outside the DB lock.
+    fn folder_recovery(&self, row: &Value) -> Option<Value> {
+        let (s, stored, open) = {
+            let db = self.db();
+            let s = db.resolve_ref(row["id"].as_str()?).ok()?;
+            let stored = db.transcript_source(&s.id).ok().flatten();
+            let open = db.folders_of(&s.id).ok()?.into_iter().next();
+            (s, stored, open)
+        };
+        recover::options(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+        )
+    }
+
     fn plan_move(&self, params: &Value) -> Result<moves::MovePlan> {
         let (s, stored) = {
             let db = self.db();
@@ -846,8 +892,18 @@ impl Daemon {
         let restart_look = (method == "session.restart")
             .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
             .flatten();
+        // (With `how`: a recovery, which makes the folder or copies the
+        // conversation here.)
+        let recovering =
+            method == "session.move" && params.get("how").is_some_and(|h| !h.is_null());
+        let recovery_plan = match recovering {
+            true => Some(self.plan_recovery(&params).map_err(MethodError::Internal)?),
+            false => None,
+        };
         let move_plan = match method {
-            "session.move" => Some(self.plan_move(&params).map_err(MethodError::Internal)?),
+            "session.move" if !recovering => {
+                Some(self.plan_move(&params).map_err(MethodError::Internal)?)
+            }
             _ => None,
         };
         let db = self.db();
@@ -877,7 +933,11 @@ impl Daemon {
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
-            "session.move" => moves::commit_move(&db, move_plan.as_ref().expect("planned")),
+            "session.move" => match (&move_plan, &recovery_plan) {
+                (Some(p), _) => moves::commit_move(&db, p),
+                (None, Some(p)) => recover::commit(&db, p),
+                (None, None) => unreachable!("planned"),
+            },
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),
@@ -900,6 +960,10 @@ impl Daemon {
             _ => return Err(MethodError::NotFound),
         };
         drop(db);
+        // A recovery that couldn't be recorded: what it made is removed.
+        if let (Some(p), Err(_)) = (&recovery_plan, &r) {
+            recover::undo(p);
+        }
         // Rows the warm-up hasn't loaded yet say so (the list shows it).
         let r = match (method, r) {
             ("session.list", Ok(Value::Array(mut rows))) => {
@@ -925,7 +989,14 @@ impl Daemon {
                 let mut rows = [row];
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
-                let [row] = rows;
+                let [mut row] = rows;
+                // Its folder is gone (or asked, after a `folder_gone`
+                // refusal): the ways back.
+                if row["folder_gone"] == true || params["recovery"] == true {
+                    if let Some(r) = self.folder_recovery(&row) {
+                        row["folder_recovery"] = r;
+                    }
+                }
                 Ok(row)
             }
             (_, r) => r,
