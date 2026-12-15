@@ -677,6 +677,29 @@ Implementation decisions:
   (`moves::codex_elsewhere`, looked up before the DB lock); OpenCode's
   refusal). Steps 4 and 5 are one commit: they share `recover.rs`.
 
+### Incident and guard (during step 6)
+
+A first draft of a notice test called `App::switch_overlord("codex")`.
+`try_switch_overlord` uses `client_call(&paths::socket_path(), …)`
+directly (not the tests' `TestRpc`), and in a test binary of another
+crate than `rlord-core` `paths::socket_path()` was the user's real
+`~/.local/share/robot-overlord/run/daemon.sock`: the test switched the
+user's live active overlord from Claude to Codex (no overlord was
+created; the user switches it back). The test was rewritten not to call
+it, and a hard guard added as its own commit:
+
+- `paths::data_dir()` / `runtime_dir()` in a cargo test binary
+  (`tmux::in_test_binary`, the same detection as the scratch tmux
+  socket) resolve to `<temp>/rlord-test-<pid>/…`, whatever
+  `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` or `HOME` say;
+- `client_call` refuses a socket under the user's rlord folders
+  (`paths::is_real_path`) in a test binary;
+- tests: `paths::guard_tests::a_test_never_resolves_the_users_rlord`,
+  `a_test_never_calls_the_users_daemon` (daemon).
+
+Owed, not done: `paths::config_path()` still resolves to the user's
+`~/.config` in a test binary (tests that load config may read it).
+
 ### Live checks (step 5)
 
 - **Claude: done, passes.** Claude Code 2.1.347, scratch

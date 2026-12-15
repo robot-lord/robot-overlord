@@ -1443,6 +1443,14 @@ pub fn client_call_within(
     timeout: Option<std::time::Duration>,
 ) -> Result<Value> {
     use std::io::{BufRead, BufReader as StdBufReader, Write};
+    // A test never reaches the user's daemon (`paths::data_dir` already
+    // points a test binary elsewhere; this is the second lock).
+    if rlord_core::tmux::in_test_binary() && rlord_core::paths::is_real_path(socket_path) {
+        anyhow::bail!(
+            "a test tried the user's rlord daemon ({}): refused",
+            socket_path.display()
+        );
+    }
     let mut stream = std::os::unix::net::UnixStream::connect(socket_path).with_context(|| {
         format!(
             "connecting to daemon at {} (is `rlord daemon` running?)",
@@ -2771,6 +2779,26 @@ mod tests {
             send_hook_event_for_reply(&dir.path().join("absent.sock"), &json!({})),
             (HookSent::Unreachable, None)
         );
+    }
+
+    /// A test binary can't reach the user's daemon: its socket path is a
+    /// scratch one, and `client_call` refuses the real one outright.
+    #[test]
+    fn a_test_never_calls_the_users_daemon() {
+        let ours = rlord_core::paths::socket_path();
+        assert!(
+            !rlord_core::paths::is_real_path(&ours),
+            "{}",
+            ours.display()
+        );
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let real = std::path::Path::new(&home).join(".local/share/robot-overlord/run/daemon.sock");
+        let e = client_call(&real, "ping", json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("refused"), "{e}");
     }
 
     /// A typed error crosses the socket with its data: the client gets a
