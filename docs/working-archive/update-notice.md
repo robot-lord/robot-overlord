@@ -36,3 +36,16 @@ the details pane, in the theme's `desc` blue.
   columns wide (`tmux_bar::UPDATE_CMD_WIDTH`), a guess at where the left
   side (name, status) and the keys still fit; tune it if it crowds or is
   missing on common widths.
+
+### From the final review pass (PR #112 at d1e70d6)
+
+- Before tmux has answered `#{socket_path}` (no rlord server yet, e.g.
+  right after a launchd start), the notice is due every bar pass, so a
+  failed batch plus bisect spawns about 3 tmux processes every 10 s. Back
+  off while no server answers.
+- `base_filter` is cleared only by esc: a view query deleted with
+  backspace comes back on entering a session.
+- Design: three layers of notice state (the `Daemon` cache, `bar.rs`
+  `State`, `KNOWN_SOCKET`/`server_identity`). Simpler: set the two
+  global options wherever rlord's tmux server is first set up, or append
+  them to any non-empty batch.

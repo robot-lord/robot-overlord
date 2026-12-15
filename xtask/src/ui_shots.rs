@@ -89,7 +89,7 @@ const DESCRIBE: &str = "rlord describe checkout-redesign 'Moving the checkout pa
 /// no notice kept from before). `UPDATE_OFF` takes the release out (the
 /// next reset, with the check off again, clears the bars).
 const UPDATE_ON: &str = r#"now=$(($(date +%s) * 1000))
-sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "insert or replace into kv (key, value) values ('update_check:latest', '1.29.0'), ('update_check:channel', 'stable'), ('update_check:via', 'gh'), ('update_check:last_at', '$now'), ('update_check:last_try', '$now')"
+sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "insert or replace into kv (key, value) values ('update_check:latest', '99.0.0'), ('update_check:channel', 'stable'), ('update_check:via', 'gh'), ('update_check:last_at', '$now'), ('update_check:last_try', '$now')"
 "#;
 const UPDATE_OFF: &str = r#"sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "delete from kv where key = 'update_check:latest'""#;
 
@@ -452,7 +452,7 @@ mod tests {
         assert!(u.find("update-list-light.png") < u.find("update-session-light.png"));
         // The made-up release is newer than any rlord; turned off by
         // removing it.
-        assert!(UPDATE_ON.contains("'update_check:latest', '1.29.0'"));
+        assert!(UPDATE_ON.contains("'update_check:latest', '99.0.0'"));
         assert!(UPDATE_OFF.contains("delete from kv where key = 'update_check:latest'"));
         let c = session_tape(d, o, &THEMES[0], &SESSIONS[1]);
         assert!(c.contains("rlord attach image-pipeline\""));

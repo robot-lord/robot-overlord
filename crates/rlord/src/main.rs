@@ -1970,6 +1970,15 @@ fn update_check() -> Result<()> {
     );
     let v = match asked {
         Ok(v) => v,
+        // A daemon that answered with an error (an older one without
+        // `update.check`, a DB error): say so rather than check here, which
+        // would hide what its environment does.
+        Err(e) if std::os::unix::net::UnixStream::connect(paths::socket_path()).is_ok() => {
+            println!("the daemon is running but its check failed: {e:#}");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
+        }
         Err(e) => {
             println!(
                 "the daemon didn't check ({e:#}): checking here, with this shell's environment"

@@ -1696,6 +1696,11 @@ impl App {
     /// entered still selected (`pending_select`, applied at the refresh).
     /// Tab, sort, group and the archived view stay.
     pub(crate) fn entered(&mut self, id: Option<&str>) {
+        // A search still being typed (a recovery attaches from the main
+        // loop) goes too, so its text can't come back at the next key.
+        if matches!(self.mode, Mode::Filter(_)) {
+            self.mode = Mode::Normal;
+        }
         if self.filter == self.base_filter {
             return;
         }
@@ -1774,8 +1779,9 @@ impl App {
         *terminal = init_terminal();
         terminal.clear()?;
         let r = match status {
-            Ok(st) if st.success() => Ok(()),
-            Ok(st) => Err(format!("attach failed: tmux exited with {st}")),
+            // A non-zero exit is no failed open: the client also exits 1
+            // when the server goes away while the user is in the session.
+            Ok(_) => Ok(()),
             Err(e) => Err(format!("attach failed: {e}")),
         };
         self.opened(&s, r);
@@ -4501,6 +4507,12 @@ mod tests {
         app2.filter = "billing".into();
         app2.entered(Some("01d"));
         assert!(app2.filter.is_empty());
+        // A search still being typed when a recovery attaches goes too.
+        app2.filter = "auth".into();
+        app2.mode = Mode::Filter("auth".into());
+        app2.entered(Some("01e"));
+        assert!(app2.filter.is_empty());
+        assert!(matches!(app2.mode, Mode::Normal));
     }
 
     /// The one-row description editor shows line breaks as spaces, says
