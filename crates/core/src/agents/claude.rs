@@ -563,7 +563,16 @@ pub fn compacting_shown(screen: &str) -> bool {
     let end = input_box(screen).map_or(lines.len(), |b| b.top);
     lines[end.saturating_sub(ABOVE_BOX)..end]
         .iter()
-        .any(|l| l.contains("Compacting conversation"))
+        .any(|l| spinner_line(l, "Compacting conversation…"))
+}
+
+/// A spinner line: a glyph (`✶`, `✻`, `·`, …), then `what`, as Claude
+/// Code draws its working status.
+fn spinner_line(line: &str, what: &str) -> bool {
+    let mut c = line.trim_start().chars();
+    c.next()
+        .is_some_and(|g| !g.is_alphanumeric() && !g.is_whitespace())
+        && c.as_str().trim_start().starts_with(what)
 }
 
 // ---- archive summaries ----
@@ -909,6 +918,12 @@ mod tests {
             "⏺ Hi.\n✶ Compacting conversation… (9s)\n{hooks}\n{rule}\n❯ \n{rule}\n  Opus 5.5\n"
         );
         assert!(compacting_shown(&screen));
+        // Only the spinner's shape: the words in a reply aren't it.
+        let said =
+            format!("⏺ Compacting conversation is what /compact does.\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&said));
+        let quoted = format!("  Compacting conversation… was shown\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&quoted));
         // Only above the box: the same words typed in it aren't it.
         let typed = format!("⏺ Hi.\n\n{rule}\n❯ Compacting conversation\n{rule}\n  Opus 5.5\n");
         assert!(!compacting_shown(&typed));

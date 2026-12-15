@@ -47,8 +47,7 @@
 //! It is over when the agent says so, from what rlord already has:
 //!
 //! - its `SessionStart` hook with `source: "compact"` (Claude; Codex
-//!   lists the same source), or a `PostCompact` hook (Codex has one;
-//!   rlord doesn't install it);
+//!   lists the same source; `PostCompact` isn't installed for either);
 //! - OpenCode's `session.compaction.ended` / `failed` events (only one
 //!   on request, `reason: "manual"`: not OpenCode compacting by itself);
 //! - the transcript (Claude, Codex): a compaction's line
@@ -62,11 +61,18 @@
 //! seen over within `UNCONFIRMED_WAIT_MS` (where there is none: Codex) or
 //! `DONE_WAIT_MS`; Claude went on without ending it (a later
 //! `UserPromptSubmit`, `Stop` or `StopFailure`: Esc, or it failed), or its
-//! screen is back at its prompt with no compaction showing for
-//! `SCREEN_IDLE_MS`; or the session stopped, is restarting (`Starting`,
+//! screen is at its prompt with no compaction showing for
+//! `SCREEN_IDLE_MS` after `PreCompact` (`NOT_STARTED_IDLE_MS` before it);
+//! or the session stopped, is restarting (`Starting`,
 //! another process in its pane, a `SessionStart` of another source), hit
 //! a usage limit, went into error, was archived or is gone. A record
-//! without a readable `at` is ended. The tick acts only on the request
+//! without a readable `at` is ended. A give-up on time or a limit waits
+//! while Claude's screen still shows it compacting (released, a message
+//! would be typed into it), up to `HOLD_MAX_MS`. A server route that
+//! sent the request but got no answer in time keeps it (it may be
+//! compacting): the answer says so in a `warning`, and these give-ups
+//! end it. The list shows the hold (`annotate`: `compacting`). The tick
+//! acts only on the request
 //! it looked at (its `at`). Every request, end and give-up is in the
 //! session's log.
 
@@ -77,7 +83,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use rlord_core::agents::opencode_service::Service;
+use rlord_core::agents::opencode_service::{Posted, Service};
 use rlord_core::agents::{codex_server, opencode, Agent};
 use rlord_core::db::Db;
 use rlord_core::tmux;
@@ -93,7 +99,7 @@ use crate::Daemon;
 /// agent tells when it starts (`started`); `transcript` / `offset`: where
 /// its transcript ended at the request (read on from there); `pane_pid`:
 /// the agent pane's process then; `idle_since`: since when its screen
-/// shows no compaction after it started (Claude).
+/// shows it at its prompt with no compaction (Claude).
 pub const KEY: &str = "compacting";
 
 /// What is typed into the pane (Claude Code's and Codex's command).
@@ -115,6 +121,15 @@ const DONE_WAIT_MS: i64 = 5 * 60_000;
 /// compaction showing (`claude::compacting_shown`) and no end seen, this
 /// long: cancelled or failed, given up.
 const SCREEN_IDLE_MS: i64 = 30_000;
+
+/// Claude: before `PreCompact`, its screen at its prompt with no
+/// compaction showing this long: `/compact` didn't start, given up.
+const NOT_STARTED_IDLE_MS: i64 = 20_000;
+
+/// A give-up on time (or a limit) waits while Claude's screen still
+/// shows it compacting (released, a message would be typed into it), but
+/// not past this after the request.
+const HOLD_MAX_MS: i64 = 30 * 60_000;
 
 /// Where the agent gives no sign it started (Codex: its `PreCompact`
 /// hook isn't installed), not seen over this long after the request:
@@ -263,12 +278,10 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
         p
     });
     let mine = part.is_some().then_some(tag.as_str());
-    let asked = queue_then(d, &s, part.as_ref()).and_then(|queued| {
-        start(d, &s, route)?;
-        Ok(queued)
-    });
-    let queued = match asked {
-        Ok(queued) => queued,
+    let asked = queue_then(d, &s, part.as_ref())
+        .and_then(|queued| start(d, &s, route).map(|unsure| (queued, unsure)));
+    let (queued, unsure) = match asked {
+        Ok(asked) => asked,
         Err(e) => {
             // Not asked: the record goes, and the `then` this call
             // queued, if it is there (a queue that failed after writing
@@ -278,17 +291,28 @@ pub fn compact(d: &Daemon, params: &Value) -> Result<Value> {
             return Err(not_asked(e, &s, undo));
         }
     };
-    // Asked: whatever fails now, the answer is that it is compacting.
+    // Asked (or sent without a confirmation: kept, the tick's give-ups
+    // end it): whatever fails now, the answer is that it is compacting.
     let logged = d.db().insert_event(
         &s.id,
         now,
         "compact_requested",
-        &json!({"via": route.name(), "context_pct": before, "then": part.is_some()}).to_string(),
+        &json!({"via": route.name(), "context_pct": before, "then": part.is_some(),
+                "unconfirmed": unsure})
+        .to_string(),
     );
-    let warning = logged.err().map(|e| {
+    let mut warnings = Vec::new();
+    if let Some(why) = unsure {
+        warnings.push(format!(
+            "the agent didn't confirm in time ({why}): its messages wait until the compaction is \
+             seen over or given up"
+        ));
+    }
+    if let Err(e) = logged {
         tracing::warn!(session = %s.id, error = %format!("{e:#}"), "logging a compaction");
-        format!("the session's log missed the request ({e:#})")
-    });
+        warnings.push(format!("the session's log missed the request ({e:#})"));
+    }
+    let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
     d.changed();
     Ok(answer(&s, route.name(), before, queued, warning))
 }
@@ -355,13 +379,14 @@ fn not_now(d: &Daemon, s: &Session) -> Result<Option<String>> {
 }
 
 /// Ask the agent to compact, by `route`. The caller holds the session's
-/// lock, not the DB.
-fn start(d: &Daemon, s: &Session, route: Route) -> Result<()> {
+/// lock, not the DB. Ok(Some(why)): a server was sent it but didn't
+/// confirm (no answer in time): it may be compacting. Err: not asked.
+fn start(d: &Daemon, s: &Session, route: Route) -> Result<Option<String>> {
     match route {
         Route::Typed => {
             // Typed as keys (as a person types it); a draft holds it.
             match send::type_checked(d, s, COMMAND, Some(Source::Compact), How::Keys)? {
-                Typed::Done => Ok(()),
+                Typed::Done => Ok(None),
                 Typed::NotNow(why) => bail!("{}: {why}", s.name),
             }
         }
@@ -377,7 +402,11 @@ fn start(d: &Daemon, s: &Session, route: Route) -> Result<()> {
                 .context("its OpenCode session isn't known yet")?;
             let svc = Service::read(&opencode::service_file())
                 .context("OpenCode's server isn't running")?;
-            svc.compact(id).context("OpenCode's server didn't take it")
+            match svc.compact(id) {
+                Posted::Sent => Ok(None),
+                Posted::Unknown(why) => Ok(Some(why)),
+                Posted::Refused(why) => bail!("OpenCode's server didn't take it: {why}"),
+            }
         }
     }
 }
@@ -533,9 +562,12 @@ struct Signs {
     restarted: bool,
     /// It is stopped on a usage limit (none was at the request).
     limited: bool,
-    /// How long its screen has shown it back at its prompt with no
-    /// compaction showing, after it started (Claude; `idle_since`).
+    /// How long its screen has shown it at its prompt with no compaction
+    /// showing (Claude; `idle_since`).
     idle_ms: i64,
+    /// Its screen shows it compacting now (Claude's spinner line): a
+    /// give-up on time or a limit waits for it to go.
+    compacting: bool,
 }
 
 /// `entry` (a `KEY` entry) for session `s` at `now`.
@@ -555,35 +587,46 @@ fn check(entry: &Value, s: Option<&Session>, now: i64, signs: Signs) -> Check {
     if signs.restarted {
         return Check::GiveUp("the session restarted (another process in its pane)".into());
     }
-    if signs.limited {
-        return Check::GiveUp("the session hit a usage limit".into());
-    }
-    if signs.idle_ms > SCREEN_IDLE_MS {
+    let started = entry["started"] == true;
+    if started && signs.idle_ms > SCREEN_IDLE_MS {
         return Check::GiveUp(format!(
             "its screen is back at its prompt with no compaction showing ({}s; cancelled?)",
             signs.idle_ms / 1000
         ));
     }
-    let age = now - entry["at"].as_i64().unwrap_or(now);
-    if entry["start_signal"] == true && entry["started"] != true && age > START_WAIT_MS {
+    if !started && signs.idle_ms > NOT_STARTED_IDLE_MS {
         return Check::GiveUp(format!(
+            "not started: its screen is at its prompt with no compaction showing ({}s)",
+            signs.idle_ms / 1000
+        ));
+    }
+    let age = now - entry["at"].as_i64().unwrap_or(now);
+    let why = if signs.limited {
+        "the session hit a usage limit".to_string()
+    } else if entry["start_signal"] == true && !started && age > START_WAIT_MS {
+        format!(
             "no sign it started within {} minutes",
             START_WAIT_MS / 60_000
-        ));
-    }
-    if entry["start_signal"] != true && age > UNCONFIRMED_WAIT_MS {
-        return Check::GiveUp(format!(
+        )
+    } else if entry["start_signal"] != true && age > UNCONFIRMED_WAIT_MS {
+        format!(
             "not seen finished within {} minutes (its agent gives no sign it started)",
             UNCONFIRMED_WAIT_MS / 60_000
-        ));
-    }
-    if age > DONE_WAIT_MS {
-        return Check::GiveUp(format!(
+        )
+    } else if age > DONE_WAIT_MS {
+        format!(
             "started, but not seen finished within {} minutes",
             DONE_WAIT_MS / 60_000
-        ));
+        )
+    } else {
+        return Check::Wait;
+    };
+    // Still compacting on its screen: released now, a message would be
+    // typed into it. Held while it shows, up to `HOLD_MAX_MS`.
+    if signs.compacting && age <= HOLD_MAX_MS {
+        return Check::Wait;
     }
-    Check::Wait
+    Check::GiveUp(why)
 }
 
 /// Whether `path`, from byte `offset` on, has a line with one of `marks`
@@ -664,13 +707,14 @@ fn look(d: &Daemon, id: &str, entry: &Value, limited: bool) -> Result<bool> {
         signs.restarted = pane_pid(s).is_some_and(|now| now != was);
     }
     let now = now_ms();
-    // Claude, started: is its screen back at its prompt, not compacting?
-    let idle = match (agent, s.as_ref()) {
-        (Some(Agent::Claude), Some(s)) if entry["started"] == true && !signs.seen => screen_idle(s),
+    // Claude: is its screen compacting, or at its prompt without that?
+    let screen = match (agent, s.as_ref()) {
+        (Some(Agent::Claude), Some(s)) if !signs.seen => claude_screen(s),
         _ => None,
     };
-    let idle_since = match idle {
-        Some(true) => Some(entry["idle_since"].as_i64().unwrap_or(now)),
+    signs.compacting = screen == Some(Screen::Compacting);
+    let idle_since = match screen {
+        Some(Screen::Idle) => Some(entry["idle_since"].as_i64().unwrap_or(now)),
         _ => None,
     };
     signs.idle_ms = idle_since.map_or(0, |t| now - t);
@@ -710,12 +754,38 @@ fn look(d: &Daemon, id: &str, entry: &Value, limited: bool) -> Result<bool> {
     }
 }
 
-/// Whether Claude session `s`'s screen is at its prompt with no
-/// compaction showing (None: not known).
-fn screen_idle(s: &Session) -> Option<bool> {
+/// What a Claude session's screen shows of a compaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Its spinner line (`claude::compacting_shown`).
+    Compacting,
+    /// At its prompt, no compaction showing.
+    Idle,
+    /// Something else (a dialog).
+    Other,
+}
+
+/// Claude session `s`'s screen (None: not known).
+fn claude_screen(s: &Session) -> Option<Screen> {
     let pane = send::agent_pane(s).ok()?;
     let screen = rlord_core::agents::strip_ansi(&tmux::capture_pane_id_ansi(&pane).ok()?);
-    Some(Agent::Claude.at_prompt(&screen) && !rlord_core::agents::claude::compacting_shown(&screen))
+    Some(if rlord_core::agents::claude::compacting_shown(&screen) {
+        Screen::Compacting
+    } else if Agent::Claude.at_prompt(&screen) {
+        Screen::Idle
+    } else {
+        Screen::Other
+    })
+}
+
+/// Annotate list rows with `compacting`: true while rlord holds the
+/// session's messages for a compaction it asked for, else null.
+pub fn annotate(d: &Daemon, rows: &mut [Value]) {
+    let ids = running_ids(&d.db()).unwrap_or_default();
+    for row in rows {
+        let on = row["id"].as_str().is_some_and(|id| ids.contains(id));
+        row["compacting"] = if on { json!(true) } else { Value::Null };
+    }
 }
 
 #[cfg(test)]
@@ -893,19 +963,29 @@ mod tests {
         let old = entry(now - DONE_WAIT_MS - 1, true, true);
         assert!(matches!(check(&old, Some(&s), now, none), Check::GiveUp(_)));
         // Restarted (another process in its pane), hit a usage limit, or
-        // its screen back at its prompt a while (Claude: cancelled).
+        // its screen at its prompt a while (Claude: cancelled after
+        // `PreCompact`; before it, sooner: not started).
+        let going = entry(now - 1_000, true, true);
+        let idle = |ms: i64| Signs {
+            idle_ms: ms,
+            ..none
+        };
         assert_eq!(
-            check(
-                &fresh,
-                Some(&s),
-                now,
-                Signs {
-                    idle_ms: SCREEN_IDLE_MS,
-                    ..none
-                }
-            ),
+            check(&going, Some(&s), now, idle(SCREEN_IDLE_MS)),
             Check::Wait
         );
+        assert!(matches!(
+            check(&going, Some(&s), now, idle(SCREEN_IDLE_MS + 1)),
+            Check::GiveUp(_)
+        ));
+        assert_eq!(
+            check(&fresh, Some(&s), now, idle(NOT_STARTED_IDLE_MS)),
+            Check::Wait
+        );
+        assert!(matches!(
+            check(&fresh, Some(&s), now, idle(NOT_STARTED_IDLE_MS + 1)),
+            Check::GiveUp(w) if w.starts_with("not started")
+        ));
         for signs in [
             Signs {
                 restarted: true,
@@ -915,16 +995,37 @@ mod tests {
                 limited: true,
                 ..none
             },
-            Signs {
-                idle_ms: SCREEN_IDLE_MS + 1,
-                ..none
-            },
         ] {
             assert!(matches!(
                 check(&fresh, Some(&s), now, signs),
                 Check::GiveUp(_)
             ));
         }
+        // A give-up on time or a limit waits while Claude's screen still
+        // shows it compacting, up to `HOLD_MAX_MS`; a restart doesn't.
+        let spinning = Signs {
+            compacting: true,
+            ..none
+        };
+        assert_eq!(check(&old, Some(&s), now, spinning), Check::Wait);
+        let limited = Signs {
+            limited: true,
+            ..spinning
+        };
+        assert_eq!(check(&fresh, Some(&s), now, limited), Check::Wait);
+        let ancient = entry(now - HOLD_MAX_MS - 1, true, true);
+        assert!(matches!(
+            check(&ancient, Some(&s), now, spinning),
+            Check::GiveUp(_)
+        ));
+        let restarted = Signs {
+            restarted: true,
+            ..spinning
+        };
+        assert!(matches!(
+            check(&fresh, Some(&s), now, restarted),
+            Check::GiveUp(_)
+        ));
         // The session stopped, errored, is restarting, was archived or is
         // gone.
         for st in [Status::Stopped, Status::Error, Status::Starting] {

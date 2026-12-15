@@ -348,20 +348,26 @@ impl Service {
         if !is_session_id(id) {
             return Posted::Refused("not an OpenCode session id".into());
         }
+        let mut body = serde_json::json!({ "text": text });
+        if let Some(how) = delivery {
+            body["delivery"] = serde_json::json!(how);
+        }
+        self.post_admitted(&format!("/api/session/{id}/prompt"), &body)
+    }
+
+    /// POST `body` to `path`, telling "surely not admitted" (no
+    /// connection, not all written, a 4xx) from "sent, no clear answer"
+    /// (no answer in time, a 5xx: it may have been).
+    fn post_admitted(&self, path: &str, body: &Value) -> Posted {
         let limit = Duration::from_secs(10);
         let mut stream = match self.connect(limit) {
             Ok(s) => s,
             Err(e) => return Posted::Refused(format!("{e:#}")),
         };
-        let mut body = serde_json::json!({ "text": text });
-        if let Some(how) = delivery {
-            body["delivery"] = serde_json::json!(how);
-        }
-        let path = format!("/api/session/{id}/prompt");
         // (Not all written: the server can't have taken an incomplete
         // request.)
         if let Err(e) =
-            self.write_request(&mut stream, "POST", &path, Some(&body), "application/json")
+            self.write_request(&mut stream, "POST", path, Some(body), "application/json")
         {
             return Posted::Refused(format!("{e:#}"));
         }
@@ -383,19 +389,15 @@ impl Service {
     /// session's inbox, behind anything already queued there; `steer`, its
     /// default, would run it at the next step of a running turn). Its
     /// TUI's `/compact` asks the same. Its progress comes as events
-    /// (`session.compaction.started` / `ended` / `failed`). Ok once
-    /// admitted.
-    pub fn compact(&self, id: &str) -> Result<()> {
+    /// (`session.compaction.started` / `ended` / `failed`). `Sent` once
+    /// admitted; `Unknown` when it was sent but no answer came (it may
+    /// have been).
+    pub fn compact(&self, id: &str) -> Posted {
         if !is_session_id(id) {
-            bail!("not an OpenCode session id");
+            return Posted::Refused("not an OpenCode session id".into());
         }
-        self.json(
-            "POST",
-            &format!("/api/session/{id}/compact"),
-            Some(&serde_json::json!({ "delivery": "queue" })),
-            Duration::from_secs(10),
-        )
-        .map(|_| ())
+        let body = serde_json::json!({ "delivery": "queue" });
+        self.post_admitted(&format!("/api/session/{id}/compact"), &body)
     }
 
     /// Text generated from session `id`'s context without adding to its
@@ -1227,15 +1229,15 @@ mod tests {
             ok(r#"{"data":{"id":"inb_1","type":"compaction"}}"#),
             "HTTP/1.1 409 Conflict\r\ncontent-length: 2\r\n\r\n{}".into(),
         ]);
-        svc.compact("ses_1a").unwrap();
+        assert_eq!(svc.compact("ses_1a"), Posted::Sent);
         let req = asked.recv().unwrap();
         assert!(
             req.starts_with("POST /api/session/ses_1a/compact HTTP/1.1\r\n"),
             "{req}"
         );
         assert!(req.ends_with(r#"{"delivery":"queue"}"#), "{req}");
-        assert!(svc.compact("ses_1a").is_err());
-        assert!(svc.compact("ses_1a/../x").is_err());
+        assert!(matches!(svc.compact("ses_1a"), Posted::Refused(_)));
+        assert!(matches!(svc.compact("ses_1a/../x"), Posted::Refused(_)));
     }
 
     #[test]

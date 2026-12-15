@@ -1865,7 +1865,11 @@ including when the active one hits a usage limit.
   (OpenCode 2.2.7 and Codex 0.169.0, from their route tables and
   protocol; Claude Code 2.1.348 checked live: typed keys and a paste
   both run it, it reports no `UserPromptSubmit` for it, and fires
-  `PreCompact`, `SessionStart` `source: "compact"` and `PostCompact`).
+  `PreCompact`, `SessionStart` `source: "compact"` and `PostCompact`,
+  which rlord doesn't install). A server that was sent the request but
+  didn't answer in time (Codex's socket, OpenCode's POST) may be
+  compacting: the request is kept, the answer carries a `warning`, and
+  the give-ups below end it.
   Only at "your turn" with `type_into`'s screen checks passing on every
   route (`How::Look`, nothing typed: at its prompt, no draft, nobody
   typing, not typed into in the last 10s); mid-turn, needs-you, stopped,
@@ -1882,9 +1886,11 @@ including when the active one hits a usage limit.
   ask can lose it; a failure after the ask answers success with a
   `warning`. The hold is its own record, not a `Working` status: the
   status is the agent's (hooks, events and transcripts overwrite it,
-  and the Stop claim, resume jobs and triage read it as a turn). Over: Claude's `SessionStart` with
-  `source: "compact"` (Codex lists that source too; a `PostCompact`
-  hook counts if one is installed), OpenCode's
+  and the Stop claim, resume jobs and triage read it as a turn); list
+  rows carry it as `compacting: true` (the TUI's row and details say
+  "compacting", the overlord's rows have it too). Over: Claude's
+  `SessionStart` with `source: "compact"` (Codex lists that source
+  too), OpenCode's
   `session.compaction.ended` / `failed` events (only `reason: "manual"`:
   never one OpenCode started by itself), or a compaction line in
   the transcript after where it ended at the request
@@ -1897,11 +1903,15 @@ including when the active one hits a usage limit.
   it ended in 3 where there is no start sign (Codex: a typed `/compact`
   its TUI didn't take shows nothing) or in 5 otherwise; Claude went on
   without ending it (a later `UserPromptSubmit`, `Stop` or `StopFailure`:
-  Esc, or it failed), or its screen is back at its prompt with no
-  "Compacting conversation" showing for 30s; the session stopped,
+  Esc, or it failed), or its screen at its prompt with no
+  "Compacting conversation…" spinner line above the input box for 30s
+  after `PreCompact` (20s before it: not started); the session stopped,
   errored, is restarting (`Starting`, another process in its pane, a
   `SessionStart` of another source), hit a usage limit, was archived or
-  is gone; its record has no readable `at`. The tick acts only on the
+  is gone; its record has no readable `at`. A give-up on time or a limit
+  waits while Claude's screen still shows the spinner (released, a
+  message would be typed into the compaction), up to 30 minutes. The
+  tick acts only on the
   request it looked at (its `at`), one compaction's error not stopping
   the others. The context fullness it reports is
   `usage::context_pct`, shared with fork. Logged as

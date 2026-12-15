@@ -394,7 +394,9 @@ start a new session for it.
   stashed; "stale": it may still be stashed). A queued message goes by
   itself: don't resend it. For "stale", tell the user to press Ctrl+S
   in that session with the box empty, or run `rlord stash-dismiss
-  <session>` once it's dealt with.
+  <session>` once it's dealt with. `compacting: true`: rlord is
+  compacting it on your request; what you send waits for that (don't
+  resend).
 - Stopped: `session_action` restart first if the user wants it, then send
   once it shows "your turn". Starting: try again in a moment.
 

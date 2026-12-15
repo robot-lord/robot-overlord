@@ -2329,7 +2329,6 @@ fn hook_emit_in(
         if whose != Whose::Other {
             let r = match event {
                 "PreCompact" => crate::compact::started(db, &s.id),
-                "PostCompact" => crate::compact::finished(db, &s.id, "hook", now).map(drop),
                 "SessionStart" if payload["source"] == "compact" => {
                     crate::compact::finished(db, &s.id, "hook", now).map(drop)
                 }

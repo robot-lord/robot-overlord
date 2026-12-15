@@ -47,7 +47,11 @@ back"). The full working doc is in git history
   logged `compact_failed` (messages go either way).
 - **OpenCode's `reason`** on `session.compaction.*` (`"auto"` /
   `"manual"`) comes from the 2.2.7 binary's schema, not a live event.
-- **Review follow-ups (PR #113, round 3), not done:**
+- **Review follow-ups (PR #113), not done:**
+  - Decide compact-vs-send in code: `send_to_session` could compact
+    first by itself when the session is at "your turn" at 70% or more,
+    instead of the overlord choosing `compact_session` (overlord.md's
+    rule today).
   - A shared `send::part_from(params)` helper: `compact`'s `then` +
     `context` part is built and length-checked by hand, as `send` does
     for its message.

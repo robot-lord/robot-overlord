@@ -1882,6 +1882,7 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     }
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    compact::annotate(d, rows);
     moves::annotate_folders(rows);
     annotate_shown(d, rows);
 }

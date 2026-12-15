@@ -121,6 +121,7 @@ runs a command.
 | Effort | `--effort` | `model_reasoning_effort` | none |
 | Remote Control | yes | no | no |
 | Passing work to a session | `send_to_session` | `send_to_session` | `send_to_session` |
+
 - Nothing is written to your own agent config: Codex gets its settings as
   command-line overrides (its folder is trusted for that run only), and
   OpenCode reads the config file in the overlord's own folder.

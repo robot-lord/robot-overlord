@@ -591,7 +591,7 @@ pub fn tools() -> Value {
                 "when_idle": b("Session mid-turn: deliver when its turn is over instead of refusing (default false)"),
             }), &["session", "text"]),
         tool("compact_session",
-            "Compact a session's context, the agent's own way: rlord types `/compact` at a Claude Code or Codex session's idle prompt, or asks Codex's background server or OpenCode's server. For sending more work to a session whose context is nearly full: pass the work as `then` (and `context`), queued and framed as send_to_session frames it, delivered once the compaction is over. Only at its idle prompt (\"your turn\") with nothing typed in its input and nobody typing in it; refused mid-turn or needing the user (send the work with send_to_session when_idle instead), and for stopped, starting, error, usage-limited and archived sessions and yourself. While it compacts, messages to it wait (send_to_session queues only with when_idle). Answers `compacting: true` with `via` and `context_pct_before`, and `then` when it queued it (queued before the agent is asked, so it isn't lost); `warning` if something after asking failed (it is compacting all the same); already compacting: `then` joins what waits. Refused: the reason, and nothing queued.",
+            "Compact a session's context, the agent's own way: rlord types `/compact` at a Claude Code or Codex session's idle prompt, or asks Codex's background server or OpenCode's server. For sending more work to a session whose context is nearly full: pass the work as `then` (and `context`), queued and framed as send_to_session frames it, delivered once the compaction is over. Only at its idle prompt (\"your turn\") with nothing typed in its input and nobody typing in it; refused mid-turn or needing the user (send the work with send_to_session when_idle instead), and for stopped, starting, error, usage-limited and archived sessions and yourself. While it compacts, messages to it wait (send_to_session queues only with when_idle). Answers `compacting: true` with `via` and `context_pct_before`, and `then` when it queued it (queued before the agent is asked, so it isn't lost); `warning` if something after asking failed or the agent's server didn't confirm in time (messages wait all the same; don't resend); already compacting: `then` joins what waits. Refused: the reason, and nothing queued.",
             json!({
                 "session": s(SESSION_REF),
                 "then": s("Optional: the user's words for the work to do after the compaction, verbatim (no framing: rlord adds it)"),
@@ -678,6 +678,10 @@ fn status_fields(s: &Value) -> Vec<(&'static str, Value)> {
         out.push(("limited_until", s["limit"]["until"].clone()));
         out.push(("limit_reset", s["limit"]["reset"].clone()));
         out.push(("resume_scheduled", s["limit"]["resume"].clone()));
+    }
+    // rlord compacting it on request: messages to it wait.
+    if s["compacting"] == true {
+        out.push(("compacting", json!(true)));
     }
     // A failed start: what its pane showed, its last lines clipped.
     if let Some(e) = s["start_error"].as_object() {
