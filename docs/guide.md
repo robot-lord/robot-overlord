@@ -443,8 +443,49 @@ folder that is gone.
 To point a session somewhere by hand: `rlord move <session> [path]`, or
 ask the overlord. Without a path rlord finds the conversation on disk and
 uses its folder. It changes rlord's record only, never any files, and
-works for Claude Code sessions (Codex and OpenCode sessions don't change
-folder; a restart of one whose folder is gone is refused).
+works for Claude Code sessions.
+
+### When a session's folder is gone
+
+Removing a worktree doesn't lose the session: the session, its
+conversation and the folders it has lived in stay with rlord. The list
+marks its folder `(gone)` (search `folder:gone` lists them), the details
+say `gone · enter to recover`, and `rlord attention` names a running one.
+rlord does nothing about it by itself.
+
+Press `enter` on it (stopped) and a dialog offers the ways back, the
+usual one first:
+
+- `r` **Recreate**: the worktree back at the same path on its branch (a
+  new branch of the same name, from its last commit or the main branch,
+  when the branch is gone too). Nothing in the agent's own files changes.
+- `b` **Its branch**: the branch is checked out somewhere else; continue
+  there.
+- `h` **Main checkout**: continue in the repo's main checkout.
+- `m` **Move…**: continue in a folder you name.
+- `x` **Archive**: keep it, out of the list. The dialog says when its
+  branch is merged, but never archives by itself.
+
+Continuing in another folder works for Claude Code and Codex. A Claude
+conversation is copied into the new folder (the original stays where it
+was); a Codex thread resumes by id. An OpenCode session can only be
+recreated in place (OpenCode keeps its folder) or archived. After the
+fix rlord restarts it and opens it.
+
+Without the list: `rlord move <session> --recreate`, `rlord move
+<session> --main`, or `rlord move <session> <path>` (each with
+`--restart` to start it after); `rlord restart` on a gone folder prints
+these. Or ask the overlord.
+
+### When something fails
+
+When something you asked for doesn't happen (a restart, stop, archive, a
+rename, opening a session), rlord says so in an error dialog rather than
+only on the bottom line. `esc`, `q` or a click outside closes it; `o`
+sends the error to the overlord and takes you there (it knows what you
+tried and the session's facts); `c` copies the text; a dialog that can
+fix it (a gone folder) lists the fixes, `enter` runs the first. Errors
+that come while a form is open wait until you're back in the list.
 
 ## Codex sessions
 

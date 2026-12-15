@@ -131,6 +131,15 @@ messages (                          -- durable inter-session mailbox
   dedup_key  TEXT,
   UNIQUE(to_session, dedup_key)
 );
+session_folders (                   -- where a session has lived (moves.rs)
+  session_id TEXT NOT NULL,         -- cascade with its session
+  path, repo_path, workspace_path, branch,
+  head       TEXT,                  -- last commit seen there
+  entered_at INTEGER,               -- NULL: before rlord kept history
+  left_at    INTEGER,               -- NULL: the current folder
+  left_why   TEXT,                  -- moved | recreated | relocated
+  by         TEXT                   -- who moved it away
+);
 ```
 
 Derived meta-context (maintained as materialized columns updated on event
@@ -337,11 +346,11 @@ A session's folder (`project_path`, with `repo_path`, `workspace_path`
 and `branch`) is where its agent files the conversation, not where its
 shell is: that is where a resume finds it.
 
-| | Bound to a folder by | Moves | What rlord does |
-|---|---|---|---|
-| Claude Code | its transcript at `<config>/projects/<slug of the folder>/<id>.jsonl`; `--resume` looks under the slug of the folder it runs in | it can enter another worktree itself: same id, transcript now under the new slug | follows it (hook, restart look), `rlord move` |
-| Codex | its thread (rollouts by date, not folder) | never by itself | a restart in a missing folder is refused |
-| OpenCode | its session row's `directory` on its server | not from outside OpenCode | a restart in a missing folder is refused |
+| | Bound to a folder by | Moves | What rlord does | Recovered to another folder |
+|---|---|---|---|---|
+| Claude Code | its transcript at `<config>/projects/<slug of the folder>/<id>.jsonl`; `--resume` looks under the slug of the folder it runs in | it can enter another worktree itself: same id, transcript now under the new slug | follows it (hook, restart look), `rlord move` | its transcript and `<id>/` side directory copied under the new folder's slug (`claude::relocate`) |
+| Codex | its thread (rollouts by date, not folder) | never by itself | a restart in a missing folder is refused | resumed by id; `-c tui.resume_cwd="current"` when the thread's `cwd` differs (`moves::codex_elsewhere`) |
+| OpenCode | its session row's `directory` on its server | not from outside OpenCode | a restart in a missing folder is refused | not possible: recreate in place or archive |
 
 - **A move (Claude)**: a hook of the session's own conversation whose
   `transcript_path` sits in a project directory that isn't the slug of
@@ -377,11 +386,53 @@ shell is: that is where a resume finds it.
   another folder (named; when that folder is gone, how to put it back:
   Claude resumes it only from there), and a running session unless its
   conversation is under the path.
-- A repoint writes the four columns and logs `moved` `{from, to, by:
-  hook|restart|user|overlord}`. It changes rlord's record only: nothing
-  in an agent's own storage is moved or written. Overlords are never
+- A repoint writes the four columns, closes the session's open
+  `session_folders` row and opens one for the new place (one
+  transaction, `Db::set_place`), and logs `moved` `{from, to, by:
+  hook|restart|user|overlord|session, why: moved|recreated|relocated}`.
+  Following a move changes rlord's record only. Overlords are never
   repointed (their folder is rlord's), nor is a fork still to be made
   (`fork::pending`). A moved parent is forked from its new folder.
+- **Folder history**: `session_folders` keeps every folder a session
+  lived in (first row at creation; a session from before the table gets
+  its rows at its first move or recheck). While a session runs, the
+  recheck pass keeps the open row's branch and commit current
+  (`Db::note_folder_head`): what a recovery starts from once the worktree
+  is gone. `get_session` shows `folders`, current first, at most 20.
+- **A folder gone is computed, not stored**: `moves::annotate_folders`
+  (one stat per listed row, archived rows and overlords skipped) sets
+  `folder_gone` on the list's rows; it clears by itself when the folder
+  comes back. It isn't a status. `folder:gone` filters on it after
+  annotating. The recheck pass logs `folder_gone` once (two looks in a
+  row, kv `folder_gone:<id>`) and `folder_back`; `attention.list` lists
+  running ones (`folder_gone`). rlord stops, moves or sends nothing by
+  itself.
+- **Recovery** (`daemon/src/recover.rs`, plain code): the target is the
+  row's folder when it is gone, else (Claude) the gone folder its
+  current transcript is filed under. Options from git (no network): the
+  same path on its branch when the branch is checked out nowhere
+  (`recreate`; a stale registration of a worktree removed with `rm` is
+  cleared first, only that one), where its branch is checked out
+  (`checkout`), a new branch of the same name at the same path from the
+  recorded commit or the base when the branch is gone (`recreate_new`),
+  the main checkout (`main`), a named folder (`path`), `archive`. The
+  first of recreate, checkout, recreate_new, path is the default; never
+  archive. `merged` (plain `merge-base --is-ancestor`) only changes the
+  hint. `session.get` carries them as `folder_recovery` (when the row is
+  marked, or asked with `recovery: true`); `session.move {how, path?}`
+  carries one out under the session's lock: stopped sessions only, the
+  option re-checked, the folder made or the conversation copied outside
+  the DB lock, recorded under it only if the row is unchanged (else the
+  worktree it made is removed: the branch too only if it made that).
+- **The one place rlord writes into an agent's storage**: a Claude
+  recovery to another folder copies the transcript (written beside its
+  name, then renamed) and its `<id>/` side directory (symlinks not
+  followed; past 5,000 files or 2 GB nothing is copied). Copy only: the
+  original is never moved, edited or deleted. A copy already there is
+  kept when at least as large and no older, replaced when smaller and
+  older, else refused. The transcript source and its read position move
+  to the copy, so stats and search don't count it twice. Same-path
+  recovery touches no agent's storage.
 
 ### Codex on its shared background server (daemon mode)
 
@@ -1099,7 +1150,10 @@ apart from the overlord's notes (`context`) and related sessions
 `add_related`); `get_session` shows them as `background`. See "Session
 background". `fork_session` calls `session.fork` (see "Forking a
 session"); session rows carry `forked_from`. `move_session` calls
-`session.move` (see "Sessions that change folder").
+`session.move` (see "Sessions that change folder"): with `how`, a
+recovery of a session whose folder is gone (from `get_session`'s
+`folder_recovery`), and `restart: true` restarts it after (a failed
+restart is reported as `restarted.error`, the folder already fixed).
 
 #### The latest code (`repo_latest`)
 
@@ -2494,7 +2548,22 @@ isn't archived, so `fork_of` never returns one; `descendants` goes by
 - **A session's folder gone or moved**: a restart never starts an agent in
   a folder that is gone, and never opens an empty conversation while
   Claude's transcript is on disk elsewhere: it repoints, or refuses with
-  what to do (see "Sessions that change folder").
+  a typed `folder_gone` error that clients answer with the recovery
+  options (see "Sessions that change folder").
+- **Typed errors**: a method may fail with `rpc::Coded` (a message and
+  `data: {code, …}`); the wire error carries `data`, and `client_call`
+  hands it back as a `Coded`. The CLI prints the message (`rlord restart`
+  adds the recovery commands for `folder_gone`); the TUI acts on the code.
+- **Failed user actions in the TUI** open the error dialog
+  (`tui/src/notice.rs`): queued while a form or another dialog is open,
+  one at a time; `o` sends an `[rlord error report]` to the active
+  overlord (`overlord.report_error`, facts by plain code), none when the
+  overlord is what failed. Hints and successes stay on the status line;
+  forms keep their own errors.
+- **Tests never reach the user's rlord**: in a cargo test binary
+  (`tmux::in_test_binary`) `paths::data_dir` and `runtime_dir` resolve to
+  a per-process scratch root whatever the environment says, and
+  `client_call` refuses a socket under the user's rlord folders.
 
 ## Phased plan
 
