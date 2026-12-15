@@ -532,8 +532,6 @@ overlord hand-off stand on their own.
 
 - The Codex live check (see "Live checks"), and a resume on Codex's
   shared server after a relocation.
-- `paths::config_path()` still resolves to the user's `~/.config` in a
-  test binary (see "Incident and guard").
 - The CLI's `rlord move --recreate` / `<path>` and the MCP `restart`
   have unit coverage only through the daemon's `recover` tests; no CLI
   test drives them.
@@ -771,8 +769,8 @@ it, and a hard guard added as its own commit:
 - tests: `paths::guard_tests::a_test_never_resolves_the_users_rlord`,
   `a_test_never_calls_the_users_daemon` (daemon).
 
-Owed, not done: `paths::config_path()` still resolves to the user's
-`~/.config` in a test binary (tests that load config may read it).
+`paths::config_path()` gets the same guard: in a test binary it is
+under the scratch root, never the user's `~/.config`.
 
 ### Live checks (step 5)
 

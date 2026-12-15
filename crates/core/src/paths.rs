@@ -97,6 +97,10 @@ pub fn db_path() -> PathBuf {
 
 /// User config: `$XDG_CONFIG_HOME/robot-overlord/config.toml` or `~/.config/...`.
 pub fn config_path() -> PathBuf {
+    // A test binary never reads the user's config: its own scratch root.
+    if crate::tmux::in_test_binary() {
+        return test_root().join("config/robot-overlord/config.toml");
+    }
     env_dir("XDG_CONFIG_HOME")
         .or_else(|| env_dir("HOME").map(|h| h.join(".config")))
         .unwrap_or_else(|| PathBuf::from("."))
@@ -117,6 +121,7 @@ mod guard_tests {
             assert!(!is_real_path(&p), "{} is the user's", p.display());
             assert!(p.starts_with(test_root()), "{}", p.display());
         }
+        assert!(config_path().starts_with(test_root()));
         if let Some(h) = env_dir("HOME") {
             assert!(is_real_path(
                 &h.join(".local/share/robot-overlord/run/daemon.sock")
