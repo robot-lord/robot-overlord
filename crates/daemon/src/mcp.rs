@@ -29,6 +29,9 @@ fn b(desc: &str) -> Value {
 }
 
 const SESSION_REF: &str = "Session id, id prefix, or name";
+/// A session's `description` field, wherever it is set.
+const DESCRIPTION: &str = "A short paragraph, a few sentences: what the session is doing now, \
+     where it stands, what's next or what blocks it (not a one-word label)";
 
 /// The tools `rlord mcp` serves without `--overlord`: look-ups that change
 /// nothing (no session, tag, view, kv watermark or UI state), start no
@@ -492,7 +495,7 @@ pub fn tools() -> Value {
                 "related": {"type": "array", "items": {"type": "string"},
                             "description": "More related sessions for its background, as for create_session (the original is linked already)"},
                 "name": s("Its name (default: <original>-fork, then -fork-2, …)"),
-                "description": s("Its one-line description (default: the original's)"),
+                "description": s("Its description, a short paragraph (default: the original's)"),
                 "model": s("Another model than the original's, one of that agent's (default: the original's)"),
                 "worktree": b("Work in a new git worktree branched from the original's last commit instead of its folder (default false). Claude Code and Codex only; uncommitted changes don't come along. Only when the user asks, or the two must not touch the same files."),
                 "branch": s("The new worktree's branch, with worktree only (default: derived from the name)"),
@@ -503,7 +506,7 @@ pub fn tools() -> Value {
             json!({
                 "session": s(SESSION_REF),
                 "name": s("New name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
                 "notes": s("Replace the free-form notes"),
                 "add_context": s("Add a note to the session's background (for its agent, labelled as yours, not the user's): a fact or pointer it needs. The answer's `background_delivery` says when the agent gets it: next_prompt (with its next prompt), next_start (at its next start), file_only (written to its background file only). Not next_prompt and it must know now: also pass it with send_to_session. At most 8000 characters."),
                 "add_related": {"type": "array", "items": {"type": "string"},
@@ -522,7 +525,7 @@ pub fn tools() -> Value {
                 "add_tags": {"type": "array", "items": {"type": "string"}},
                 "remove_tags": {"type": "array", "items": {"type": "string"}},
                 "name": s("New name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
             }, "required": ["session"]}}}), &["changes"]),
         tool("rename_group",
             "Rename a group (tag) on every session that has it; merges into an existing group of the new name.",
@@ -568,7 +571,7 @@ pub fn tools() -> Value {
             json!({"sessions": {"type": "array", "items": {"type": "object", "properties": {
                 "id": s("Conversation id from scan_agent_sessions"),
                 "name": s("Short display name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
                 "notes": s("Durable context (PR link, what's left)"),
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "archive": b("Import as archived (history only; required when its folder is gone and can't be recreated)"),
@@ -723,7 +726,11 @@ fn summarize(s: &Value) -> Value {
         "id": s["id"], "name": s["name"],
         "agent": s["agent"], "model": s["model"],
         "repo": s["repo_path"], "dir": s["project_path"], "branch": s["branch"],
-        "tags": s["tags"], "description": s["description"],
+        "tags": s["tags"],
+        // (Bounded: list_sessions returns every session's.)
+        "description": s["description"].as_str().map(|d| {
+            rlord_core::agents::transcript::clip(d, crate::session_tools::DESCRIPTION_MAX)
+        }),
         "pinned": s["pinned"], "archived": !s["archived_at"].is_null(),
         "last_agent_msg": ts("last_agent_msg_at"), "last_user_msg": ts("last_user_msg_at"),
         // A prompt rlord typed in (your send_to_session, a resume): not
@@ -1539,6 +1546,18 @@ mod tests {
                 .get("live_forks")
                 .is_none()
         );
+    }
+
+    /// list_sessions' rows bound each description (a paragraph, not a
+    /// page).
+    #[test]
+    fn a_row_bounds_its_description() {
+        let long = "word ".repeat(400);
+        let row = summarize(&json!({"id": "x", "description": long}));
+        let d = row["description"].as_str().unwrap();
+        assert_eq!(d.chars().count(), crate::session_tools::DESCRIPTION_MAX + 1);
+        let row = summarize(&json!({"id": "x", "description": "Fixing it. Next: CI."}));
+        assert_eq!(row["description"], "Fixing it. Next: CI.");
     }
 
     /// A failed start reaches the overlord as `error` with what its pane

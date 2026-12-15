@@ -185,7 +185,7 @@ fn make(d: &Daemon, id: &str, force: bool) -> Result<()> {
     };
     let mut ask = ASK.to_string();
     let known = [
-        ("The user's one-line description", s.description.trim()),
+        ("The session's description", s.description.trim()),
         ("The user's notes", s.notes.trim()),
     ];
     for (what, v) in known.iter().filter(|(_, v)| !v.is_empty()) {

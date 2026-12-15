@@ -149,6 +149,10 @@ struct Work<'a> {
     hints: Option<Vec<tmux_bar::Hint>>,
     /// The system's appearance, for the overlord's bar.
     dark: bool,
+    /// An overlord's bar was set: its server may be new, without the
+    /// update notice. `bar.rs`, its only writer, is woken: a pass sees a
+    /// new server (`tmux::server_identity`) and pushes it.
+    overlord_styled: bool,
 }
 
 impl<'a> Work<'a> {
@@ -186,6 +190,7 @@ impl<'a> Work<'a> {
         if overlord {
             self.batch
                 .extend(overlord::style_cmds(cfg, name, self.dark));
+            self.overlord_styled = true;
             self.batch.extend(tmux::name_window_cmds(&window, &s.name));
             return;
         }
@@ -241,6 +246,9 @@ impl<'a> Work<'a> {
         note(tmux::run_batch(&own));
         for name in rebuilt {
             crate::bar::forget(name);
+        }
+        if self.overlord_styled {
+            crate::bar::wake();
         }
         match failed.into_iter().next() {
             Some((_, e)) => Err(e),

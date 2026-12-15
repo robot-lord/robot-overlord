@@ -625,6 +625,8 @@ impl App {
     pub(crate) fn apply_view(&mut self, v: &Value) {
         if let Some(q) = v["query"].as_str() {
             self.filter = q.to_string();
+            // (What entering a session goes back to.)
+            self.base_filter = q.to_string();
         }
         if let Some(m) = v["sort"].as_str().and_then(SortMode::parse) {
             self.sort = m;

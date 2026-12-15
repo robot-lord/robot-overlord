@@ -12,6 +12,16 @@
 //! last pushed, all in one batched tmux call (`tmux::run_batch`). A tmux
 //! error is logged and not retried until the value
 //! changes again or the session is set up again (`forget`).
+//!
+//! The same pass keeps the update notice current: two global tmux
+//! options every bar reads, the overlord's too (`tmux_bar::UPDATE_OPT`;
+//! `update_check::notice`). Unset at the first pass (a daemon from before
+//! an update may have left one), then pushed only when it changes or may
+//! be gone from the server (an agent bar set up again: `forget`; a new
+//! tmux server, told by its socket: `tmux::server_identity`), in the same
+//! batch as the sessions' text, and counted as pushed only when it went
+//! in. This is its only writer: a sync of the overlord's bar
+//! (`profile::Work`) only wakes the thread.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
@@ -24,6 +34,7 @@ use rlord_core::config::ProfileMode;
 use rlord_core::types::{Session, Status};
 use rlord_core::{tmux, tmux_bar, tmux_profile};
 
+use crate::update_check::{self, Notice};
 use crate::{overlord, Daemon};
 
 /// With no change, a pass this often.
@@ -41,6 +52,14 @@ type Text = (String, String);
 struct State {
     pushed: HashMap<String, Text>,
     epoch: HashMap<String, u64>,
+    /// The update notice last pushed; None: not known to be on the
+    /// server, so the next pass pushes it.
+    update: Option<Option<Notice>>,
+    /// Bumped whenever `update` is forgotten (as `epoch`).
+    update_epoch: u64,
+    /// The tmux server last seen (`tmux::server_identity`): another one
+    /// starts without the notice.
+    server: Option<(u64, u64)>,
 }
 
 /// A push to make: its session, its text, and the session's epoch when
@@ -69,6 +88,36 @@ impl State {
     fn forget(&mut self, t: &str) {
         self.pushed.remove(t);
         *self.epoch.entry(t.to_string()).or_default() += 1;
+        self.forget_update();
+    }
+
+    fn forget_update(&mut self) {
+        self.update = None;
+        self.update_epoch += 1;
+    }
+
+    /// The tmux server running now: a new one (started since, after the
+    /// last went away) has no notice yet.
+    fn saw_server(&mut self, server: Option<(u64, u64)>) {
+        if server.is_some() && server != self.server {
+            self.forget_update();
+        }
+        if server.is_some() {
+            self.server = server;
+        }
+    }
+
+    /// The update notice to push, when it differs from what was pushed:
+    /// the epoch it was planned at.
+    fn update_due(&self, want: &Option<Notice>) -> Option<u64> {
+        (self.update.as_ref() != Some(want)).then_some(self.update_epoch)
+    }
+
+    /// The update notice was pushed: recorded, unless forgotten meanwhile.
+    fn update_done(&mut self, want: Option<Notice>, epoch: u64) {
+        if self.update_epoch == epoch {
+            self.update = Some(want);
+        }
     }
 
     fn epoch_of(&self, t: &str) -> u64 {
@@ -160,19 +209,49 @@ fn pass(d: &Daemon) -> Result<()> {
     crate::annotate_shown(d, &mut rows);
     let want = wanted(&sessions, &rows);
     // Every push in one batch (`tmux::run_batch`): the first pass after
-    // the daemon starts pushes every session's.
-    let jobs = state(|s| s.due(&want));
-    let cmds: Vec<Vec<String>> = jobs
+    // the daemon starts pushes every session's. With the update notice,
+    // when it changed or may be gone (a new tmux server: told by its
+    // socket, no spawn). Not while the server is known to be down (its
+    // socket gone); with the socket unknown, whenever it is due (a failed
+    // push is tried next pass).
+    let notice = update_check::notice(d);
+    let server = tmux::server_identity();
+    let down = server.is_none() && tmux::socket_known();
+    let (jobs, update) = state(|s| {
+        s.saw_server(server);
+        let update = s.update_due(&notice).filter(|_| !down);
+        (s.due(&want), update)
+    });
+    let mut cmds: Vec<Vec<String>> = jobs
         .iter()
         .flat_map(|(t, (name, status), _)| tmux::bar_state_cmds(t, name, status))
         .collect();
-    if let Err(e) = tmux::run_batch(&cmds) {
+    let first_update = cmds.len();
+    if update.is_some() {
+        cmds.extend(tmux::update_notice_cmds(
+            notice.as_ref().map(|n| (n.version.as_str(), n.command)),
+        ));
+    }
+    let failed = tmux::run_batch_report(&cmds);
+    if let Some((_, e)) = failed.first() {
         tracing::debug!(error = %e, "updating agent bars");
     }
     for job in jobs {
         state(|s| s.done(job));
     }
+    // The notice counts as pushed only when it went in: else next pass.
+    if let Some(epoch) = update {
+        if notice_went_in(failed.iter().map(|(i, _)| *i), first_update) {
+            state(|s| s.update_done(notice, epoch));
+        }
+    }
     Ok(())
+}
+
+/// Whether the update notice's commands (from index `first` of the batch
+/// on) all went in, given the indices of the commands that failed.
+fn notice_went_in(mut failed: impl Iterator<Item = usize>, first: usize) -> bool {
+    failed.all(|i| i < first)
 }
 
 /// Each live agent session's bar text, by tmux session: (name, status).
@@ -203,6 +282,53 @@ mod tests {
     use super::*;
     use rlord_core::db::Db;
     use rlord_core::types::Status;
+
+    /// The update notice goes to the server at the first pass (unset,
+    /// clearing one an older daemon left), then only when it changes or a
+    /// bar was set up again (maybe on a new server): never per session.
+    #[test]
+    fn the_update_notice_is_pushed_once_per_change() {
+        let mut st = State::default();
+        let none: Option<Notice> = None;
+        let e = st.update_due(&none).expect("first pass: pushed");
+        st.update_done(none.clone(), e);
+        assert_eq!(st.update_due(&none), None, "unchanged: not again");
+        let found = Some(Notice {
+            version: "1.29.0".into(),
+            command: "rlord update",
+        });
+        let e = st.update_due(&found).expect("a new release: pushed");
+        // A bar set up again while that push ran: pushed once more.
+        st.forget("rlord-a");
+        st.update_done(found.clone(), e);
+        let e = st.update_due(&found).expect("forgotten meanwhile");
+        st.update_done(found.clone(), e);
+        assert_eq!(st.update_due(&found), None);
+        // Updated to it (or the check turned off): cleared.
+        assert!(st.update_due(&none).is_some());
+        // A new tmux server (another socket): pushed again; the same one
+        // seen again, or none running: not.
+        st.saw_server(Some((1, 10)));
+        let e = st.update_due(&found).expect("first server seen");
+        st.update_done(found.clone(), e);
+        st.saw_server(Some((1, 10)));
+        st.saw_server(None);
+        assert_eq!(st.update_due(&found), None, "same server");
+        st.saw_server(Some((1, 11)));
+        assert!(st.update_due(&found).is_some(), "a new server");
+        // Marked pushed only when its commands went in: a failure among
+        // them (no server, a refused option) is retried next pass.
+        assert!(notice_went_in([].into_iter(), 4));
+        assert!(notice_went_in([1, 3].into_iter(), 4), "a session's failed");
+        assert!(!notice_went_in([1, 4].into_iter(), 4));
+        assert!(!notice_went_in([5].into_iter(), 4));
+        // The commands: set both, or unset both.
+        let set = tmux::update_notice_cmds(Some(("1.29.0", "rlord update")));
+        assert_eq!(set.len(), 2);
+        assert!(set.iter().all(|c| c[..2] == ["set-option", "-g"]));
+        let unset = tmux::update_notice_cmds(None);
+        assert!(unset.iter().all(|c| c[..2] == ["set-option", "-gu"]));
+    }
 
     /// Only what changed is pushed; the overlord's bar is left alone; the
     /// status is the one the list shows.

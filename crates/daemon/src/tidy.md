@@ -31,8 +31,11 @@ to look at or ask for a full pass.
 
 ## What good looks like
 
-- **Description**: one line saying what the session is doing *now* ("fixing
-  flaky login test", not "auth"). Update it when the work has moved on.
+- **Description**: a short paragraph, a few sentences: what the session is
+  doing *now*, where it stands, and what's next or what blocks it ("Fixing
+  the flaky login test. The race is in the session refresh; a fix is in
+  review. Next: rerun CI 20 times to confirm.", not "auth"). Update it
+  when the work has moved on.
 - **Tags (groups)**: every live session in at least one group. Short,
   lowercase, one word: usually a project or area (`myapp`, `infra`),
   plus a state if useful (`wip`, `blocked`, `review`). Keep the total few.

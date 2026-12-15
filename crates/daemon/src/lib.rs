@@ -130,6 +130,10 @@ pub struct Daemon {
     /// Live OpenCode sessions can't be followed (no server reached): their
     /// "needs you" can't be seen (`opencode.rs` keeps it).
     pub(crate) opencode_blind: std::sync::atomic::AtomicBool,
+    /// The bars' update notice as last worked out (`update_check::notice`):
+    /// None until asked, and again after a check or a config change (which
+    /// bump the count).
+    pub(crate) update_notice: Mutex<(u64, Option<Option<update_check::Notice>>)>,
 }
 
 impl Daemon {
@@ -162,6 +166,7 @@ impl Daemon {
             fork_flags: Default::default(),
             attention: Default::default(),
             opencode_blind: Default::default(),
+            update_notice: Mutex::new((0, None)),
         })
     }
 
@@ -227,6 +232,10 @@ impl Daemon {
         let mut cfg = (**w).clone();
         let r = f(&mut cfg);
         *w = Arc::new(cfg);
+        drop(w);
+        // (`[update]` may have changed: the bars' notice is worked out
+        // again; `reload_config` comes through here too.)
+        update_check::forget_notice(self);
         r
     }
 
@@ -1367,6 +1376,8 @@ impl Daemon {
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
             "update.status" => update_check::status(self),
+            // `rlord update --check`: a check now, in the daemon's environment.
+            "update.check" => update_check::check_now(self),
             // The list's selected session: set with `id`, read without.
             "ui.selected" => match params.get("id").and_then(Value::as_str) {
                 Some(id) => self

@@ -244,8 +244,35 @@ fn left_plain(agent: &str) -> String {
     format!("{m}#[default] #[bold]{NAME}#[nobold]  {STATUS}")
 }
 
-/// The right side for one variant: each key a chip, then what it does.
-fn right(hints: &[Hint], sh: &Shades) -> String {
+/// Global options (`set -g`, so every session's bar reads them) the
+/// daemon keeps current (`daemon/src/bar.rs`): the newest release when
+/// it is newer than the running rlord (`1.28.0`; unset otherwise), and
+/// the command that updates this copy (`rlord update`).
+pub const UPDATE_OPT: &str = "@rlord-update";
+pub const UPDATE_CMD_OPT: &str = "@rlord-update-cmd";
+/// A client at least this wide also gets the update command.
+pub const UPDATE_CMD_WIDTH: u16 = 150;
+/// The update notice's colour on a dark band, a light band, and the plain
+/// bar: the list's accent blue, visible without reading as a warning.
+pub const UPDATE_COLOURS: (&str, &str, &str) = ("#7fbfff", "#1d5fbf", "colour33");
+
+/// The update notice as a bar shows it, `↑ 1.28.0` in bold (and
+/// ` · rlord update` on a wide client), then a gap; nothing while
+/// `UPDATE_OPT` is unset. `fg`: its colour (None: the bar's own). Ends
+/// on the bar's own style. Free of unescaped commas but for those inside
+/// its `#{…}`, so it can sit in any of rlord's formats.
+pub fn update_piece(fg: Option<&str>) -> String {
+    let colour = fg.map(|c| format!("#[fg={c}]")).unwrap_or_default();
+    format!(
+        "#{{?#{{{UPDATE_OPT}}},{colour}#[bold]↑ #{{{UPDATE_OPT}}}\
+         #{{?#{{e|>=:#{{client_width}},{UPDATE_CMD_WIDTH}}}, · #{{{UPDATE_CMD_OPT}}},}}\
+         #[nobold]#[default]   ,}}"
+    )
+}
+
+/// The right side for one variant: the update notice, then each key a
+/// chip and what it does.
+fn right(hints: &[Hint], sh: &Shades, update_fg: &str) -> String {
     let keys: Vec<String> = hints
         .iter()
         .map(|h| {
@@ -261,16 +288,20 @@ fn right(hints: &[Hint], sh: &Shades) -> String {
             ranged(h, &body)
         })
         .collect();
-    format!("{} ", keys.join("   "))
+    format!("{}{} ", update_piece(Some(update_fg)), keys.join("   "))
 }
 
-/// The right side on the plain bar: the keys in bold.
+/// The right side on the plain bar: the update notice, the keys in bold.
 fn right_plain(hints: &[Hint]) -> String {
     let keys: Vec<String> = hints
         .iter()
         .map(|h| ranged(h, &format!("#[bold]{}#[nobold] {}", h.key, h.what)))
         .collect();
-    format!("{} ", keys.join("   "))
+    format!(
+        "{}{} ",
+        update_piece(Some(UPDATE_COLOURS.2)),
+        keys.join("   ")
+    )
 }
 
 /// The tmux options rlord's bar sets on a session (besides its own `@`
@@ -297,15 +328,22 @@ pub fn session_options(agent: &str, tint: &Tint, hints: &[Hint]) -> Vec<(&'stati
         ("@rlord-left-dark", left(agent, &tint.dark, true)),
         ("@rlord-left-light", left(agent, &tint.light, false)),
         ("@rlord-left-plain", left_plain(agent)),
-        ("@rlord-right-dark", right(hints, &tint.dark)),
-        ("@rlord-right-light", right(hints, &tint.light)),
+        (
+            "@rlord-right-dark",
+            right(hints, &tint.dark, UPDATE_COLOURS.0),
+        ),
+        (
+            "@rlord-right-light",
+            right(hints, &tint.light, UPDATE_COLOURS.1),
+        ),
         ("@rlord-right-plain", right_plain(hints)),
         ("status", "on".into()),
         ("status-style", STATUS_STYLE.clone()),
         ("status-left", STATUS_LEFT.clone()),
         ("status-left-length", "90".into()),
         ("status-right", STATUS_RIGHT.clone()),
-        ("status-right-length", "60".into()),
+        // (Room for the update notice and its command too.)
+        ("status-right-length", "100".into()),
         ("window-status-format", String::new()),
         ("window-status-current-format", String::new()),
     ]
@@ -410,16 +448,25 @@ mod tests {
             get("@rlord-left-plain"),
             " #[fg=#d97757]✻#[default] #[bold]#{=/32/…:@rlord-name}#[nobold]  #{E:@rlord-status}"
         );
-        // Key chips; a click range around each that has one.
+        // The update notice (when set), then key chips; a click range
+        // around each that has one.
         assert_eq!(
             get("@rlord-right-dark"),
-            "#[range=user|home]#[bg=#363150,fg=#efeaff,bold] ⌥d #[bg=#262338,fg=#a9a3c8,nobold] list#[norange]   \
-             #[bg=#363150,fg=#efeaff,bold] ⌥o #[bg=#262338,fg=#a9a3c8,nobold] overlord "
+            format!(
+                "{}#[range=user|home]#[bg=#363150,fg=#efeaff,bold] ⌥d #[bg=#262338,fg=#a9a3c8,nobold] list#[norange]   \
+                 #[bg=#363150,fg=#efeaff,bold] ⌥o #[bg=#262338,fg=#a9a3c8,nobold] overlord ",
+                update_piece(Some("#7fbfff"))
+            )
         );
+        assert!(get("@rlord-right-light").starts_with(&update_piece(Some("#1d5fbf"))));
         assert_eq!(
             get("@rlord-right-plain"),
-            "#[range=user|home]#[bold]⌥d#[nobold] list#[norange]   #[bold]⌥o#[nobold] overlord "
+            format!(
+                "{}#[range=user|home]#[bold]⌥d#[nobold] list#[norange]   #[bold]⌥o#[nobold] overlord ",
+                update_piece(Some("colour33"))
+            )
         );
+        assert_eq!(get("status-right-length"), "100");
         assert_eq!(get("status-left"), *STATUS_LEFT);
         // Every tmux option it sets is one `BAR_OPTIONS` names.
         let native: Vec<&str> = opts
@@ -442,7 +489,25 @@ mod tests {
             .starts_with(" #[fg=#6ea4f8]>#[fg=#efeaff]_ #[bg="));
         let none = session_options("mystery", t, &[]);
         assert!(none[2].1.starts_with(" #[bg=#4a3f7e"));
-        assert_eq!(none[7].1, " ");
+        assert_eq!(none[7].1, format!("{} ", update_piece(Some("colour33"))));
+    }
+
+    /// The bar's update notice: `↑ X.Y.Z` while `@rlord-update` is set,
+    /// the command too on a wide client, nothing otherwise. (tmux draws
+    /// it: `tmux.rs`'s private-server test.)
+    #[test]
+    fn the_update_piece() {
+        assert_eq!(
+            update_piece(Some("#7fbfff")),
+            "#{?#{@rlord-update},#[fg=#7fbfff]#[bold]↑ #{@rlord-update}\
+             #{?#{e|>=:#{client_width},150}, · #{@rlord-update-cmd},}#[nobold]#[default]   ,}"
+        );
+        // In the bar's own colour (the overlord's).
+        assert!(update_piece(None).starts_with("#{?#{@rlord-update},#[bold]↑ "));
+        // Colours tmux reads as colours (not `#D`/`#F` formats).
+        for c in [UPDATE_COLOURS.0, UPDATE_COLOURS.1] {
+            assert!(c.len() == 7 && c == c.to_lowercase(), "{c}");
+        }
     }
 
     #[test]

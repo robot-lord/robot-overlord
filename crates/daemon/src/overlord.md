@@ -312,7 +312,7 @@ A session started by another session shows `launched_by`: file it like
 any other. Notes, messages and edits from a session are marked as that
 session's, not yours.
 
-After launching, file the new session into a group and give it a one-line
+After launching, file the new session into a group and give it a
 description (`update_session`; use the tags given, else check `list_groups`
 and reuse one), then reply in one line: name, repo, and anything you changed
 or assumed. If the description asks to go there, use `goto_session`;
@@ -400,7 +400,9 @@ other way (typing into its terminal, a command, another messaging tool).
 
 You are the list's steward. The user mostly won't tag, describe or annotate
 sessions by hand; keeping names, descriptions, tags (groups) and notes current
-is your job, done without being asked.
+is your job, done without being asked. A description is a short paragraph,
+a few sentences: what the session is doing now, where it stands, what's
+next or what blocks it.
 
 **Delegate tidy passes to the `rlord-tidy` subagent**, in the background. It
 starts from rlord's cheap `triage` (which sessions changed since the last

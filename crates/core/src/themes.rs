@@ -62,6 +62,10 @@ pub struct Palette {
     pub cyan: Rgb,
     pub orange: Rgb,
     pub pink: Rgb,
+    /// A session's description (the details pane): a light blue on dark
+    /// themes, a readable blue on light ones; never yellow (it reads as a
+    /// warning) and apart from `cyan` (the branch beside it).
+    pub desc: Rgb,
 }
 
 impl Palette {
@@ -102,6 +106,7 @@ pub const THEMES: &[Palette] = &[
         cyan: i(80),
         orange: i(209),
         pink: i(176),
+        desc: i(117),
     },
     Palette {
         name: "rlord-light",
@@ -127,6 +132,7 @@ pub const THEMES: &[Palette] = &[
         cyan: i(30),
         orange: i(166),
         pink: i(162),
+        desc: i(25),
     },
     Palette {
         name: "catppuccin-mocha",
@@ -149,6 +155,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x94e2d5),
         orange: h(0xfab387),
         pink: h(0xf5c2e7),
+        desc: h(0x74c7ec),
     },
     Palette {
         name: "catppuccin-latte",
@@ -171,6 +178,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x179299),
         orange: h(0xfe640b),
         pink: h(0xea76cb),
+        desc: h(0x1e66f5),
     },
     Palette {
         name: "tokyonight-night",
@@ -193,6 +201,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x7dcfff),
         orange: h(0xff9e64),
         pink: h(0x1abc9c),
+        desc: h(0x7aa2f7),
     },
     Palette {
         name: "tokyonight-day",
@@ -215,6 +224,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x007197),
         orange: h(0xb15c00),
         pink: h(0x118c74),
+        desc: h(0x2e7de9),
     },
     Palette {
         name: "gruvbox-dark",
@@ -237,6 +247,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8ec07c),
         orange: h(0xfe8019),
         pink: h(0xd3869b),
+        desc: h(0x83a598),
     },
     Palette {
         name: "gruvbox-light",
@@ -259,6 +270,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x427b58),
         orange: h(0xaf3a03),
         pink: h(0x8f3f71),
+        desc: h(0x076678),
     },
     Palette {
         name: "solarized-dark",
@@ -281,6 +293,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x2aa198),
         orange: h(0xcb4b16),
         pink: h(0xd33682),
+        desc: h(0x268bd2),
     },
     Palette {
         name: "solarized-light",
@@ -303,6 +316,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x2aa198),
         orange: h(0xcb4b16),
         pink: h(0xd33682),
+        desc: h(0x268bd2),
     },
     Palette {
         name: "nord",
@@ -325,6 +339,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8fbcbb),
         orange: h(0xd08770),
         pink: h(0x81a1c1),
+        desc: h(0x81a1c1),
     },
     Palette {
         name: "dracula",
@@ -347,6 +362,7 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8be9fd),
         orange: h(0xffb86c),
         pink: h(0xff79c6),
+        desc: h(0x8aa9f9),
     },
 ];
 

@@ -67,6 +67,9 @@ pub const CODEX_MCP: bool = true;
 /// under a `prompt` default runs unasked, and the rest ask.
 pub const CODEX_PROMPT_DEFAULT: bool = true;
 
+/// A session's description in look-ups that list many sessions (search,
+/// triage, list_sessions): a paragraph, but bounded.
+pub(crate) const DESCRIPTION_MAX: usize = 600;
 const ANSWER_MAX: usize = 16_000;
 const PER_MINUTE: usize = 30;
 const PER_HOUR: usize = 300;
@@ -949,7 +952,7 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
                     let s = &v.session;
                     json!({"name": s.name, "id": s.id, "agent": s.agent,
                            "status": status_of(s), "branch": s.branch, "folder": s.project_path,
-                           "description": clip(&s.description, 200),
+                           "description": clip(&s.description, DESCRIPTION_MAX),
                            "notes": clip(&s.notes, 300),
                            "summary": clip(&s.summary, 500),
                            "why": v.why})

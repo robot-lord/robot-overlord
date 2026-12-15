@@ -272,7 +272,7 @@ enum Command {
         r#ref: String,
         group: String,
     },
-    /// Set a session's one-line description
+    /// Set a session's description (a short paragraph: what it's doing, where it stands, what's next)
     Describe {
         r#ref: String,
         text: Vec<String>,
@@ -427,6 +427,11 @@ enum Command {
         /// `[update] channel` in config.toml)
         #[arg(long)]
         channel: Option<String>,
+        /// Install nothing: check for a new release now (through the
+        /// daemon, with its environment) and say what it found, when, how,
+        /// or why it failed. Exits non-zero when the check failed
+        #[arg(long, conflicts_with_all = ["tag", "force", "channel"])]
+        check: bool,
     },
     /// Unstick rlord: restart the daemon, close overlays, resync session
     /// state, reload rlord's tmux config and key bindings, restart the list.
@@ -772,10 +777,12 @@ fn main() -> Result<()> {
             json,
             args,
         } => context_cli(token_file, socket, &tool, json.as_deref(), &args),
+        Command::Update { check: true, .. } => update_check(),
         Command::Update {
             tag,
             force,
             channel,
+            check: false,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
         Command::Overlay {
@@ -1949,6 +1956,46 @@ fn resolve_conversation(id: &str) -> Result<String> {
     }
 }
 
+/// `rlord update --check`: the daemon checks now (`update.check`), in its
+/// own environment (under launchd or systemd, not this shell's); with no
+/// daemon answering, this process checks instead (and says so). Never
+/// starts a daemon. Exits 1 when the check failed.
+fn update_check() -> Result<()> {
+    let asked = rlord_daemon::client_call_within(
+        &paths::socket_path(),
+        "update.check",
+        json!({}),
+        // (gh, then curl: each cut off after 10 s.)
+        Some(std::time::Duration::from_secs(45)),
+    );
+    let v = match asked {
+        Ok(v) => v,
+        // A daemon that answered with an error (an older one without
+        // `update.check`, a DB error): say so rather than check here, which
+        // would hide what its environment does.
+        Err(e) if std::os::unix::net::UnixStream::connect(paths::socket_path()).is_ok() => {
+            println!("the daemon is running but its check failed: {e:#}");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
+        }
+        Err(e) => {
+            println!(
+                "the daemon didn't check ({e:#}): checking here, with this shell's environment"
+            );
+            rlord_daemon::update_check::check_here(&Config::load()?)
+        }
+    };
+    let (text, ok) = rlord_daemon::update_check::check_text(&v, rlord_core::types::now_ms());
+    print!("{text}");
+    if !ok {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 /// scripts/update.sh, compiled in so updating needs no checkout.
 const UPDATE_SH: &str = include_str!("../update.sh");
 
@@ -2553,6 +2600,8 @@ fn run_daemon() -> Result<()> {
     // Pin both at startup, before any rebuild or reinstall.
     rlord_daemon::build_id();
     rlord_daemon::exe_id();
+    // How this binary was installed (the update notice's command).
+    rlord_core::releases::Install::own();
     // One daemon per user: a second one (a lost autostart race, or launchd
     // starting its job while an autostarted daemon runs) exits 0 quietly, so
     // launchd's KeepAlive doesn't respawn it in a loop. Checked before the
@@ -2601,7 +2650,7 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::attention::start(&daemon);
         // Each agent session's bar: its name and status (bar.rs).
         rlord_daemon::bar::start(&daemon);
-        // A new rlord release out? Asked of GitHub once a day.
+        // A new rlord release out? Asked of GitHub every four hours.
         rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.

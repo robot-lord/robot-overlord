@@ -82,13 +82,18 @@ EOF
 source "$d/env.sh"
 
 # list_width_pct: wide enough for the Usage column beside Groups in the
-# screenshots (scripts/demo/screenshots.sh's terminal).
+# screenshots (scripts/demo/screenshots.sh's terminal). No update check:
+# the demo never asks GitHub (`cargo xtask ui-shots` turns it on with a
+# made-up release).
 cat > "$d/config/robot-overlord/config.toml" <<'EOF'
 list_width_pct = 62
 
 [overlord]
 model = "opus"
 effort = "medium"
+
+[update]
+check = false
 EOF
 
 B=$'\e[1m' D=$'\e[2m' R=$'\e[0m' Y=$'\e[33m' M=$'\e[35m'

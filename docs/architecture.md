@@ -1359,7 +1359,8 @@ has its own bar (magenta, `◆ OVERLORD`).
 **The agent session bar** (`core::tmux_bar`; rlord's own, with no profile
 or `profile = "keys"`): the agent's marker, the session's display name in
 a chip and its status (the list's glyph, label and hue) on the left;
-rlord's keys as clickable chips on the right; on a band in one of three
+rlord's keys as clickable chips on the right, after the update notice
+when there is one ("The update check"); on a band in one of three
 tints (`[tmux] bar_tint`; `mix` picks one per session from a hash of its
 id, so nothing is stored). Each session carries its rendering for dark,
 light and plain as session options (`@rlord-left-dark` and so on), set by
@@ -2087,22 +2088,72 @@ navigation bindings).
 ### The update check (`daemon/src/update_check.rs`)
 
 Plain code: a daemon thread wakes hourly and, when `[update] check` is on
-and the last check that worked (`update_check:last_at` in kv) is a day old
-or was on another channel (`update_check:channel`), asks GitHub for the
-releases (`rlord_core::releases::fetch`: `gh release list`, else on any gh
-error `curl` to the public API; each cut off after 10 s, no lock held).
+and the last check that worked (`update_check:last_at` in kv) is four
+hours old (`releases::INTERVAL_MS`) or was on another channel
+(`update_check:channel`), asks GitHub for the releases
+(`rlord_core::releases::fetch`: `gh release list`, else on any gh error
+`curl` to the public API; each cut off after 10 s, no lock held). Each
+command is the one on the daemon's PATH, else where the user's login
+shell finds it (`agents::install::resolve`: cached, time-limited), else
+the first in `releases::FOLDERS` (`/opt/homebrew/bin`, `/usr/local/bin`,
+…): a launchd or systemd daemon has the PATH its unit was written with. They get the
+daemon's environment as it is, so a proxy in `HTTPS_PROXY`/`ALL_PROXY`
+works; a launchd daemon has none unless its plist or `launchctl setenv`
+gives it one (the guide's "Updating").
+
 The newest published one (never a draft) on the channel goes in
-`update_check:latest`, or it is cleared when none is. Dev builds count only
-on `dev`, on an Apple Silicon Mac, for a copy get.sh or `rlord update` installed (Homebrew,
-cargo and the packages only get stable releases). A failure is logged at
-debug, keeps the last answer and isn't recorded as a check, so the next
-hourly wake tries again; after a success the next is a day later. A new
-answer pushes `{"notify":"update"}`. The TUI reads it through
-`update.status` (at its first refresh, right after that push, else at most
-every ten minutes) and shows `↑ X.Y.Z available · <command>` in the
-header's first row when it is newer than the TUI's own version (the daemon
-may be on another one), the command by how the TUI's binary was installed
-(`releases::Install`), muted, shortened or dropped when there's no room.
+`update_check:latest`, or it is cleared when none is, with how it was
+fetched (`update_check:via`). Dev builds count only on `dev`, on an Apple
+Silicon Mac, for a copy get.sh or `rlord update` installed (Homebrew,
+cargo and the packages only get stable releases). A failure keeps the
+last answer and isn't recorded as a check, so the next hourly wake tries
+again; after a success the next is four hours later. A failure is never
+silent: its time and error (gh's and curl's, each its first stderr line,
+`releases::redact`ed of URL credentials and GitHub tokens) go in
+`update_check:last_try` / `last_error`, and it is logged at warn at most
+once a day (`update_check:warned_at`), at debug otherwise. A success
+removes `last_error` and `warned_at` (the next failure warns at once).
+The commands print into `<data>/update-check/`, swept at daemon start.
+`update.check` (`rlord update --check`) checks at once whatever the
+schedule, records it the same way, and answers from its own fetch (plus,
+after a failure, what the last check that worked found); with no daemon
+the CLI checks in its own process (`update_check::check_here`). How this
+copy was installed (`releases::Install::own`) is worked out once, at
+daemon start, before an update can replace its binary.
+
+A new answer pushes `{"notify":"update"}` and wakes the bar thread. The
+notice is shown in two places:
+
+- **Every tmux bar.** Two global options, `@rlord-update` (the version,
+  set only while it is newer than the daemon's own) and
+  `@rlord-update-cmd` (how this install updates), are read by every
+  agent bar's right side, the overlord's status-right and, with the
+  user's whole profile, the hints rlord adds to their bar
+  (`tmux_bar::update_piece`): `↑ X.Y.Z` in bold accent blue, the command
+  too on a client at least `UPDATE_CMD_WIDTH` wide. One global option
+  means one tmux command for every session. `bar.rs` sets or unsets them
+  in its existing batch: at its first pass (clearing what a daemon from
+  before an update left), when `update_check::notice` changes (a new
+  release, the check turned off, the daemon now on that version; the
+  daemon keeps the notice and works it out again only after a check or
+  a config change), when an agent bar is set up again (`bar::forget`),
+  and when the tmux server is a new one (`tmux::server_identity`: its
+  socket file's inode; the socket's path is asked of tmux once, then
+  only the file is read). It counts as set only when those commands went
+  in; else the next pass tries again. While the socket's path is unknown
+  it is pushed whenever due; while the server is known to be down, not.
+  `bar.rs` is their only writer; syncing the overlord's bar only wakes it. With
+  the whole profile, rlord keeps a record of the columns it added to the
+  user's `status-right-length` (`@rlord-right-added`), so the room for
+  the keys and the notice is added once, however often the bar is set.
+- **The list's header.** The TUI reads `update.status` (at its first
+  refresh, right after that push, else at most every ten minutes) and
+  shows `↑ X.Y.Z available · <command>` in the header's first row, in the
+  accent, when it is newer than the TUI's own version (the daemon may be
+  on another one), the command by how the TUI's binary was installed
+  (`releases::Install`). Short of room it drops the command, then
+  "available"; the big name gives way to the spaced one so `↑ X.Y.Z`
+  always fits.
 
 ### Setup: the code folder
 

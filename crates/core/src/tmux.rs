@@ -37,6 +37,51 @@ pub fn socket_name() -> String {
     name
 }
 
+/// Which rlord tmux server is running: its socket file's device and
+/// inode, new with every server (tmux makes the socket when it starts).
+/// The socket's path is asked of tmux (`#{socket_path}`) once and kept;
+/// after that, no process is spawned. None: unknown (no server answered
+/// yet, asked again at most once a minute) or no server now.
+pub fn server_identity() -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(socket_file()?).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+type KnownSocket = (Option<std::path::PathBuf>, Option<std::time::Instant>);
+static KNOWN_SOCKET: std::sync::Mutex<KnownSocket> = std::sync::Mutex::new((None, None));
+
+/// Whether tmux has told rlord where its socket is (`server_identity`):
+/// then no identity means no server.
+pub fn socket_known() -> bool {
+    KNOWN_SOCKET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .is_some()
+}
+
+/// rlord's tmux server's socket file, as tmux reports it (`socket_path`).
+fn socket_file() -> Option<std::path::PathBuf> {
+    let mut k = KNOWN_SOCKET.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = &k.0 {
+        return Some(p.clone());
+    }
+    if k.1
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+    {
+        return None;
+    }
+    k.1 = Some(std::time::Instant::now());
+    let p = run(&["display-message", "-p", "#{socket_path}"]).ok()?;
+    let p = p.trim();
+    if p.is_empty() {
+        return None;
+    }
+    k.0 = Some(std::path::PathBuf::from(p));
+    k.0.clone()
+}
+
 /// A test binary fell back to its scratch socket (`socket_name`): once,
 /// put it in the process's environment, so what the test spawns (an
 /// `rlord` it runs, a tmux job) uses it too, and kill that server when
@@ -804,8 +849,10 @@ pub fn style_session_cmds(
         &[
             ("status", "on".into()),
             ("status-style", status_style.into()),
-            // Just the label: no window list, no clock/host on the right.
-            ("status-right", String::new()),
+            // Just the label: no window list, no clock/host on the right;
+            // only the update notice, in the bar's own colours.
+            ("status-right", crate::tmux_bar::update_piece(None)),
+            ("status-right-length", "60".into()),
             ("window-status-format", String::new()),
             ("window-status-current-format", String::new()),
             ("status-left", status_left.into()),
@@ -1391,7 +1438,8 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     }
     // In the user's own bar: muted grey, whatever their colours.
     let hints = crate::tmux_bar::inline_hints(bar.hints);
-    let styled = format!("#[fg=colour245] {hints} #[default]");
+    // The update notice (when there is one) before them.
+    let styled = format!("{}#[fg=colour245] {hints} #[default]", full_update_piece());
     run(&["set-option", "-t", &t, HINTS_OPT, &styled])?;
     // Their profile hides the bar: respect it, marked as done while it
     // stays off (`bar_current`): turned on later, the keys go in then.
@@ -1407,7 +1455,8 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
     }
     let right = run(&["show-options", "-v", "-t", &t, "status-right"])?;
     let right = right.trim_end_matches('\n');
-    if !right.contains(HINTS_REF) {
+    let fresh = !right.contains(HINTS_REF);
+    if fresh {
         run(&[
             "set-option",
             "-t",
@@ -1415,16 +1464,68 @@ pub fn set_hint_bar(name: &str, bar: &AgentBar, profile_on: bool) -> Result<bool
             "status-right",
             &format!("{HINTS_REF}{right}"),
         ])?;
-        let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
-            .trim()
-            .parse()
-            .unwrap_or(40);
-        let want = (len + visible_len(&hints) + 2).to_string();
-        run(&["set-option", "-t", &t, "status-right-length", &want])?;
+    }
+    // Room for the keys and the update notice on top of the user's own
+    // length, every time (a bar set up by an older rlord has less).
+    let len: usize = run(&["show-options", "-v", "-t", &t, "status-right-length"])?
+        .trim()
+        .parse()
+        .unwrap_or(40);
+    let added = run(&["show-options", "-qv", "-t", &t, RIGHT_ADDED])?
+        .trim()
+        .parse()
+        .ok();
+    let (want, add) = right_length(len, added, fresh, visible_len(&hints));
+    if want != len || added != Some(add) {
+        run(&[
+            "set-option",
+            "-t",
+            &t,
+            "status-right-length",
+            &want.to_string(),
+        ])?;
+        run(&["set-option", "-t", &t, RIGHT_ADDED, &add.to_string()])?;
     }
     // Marked done only once the keys are in the bar.
     run(&["set-option", "-t", &t, BAR_SIG, &sig])?;
     Ok(false)
+}
+
+/// The update notice in the user's own bar (the whole profile): coloured
+/// by `@rlord-theme`, as on rlord's own bar.
+fn full_update_piece() -> String {
+    let (d, l, p) = crate::tmux_bar::UPDATE_COLOURS;
+    let fg = format!(
+        "#{{?#{{==:#{{{t}}},dark}},{d},#{{?#{{==:#{{{t}}},light}},{l},{p}}}}}",
+        t = crate::tmux_bar::THEME_OPT
+    );
+    crate::tmux_bar::update_piece(Some(&fg))
+}
+
+/// Columns the update notice may take in a bar: `↑ 1.28.0-dev.12 · `,
+/// the longest command, the gap.
+const UPDATE_ROOM: usize = 45;
+
+/// Session option: how many columns rlord added to a whole-profile bar's
+/// `status-right-length` (`right_length`).
+const RIGHT_ADDED: &str = "@rlord-right-added";
+
+/// A whole-profile bar's `status-right-length`: the user's own (`len`
+/// less what rlord added before) plus room for rlord's keys (`hints_w`
+/// wide) and the update notice. `added`: what `RIGHT_ADDED` says rlord
+/// added; with the keys already in the bar but no record (a bar set up
+/// before 1.28.0), what that rlord added, the keys alone. `fresh`: the
+/// keys just went in (the length is the user's own). The length to set,
+/// and what it adds.
+fn right_length(len: usize, added: Option<usize>, fresh: bool, hints_w: usize) -> (usize, usize) {
+    let before = if fresh {
+        0
+    } else {
+        added.unwrap_or(hints_w + 2)
+    };
+    let base = len.saturating_sub(before);
+    let add = hints_w + 2 + UPDATE_ROOM;
+    (base + add, add)
 }
 
 /// Added to a whole-profile bar's signature while that bar is off.
@@ -1445,7 +1546,7 @@ pub fn bar_current(now: &SessionNow, bar: &AgentBar, profile_on: bool) -> bool {
 pub fn bar_sig(bar: &AgentBar, profile_on: bool) -> String {
     if profile_on {
         let hints = crate::tmux_bar::inline_hints(bar.hints);
-        return format!("full:{:016x}", fnv(&[&hints]));
+        return format!("full:{:016x}", fnv(&[&hints, &full_update_piece()]));
     }
     own_bar_parts(bar).1
 }
@@ -1509,6 +1610,30 @@ pub fn bar_state_cmds(name: &str, label: &str, status: &str) -> Vec<Vec<String>>
         ],
         &[],
     )
+}
+
+/// The update notice every bar reads (`tmux_bar::UPDATE_OPT`): set
+/// globally to `notice` (version, update command), or unset with none.
+/// Commands for `run_batch`.
+pub fn update_notice_cmds(notice: Option<(&str, &str)>) -> Vec<Vec<String>> {
+    use crate::tmux_bar::{UPDATE_CMD_OPT, UPDATE_OPT};
+    let cmd = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    match notice {
+        // (`#` doubled: drawn as text, never read as a format.)
+        Some((version, command)) => vec![
+            cmd(&[
+                "set-option",
+                "-g",
+                UPDATE_CMD_OPT,
+                &command.replace('#', "##"),
+            ]),
+            cmd(&["set-option", "-g", UPDATE_OPT, &version.replace('#', "##")]),
+        ],
+        None => vec![
+            cmd(&["set-option", "-gu", UPDATE_OPT]),
+            cmd(&["set-option", "-gu", UPDATE_CMD_OPT]),
+        ],
+    }
 }
 
 /// Set session options on `name`, and `if_unset` where the session has
@@ -3123,6 +3248,27 @@ mod tests {
         assert!(!same_binding(None, &["run-shell"]));
     }
 
+    /// A whole-profile bar's right length: the user's own plus rlord's
+    /// room, the same however often it is set, and topped up on a bar an
+    /// older rlord set (keys only, no record).
+    #[test]
+    fn the_whole_profile_right_length_is_idempotent() {
+        let add = 20 + 2 + UPDATE_ROOM;
+        // Keys just put in a length-40 bar.
+        assert_eq!(right_length(40, None, true, 20), (40 + add, add));
+        // Set again: unchanged.
+        assert_eq!(
+            right_length(40 + add, Some(add), false, 20),
+            (40 + add, add)
+        );
+        // Before 1.28.0: 40 + 22 for the keys, nothing recorded.
+        assert_eq!(right_length(62, None, false, 20), (40 + add, add));
+        // Re-imported profile: its own length again (the record is stale).
+        assert_eq!(right_length(50, Some(add), true, 20), (50 + add, add));
+        // Never below the room itself.
+        assert_eq!(right_length(5, Some(add), false, 20), (add, add));
+    }
+
     /// A bar's signature changes with anything shown in it, and is the
     /// same in every build (stored in tmux across daemon versions).
     #[test]
@@ -3380,6 +3526,31 @@ mod tests {
             left()
         );
         assert!(right().contains("#[bold]⌥d#[nobold] list"), "{}", right());
+        // The update notice: from the global options, on every bar; the
+        // command only on a wide client (none here: just the version).
+        assert!(!right().contains('↑'), "{}", right());
+        run_batch(&update_notice_cmds(Some(("1.99.0", "rlord update")))).unwrap();
+        assert_eq!(gopt(crate::tmux_bar::UPDATE_OPT).trim(), "1.99.0");
+        assert!(
+            right().starts_with("#[fg=colour33]#[bold]↑ 1.99.0#[nobold]#[default]   #[range=user|"),
+            "{}",
+            right()
+        );
+        let wide = run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={name}:"),
+            &crate::tmux_bar::update_piece(None).replace("#{client_width}", "200"),
+        ])
+        .unwrap();
+        assert_eq!(
+            wide.trim_end(),
+            "#[bold]↑ 1.99.0 · rlord update#[nobold]#[default]"
+        );
+        run_batch(&update_notice_cmds(None)).unwrap();
+        assert_eq!(gopt(crate::tmux_bar::UPDATE_OPT).trim(), "");
+        assert!(!right().contains('↑'), "{}", right());
         run(&["set-option", "-g", theme, "dark"]).unwrap();
         assert_eq!(style(), "bg=#1d2d30,fg=#93b5b3");
         assert!(
@@ -3469,9 +3640,28 @@ mod tests {
             hints: &hints[..1],
             ..bar
         };
+        let base: usize = opt("status-right-length").trim().parse().unwrap();
         set_hint_bar(name, &one, true).unwrap();
         set_hint_bar(name, &one, true).unwrap();
         assert_eq!(opt("status-right").trim(), format!("{HINTS_REF}%H:%M"));
+        // Room for the keys and the notice, added once however often set;
+        // a bar an older rlord set (keys only, no record) is topped up.
+        let w = visible_len(&crate::tmux_bar::inline_hints(one.hints));
+        let full = (base + w + 2 + UPDATE_ROOM).to_string();
+        assert_eq!(opt("status-right-length").trim(), full);
+        run(&["set-option", "-t", &format!("={name}:"), "-u", RIGHT_ADDED]).unwrap();
+        let old = (base + w + 2).to_string();
+        run(&[
+            "set-option",
+            "-t",
+            &format!("={name}:"),
+            "status-right-length",
+            &old,
+        ])
+        .unwrap();
+        set_hint_bar(name, &one, true).unwrap();
+        assert_eq!(opt("status-right-length").trim(), full);
+        assert!(server_identity().is_some(), "its socket is there");
         assert!(opt(HINTS_OPT).contains("⌥d list"));
         if cfg!(target_os = "macos") {
             assert_eq!(key_label("M-d"), "⌥d");
