@@ -796,7 +796,7 @@ impl App {
         self.landing_entered = None;
     }
 
-    /// Enter (or a click) on the overlord's row, inside rlord's tmux: the
+    /// Enter (or a double-click) on the overlord's row, inside rlord's tmux: the
     /// overlay, forced open as `land_in_overlord` does (a second Enter
     /// never closes it), without a request to show. No overlord yet: the
     /// setup dialog, as the overlay key gives. Once it opened, the search

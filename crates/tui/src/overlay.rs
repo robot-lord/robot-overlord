@@ -129,28 +129,32 @@ fn show(
             &mut resize,
         );
         // Never leave the overlord in copy mode: what's sent to it next
-        // would be taken by the mode's keys.
+        // would be taken by the mode's keys. (Before a reopen too.)
         let _ = tmux::cancel_mode(&pane);
-        // The window follows clients again once nobody is embedding it.
-        let _ = tmux::auto_size_window(&view.tmux);
-        match exit? {
-            Exit::Close => return Ok(()),
-            // (Out of copy mode just above.) The daemon reopens it only
-            // while this token is still its overlay: a close under way
-            // (Option-O through tmux, a navigation) wins, and this one
-            // ends. It closes this popup as it opens the new one.
-            Exit::Reopen => {
-                let token = watch.map(|(_, t)| t);
-                match client_call(
+        // The terminal's size settled: the daemon opens this overlay again
+        // only while it is still its overlay, on this terminal (a close
+        // under way wins), closing this popup as it opens the new one.
+        let reopened = matches!(exit, Ok(Exit::Reopen))
+            && watch.is_some_and(|(client, token)| {
+                reopened(client_call(
                     &paths::socket_path(),
                     "ui.overlay.reopen",
-                    json!({"token": token}),
-                ) {
-                    Ok(_) => return Ok(()),
-                    // No daemon to ask: stay, at this size.
-                    Err(_) => resize.settle(),
-                }
-            }
+                    json!({"token": token, "client": client}),
+                ))
+            });
+        // The window follows clients again once nobody is embedding it.
+        // (Not for a reopen: the new overlay sizes it to its popup, and
+        // the agent would lay itself out twice.)
+        if !reopened {
+            let _ = tmux::auto_size_window(&view.tmux);
+        }
+        match exit? {
+            Exit::Close => return Ok(()),
+            Exit::Reopen if reopened => return Ok(()),
+            // Refused (another terminal's overlay is the daemon's now, or
+            // the daemon restarted) or no daemon to ask: stay, at this
+            // size, and don't ask again for it.
+            Exit::Reopen => resize.settle(),
             Exit::Switch(agent) => {
                 // (Starting one for the first time takes a moment.)
                 terminal.draw(|f| {
@@ -170,6 +174,12 @@ fn show(
             }
         }
     }
+}
+
+/// `ui.overlay.reopen`'s answer: whether the daemon opened the overlay
+/// again (this one then closes). A refusal or a failed call: it didn't.
+fn reopened(reply: Result<serde_json::Value>) -> bool {
+    reply.is_ok_and(|v| v["reopened"] == true)
 }
 
 /// How `run_loop` ended.
@@ -666,10 +676,6 @@ fn run_loop(
             last = Instant::now();
             match tmux::capture_frame(pane, client) {
                 Ok(f) => {
-                    if f.client_size.is_some_and(|s| resize.see(s, last)) {
-                        log(&format!("terminal resized to {:?}", f.client_size));
-                        return Ok(Exit::Reopen);
-                    }
                     if f.in_mode && !in_mode {
                         buffer_at_entry = Some(tmux::newest_buffer());
                         history_at_entry.get_or_insert(f.history);
@@ -690,6 +696,12 @@ fn run_loop(
                         log(&format!("pane in_mode={}", f.in_mode));
                     }
                     in_mode = f.in_mode;
+                    // (After the copy mode's end above: a yank on this
+                    // frame reaches the clipboard first.)
+                    if f.client_size.is_some_and(|s| resize.see(s, last)) {
+                        log(&format!("terminal resized to {:?}", f.client_size));
+                        return Ok(Exit::Reopen);
+                    }
                     position = (f.scroll, history_at_entry.unwrap_or(f.history));
                     screen = f.ansi.as_bytes().into_text().unwrap_or_default();
                     let on_screen = f
@@ -1492,6 +1504,18 @@ fn tmux_key(k: &KeyEvent) -> Option<TmuxKey> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Only the daemon's yes closes this overlay for its reopen: a
+    /// refusal (another terminal's overlay, a restarted daemon) or a
+    /// failed call keeps it open.
+    #[test]
+    fn only_a_reopen_the_daemon_did_closes_the_overlay() {
+        use serde_json::json;
+        assert!(super::reopened(Ok(json!({"reopened": true}))));
+        assert!(!super::reopened(Ok(json!({"reopened": false}))));
+        assert!(!super::reopened(Ok(json!({}))));
+        assert!(!super::reopened(Err(anyhow::anyhow!("no daemon"))));
+    }
 
     /// A drag of the window edge reopens once, after the size holds
     /// still; a size that comes back to where the popup opened does

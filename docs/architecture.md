@@ -2056,16 +2056,21 @@ including when the active one hits a usage limit.
   size in the same tmux call (`tmux::capture_frame`). Once a new size has
   held still for 200ms (`overlay::ResizeWatch`: a drag is one reopen), the
   overlay leaves copy mode as it does on closing, then asks
-  `ui.overlay.reopen` with its token. The daemon opens it again the way it
-  was opened (`ui::open_overlay`: same command, `--outbox` kept, new
-  token) only while that token is still the recorded overlay, so a close
-  under way (Option-O through tmux, a navigation: `hide_overlord` drops
-  the record first) wins. The record changes before the popup call, never
-  with tmux under the lock, so the old overlay's "closed" report finds
-  another token. The new overlay starts afresh: the active overlord and a
-  form's request come from the daemon; a switcher notice is gone.
+  `ui.overlay.reopen` with its token and client. The daemon opens it again
+  the way it was opened (`ui::open_overlay`: same command, `--outbox`
+  kept, new token) only while that token and client are still the
+  recorded overlay (tokens start again with each daemon, so the client
+  matters after a restart), so a close under way (Option-O through tmux,
+  a navigation: `hide_overlord` drops the record first) wins. Refused, or
+  with no daemon to ask, the overlay stays at the new size and doesn't
+  ask again for it. The record changes before the popup call, never with
+  tmux under the lock, so the old overlay's "closed" report finds another
+  token. A reopened overlay leaves the overlord's window sized as it was
+  (no `auto_size_window`): the new one sizes it to its popup. The new
+  overlay starts afresh: the active overlord and a form's request come
+  from the daemon; a switcher notice is gone.
 - **The overlord's row** opens the overlay too: inside rlord's tmux, Enter
-  (or a click) on it calls `ui.overlord` forced open (`show: true`, as
+  (or a double-click) on it calls `ui.overlord` forced open (`show: true`, as
   `land_in_overlord` without `landing`: `App::enter_overlord`), so it
   never toggles one already up shut, and the search clears only once the
   daemon says it is shown (no overlord yet: the setup dialog, as the

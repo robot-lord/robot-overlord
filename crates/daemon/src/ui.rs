@@ -456,7 +456,8 @@ fn open_overlay(d: &Daemon, client: &str, landing: bool, only_if: Option<u64>) -
         let mut slot = d.overlay.lock().expect("ui mutex");
         // (A reopen: not if the overlay closed or was replaced meanwhile;
         // a close in progress wins.)
-        if only_if.is_some_and(|t| overlay_of(&slot, Some(t)).is_none()) {
+        if only_if.is_some_and(|t| !overlay_of(&slot, Some(t)).is_some_and(|o| o.client == client))
+        {
             return Ok(false);
         }
         *slot = Some(opened.clone());
@@ -486,13 +487,18 @@ fn open_overlay(d: &Daemon, client: &str, landing: bool, only_if: Option<u64>) -
 /// change and settle (tmux sizes a popup once, when it opens), and has
 /// left copy mode: open it again on that terminal as it was opened
 /// (`--outbox` kept), at the size its config now gives. Only while that
-/// token is still the recorded overlay: one closed (Option-O, a
-/// navigation) or replaced meanwhile stays so. The new overlay starts
+/// token is still the recorded overlay, on the `client` it says it is on:
+/// one closed (Option-O, a navigation) or replaced meanwhile stays so,
+/// and tokens start again with each daemon, so after a restart another
+/// terminal's overlay may hold the same one. The new overlay starts
 /// afresh; what it shows (the active overlord, a form's request) comes
 /// from the daemon.
 pub fn reopen_overlay(d: &Daemon, params: &Value) -> Result<Value> {
     let token = params.get("token").and_then(Value::as_u64);
-    let was = overlay_of(&d.overlay.lock().expect("ui mutex"), token).cloned();
+    let client = params.get("client").and_then(Value::as_str);
+    let was = overlay_of(&d.overlay.lock().expect("ui mutex"), token)
+        .filter(|o| Some(o.client.as_str()) == client)
+        .cloned();
     let reopened = match was {
         Some(o) => open_overlay(d, &o.client, o.landing, Some(o.token))?,
         None => false,
@@ -1017,12 +1023,18 @@ mod overlay_tests {
         let seq = || d.overlay_seq.load(std::sync::atomic::Ordering::SeqCst);
         let before = seq();
         // Closed meanwhile: refused.
-        let r = reopen_overlay(&d, &json!({"token": 7})).unwrap();
+        let r = reopen_overlay(&d, &json!({"token": 7, "client": "/dev/ttys1"})).unwrap();
         assert_eq!(r["reopened"], false);
         // Replaced: refused, and the newer one kept.
         *d.overlay.lock().unwrap() = Some(o.clone());
-        let r = reopen_overlay(&d, &json!({"token": 6})).unwrap();
+        let r = reopen_overlay(&d, &json!({"token": 6, "client": "/dev/ttys1"})).unwrap();
         assert_eq!(r["reopened"], false);
+        // The same token on another terminal (tokens start again with each
+        // daemon: an overlay from before a restart): refused.
+        let r = reopen_overlay(&d, &json!({"token": 7, "client": "/dev/ttys2"})).unwrap();
+        assert_eq!(r["reopened"], false);
+        let r = reopen_overlay(&d, &json!({"token": 7})).unwrap();
+        assert_eq!(r["reopened"], false, "no client: refused");
         assert_eq!(seq(), before, "nothing opened");
         overlay_closed(&d, Some(6));
         assert_eq!(*d.overlay.lock().unwrap(), Some(o));
