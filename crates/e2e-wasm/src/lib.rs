@@ -174,7 +174,7 @@ impl DeviceHandshake {
         let q = core::QrPayload::decode(qr).map_err(js)?;
         let device = core::StaticKey::from_private(key32(device_private, "device key")?);
         let (ini, msg1) =
-            core::Initiator::pair(&q, &device, &relay(relay_origin, relay_fingerprint)?, None)
+            core::Initiator::pair(&q, &device, &relay(relay_origin, relay_fingerprint)?)
                 .map_err(js)?;
         Ok(DeviceHandshake {
             ini: Some(ini),
@@ -193,7 +193,6 @@ impl DeviceHandshake {
             &device,
             &key32(host_public, "host key")?,
             &relay(relay_origin, relay_fingerprint)?,
-            None,
         )
         .map_err(js)?;
         Ok(DeviceHandshake {
@@ -213,7 +212,6 @@ impl DeviceHandshake {
             &device,
             &key32(host_public, "host key")?,
             &relay(relay_origin, relay_fingerprint)?,
-            None,
         )
         .map_err(js)?;
         Ok(DeviceHandshake {
@@ -253,14 +251,9 @@ impl HostAnswer {
     ) -> Result<HostAnswer, JsError> {
         let host = core::StaticKey::from_private(key32(host_private, "host key")?);
         let q = core::QrPayload::decode(qr).map_err(js)?;
-        let (est, msg2) = core::Responder::pair(
-            &host,
-            &q,
-            &relay(relay_origin, relay_fingerprint)?,
-            msg1,
-            None,
-        )
-        .map_err(js)?;
+        let (est, msg2) =
+            core::Responder::pair(&host, &q, &relay(relay_origin, relay_fingerprint)?, msg1)
+                .map_err(js)?;
         Ok(HostAnswer {
             est: Some(est),
             msg2,
@@ -280,7 +273,6 @@ impl HostAnswer {
             &key32(device_public, "device key")?,
             &relay(relay_origin, relay_fingerprint)?,
             msg1,
-            None,
         )
         .map_err(js)?;
         Ok(HostAnswer {

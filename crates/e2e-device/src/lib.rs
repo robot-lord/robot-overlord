@@ -115,8 +115,8 @@ impl Device {
         )
         .await
         .map_err(|e| anyhow!("{e}"))?;
-        let (ini, msg1) = Initiator::pair(&qr, &self.static_key, &conn.relay, None)
-            .map_err(|e| anyhow!("{e}"))?;
+        let (ini, msg1) =
+            Initiator::pair(&qr, &self.static_key, &conn.relay).map_err(|e| anyhow!("{e}"))?;
         conn.send_live(msg1).await?;
         let msg2 = conn.recv_live(WAIT).await?;
         let est = ini.finish(&msg2).map_err(|e| anyhow!("pairing: {e}"))?;
@@ -160,7 +160,7 @@ impl Device {
     /// A live session over `conn`: reconnect handshake, then hello.
     pub async fn live(&self, conn: &mut Conn) -> Result<Live> {
         let h = self.host()?;
-        let (ini, msg1) = Initiator::reconnect(&self.static_key, &h.static_key, &conn.relay, None)
+        let (ini, msg1) = Initiator::reconnect(&self.static_key, &h.static_key, &conn.relay)
             .map_err(|e| anyhow!("{e}"))?;
         conn.send_live(msg1).await?;
         let msg2 = conn.recv_live(WAIT).await?;
@@ -175,7 +175,7 @@ impl Device {
     /// Key a mailbox over a live session (the device keeps it).
     pub async fn key_mailbox(&mut self, conn: &mut Conn, live: &mut Live) -> Result<()> {
         let h = self.host()?.clone();
-        let (ini, msg1) = Initiator::mailbox(&self.static_key, &h.static_key, &conn.relay, None)
+        let (ini, msg1) = Initiator::mailbox(&self.static_key, &h.static_key, &conn.relay)
             .map_err(|e| anyhow!("{e}"))?;
         live.send_json(conn, &json!({"event": "mailbox_key", "msg": b64(&msg1)}))
             .await?;

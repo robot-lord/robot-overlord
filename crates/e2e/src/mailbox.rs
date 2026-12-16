@@ -36,7 +36,7 @@
 //! the message. A crash in between loses at most that message, which the
 //! sender resends by id.
 
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -67,7 +67,7 @@ fn nonce(n: u64) -> Nonce {
 
 impl CipherState {
     fn cipher(&self) -> ChaCha20Poly1305 {
-        ChaCha20Poly1305::new(Key::from_slice(&self.k))
+        ChaCha20Poly1305::new(&Key::from(self.k))
     }
 
     /// Noise's ENCRYPTWITHAD with empty ad: `buf` is replaced by the
@@ -78,7 +78,7 @@ impl CipherState {
         }
         let tag = self
             .cipher()
-            .encrypt_in_place_detached(&nonce(self.n), &[], buf)
+            .encrypt_inout_detached(&nonce(self.n), &[], buf.as_mut_slice().into())
             .map_err(|_| Error::Noise("encrypt".into()))?;
         buf.extend_from_slice(&tag);
         self.n += 1;
@@ -93,9 +93,10 @@ impl CipherState {
             return Err(Error::Format("frame too short"));
         }
         let (body, tag) = ct.split_at(ct.len() - TAG_LEN);
+        let tag = Tag::try_from(tag).map_err(|_| Error::Format("frame too short"))?;
         let mut out = Zeroizing::new(body.to_vec());
         self.cipher()
-            .decrypt_in_place_detached(&nonce(self.n), &[], &mut out, Tag::from_slice(tag))
+            .decrypt_inout_detached(&nonce(self.n), &[], out.as_mut_slice().into(), &tag)
             .map_err(|_| Error::Decrypt)?;
         self.n += 1;
         Ok(out)
@@ -107,7 +108,7 @@ impl CipherState {
         // Encrypting a fixed-size buffer cannot fail.
         let _ = self
             .cipher()
-            .encrypt_in_place_detached(&nonce(u64::MAX), &[], &mut z[..]);
+            .encrypt_inout_detached(&nonce(u64::MAX), &[], (&mut z[..]).into());
         self.k.copy_from_slice(&z[..]);
     }
 }

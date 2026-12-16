@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   iconFor,
+  APP_KEPT_LINE,
   keptKeys,
   needsYou,
   NotifyRule,
@@ -124,5 +125,11 @@ describe("the keys the browser keeps", () => {
     expect(keptKeys({ mac: false, app: true, lockable: true, locked: true })).toContain(
       "hold Esc to leave full screen",
     );
+  });
+  it("in the Mac app, names the app menu's keys", () => {
+    const line = keptKeys({ mac: true, app: false, lockable: false, locked: false, shell: true });
+    expect(line).toBe(APP_KEPT_LINE);
+    expect(line).toContain("every other key goes to the agent");
+    expect(line).not.toContain("keys to the agent");
   });
 });

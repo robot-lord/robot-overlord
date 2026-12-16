@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::approval::{self, Grant, FLAG_ATTESTED, FLAG_HARDWARE, FLAG_PRESENCE, NEVER_TYPES};
+use crate::bound;
 use crate::handshake::FixedRandom;
 use crate::session::{pad_into, padme_len};
 use crate::stream::{self, Reassembler, CHUNK, CONTROL};
@@ -37,6 +39,23 @@ pub struct Inputs {
     pub mb_kem_encaps_seed: String,
     /// Plaintexts (hex).
     pub frames: Vec<String>,
+    /// The approval key, a bound key and a device's relay key: SEC1
+    /// uncompressed P-256 public keys (hex) of the fixed seeds `91…`, `92…`
+    /// and `93…` (32 bytes each), so a signing test can pin signatures
+    /// over the bytes below (`crates/relay-proto/tests/e2e_vectors.rs`).
+    pub approval_public: String,
+    pub bound_public: String,
+    pub device_relay_public: String,
+    pub grant_serial: u64,
+    pub grant_paired_at: u64,
+    pub grant_expires_at: u64,
+    /// A grant's input opening (hex, 32 bytes).
+    pub input_open: String,
+    /// An attestation object's digest (hex, 32 bytes).
+    pub attest_digest: String,
+    pub device_name: String,
+    /// A mailbox request's JSON bytes, as text.
+    pub mailbox_request: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -86,6 +105,25 @@ pub struct Outputs {
     pub pane_frames: Vec<String>,
     /// Failure cases: name to the error each side reports.
     pub failures: BTreeMap<String, String>,
+    /// A grant's signed bytes (hex), per case: `software` (no bound key,
+    /// a lifetime, may type), `bound_presence` (bound key, hardware and
+    /// presence, never expires), `never_types` (the all-zero commitment),
+    /// `attested` (every field present). The host's static key and pin, the
+    /// device's static key and relay fingerprint are those above.
+    pub grants: BTreeMap<String, String>,
+    /// `input_commit(grant_serial, input_open)`.
+    pub input_commit: String,
+    /// The bound key's transcripts (hex): `pair` (the pairing handshake
+    /// hash, hardware and presence), `live` (the reconnect handshake hash),
+    /// `request` (the channel id and `mailbox_request`); and `attest`, the
+    /// App Attest client data hash (the pairing handshake hash).
+    pub bound: BTreeMap<String, String>,
+    /// Each field changed in turn, from the `attested` grant and the bound
+    /// transcripts above: name to SHA-256 of the bytes it gives. Every one
+    /// differs from the others and from the unchanged bytes.
+    pub approval_changed: BTreeMap<String, String>,
+    /// Grants and transcripts no party may build: name to the error.
+    pub approval_failures: BTreeMap<String, String>,
 }
 
 fn h<const N: usize>(s: &str) -> Result<[u8; N], String> {
@@ -135,16 +173,16 @@ impl Parties {
         };
         let (ini, m1) = match kind {
             Kind::Mailbox => {
-                Initiator::mailbox(&self.device, self.host.public(), &self.relay, Some(d))
+                Initiator::mailbox_fixed(&self.device, self.host.public(), &self.relay, d)
             }
-            _ => Initiator::reconnect(&self.device, self.host.public(), &self.relay, Some(d)),
+            _ => Initiator::reconnect_fixed(&self.device, self.host.public(), &self.relay, d),
         }
         .map_err(e)?;
         let (he, m2) = match kind {
             Kind::Mailbox => {
-                Responder::mailbox(&self.host, self.device.public(), &self.relay, &m1, Some(hh))
+                Responder::mailbox_fixed(&self.host, self.device.public(), &self.relay, &m1, hh)
             }
-            _ => Responder::reconnect(&self.host, self.device.public(), &self.relay, &m1, Some(hh)),
+            _ => Responder::reconnect_fixed(&self.host, self.device.public(), &self.relay, &m1, hh),
         }
         .map_err(e)?;
         let de = ini.finish(&m2).map_err(e)?;
@@ -205,8 +243,8 @@ pub fn run(i: &Inputs) -> Result<Outputs, String> {
     let ph = fixed(&i.pair_host_ephemeral, &i.pair_kem_encaps_seed)?;
 
     // Pairing.
-    let (ini, m1) = Initiator::pair(&qr2, device, relay, Some(&pd)).map_err(e)?;
-    let (h_est, m2) = Responder::pair(host, &qr, relay, &m1, Some(&ph)).map_err(e)?;
+    let (ini, m1) = Initiator::pair_fixed(&qr2, device, relay, &pd).map_err(e)?;
+    let (h_est, m2) = Responder::pair_fixed(host, &qr, relay, &m1, &ph).map_err(e)?;
     let d_est = ini.finish(&m2).map_err(e)?;
     if d_est.handshake_hash != h_est.handshake_hash || h_est.remote_static != *device.public() {
         return Err("pairing mismatch".into());
@@ -345,6 +383,7 @@ pub fn run(i: &Inputs) -> Result<Outputs, String> {
         .collect();
 
     let failures = failures(&p, &qr, &qr2, &rogue, &frames, &pd, &ph)?;
+    let approval = approval_vectors(i, &p, &pair_hash, &kk_hash)?;
 
     // Pane frames, and one between a control message's fragments.
     let mut pane_frames = vec![
@@ -388,6 +427,341 @@ pub fn run(i: &Inputs) -> Result<Outputs, String> {
         fragments,
         pane_frames,
         failures,
+        grants: approval.grants,
+        input_commit: approval.input_commit,
+        bound: approval.bound,
+        approval_changed: approval.changed,
+        approval_failures: approval.failures,
+    })
+}
+
+struct Approval {
+    grants: BTreeMap<String, String>,
+    input_commit: String,
+    bound: BTreeMap<String, String>,
+    changed: BTreeMap<String, String>,
+    failures: BTreeMap<String, String>,
+}
+
+/// The approval key's and the bound key's bytes (`approval`, `bound`).
+fn approval_vectors(
+    i: &Inputs,
+    p: &Parties,
+    pair_hash: &[u8; 32],
+    kk_hash: &[u8; 32],
+) -> Result<Approval, String> {
+    let e = |e: Error| e.to_string();
+    let approval_public: [u8; 65] = h(&i.approval_public)?;
+    let bound_public: [u8; 65] = h(&i.bound_public)?;
+    let device_relay: [u8; 65] = h(&i.device_relay_public)?;
+    let input_open: [u8; 32] = h(&i.input_open)?;
+    let commit = approval::input_commit(i.grant_serial, &input_open);
+    if !approval::input_opens(i.grant_serial, &input_open, &commit)
+        || approval::input_opens(i.grant_serial, &input_open, &NEVER_TYPES)
+    {
+        return Err("input commitment".into());
+    }
+    let software = Grant {
+        approval_public,
+        host_static: *p.host.public(),
+        relay_pin: p.relay.fingerprint,
+        serial: i.grant_serial,
+        device_static: *p.device.public(),
+        device_relay_fp: sha256(&[&device_relay]),
+        bound: None,
+        flags: 0,
+        paired_at: i.grant_paired_at,
+        expires_at: Some(i.grant_expires_at),
+        input_commit: commit,
+        attest: None,
+        name: i.device_name.clone(),
+    };
+    let bound_presence = Grant {
+        bound: Some(bound_public),
+        flags: FLAG_HARDWARE | FLAG_PRESENCE,
+        expires_at: None,
+        ..software.clone()
+    };
+    let never_types = Grant {
+        expires_at: None,
+        input_commit: NEVER_TYPES,
+        ..software.clone()
+    };
+    let attested = Grant {
+        flags: FLAG_HARDWARE | FLAG_PRESENCE | FLAG_ATTESTED,
+        expires_at: Some(i.grant_expires_at),
+        attest: Some(h(&i.attest_digest)?),
+        ..bound_presence.clone()
+    };
+    let mut grants = BTreeMap::new();
+    let mut unchanged = Vec::new();
+    for (name, g) in [
+        ("software", &software),
+        ("bound_presence", &bound_presence),
+        ("never_types", &never_types),
+        ("attested", &attested),
+    ] {
+        let b = g.signed_bytes().map_err(e)?;
+        grants.insert(name.to_string(), x(&b));
+        unchanged.push(b);
+    }
+
+    let device_flags = FLAG_HARDWARE | FLAG_PRESENCE;
+    let channel = channel_id(p.host.public(), p.device.public());
+    let request = i.mailbox_request.as_bytes();
+    let pair = |hh: &[u8; 32], b: &[u8; 65], r: &[u8; 65], f: u8| {
+        bound::pair_transcript(hh, b, r, f).map_err(e)
+    };
+    let live = |hh: &[u8; 32], b: &[u8; 65]| bound::live_transcript(hh, b).map_err(e);
+    let req = |c: &[u8; 16], r: &[u8]| bound::request_transcript(c, r).map_err(e);
+    let attest = |hh: &[u8; 32], b: &[u8; 65], f: u8| {
+        bound::attest_client_data_hash(hh, b, f)
+            .map(|d| d.to_vec())
+            .map_err(e)
+    };
+    let mut bound_out = BTreeMap::new();
+    for (name, b) in [
+        (
+            "pair",
+            pair(pair_hash, &bound_public, &device_relay, device_flags)?,
+        ),
+        ("live", live(kk_hash, &bound_public)?),
+        ("request", req(&channel, request)?),
+        ("attest", attest(pair_hash, &bound_public, device_flags)?),
+    ] {
+        bound_out.insert(name.to_string(), x(&b));
+        unchanged.push(b);
+    }
+
+    // Each field changed in turn.
+    let flip32 = |a: &[u8; 32]| {
+        let mut a = *a;
+        a[31] ^= 1;
+        a
+    };
+    let flip65 = |a: &[u8; 65]| {
+        let mut a = *a;
+        a[64] ^= 1;
+        a
+    };
+    let flip16 = |a: &[u8; 16]| {
+        let mut a = *a;
+        a[15] ^= 1;
+        a
+    };
+    let g = |f: &dyn Fn(&mut Grant)| -> Result<Vec<u8>, String> {
+        let mut c = attested.clone();
+        f(&mut c);
+        c.signed_bytes().map_err(e)
+    };
+    let mut req_changed = request.to_vec();
+    if let Some(last) = req_changed.last_mut() {
+        *last ^= 1;
+    }
+    let changes: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "grant.approval_public",
+            g(&|c| c.approval_public = flip65(&c.approval_public))?,
+        ),
+        (
+            "grant.host_static",
+            g(&|c| c.host_static = flip32(&c.host_static))?,
+        ),
+        (
+            "grant.relay_pin",
+            g(&|c| c.relay_pin = flip32(&c.relay_pin))?,
+        ),
+        ("grant.serial", g(&|c| c.serial += 1)?),
+        (
+            "grant.device_static",
+            g(&|c| c.device_static = flip32(&c.device_static))?,
+        ),
+        (
+            "grant.device_relay_fp",
+            g(&|c| c.device_relay_fp = flip32(&c.device_relay_fp))?,
+        ),
+        (
+            "grant.bound",
+            g(&|c| c.bound = c.bound.as_ref().map(flip65))?,
+        ),
+        ("grant.flags", g(&|c| c.flags ^= FLAG_PRESENCE)?),
+        ("grant.paired_at", g(&|c| c.paired_at += 1)?),
+        (
+            "grant.expires_at",
+            g(&|c| c.expires_at = c.expires_at.map(|t| t + 1))?,
+        ),
+        ("grant.expires_never", g(&|c| c.expires_at = None)?),
+        (
+            "grant.input_commit",
+            g(&|c| c.input_commit = flip32(&c.input_commit))?,
+        ),
+        ("grant.input_never", g(&|c| c.input_commit = NEVER_TYPES)?),
+        (
+            "grant.attest",
+            g(&|c| c.attest = c.attest.as_ref().map(flip32))?,
+        ),
+        (
+            "grant.attest_removed",
+            g(&|c| (c.flags, c.attest) = (c.flags & !FLAG_ATTESTED, None))?,
+        ),
+        ("grant.name", g(&|c| c.name.push('.'))?),
+        (
+            "pair.handshake_hash",
+            pair(
+                &flip32(pair_hash),
+                &bound_public,
+                &device_relay,
+                device_flags,
+            )?,
+        ),
+        (
+            "pair.bound",
+            pair(
+                pair_hash,
+                &flip65(&bound_public),
+                &device_relay,
+                device_flags,
+            )?,
+        ),
+        (
+            "pair.device_relay_key",
+            pair(
+                pair_hash,
+                &bound_public,
+                &flip65(&device_relay),
+                device_flags,
+            )?,
+        ),
+        (
+            "pair.flags",
+            pair(pair_hash, &bound_public, &device_relay, FLAG_HARDWARE)?,
+        ),
+        (
+            "pair.live_hash",
+            pair(kk_hash, &bound_public, &device_relay, device_flags)?,
+        ),
+        (
+            "live.handshake_hash",
+            live(&flip32(kk_hash), &bound_public)?,
+        ),
+        ("live.bound", live(kk_hash, &flip65(&bound_public))?),
+        ("live.pair_hash", live(pair_hash, &bound_public)?),
+        ("request.channel_id", req(&flip16(&channel), request)?),
+        ("request.body", req(&channel, &req_changed)?),
+        (
+            "attest.handshake_hash",
+            attest(&flip32(pair_hash), &bound_public, device_flags)?,
+        ),
+        (
+            "attest.bound",
+            attest(pair_hash, &flip65(&bound_public), device_flags)?,
+        ),
+        (
+            "attest.flags",
+            attest(pair_hash, &bound_public, FLAG_HARDWARE)?,
+        ),
+    ];
+    let mut changed = BTreeMap::new();
+    for (name, b) in changes {
+        if unchanged.contains(&b) {
+            return Err(format!("{name}: the same bytes"));
+        }
+        unchanged.push(b.clone());
+        changed.insert(name.to_string(), x(&sha256(&[&b])));
+    }
+
+    // What no party may build.
+    let bad = |f: &dyn Fn(&mut Grant)| {
+        let mut c = attested.clone();
+        f(&mut c);
+        err(c.signed_bytes())
+    };
+    let mut not_sec1 = bound_public;
+    not_sec1[0] = 2;
+    let mut failures = BTreeMap::new();
+    for (name, r) in [
+        ("grant_reserved_flag", bad(&|c| c.flags |= 8)),
+        (
+            "grant_flags_without_bound",
+            bad(&|c| (c.bound, c.attest) = (None, None)),
+        ),
+        ("grant_attested_without_digest", bad(&|c| c.attest = None)),
+        (
+            "grant_digest_without_attested",
+            bad(&|c| c.flags &= !FLAG_ATTESTED),
+        ),
+        ("grant_expires_zero", bad(&|c| c.expires_at = Some(0))),
+        (
+            "grant_approval_key_not_sec1",
+            bad(&|c| c.approval_public[0] = 2),
+        ),
+        ("grant_bound_not_sec1", bad(&|c| c.bound = Some(not_sec1))),
+        ("grant_name_too_long", bad(&|c| c.name = "n".repeat(65_536))),
+        (
+            "pair_attested_flag",
+            err(bound::pair_transcript(
+                pair_hash,
+                &bound_public,
+                &device_relay,
+                FLAG_ATTESTED,
+            )),
+        ),
+        (
+            "pair_reserved_flag",
+            err(bound::pair_transcript(
+                pair_hash,
+                &bound_public,
+                &device_relay,
+                8,
+            )),
+        ),
+        (
+            "pair_bound_not_sec1",
+            err(bound::pair_transcript(
+                pair_hash,
+                &not_sec1,
+                &device_relay,
+                device_flags,
+            )),
+        ),
+        (
+            "pair_relay_key_not_sec1",
+            err(bound::pair_transcript(
+                pair_hash,
+                &bound_public,
+                &not_sec1,
+                device_flags,
+            )),
+        ),
+        (
+            "live_bound_not_sec1",
+            err(bound::live_transcript(kk_hash, &not_sec1)),
+        ),
+        (
+            "attest_attested_flag",
+            err(bound::attest_client_data_hash(
+                pair_hash,
+                &bound_public,
+                FLAG_ATTESTED,
+            )),
+        ),
+        (
+            "attest_bound_not_sec1",
+            err(bound::attest_client_data_hash(
+                pair_hash,
+                &not_sec1,
+                device_flags,
+            )),
+        ),
+    ] {
+        failures.insert(name.to_string(), r);
+    }
+    Ok(Approval {
+        grants,
+        input_commit: x(&commit),
+        bound: bound_out,
+        changed,
+        failures,
     })
 }
 
@@ -410,45 +784,45 @@ fn failures(
         // fails on message 2 (the host cannot tell until no frame arrives).
         let mut wrong = qr2.clone();
         wrong.pairing_secret[0] ^= 1;
-        let (ini, m1) = Initiator::pair(&wrong, device, relay, Some(pd)).map_err(e)?;
-        let (_, m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
+        let (ini, m1) = Initiator::pair_fixed(&wrong, device, relay, pd).map_err(e)?;
+        let (_, m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
         failures.insert("pair_wrong_secret_device".into(), err(ini.finish(&m2)));
     }
     {
         // KEM ciphertext tampered in flight.
-        let (ini, m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
-        let (_, mut m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
+        let (ini, m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
+        let (_, mut m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
         m2[2 + 100] ^= 1;
         failures.insert("pair_wrong_kem_ct_device".into(), err(ini.finish(&m2)));
-        let (ini, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (ini, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let (_, mut k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         k2[2 + 7] ^= 0x80;
         failures.insert("kk_wrong_kem_ct_device".into(), err(ini.finish(&k2)));
     }
     {
         // A flipped bit in each message 1 and in message 2's Noise part.
-        let (_, mut m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
+        let (_, mut m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
         m1[40] ^= 1;
         failures.insert(
             "pair_tampered_msg1_host".into(),
-            err(Responder::pair(host, qr, relay, &m1, Some(ph))),
+            err(Responder::pair_fixed(host, qr, relay, &m1, ph)),
         );
-        let (ini, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (ini, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let mut t1 = k1.clone();
         t1[2 + 32 + 5] ^= 1;
         failures.insert(
             "kk_tampered_msg1_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &t1,
-                Some(kh),
+                kh,
             )),
         );
         let (_, mut k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         let last = k2.len() - 1;
         k2[last] ^= 1;
         failures.insert("kk_tampered_msg2_device".into(), err(ini.finish(&k2)));
@@ -457,46 +831,46 @@ fn failures(
         // Relay pin: the device's connection reached a relay with another
         // identity. The host (on the real relay) rejects message 1; had a
         // message 2 come back, the device would reject it too.
-        let (_, m1) = Initiator::pair(qr2, device, rogue, Some(pd)).map_err(e)?;
+        let (_, m1) = Initiator::pair_fixed(qr2, device, rogue, pd).map_err(e)?;
         failures.insert(
             "pair_other_relay_host".into(),
-            err(Responder::pair(host, qr, relay, &m1, Some(ph))),
+            err(Responder::pair_fixed(host, qr, relay, &m1, ph)),
         );
-        let (_, m1) = Initiator::pair(qr2, device, relay, Some(pd)).map_err(e)?;
-        let (_, m2) = Responder::pair(host, qr, relay, &m1, Some(ph)).map_err(e)?;
-        let (ini_rogue, _) = Initiator::pair(qr2, device, rogue, Some(pd)).map_err(e)?;
+        let (_, m1) = Initiator::pair_fixed(qr2, device, relay, pd).map_err(e)?;
+        let (_, m2) = Responder::pair_fixed(host, qr, relay, &m1, ph).map_err(e)?;
+        let (ini_rogue, _) = Initiator::pair_fixed(qr2, device, rogue, pd).map_err(e)?;
         failures.insert("pair_other_relay_device".into(), err(ini_rogue.finish(&m2)));
-        let (_, k1) = Initiator::reconnect(device, host.public(), rogue, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), rogue, kd).map_err(e)?;
         failures.insert(
             "kk_other_relay_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &k1,
-                Some(kh),
+                kh,
             )),
         );
-        let (_, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         let (_, k2) =
-            Responder::reconnect(host, device.public(), relay, &k1, Some(kh)).map_err(e)?;
+            Responder::reconnect_fixed(host, device.public(), relay, &k1, kh).map_err(e)?;
         let (ini_rogue, _) =
-            Initiator::reconnect(device, host.public(), rogue, Some(kd)).map_err(e)?;
+            Initiator::reconnect_fixed(device, host.public(), rogue, kd).map_err(e)?;
         failures.insert("kk_other_relay_device".into(), err(ini_rogue.finish(&k2)));
     }
     {
         // Revoked device: the host no longer knows its key, so it answers
         // only for another device key.
         let other = StaticKey::from_private([7u8; 32]);
-        let (_, k1) = Initiator::reconnect(device, host.public(), relay, Some(kd)).map_err(e)?;
+        let (_, k1) = Initiator::reconnect_fixed(device, host.public(), relay, kd).map_err(e)?;
         failures.insert(
             "kk_revoked_device_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 other.public(),
                 relay,
                 &k1,
-                Some(kh),
+                kh,
             )),
         );
     }
@@ -504,19 +878,19 @@ fn failures(
         // Wrong kind: a mailbox message 1 given to the reconnect answer, and
         // a reconnect message 2 given to a mailbox initiator; a mailbox
         // handshake made into a live session and the other way round.
-        let (_, mb1) = Initiator::mailbox(device, host.public(), relay, Some(&p.md)).map_err(e)?;
+        let (_, mb1) = Initiator::mailbox_fixed(device, host.public(), relay, &p.md).map_err(e)?;
         failures.insert(
             "kk_wrong_kind_host".into(),
-            err(Responder::reconnect(
+            err(Responder::reconnect_fixed(
                 host,
                 device.public(),
                 relay,
                 &mb1,
-                Some(kh),
+                kh,
             )),
         );
         let (_, _, _, k2) = p.known(Kind::Reconnect)?;
-        let (ini, _) = Initiator::mailbox(device, host.public(), relay, Some(&p.md)).map_err(e)?;
+        let (ini, _) = Initiator::mailbox_fixed(device, host.public(), relay, &p.md).map_err(e)?;
         failures.insert("mailbox_wrong_kind_device".into(), err(ini.finish(&k2)));
         let (d, _, _, _) = p.known(Kind::Mailbox)?;
         failures.insert("mailbox_as_live".into(), err(d.into_session()));
@@ -646,6 +1020,23 @@ pub fn default_inputs() -> Inputs {
             .iter()
             .map(|&n| hex::encode((0..n).map(|i| (i * 7 + n) as u8).collect::<Vec<_>>()))
             .collect(),
+        approval_public: "04502d17798b3f1d5b7ded3db724e04e245203ce55bf694f677606a0e77d7c266b\
+                          134d5278c7efec3e2b4812ab1fe9fd9a6e570102b45db31c177cd962001ab97f"
+            .into(),
+        bound_public: "0436edee51e10bace4b466ba2eb978f2ce343c1f9bb40f636636f0aa5cb7f37286\
+                       38494f60a4c1872a88f6e74a6f4db17171c98f1fe12782b89a36e3a0d5b7f548"
+            .into(),
+        device_relay_public: "04f65fe3ddf2e9f1e4c23a65f34d5c505054f0bbde66697042183503a34db6d1e2\
+                              a8e8e07fcc10eab4858de6f546807953b627774cb7f45c8f14dd7a16039119ad"
+            .into(),
+        grant_serial: 8,
+        grant_paired_at: 1_765_400_000,
+        grant_expires_at: 1_768_000_000,
+        input_open: b(0xa1, 32),
+        attest_digest: b(0xa2, 32),
+        // Non-ASCII, to pin the name as its UTF-8 bytes.
+        device_name: "Test phone \u{e9}\u{260e}".into(),
+        mailbox_request: r#"{"id":"0123456789abcdef0123456789abcdef","op":"overlord.new_session","args":{"text":"hello"}}"#.into(),
     }
 }
 

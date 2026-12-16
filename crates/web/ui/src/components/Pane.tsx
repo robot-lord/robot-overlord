@@ -6,7 +6,7 @@
 
 import type { Terminal } from "@xterm/xterm";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type ControlView, controlKey, controlView, controlWords, takenAway } from "../control";
 import type { MakeLink, PaneOpen, PaneState } from "../paneLink";
 import type { HapticKind, PaneTaken } from "../proto";
@@ -171,7 +171,9 @@ export function Pane({
   useEffect(() => setTook(null), [open]);
 
   const viewKey = JSON.stringify(view);
-  useEffect(() => {
+  // In the same commit as the control bar: keys typed as soon as it goes
+  // (a take just answered) reach the agent, not a viewer's terminal.
+  useLayoutEffect(() => {
     handle.current?.setMode(view);
   }, [viewKey]);
   useEffect(() => {

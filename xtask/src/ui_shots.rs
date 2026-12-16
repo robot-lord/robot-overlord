@@ -11,7 +11,15 @@
 //!   `"rlord-light"`) and per session shot the bar's tint (`[tmux]
 //!   bar_tint`), each followed by `rlord reset`; and the agent bar's band:
 //!   vhs's terminal never reports a light or dark background, so it runs
-//!   rlord's own theme hook on the demo's server.
+//!   rlord's own theme hook on the demo's server. Also the error dialog
+//!   twice (a plain error, and a session whose worktree was removed: one
+//!   more made-up session, `GONE_SESSION`, set up here); the pinned
+//!   session with a paragraph of description (`DESCRIBE`); last per
+//!   theme, the update notice (a newer release made up in the demo's kv,
+//!   `UPDATE_ON`, the check turned on and `rlord reset`, then taken out
+//!   again, `UPDATE_OFF`); and the list's dividers on a fleet aged past
+//!   24 hours and a week (`AGED`, `age_sql`): the default lines, their
+//!   dialog (`-`), adding one, and the usage sort with a line at 50%.
 //! - **Desktop web page** (`--web`): `test/web-e2e/review.spec.ts`
 //!   (Playwright) against the demo with its web plugin (`web_e2e::review`):
 //!   every key screen dark and light, and short clips of flows (`--no-clips`
@@ -495,13 +503,98 @@ const THEMES: [Theme; 2] = [
 ];
 
 /// The views, in page order: (file stem, heading).
-const VIEWS: [(&str, &str); 5] = [
+const VIEWS: [(&str, &str); 14] = [
     ("list", "Session list"),
     ("session", "Agent session: Claude Code, iris bar"),
     ("session-codex", "Agent session: Codex, teal bar"),
     ("session-opencode", "Agent session: OpenCode, slate bar"),
     ("overlord", "Overlord overlay"),
+    ("notice-plain", "Error dialog: plain"),
+    ("notice-folder", "Error dialog: folder gone"),
+    (
+        "update-list",
+        "Update notice in the header; a paragraph description in the details",
+    ),
+    ("update-session", "Update notice: an agent session's bar"),
+    (
+        "dividers-list",
+        "List dividers: the default lines at 24 hours and 1 week (┄ 24h 1w by the sort)",
+    ),
+    ("dividers-dialog", "List dividers: their dialog (-)"),
+    ("dividers-add", "List dividers: adding one from the presets"),
+    (
+        "dividers-more",
+        "List dividers: 24 hours, 3 days and 1 week",
+    ),
+    (
+        "dividers-usage",
+        "List dividers: sorted by usage, context %, a line at 50%",
+    ),
 ];
+
+/// Some sessions moved further back for the dividers' shots, so the list
+/// has rows on both sides of 24 hours and one past a week: (session, how
+/// many minutes back). `age_sql(1)` moves them forward again by as much.
+const AGED: [(&str, i64); 4] = [
+    ("terraform-upgrade", 2 * 60),
+    ("image-pipeline", 2 * 24 * 60),
+    ("flaky-login-test", 3 * 24 * 60),
+    ("push-notifications", 7 * 24 * 60),
+];
+
+/// Glue run in the demo's environment: every time of the `AGED` sessions
+/// moved `sign` × their minutes (-1 back, +1 forward again).
+fn age_sql(sign: i64) -> String {
+    let mut sql = String::new();
+    for (name, mins) in AGED {
+        let d = sign * mins * 60_000;
+        sql.push_str(&format!(
+            "update sessions set created_at = created_at + {d}, \
+             last_user_msg_at = last_user_msg_at + {d}, \
+             last_agent_msg_at = last_agent_msg_at + {d}, \
+             last_state_change_at = last_state_change_at + {d} where name = '{name}'; "
+        ));
+    }
+    format!("sqlite3 \"$XDG_DATA_HOME/robot-overlord/state.db\" \"{sql}\"")
+}
+
+/// The pinned session's description: a paragraph, as the overlord now
+/// writes them (the details pane wraps it). Glue run in the demo's
+/// environment.
+const DESCRIBE: &str = "rlord describe checkout-redesign 'Moving the checkout page onto the \
+     new design system components. The cart and payment steps are done and their tests pass. \
+     Next: the address form, then the confirmation page; the error states wait on copy from \
+     design.' >/dev/null";
+
+/// A newer release than the demo's rlord, as if the daemon's check had
+/// just found it (checked now: no check is due, so no network), written
+/// before the `rlord reset` that turns the check on (the new daemon has
+/// no notice kept from before). `UPDATE_OFF` takes the release out (the
+/// next reset, with the check off again, clears the bars).
+const UPDATE_ON: &str = r#"now=$(($(date +%s) * 1000))
+sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "insert or replace into kv (key, value) values ('update_check:latest', '99.0.0'), ('update_check:channel', 'stable'), ('update_check:via', 'gh'), ('update_check:last_at', '$now'), ('update_check:last_try', '$now')"
+"#;
+const UPDATE_OFF: &str = r#"sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "delete from kv where key = 'update_check:latest'""#;
+
+/// One more made-up session, for the folder-gone dialog: started on its
+/// own worktree of a demo repo (rlord makes it), stopped, then its
+/// worktree removed (its branch stays). Glue run in the demo's
+/// environment.
+const GONE_SESSION: &str = r#"set -e
+repo=$RLORD_DEMO_DIR/src/acme-shop
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init
+printf idle > "$RLORD_DEMO_DIR/states/login-redirect"
+printf '%s\n' "5 30000" > "$RLORD_DEMO_DIR/usage/login-redirect"
+printf '%s\n' "● Done: login sends users back to the page they came from." > "$RLORD_DEMO_DIR/screens/login-redirect.txt"
+rlord new --repo "$repo" --branch login-redirect --name login-redirect "Send users back where they were after login" >/dev/null
+rlord tag login-redirect web auth >/dev/null
+rlord describe login-redirect "Redirect back after login" >/dev/null
+sleep 2
+rlord stop login-redirect >/dev/null
+wt=$(sqlite3 "$XDG_DATA_HOME/robot-overlord/state.db" "select project_path from sessions where name='login-redirect'")
+git -C "$repo" worktree remove --force "$wt"
+"#;
 
 /// One agent session shot.
 struct SessionShot {
@@ -536,18 +629,30 @@ const SESSIONS: [SessionShot; 3] = [
 /// demo of the checkout at `root`.
 fn shoot_tui(root: &Path, out: &Path, keep: bool) -> Result<()> {
     let mut demo = Demo::start(root, "rlu", None)?;
+    cmd::run(demo.sh(GONE_SESSION).stdin(std::process::Stdio::null()))?;
+    cmd::run(demo.sh(DESCRIBE).stdin(std::process::Stdio::null()))?;
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
+    // The demo never asks GitHub; the update shot turns the check on.
+    const CHECK_OFF: &str = "[update]\ncheck = false";
+    if !base_config.contains(CHECK_OFF) {
+        bail!("the demo's config.toml lost `{CHECK_OFF}` (scripts/demo/demo.sh)");
+    }
     for t in &THEMES {
         // The list and the overlord's bar take the new theme; the agent
         // bars their tint. The band, as a terminal of this kind reporting
         // its background would set it (rlord's hook; none on tmux before
         // 3.6: plain bar).
-        let setup = |tint: &str| -> Result<()> {
+        let setup = |tint: &str, check: bool| -> Result<()> {
+            let base = if check {
+                base_config.replace(CHECK_OFF, "[update]\ncheck = true")
+            } else {
+                base_config.clone()
+            };
             std::fs::write(
                 &config,
                 format!(
-                    "theme = \"{}\"\n{base_config}\n[tmux]\nbar_tint = \"{tint}\"\n",
+                    "theme = \"{}\"\n{base}\n[tmux]\nbar_tint = \"{tint}\"\n",
                     t.rlord
                 ),
             )?;
@@ -558,14 +663,27 @@ fn shoot_tui(root: &Path, out: &Path, keep: bool) -> Result<()> {
             let _ = cmd::status_quiet(demo.tmux()?.args(["set-hook", "-gR", t.hook]));
             Ok(())
         };
-        setup(SESSIONS[0].tint)?;
+        setup(SESSIONS[0].tint, false)?;
         vhs(&list_and_overlay_tape(&demo.dir, out, t))?;
+        vhs(&notices_tape(&demo.dir, out, t))?;
         for (i, shot) in SESSIONS.iter().enumerate() {
             if i > 0 {
-                setup(shot.tint)?;
+                setup(shot.tint, false)?;
             }
             vhs(&session_tape(&demo.dir, out, t, shot))?;
         }
+        // The update notice, then gone again for the next theme.
+        let quiet = std::process::Stdio::null;
+        cmd::run(demo.sh(UPDATE_ON).stdin(quiet()))?;
+        setup(SESSIONS[0].tint, true)?;
+        vhs(&update_tape(&demo.dir, out, t))?;
+        cmd::run(demo.sh(UPDATE_OFF).stdin(quiet()))?;
+        // The dividers, on an older fleet, then the fleet as it was. (The
+        // reset puts the config back: the line the dialog adds is gone.)
+        cmd::run(demo.sh(&age_sql(-1)).stdin(quiet()))?;
+        setup(SESSIONS[0].tint, false)?;
+        vhs(&dividers_tape(&demo.dir, out, t))?;
+        cmd::run(demo.sh(&age_sql(1)).stdin(quiet()))?;
     }
     if keep {
         demo.keep = true;
@@ -640,6 +758,44 @@ fn list_and_overlay_tape(demo: &Path, out: &Path, t: &Theme) -> String {
     )
 }
 
+/// The error dialog: a plain error (`:resume after limit` on the first
+/// session, which isn't limited: refused, always), then, closed, the folder-gone
+/// dialog (Enter on the session whose worktree was removed, found by the
+/// filter so row order doesn't matter). Then closed, and the search
+/// cleared (`esc` twice): the restart failed, so the session wasn't
+/// entered and its search stays, and the list remembers it for the next
+/// tape.
+fn notices_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Type \"j\"\n\
+         Sleep 0.5s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"resume after limit\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/tui-notice-plain-{n}.png\"\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 0.5s\n\
+         Type \"/\"\n\
+         Type \"login-redirect\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 2s\n\
+         Screenshot \"{o}/tui-notice-folder-{n}.png\"\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 0.5s\n\
+         Escape\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
 /// An agent session attached (its bar, hints and band): opened from the
 /// list, or attached directly by name.
 fn session_tape(demo: &Path, out: &Path, t: &Theme, shot: &SessionShot) -> String {
@@ -665,6 +821,91 @@ fn session_tape(demo: &Path, out: &Path, t: &Theme, shot: &SessionShot) -> Strin
     )
 }
 
+/// The update notice: the list (its header; the pinned session selected,
+/// its paragraph of description in the details), then the session three
+/// rows down opened from it (its bar).
+fn update_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Down 1\n\
+         Sleep 1s\n\
+         Screenshot \"{o}/tui-update-list-{n}.png\"\n\
+         Sleep 1s\n\
+         Down 2\n\
+         Sleep 1s\n\
+         Enter\n\
+         Sleep 2s\n\
+         Screenshot \"{o}/tui-update-session-{n}.png\"\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
+/// The list's dividers: the list (its lines at 24 hours and a week,
+/// `┄ 24h 1w` in the toolbar), their dialog (`-`), the add line (`+`, then
+/// `→` twice: past 1h and 4h to 3d), and, added and closed, the list with
+/// three lines. Then sorted by usage with the column on context % (both
+/// through the launcher), the dialog opens on its `Context %` row: `+`,
+/// `←` from 70% to 50%, added and closed, shot; and the column's measure
+/// forgotten again (`:usage default`: it is kept across restarts, and the
+/// next theme's shots show turns).
+fn dividers_tape(demo: &Path, out: &Path, t: &Theme) -> String {
+    let o = out.display();
+    let n = t.name;
+    format!(
+        "{}Screenshot \"{o}/tui-dividers-list-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \"-\"\n\
+         Sleep 1s\n\
+         Screenshot \"{o}/tui-dividers-dialog-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \"+\"\n\
+         Sleep 0.5s\n\
+         Right 2\n\
+         Sleep 1s\n\
+         Screenshot \"{o}/tui-dividers-add-{n}.png\"\n\
+         Sleep 1s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/tui-dividers-more-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"sort usage\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage context\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Type \"-\"\n\
+         Sleep 1s\n\
+         Type \"+\"\n\
+         Sleep 0.5s\n\
+         Left\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n\
+         Escape\n\
+         Sleep 1.5s\n\
+         Screenshot \"{o}/tui-dividers-usage-{n}.png\"\n\
+         Sleep 1s\n\
+         Type \":\"\n\
+         Sleep 0.5s\n\
+         Type \"usage default\"\n\
+         Sleep 0.5s\n\
+         Enter\n\
+         Sleep 1s\n",
+        tape_head(demo, t)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,9 +918,43 @@ mod tests {
         assert!(a.contains("source /d/env.sh && clear && rlord"));
         assert!(a.contains("Screenshot \"/o/tui-list-light.png\""));
         assert!(a.contains("Screenshot \"/o/tui-overlord-light.png\""));
+        let e = notices_tape(d, o, &THEMES[0]);
+        assert!(e.contains("Type \"resume after limit\""));
+        assert!(e.contains("Type \"login-redirect\""));
+        assert!(e.find("tui-notice-plain-dark.png") < e.find("tui-notice-folder-dark.png"));
         let b = session_tape(d, o, &THEMES[0], &SESSIONS[0]);
         assert!(b.contains("Screenshot \"/o/tui-session-dark.png\""));
         assert!(b.contains("Down 3"));
+        let u = update_tape(d, o, &THEMES[1]);
+        assert!(u.find("update-list-light.png") < u.find("update-session-light.png"));
+        // The made-up release is newer than any rlord; turned off by
+        // removing it.
+        assert!(UPDATE_ON.contains("'update_check:latest', '99.0.0'"));
+        assert!(UPDATE_OFF.contains("delete from kv where key = 'update_check:latest'"));
+        let v = dividers_tape(d, o, &THEMES[0]);
+        let order = [
+            "dividers-list",
+            "dividers-dialog",
+            "dividers-add",
+            "dividers-more",
+            "dividers-usage",
+        ]
+        .map(|s| v.find(&format!("{s}-dark.png")).unwrap());
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{v}");
+        assert!(v.contains("Type \"-\"") && v.contains("Right 2"));
+        // The Usage column's measure is forgotten after its shot.
+        assert!(
+            v.find("dividers-usage-dark.png") < v.find("Type \"usage default\""),
+            "{v}"
+        );
+        // Aged and put back by the same amounts.
+        let (back, fwd) = (age_sql(-1), age_sql(1));
+        assert!(
+            back.contains("created_at = created_at + -7200000"),
+            "{back}"
+        );
+        assert!(fwd.contains("created_at = created_at + 7200000"), "{fwd}");
+        assert_eq!(back.matches("update sessions").count(), AGED.len());
         let c = session_tape(d, o, &THEMES[0], &SESSIONS[1]);
         assert!(c.contains("rlord attach image-pipeline\""));
         assert!(c.contains("Screenshot \"/o/tui-session-codex-dark.png\""));
@@ -690,7 +965,12 @@ mod tests {
         for (stem, _) in VIEWS {
             for t in &THEMES {
                 let shot = format!("/o/tui-{stem}-{}.png", t.name);
-                let mut tapes = vec![list_and_overlay_tape(d, o, t)];
+                let mut tapes = vec![
+                    list_and_overlay_tape(d, o, t),
+                    notices_tape(d, o, t),
+                    update_tape(d, o, t),
+                    dividers_tape(d, o, t),
+                ];
                 tapes.extend(SESSIONS.iter().map(|s| session_tape(d, o, t, s)));
                 assert!(tapes.iter().any(|x| x.contains(&shot)), "{shot}");
             }

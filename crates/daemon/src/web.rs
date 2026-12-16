@@ -116,15 +116,22 @@ impl std::error::Error for BadRequest {}
 /// snapshot's keys against `tests/fixtures/remote_api.json`. Level 3
 /// dropped `session.new`, `overlord.new_session`'s `resolved` and
 /// `confirmed`, and the `new_session` and `confirm_new_session` commands
-/// (forms hand off to the overlord; none is reopened).
-pub const API: u32 = 3;
+/// (forms hand off to the overlord; none is reopened). Level 4 gives a
+/// device the desktop page's ops (`keys.list`, `term.theme`,
+/// `session.details`, `tag.order`, `tag.rename`) and the forms' and the
+/// overlord's (`overlord.ask`, `form.setup`, `overlord.setup_request`), so
+/// the Mac app's remote page can tell a host that has them; and a device
+/// is called `device`, not `phone`, in `control.by` (and in the `on` of
+/// the overlord's tools' answers).
+pub const API: u32 = 4;
 
 /// One browser op: the daemon method it calls ("" when it is answered
 /// here), the only arguments passed on (any others are dropped, so a
 /// browser can't set what a method takes from its trusted callers, such
 /// as `session.stop`'s `interrupt` or `session.restart`'s `hooks_work`),
-/// whether a paired device may call it through the relay (`remote`), and
-/// whether running it twice is the same as once (`idempotent`).
+/// whether a paired device may call it through the relay (`remote`),
+/// whether running it twice is the same as once (`idempotent`), and
+/// whether a device the user made view-only may call it (`view_only`).
 pub struct Op {
     pub op: &'static str,
     pub method: &'static str,
@@ -136,6 +143,12 @@ pub struct Op {
     /// (`docs/working/e2e-protocol.md`, "Delivery and recovery"). Told to
     /// the plugin in `web.hello`'s answer.
     pub idempotent: bool,
+    /// A device the user made view-only may call it: it only reads, or
+    /// keeps the device's own link going. View-only means read-only, so
+    /// every other remote op is refused for such a device, a new one
+    /// included until someone marks it (`docs/architecture.md`, "View
+    /// only").
+    pub view_only: bool,
 }
 
 /// An op for local pages and paired devices alike.
@@ -146,11 +159,12 @@ const fn op(op: &'static str, method: &'static str, args: &'static [&'static str
         args,
         remote: true,
         idempotent: false,
+        view_only: false,
     }
 }
 
-/// An op for local pages only: what writes `config.toml`, manages
-/// devices, or shows the key screen.
+/// An op for local pages only: managing devices (pairing, confirming,
+/// revoking, view-only), which is the user's alone on this computer.
 const fn local(op: &'static str, method: &'static str, args: &'static [&'static str]) -> Op {
     Op {
         op,
@@ -158,6 +172,7 @@ const fn local(op: &'static str, method: &'static str, args: &'static [&'static 
         args,
         remote: false,
         idempotent: false,
+        view_only: false,
     }
 }
 
@@ -169,25 +184,46 @@ impl Op {
             ..self
         }
     }
+
+    /// Marks an op a view-only device may call: it changes nothing the
+    /// user would call a change.
+    const fn view_only(self) -> Op {
+        Op {
+            view_only: true,
+            ..self
+        }
+    }
 }
 
 /// The browser's ops. Each new op comes with a test
 /// (`crates/daemon/tests/web_api.rs`). A new op is local (`local`) unless
 /// a paired device has a reason to call it: then `op`, and a test that it
-/// reaches its method from a device.
+/// reaches its method from a device. A remote op is refused for a
+/// view-only device unless marked `view_only`.
 pub const OPS: &[Op] = &[
-    op("snapshot", "", &["view", "rev"]).idempotent(),
-    op("session.get", "session.get", &["ref"]).idempotent(),
+    op("snapshot", "", &["view", "rev"])
+        .idempotent()
+        .view_only(),
+    op("session.get", "session.get", &["ref"])
+        .idempotent()
+        .view_only(),
     // Opening the overlord's pane when the user asks (never by itself).
-    op("overlord.ensure", "overlord.ensure", &[]).idempotent(),
+    // Allowed for a view-only device: it takes no arguments and only makes
+    // sure the user's own overlord runs (on its conversation, with rlord's
+    // settings) so its pane can be watched. The device chooses nothing
+    // that runs.
+    op("overlord.ensure", "overlord.ensure", &[])
+        .idempotent()
+        .view_only(),
     // A stopped session's Resume: started on its conversation (an
     // overlord is ensured), as Enter in the list does.
     op("session.resume", "", &["ref"]),
     op("session.restart", "session.restart", &["ref"]),
     op("session.stop", "session.stop", &["ref"]),
-    // The "tell the overlord" box: typed into the overlord's pane. Local
-    // only: a phone reaches the overlord through its pane (`pane.open`).
-    local("overlord.ask", "overlord.ask", &["text"]),
+    // The "tell the overlord" box: typed into the overlord's pane (the
+    // phone's page reaches it through its pane instead; the Mac app's
+    // remote page has the box). Refused for a view-only device: it types.
+    op("overlord.ask", "overlord.ask", &["text"]),
     op("session.archive", "session.archive", &["ref"]),
     op("session.unarchive", "session.unarchive", &["ref"]),
     op("session.rename", "session.rename", &["ref", "name"]),
@@ -201,39 +237,44 @@ pub const OPS: &[Op] = &[
     op("session.pin", "session.pin", &["ref", "pinned"]),
     // The desktop page's details panel: a session's card in rlord's words
     // (`session_details`), its sub-agents, its event log and the tags in
-    // use. Local: the phone has no details panel.
-    local("session.details", "", &["ref"]).idempotent(),
+    // use.
+    op("session.details", "", &["ref"]).idempotent().view_only(),
     // The Groups tab's group edits (the TUI's `p`, `J`/`K`, `R` on the
     // group column): the favourite groups in order (the whole list), and
-    // a group renamed on every session. Local: the phone doesn't edit
-    // groups.
-    local("tag.order", "tag.order", &["order"]),
-    local("tag.rename", "tag.rename", &["from", "to"]),
+    // a group renamed on every session.
+    op("tag.order", "tag.order", &["order"]),
+    op("tag.rename", "tag.rename", &["from", "to"]),
     // Make another agent's overlord the active one.
     op("overlord.switch", "overlord.switch", &["agent"]),
     // What the page (or the device) shows (answered here; see `WebUi`).
-    // Setting it twice is the same as once.
+    // Setting it twice is the same as once. Allowed for a view-only
+    // device: it records what the device shows (where the overlord's UI
+    // commands go) and delivers no text anywhere; `input` only stamps the
+    // device's last use.
     op(
         "page.report",
         "",
         &["route", "view", "visible", "form", "input"],
     )
-    .idempotent(),
+    .idempotent()
+    .view_only(),
     // A UI command that never reached its page or device (asked on
     // connecting).
-    op("page.pending", "", &[]),
+    op("page.pending", "", &[]).view_only(),
     // The list view a page with none of its own starts from.
-    op("view.default", "", &[]).idempotent(),
+    op("view.default", "", &[]).idempotent().view_only(),
     // The key screen, read-only (keys change only in a terminal).
-    local("keys.list", "keys.list", &[]).idempotent(),
+    op("keys.list", "keys.list", &[]).idempotent().view_only(),
     // The terminal's colours in rlord's `theme` (the desktop page's
     // xterm.js), both variants of a theme that follows the system.
-    local("term.theme", "", &[]).idempotent(),
+    op("term.theme", "", &[]).idempotent().view_only(),
     // The forms' look-ups: agents, models and defaults; the repo finder;
     // the code folder as set now and rlord's suggestion.
-    op("form.defaults", "session.defaults", &[]).idempotent(),
-    op("form.repos", "repo.find", &[]).idempotent(),
-    local("form.setup", "", &[]).idempotent(),
+    op("form.defaults", "session.defaults", &[])
+        .idempotent()
+        .view_only(),
+    op("form.repos", "repo.find", &[]).idempotent().view_only(),
+    op("form.setup", "", &[]).idempotent().view_only(),
     // The describe-a-session form: a request to the overlord.
     op(
         "overlord.new_session",
@@ -252,8 +293,9 @@ pub const OPS: &[Op] = &[
         ],
     ),
     // The code-folder form: a request to the overlord, which saves with
-    // `set_code_folder` (no op saves the folder from a page).
-    local(
+    // `set_code_folder` (no op saves the folder from a page or a device:
+    // the overlord does, in its own conversation).
+    op(
         "overlord.setup_request",
         "overlord.setup_request",
         &[
@@ -273,17 +315,20 @@ pub const OPS: &[Op] = &[
     // a pairing offer and its cancel, the waiting device's confirmation,
     // unpairing a device.
     local("device.list", "", &[]).idempotent(),
-    local("device.pair", "", &[]),
+    // `lifetime`: seconds the device stays paired (null: never).
+    local("device.pair", "", &["lifetime"]),
     local("device.pair_cancel", "", &[]),
     local("device.confirm", "", &[]),
     local("device.reject", "", &[]),
     local("device.revoke", "", &["device"]),
     // A session's (or, by its id, the overlord's) recent conversation as
     // text: its transcript, read-only, beside its pane.
-    op("session.messages", "", &["ref", "before", "limit"]).idempotent(),
+    op("session.messages", "", &["ref", "before", "limit"])
+        .idempotent()
+        .view_only(),
     // A paired device unpairs itself (the plugin removes it once the
     // answer is on its way). From a local page: `bad_request`.
-    op("device.leave", "", &[]),
+    op("device.leave", "", &[]).view_only(),
     // A device opens a live pane on a stream of its link: the daemon
     // resolves the target and says who holds it (control.rs), the plugin
     // attaches the view client. "Idempotent" stretches the word here: it
@@ -292,9 +337,13 @@ pub const OPS: &[Op] = &[
     // way). It keeps the op out of the request store and the outbox, which
     // is what is wanted: a pane is never opened late. A local page opens
     // panes on its pane socket (`web.pane_open`): refused from one.
-    op("pane.open", "", &["stream", "target", "cols", "rows"]).idempotent(),
+    // A view-only device opens panes to watch them (control.rs never
+    // makes it a holder).
+    op("pane.open", "", &["stream", "target", "cols", "rows"])
+        .idempotent()
+        .view_only(),
     // Take a pane over: this page or device holds it now (twice is once).
-    // Refused for a view-only device.
+    // Refused for a view-only device (here, and in control.rs).
     op("pane.take", "", &["target", "cols", "rows"]).idempotent(),
     // Whether a paired device may type into panes (false: view-only).
     local("device.input", "", &["device", "input"]),
@@ -417,6 +466,14 @@ pub fn call(d: &Daemon, params: &Value) -> Result<Value> {
         Via::Remote(_) if !found.remote => {
             return Err(NotAllowed(format!("{op}: not available to a remote device")).into());
         }
+        // View-only means read-only: a device the user made view-only may
+        // call only the ops marked `view_only` (look-ups, its own reports,
+        // watching panes, unpairing itself), whatever else is remote.
+        Via::Remote(device)
+            if !found.view_only && !control::who(d, Surface::Device(device.into())).input =>
+        {
+            return Err(NotAllowed(format!("{op}: this device is view-only")).into());
+        }
         Via::Remote(device) => {
             if !PASSIVE.contains(&op) {
                 d.web_ui().device_used(device);
@@ -460,7 +517,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "session.messages" => session_messages(d, &args),
         "session.details" => session_details(d, &args),
         "device.list" => crate::relay::status(d),
-        "device.pair" => crate::relay::pair(d),
+        "device.pair" => crate::relay::pair(d, &args),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
         "device.confirm" => crate::relay::confirm(d),
         "device.reject" => crate::relay::reject(d),
@@ -1413,11 +1470,17 @@ impl Web {
         }
         let out = rlord_core::private::append(&log)?;
         let err = out.try_clone()?;
-        let mut child = std::process::Command::new(&p.path)
-            .arg("serve")
+        let mut cmd = std::process::Command::new(&p.path);
+        cmd.arg("serve")
             .stdin(std::process::Stdio::null())
             .stdout(out)
-            .stderr(err)
+            .stderr(err);
+        if rlord_core::tmux::in_test_binary() {
+            // The plugin isn't a test binary: point it at this test's
+            // scratch root, where its daemon's socket and config are.
+            test_paths(&mut cmd);
+        }
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", p.path.display()))?;
         sup.generation += 1;
@@ -1658,6 +1721,22 @@ pub fn start_if_enabled(d: &Arc<Daemon>) {
     });
 }
 
+/// In a test binary, the paths resolve under its scratch root
+/// (`paths::test_root`), whatever the environment says; the plugin it
+/// starts resolves them from the environment. So the plugin gets that
+/// root as its environment: the same data, config and runtime folders.
+fn test_paths(cmd: &mut std::process::Command) {
+    use rlord_core::paths;
+    if let Some(data) = paths::data_dir().parent() {
+        cmd.env("XDG_DATA_HOME", data);
+    }
+    if let Some(config) = paths::config_path().parent().and_then(|d| d.parent()) {
+        cmd.env("XDG_CONFIG_HOME", config);
+    }
+    // (Its runtime folder is then the data folder's `run`, as here.)
+    cmd.env_remove("XDG_RUNTIME_DIR");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1730,9 +1809,72 @@ mod tests {
             .collect();
         // Remote ones only: a device never sends the others.
         assert!(
-            told.contains(&"snapshot") && !told.contains(&"keys.list"),
+            told.contains(&"snapshot") && !told.contains(&"device.list"),
             "{told:?}"
         );
+    }
+
+    /// View-only means read-only. Every remote op is either one a view-only
+    /// device may call (spelled out here) or refused for one: a new remote
+    /// op fails this test until someone decides which.
+    #[test]
+    fn a_view_only_device_calls_only_look_ups() {
+        let allowed: Vec<&str> = OPS
+            .iter()
+            .filter(|o| o.remote && o.view_only)
+            .map(|o| o.op)
+            .collect();
+        assert_eq!(
+            allowed,
+            [
+                "snapshot",
+                "session.get",
+                "overlord.ensure",
+                "session.details",
+                "page.report",
+                "page.pending",
+                "view.default",
+                "keys.list",
+                "term.theme",
+                "form.defaults",
+                "form.repos",
+                "form.setup",
+                "session.messages",
+                "device.leave",
+                "pane.open",
+            ]
+        );
+        let refused: Vec<&str> = OPS
+            .iter()
+            .filter(|o| o.remote && !o.view_only)
+            .map(|o| o.op)
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                "session.resume",
+                "session.restart",
+                "session.stop",
+                "overlord.ask",
+                "session.archive",
+                "session.unarchive",
+                "session.rename",
+                "session.describe",
+                "session.notes",
+                "session.tag",
+                "session.pin",
+                "tag.order",
+                "tag.rename",
+                "overlord.switch",
+                "overlord.new_session",
+                "overlord.setup_request",
+                "session.fork",
+                "pane.take",
+            ]
+        );
+        // A local-only op is never reached from a device, so it is never
+        // marked.
+        assert!(OPS.iter().all(|o| o.remote || !o.view_only));
     }
 
     /// A browser can't set what only trusted callers set: a fork's

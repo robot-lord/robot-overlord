@@ -13,6 +13,19 @@ import { type Caps, LOCAL_CAPS } from "./transport";
 /** The forms a page can have open (`page.report`'s `form`). */
 export type FormKind = "describe" | "fork" | "setup" | "keys" | "devices";
 
+/** What a view-only device shows by a control it can't use (and the pane's bar, `controlWords`). */
+export const VIEW_ONLY = "View only";
+
+/**
+ * Whether this screen may open a form of `kind`: the two whose requests
+ * are text for the overlord (a new session, the code folder) need a
+ * screen that may type (`store.input`; the host refuses a view-only
+ * device them too). The rest open anywhere.
+ */
+export function mayOpen(kind: FormKind, input: boolean): boolean {
+  return input || (kind !== "describe" && kind !== "setup");
+}
+
 /** The open form: its kind, the command that opened it, and whether the user typed into it. */
 export interface OpenForm {
   kind: FormKind;

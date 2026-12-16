@@ -1578,6 +1578,25 @@ Decided 2026-11-17 (user):
   draws none of the new row fields; the held line in rlord's own bar
   shares `status-right-length` 60 with the key chips, so a long holder
   name may clip them.
+- 2026-12-15: merged main 1.30.0 (1.26.1 to 1.30.0: batched tmux and a
+  daemon that answers before its tmux work, sessions that survive a
+  removed worktree, the error dialog, the update notice, overlord routing
+  and `compact_session`, list dividers and `set_list_dividers`) into
+  `feat/mac-app`, now `1.31.0-dev.1`. Conflicts kept both sides: the
+  daemon's start runs main's `startup_tmux` with `control::sweep` after
+  the profile pass; `ui_push` (main) sends `to: terminal`; the user's
+  bar keeps the held line (`HELD_HINT`) before main's update notice and,
+  with no keys bound, shows the held line alone; the overlay reads
+  main's one-call `tmux::shown` and still leaves a held pane's mode and
+  size alone; RPC errors keep main's coded `data` and the plugin's codes;
+  `tmux::bindings` is back as a one-table wrapper on main's
+  `binding_line`; ui-shots shoots main's new TUI views under the `tui-`
+  prefix. `proto.ts` gained `compacting` and `SessionDetails.folders`
+  (remote API grows within its level). Owed: main's new daemon methods
+  aren't on `web::OPS` (`list.dividers`, `overlord.report_error`,
+  `session.compact`, `update.check`, `session.move {how}` recovery); the
+  page draws no dividers, `folder_gone` rows, error dialog or update
+  notice yet.
 
 ## Slice 1 plan: local web UI, as an opt-in plugin
 

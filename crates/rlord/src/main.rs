@@ -224,12 +224,25 @@ enum Command {
         r#ref: String,
         name: String,
     },
-    /// Point a Claude session at the folder its conversation lives in
-    /// (rlord's record only; no files move). Without a path, rlord finds
-    /// the conversation on disk and uses its folder
+    /// Fix where a session lives. Its folder gone (a removed worktree):
+    /// `--recreate` puts the worktree back at the same path, `--main`
+    /// continues in the repo's main checkout, a path continues there (a
+    /// Claude conversation is copied; OpenCode only recreates). Otherwise:
+    /// point a Claude session at the folder its conversation lives in
+    /// (rlord's record only; without a path, rlord finds it on disk)
     Move {
         r#ref: String,
         path: Option<std::path::PathBuf>,
+        /// Put the removed worktree back at the same path (a new branch of
+        /// the same name when the branch is gone too)
+        #[arg(long, conflicts_with_all = ["path", "main"])]
+        recreate: bool,
+        /// Continue in the repo's main checkout
+        #[arg(long, conflicts_with = "path")]
+        main: bool,
+        /// Restart it after
+        #[arg(long)]
+        restart: bool,
     },
     /// Add tags to a session
     Tag {
@@ -253,7 +266,7 @@ enum Command {
         r#ref: String,
         group: String,
     },
-    /// Set a session's one-line description
+    /// Set a session's description (a short paragraph: what it's doing, where it stands, what's next)
     Describe {
         r#ref: String,
         text: Vec<String>,
@@ -387,6 +400,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Compact a session's context, the agent's own way (Claude Code and
+    /// Codex: `/compact` typed at its idle prompt; Codex's and OpenCode's
+    /// servers: asked there). Only at "your turn" with an empty input.
+    Compact {
+        /// Session (id, prefix or name)
+        session: String,
+        /// Work to send once the compaction is done (queued, framed as
+        /// the overlord's `send_to_session`)
+        #[arg(long)]
+        then: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// A Claude session's draft that rlord stashed and couldn't put back
     /// (`⎘` on its row) is dealt with: forget it, so rlord may stash
     /// drafts in that session again. (Seeing the draft back in its box
@@ -408,6 +434,11 @@ enum Command {
         /// `[update] channel` in config.toml)
         #[arg(long)]
         channel: Option<String>,
+        /// Install nothing: check for a new release now (through the
+        /// daemon, with its environment) and say what it found, when, how,
+        /// or why it failed. Exits non-zero when the check failed
+        #[arg(long, conflicts_with_all = ["tag", "force", "channel"])]
+        check: bool,
     },
     /// Unstick rlord: restart the daemon, close overlays, resync session
     /// state, reload rlord's tmux config and key bindings, restart the list.
@@ -496,13 +527,22 @@ enum Command {
         /// The Option-character fallback is on (the daemon works it out)
         #[arg(long)]
         option_chars: bool,
+        /// The system's light or dark appearance (the daemon knows it,
+        /// sparing the overlay asking on every open)
+        #[arg(long, value_parser = ["light", "dark"])]
+        appearance: Option<String>,
     },
 }
 
 #[derive(Subcommand)]
 enum WebCmd {
     /// Start it if needed and print its URL (with the token: keep it private)
-    Url,
+    Url {
+        /// One JSON object: `{"url", "port", "version"}`, or `{"error",
+        /// "installed"}` and a failing exit (the Mac app reads this)
+        #[arg(long)]
+        json: bool,
+    },
     /// Installed or not, running or not, its port, why not
     Status,
     /// Start it (for this daemon run; `[web] enabled = true` starts it
@@ -710,13 +750,8 @@ fn main() -> Result<()> {
         }
         Command::Config(ConfigCmd::Init) => {
             let path = paths::config_path();
-            if path.exists() {
-                anyhow::bail!("{} already exists", path.display());
-            }
-            if let Some(dir) = path.parent() {
-                rlord_core::private::dir(dir)?;
-            }
-            std::fs::write(&path, Config::default_toml())?;
+            // (Under the writers' lock, as every config.toml write.)
+            Config::init_at(&path)?;
             println!("wrote {}", path.display());
             Ok(())
         }
@@ -812,17 +847,20 @@ fn main() -> Result<()> {
             json,
             args,
         } => context_cli(token_file, socket, &tool, json.as_deref(), &args),
+        Command::Update { check: true, .. } => update_check(),
         Command::Update {
             tag,
             force,
             channel,
+            check: false,
         } => update(tag, force, channel),
         Command::Reset { hard, yes, rescan } => reset(hard, yes, rescan),
         Command::Overlay {
             token,
             outbox,
             option_chars,
-        } => rlord_tui::run_overlay(token, outbox, option_chars),
+            appearance,
+        } => rlord_tui::run_overlay(token, outbox, option_chars, appearance.map(|a| a == "dark")),
         Command::Web { cmd } => web_cmd(cmd),
         Command::Relay { cmd } => relay_cmd::run(cmd, call),
         Command::Control {
@@ -951,6 +989,33 @@ fn main() -> Result<()> {
                         format!("the overlord is now on {agent} (its conversation as you left it)"),
                 }
             );
+            Ok(())
+        }
+        Command::Compact {
+            session,
+            then,
+            json,
+        } => {
+            let r = call("session.compact", json!({"ref": session, "then": then}))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                return Ok(());
+            }
+            let name = r["session"].as_str().unwrap_or("?");
+            let pct = match r["context_pct_before"].as_u64() {
+                Some(p) => format!(" (context {p}% full)"),
+                None => String::new(),
+            };
+            match r["via"].as_str() {
+                Some("already") => println!("{name}: already compacting"),
+                _ => println!("{name}: compacting{pct}"),
+            }
+            if r["then"].is_string() {
+                println!("{name}: the work goes once it is done");
+            }
+            if let Some(w) = r["warning"].as_str() {
+                eprintln!("{name}: warning: {w}");
+            }
             Ok(())
         }
         Command::StashDismiss { session } => {
@@ -1109,7 +1174,7 @@ fn main() -> Result<()> {
                 "archived": archived_mode, "status": q.status, "tag": q.tag,
                 "agent": q.agent, "project": q.project, "name": q.name,
                 "group": q.group, "search": q.search, "sort": q.sort.label(),
-                "reverse": q.reverse,
+                "reverse": q.reverse, "folder_gone": q.folder_gone,
             });
             if let Some(u) = usage {
                 params["usage"] = json!(u.label());
@@ -1258,7 +1323,10 @@ fn main() -> Result<()> {
                      to restart rlord itself use `rlord reset` (or `rlord reset --hard`)"
                 );
             };
-            let r = call("session.restart", json!({"ref": r#ref}))?;
+            let r = match call("session.restart", json!({"ref": r#ref})) {
+                Ok(r) => r,
+                Err(e) => return Err(with_recovery_lines(e)),
+            };
             println!(
                 "restarted {} ({}) — status {}",
                 r["name"].as_str().unwrap_or("?"),
@@ -1293,28 +1361,51 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Move { r#ref, path } => {
-            let path = path.map(std::path::absolute).transpose()?;
-            let r = call(
-                "session.move",
-                json!({"ref": r#ref, "path": path.map(|p| p.to_string_lossy().into_owned())}),
-            )?;
+        Command::Move {
+            r#ref,
+            path,
+            recreate,
+            main,
+            restart,
+        } => {
+            let path = path
+                .map(std::path::absolute)
+                .transpose()?
+                .map(|p| p.to_string_lossy().into_owned());
+            let how = match (recreate, main) {
+                (_, true) => Some("main"),
+                (true, _) => {
+                    let s = call("session.get", json!({"ref": r#ref, "recovery": true}))?;
+                    Some(recreate_how(&r#ref, &s)?)
+                }
+                _ => None,
+            };
+            let r = call("session.move", move_params(&r#ref, path.as_deref(), how))?;
             let g = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+            let restart_ref = restart_after_move(restart, &r#ref, &r);
             if r["already"] == true {
                 println!("{} is already at {}: nothing changed", g("name"), g("to"));
-                return Ok(());
-            }
-            println!(
-                "moved {}: {} → {} (branch {})",
-                g("name"),
-                g("from"),
-                g("to"),
-                g("branch")
-            );
-            if r["conversation"] == "none" {
-                println!("no conversation of it there yet: its next start begins a new one");
             } else {
-                println!("its conversation is there: a restart resumes it");
+                println!(
+                    "moved {}: {} → {} (branch {})",
+                    g("name"),
+                    g("from"),
+                    g("to"),
+                    g("branch")
+                );
+                match r["conversation"].as_str() {
+                    Some("none") => {
+                        println!("no conversation of it there yet: its next start begins a new one")
+                    }
+                    Some("copied") => println!(
+                    "its conversation was copied there (the original stays): a restart resumes it"
+                ),
+                    _ => println!("its conversation is there: a restart resumes it"),
+                }
+            }
+            if let Some(r) = restart_ref {
+                let r = call("session.restart", json!({"ref": r})).map_err(with_recovery_lines)?;
+                println!("restarted {}", r["name"].as_str().unwrap_or("?"));
             }
             Ok(())
         }
@@ -1975,6 +2066,46 @@ fn resolve_conversation(id: &str) -> Result<String> {
     }
 }
 
+/// `rlord update --check`: the daemon checks now (`update.check`), in its
+/// own environment (under launchd or systemd, not this shell's); with no
+/// daemon answering, this process checks instead (and says so). Never
+/// starts a daemon. Exits 1 when the check failed.
+fn update_check() -> Result<()> {
+    let asked = rlord_daemon::client_call_within(
+        &paths::socket_path(),
+        "update.check",
+        json!({}),
+        // (gh, then curl: each cut off after 10 s.)
+        Some(std::time::Duration::from_secs(45)),
+    );
+    let v = match asked {
+        Ok(v) => v,
+        // A daemon that answered with an error (an older one without
+        // `update.check`, a DB error): say so rather than check here, which
+        // would hide what its environment does.
+        Err(e) if std::os::unix::net::UnixStream::connect(paths::socket_path()).is_ok() => {
+            println!("the daemon is running but its check failed: {e:#}");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
+        }
+        Err(e) => {
+            println!(
+                "the daemon didn't check ({e:#}): checking here, with this shell's environment"
+            );
+            rlord_daemon::update_check::check_here(&Config::load()?)
+        }
+    };
+    let (text, ok) = rlord_daemon::update_check::check_text(&v, rlord_core::types::now_ms());
+    print!("{text}");
+    if !ok {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 /// scripts/update.sh, compiled in so updating needs no checkout.
 const UPDATE_SH: &str = include_str!("../update.sh");
 
@@ -2168,8 +2299,16 @@ fn web_cmd(cmd: Option<WebCmd>) -> Result<()> {
             }
             Ok(())
         }
-        Some(WebCmd::Url) => {
+        Some(WebCmd::Url { json: false }) => {
             println!("{}", web_url()?);
+            Ok(())
+        }
+        Some(WebCmd::Url { json: true }) => {
+            let (answer, ok) = web_url_json();
+            println!("{answer}");
+            if !ok {
+                std::process::exit(1);
+            }
             Ok(())
         }
         Some(WebCmd::Status) => {
@@ -2214,6 +2353,38 @@ fn web_cmd(cmd: Option<WebCmd>) -> Result<()> {
 /// Start the plugin if needed; its URL with the token (in the fragment,
 /// which the browser never sends anywhere).
 fn web_url() -> Result<String> {
+    Ok(web_url_port()?.0)
+}
+
+/// `rlord web url --json`'s answer, and whether it is a URL. The Mac app's
+/// local mode reads it (docs/working/mac-app.md, "Local mode"): it tells
+/// "the plugin isn't installed" (`installed: false`) from other failures.
+fn web_url_json() -> (Value, bool) {
+    let installed = call("web.status", json!({}))
+        .ok()
+        .map(|st| st["installed"] == true || st["state"] == "running");
+    match web_url_port() {
+        Ok((url, port)) => {
+            // (A config that doesn't load leaves the app its default.)
+            let hotkey = Config::load().ok().map(|c| c.mac.hotkey);
+            (url_answer(&url, port, hotkey.as_deref()), true)
+        }
+        Err(e) => (
+            json!({"error": format!("{e:#}"), "installed": installed}),
+            false,
+        ),
+    }
+}
+
+/// `{"url", "port", "version", "hotkey"}` (this rlord's version: the
+/// plugin is always the same one; `[mac] hotkey`, null when the config
+/// doesn't load).
+fn url_answer(url: &str, port: u64, hotkey: Option<&str>) -> Value {
+    json!({"url": url, "port": port, "version": env!("CARGO_PKG_VERSION"), "hotkey": hotkey})
+}
+
+/// The URL and its port.
+fn web_url_port() -> Result<(String, u64)> {
     let st = call("web.status", json!({}))?;
     let st = if st["state"] == "running" {
         st
@@ -2231,7 +2402,7 @@ fn web_url() -> Result<String> {
     let port = st["port"]
         .as_u64()
         .context("the web plugin is running but reported no port")?;
-    rlord_core::plugin::page_url(port)
+    Ok((rlord_core::plugin::page_url(port)?, port))
 }
 
 fn print_web_status(st: &Value) {
@@ -2397,6 +2568,74 @@ fn latest_cmd(
     Ok(v)
 }
 
+/// `rlord move`'s request. A path alone sets no `how`: the daemon tells
+/// a plain repoint (its conversation already filed there) from a recovery
+/// to that folder (`recover::path_is_recovery`), the same way for the
+/// overlord's `move_session`.
+fn move_params(r: &str, path: Option<&str>, how: Option<&str>) -> Value {
+    let mut params = json!({"ref": r, "path": path});
+    if let Some(h) = how {
+        params["how"] = json!(h);
+    }
+    params
+}
+
+/// `--recreate`'s `how` from session `s` (`session.get {recovery: true}`):
+/// `recreate`, or `recreate_new` when its branch is gone too.
+fn recreate_how(r: &str, s: &Value) -> Result<&'static str> {
+    let offered = |h: &str| {
+        s["folder_recovery"]["options"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|o| o["how"] == h))
+    };
+    match (offered("recreate"), offered("recreate_new")) {
+        (true, _) => Ok("recreate"),
+        (false, true) => Ok("recreate_new"),
+        _ if s["folder_recovery"].is_null() => {
+            anyhow::bail!("{r}'s folder is there: nothing to recreate")
+        }
+        _ => {
+            let names: Vec<&str> = s["folder_recovery"]["options"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|o| o["how"].as_str()).collect())
+                .unwrap_or_default();
+            anyhow::bail!(
+                "{r}'s worktree can't be put back ({}); what can be done: {}",
+                s["folder_recovery"]["folder"].as_str().unwrap_or("?"),
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// `--restart`: the session to restart after `session.move` answered
+/// `answer` (asked for `r`), also when it was where it should be already.
+fn restart_after_move(restart: bool, r: &str, answer: &Value) -> Option<String> {
+    restart.then(|| answer["moved"].as_str().unwrap_or(r).to_string())
+}
+
+/// A refused restart because its folder is gone (`folder_gone`): the
+/// commands that recover it, after the message.
+fn with_recovery_lines(e: anyhow::Error) -> anyhow::Error {
+    let Some(c) = rlord_daemon::rpc::Coded::of(&e).filter(|c| c.code() == Some("folder_gone"))
+    else {
+        return e;
+    };
+    let name = c.data["name"].as_str().unwrap_or("<session>");
+    let mut lines = vec![format!(
+        "  rlord move {name} --recreate   put its worktree back"
+    )];
+    if c.data["agent"] != "opencode" {
+        lines.push(format!(
+            "  rlord move {name} <path>       continue in another folder"
+        ));
+    }
+    lines.push(format!(
+        "  rlord archive {name}           keep it, out of the list"
+    ));
+    anyhow::anyhow!("{}\n{}", c.message, lines.join("\n"))
+}
+
 fn call(method: &str, params: Value) -> Result<Value> {
     static ENSURED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let socket = paths::socket_path();
@@ -2441,6 +2680,8 @@ fn run_daemon() -> Result<()> {
     // Pin both at startup, before any rebuild or reinstall.
     rlord_daemon::build_id();
     rlord_daemon::exe_id();
+    // How this binary was installed (the update notice's command).
+    rlord_core::releases::Install::own();
     // One daemon per user: a second one (a lost autostart race, or launchd
     // starting its job while an autostarted daemon runs) exits 0 quietly, so
     // launchd's KeepAlive doesn't respawn it in a loop. Checked before the
@@ -2451,9 +2692,21 @@ fn run_daemon() -> Result<()> {
     };
     let rt = tokio::runtime::Runtime::new()?;
     let r = rt.block_on(async {
-        let db = rlord_core::db::Db::open(&paths::db_path())?;
+        use rlord_daemon::timed;
+        let db = timed("open the database", || {
+            rlord_core::db::Db::open(&paths::db_path())
+        })?;
         let daemon = Daemon::new(db, Config::load()?);
         daemon.startup()?;
+        // The socket answers as soon as the lock is ours and the DB open:
+        // the tmux side of starting runs after it (`startup_tmux`), so a
+        // client (`rlord reset` waiting for this daemon) never waits on
+        // tmux.
+        let listener = Daemon::bind(&paths::socket_path())?;
+        let pidfile = paths::pid_path();
+        std::fs::write(&pidfile, std::process::id().to_string())?;
+        tracing::info!(socket = %paths::socket_path().display(), db = %paths::db_path().display(), pid = std::process::id(), "rlordd starting");
+        daemon.spawn_startup_tmux()?;
         // Load every live session's sub-agent data in the background.
         rlord_daemon::warm::start(&daemon);
         rlord_daemon::summary::start(&daemon);
@@ -2477,18 +2730,14 @@ fn run_daemon() -> Result<()> {
         rlord_daemon::attention::start(&daemon);
         // Each agent session's bar: its name and status (bar.rs).
         rlord_daemon::bar::start(&daemon);
-        // A new rlord release out? Asked of GitHub once a day.
+        // A new rlord release out? Asked of GitHub every four hours.
         rlord_daemon::update_check::start(&daemon);
         // Where each agent's command is (may ask the login shell): known
         // before the first launch needs it.
         std::thread::spawn(rlord_core::agents::install::warm);
-        let listener = Daemon::bind(&paths::socket_path())?;
         // The web plugin, with `[web] enabled` (it says hello on the socket
-        // just bound).
+        // bound above).
         rlord_daemon::web::start_if_enabled(&daemon);
-        let pidfile = paths::pid_path();
-        std::fs::write(&pidfile, std::process::id().to_string())?;
-        tracing::info!(socket = %paths::socket_path().display(), db = %paths::db_path().display(), pid = std::process::id(), "rlordd starting");
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let r = tokio::select! {
             r = daemon.clone().serve(listener) => r,
@@ -2533,6 +2782,18 @@ fn attention_text(r: &Value) -> String {
     }
     if let Some(n) = r["more"].as_u64().filter(|n| *n > 0) {
         out.push_str(&format!("… and {n} more\n"));
+    }
+    for g in r["folder_gone"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        out.push_str(&format!(
+            "folder gone {}: {} (stop it, then rlord move {} --recreate)\n",
+            g["name"].as_str().unwrap_or("?"),
+            g["folder"].as_str().unwrap_or(""),
+            g["name"].as_str().unwrap_or("?"),
+        ));
     }
     for c in r["cant_tell"]
         .as_array()
@@ -2680,10 +2941,8 @@ fn option_char_notice(client: &str) {
 fn nav_overlord() -> Result<()> {
     // Say where the key was pressed (run-shell runs in that client's
     // context), rather than making the daemon guess which terminal it was.
-    let r = call(
-        "ui.overlord",
-        json!({"client": tmux::current_client(), "from": tmux::current_session()}),
-    )?;
+    let (client, from) = tmux::current_client_session();
+    let r = call("ui.overlord", json!({"client": client, "from": from}))?;
     if r["overlord"] == "already here" {
         let back = Config::load().map(|c| c.tmux.back).unwrap_or_default();
         let back = tmux::key_label(if back.trim().is_empty() { "M-d" } else { &back });
@@ -2740,9 +2999,10 @@ fn reset(hard: bool, yes: bool, rescan: bool) -> Result<()> {
     Ok(())
 }
 
-/// Restart the daemon (via launchd when its agent owns it).
+/// Restart the daemon (via launchd when its agent owns it), stopping one
+/// that holds the lock but is stuck (`autostart::reset_daemon`).
 fn restart_daemon() -> Result<()> {
-    autostart::restart_daemon(&paths::socket_path())
+    autostart::reset_daemon(&paths::socket_path())
 }
 
 /// `rlord mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
@@ -2795,7 +3055,7 @@ fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
                 "serverInfo": {"name": if scoped { rlord_daemon::session_tools::SERVER } else { "rlord" },
                                "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if scoped {
-                    "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session."
+                    "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session. Never run `rlord relay pair`, `confirm`, `input` or `setup`: pairing devices is the user's alone."
                 } else if overlord {
                     "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, create and fork sessions)."
                 } else {
@@ -3349,7 +3609,89 @@ fn lineage_lines(s: &Value) -> String {
 }
 
 #[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    /// A path alone leaves the choice to the daemon (plain repoint or
+    /// recovery), as the overlord's `move_session` does.
+    #[test]
+    fn a_path_alone_sets_no_how() {
+        assert_eq!(
+            move_params("s", Some("/w/b"), None),
+            json!({"ref": "s", "path": "/w/b"})
+        );
+        assert_eq!(move_params("s", None, Some("main"))["how"], "main");
+    }
+
+    /// `--restart` restarts also when it was where it should be already.
+    #[test]
+    fn restart_follows_even_an_already_there_move() {
+        let already = json!({"already": true, "name": "s", "to": "/w/b"});
+        assert_eq!(
+            restart_after_move(true, "s", &already).as_deref(),
+            Some("s")
+        );
+        let moved = json!({"moved": "01s", "name": "s"});
+        assert_eq!(
+            restart_after_move(true, "s", &moved).as_deref(),
+            Some("01s")
+        );
+        assert_eq!(restart_after_move(false, "s", &moved), None);
+    }
+
+    #[test]
+    fn recreate_picks_the_offered_way_back() {
+        let s = |hows: &[&str]| {
+            let o: Vec<Value> = hows.iter().map(|h| json!({"how": h})).collect();
+            json!({"folder_recovery": {"folder": "/w/x", "options": o}})
+        };
+        assert_eq!(
+            recreate_how("s", &s(&["recreate", "main"])).unwrap(),
+            "recreate"
+        );
+        assert_eq!(
+            recreate_how("s", &s(&["recreate_new"])).unwrap(),
+            "recreate_new"
+        );
+        assert!(recreate_how("s", &s(&["path", "archive"])).is_err());
+        assert!(recreate_how("s", &json!({}))
+            .unwrap_err()
+            .to_string()
+            .contains("is there"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    /// `rlord web url --json`: the shape the Mac app parses, and a URL of
+    /// the one form it accepts (`http://127.0.0.1:<port>/#t=<64 hex>`,
+    /// `LocalPage.swift`'s `LocalURL.parse`).
+    #[test]
+    fn web_url_json_is_the_shape_the_mac_app_reads() {
+        let token = "0123456789abcdef".repeat(4);
+        let url = format!("http://127.0.0.1:7400/#t={token}");
+        let v = super::url_answer(&url, 7400, Some("ctrl+opt+o"));
+        assert_eq!(v["hotkey"], "ctrl+opt+o");
+        assert!(super::url_answer(&url, 7400, None)["hotkey"].is_null());
+        assert_eq!(v["url"], url.as_str());
+        assert_eq!(v["port"], 7400);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        let rest = v["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("http://127.0.0.1:7400/#t=")
+            .unwrap();
+        assert_eq!(rest.len(), 64);
+        assert!(rest.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(rlord_core::tmux::in_test_binary());
+        assert_ne!(rlord_core::tmux::socket_name(), "rlord");
+    }
+
     #[test]
     fn import_lists_a_conversations_name_and_group_in_another_manager() {
         use serde_json::json;
@@ -3396,6 +3738,13 @@ mod tests {
         assert_eq!(
             super::attention_text(&json!({"queue": []})),
             "nothing waiting\n"
+        );
+        // A running session whose folder is gone: stop it first.
+        let t = super::attention_text(&json!({"queue": [],
+            "folder_gone": [{"name": "web", "folder": "/w/web"}]}));
+        assert!(
+            t.contains("folder gone web: /w/web (stop it, then rlord move web --recreate)"),
+            "{t}"
         );
     }
 

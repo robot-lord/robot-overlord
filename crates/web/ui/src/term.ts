@@ -588,15 +588,17 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     },
     fitSize: () => {
       if (holding) return { cols: term.cols, rows: term.rows };
-      // Laid out as the holder for a moment, to measure.
-      const saved = el.getAttribute("style") ?? "";
+      // Laid out as the holder for a moment, to measure. (Kept and put
+      // back through CSSOM: an app page's `style-src 'self'` refuses a
+      // `style` attribute.)
+      const saved = el.style.cssText;
       clearStyles();
       if (phone) {
         el.style.top = "auto";
         el.style.height = `${phoneHeight()}px`;
       }
       const d = fit.proposeDimensions();
-      el.setAttribute("style", saved);
+      el.style.cssText = saved;
       return { cols: d?.cols ?? term.cols, rows: d?.rows ?? term.rows };
     },
     appCursor: () => term.modes.applicationCursorKeysMode,

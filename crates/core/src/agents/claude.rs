@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use super::transcript::{transcript_stats, Title, Usage};
@@ -18,8 +18,12 @@ pub fn mint_session_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// `~/.claude` or `$CLAUDE_CONFIG_DIR`.
+/// `~/.claude` or `$CLAUDE_CONFIG_DIR`. In a test binary always its
+/// scratch one (`paths::test_root`), whatever the environment says.
 pub fn config_dir() -> PathBuf {
+    if crate::tmux::in_test_binary() {
+        return crate::paths::test_root().join("claude");
+    }
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -248,6 +252,15 @@ pub(crate) const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("PreCompact", None),
     ("SubagentStart", None),
     ("SubagentStop", None),
+];
+
+/// What a transcript line written by a compaction has in it, as raw JSON
+/// (quotes unescaped: never text inside a string): the boundary Claude
+/// Code writes (`{"type":"system","subtype":"compact_boundary",…}`) and
+/// the summary that follows it.
+pub(crate) const COMPACTION_MARKS: &[&str] = &[
+    r#""subtype":"compact_boundary""#,
+    r#""isCompactSummary":true"#,
 ];
 
 // ---- reading transcript lines (see `transcript::Line`) ----
@@ -537,6 +550,31 @@ pub fn input_box(screen: &str) -> Option<InputBox> {
     })
 }
 
+/// How far above its input box Claude Code's status lines are looked for.
+const ABOVE_BOX: usize = 40;
+
+/// Whether the screen shows Claude Code compacting: its spinner line
+/// (`✶ Compacting conversation… (2s · ↓ 129 tokens)` on 2.1.348), drawn
+/// somewhere above the input box (which stays up meanwhile), with other
+/// lines (hooks' output, hints) between them. Looked for in the
+/// `ABOVE_BOX` lines above the box (no box found: the screen's bottom).
+pub fn compacting_shown(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let end = input_box(screen).map_or(lines.len(), |b| b.top);
+    lines[end.saturating_sub(ABOVE_BOX)..end]
+        .iter()
+        .any(|l| spinner_line(l, "Compacting conversation…"))
+}
+
+/// A spinner line: a glyph (`✶`, `✻`, `·`, …), then `what`, as Claude
+/// Code draws its working status.
+fn spinner_line(line: &str, what: &str) -> bool {
+    let mut c = line.trim_start().chars();
+    c.next()
+        .is_some_and(|g| !g.is_alphanumeric() && !g.is_whitespace())
+        && c.as_str().trim_start().starts_with(what)
+}
+
 // ---- archive summaries ----
 
 /// `claude -p` flags for a one-shot answer with no tools and nothing saved.
@@ -556,6 +594,194 @@ pub fn summary_argv(model: &str, fork: Option<(&str, &str)>) -> Vec<String> {
         a.extend(["--resume", id, "--fork-session", ask].map(String::from));
     }
     a
+}
+
+// ---- a conversation copied to another folder ----
+
+/// The most files `relocate` copies from a conversation's side directory.
+pub const RELOCATE_MAX_FILES: usize = 5_000;
+/// The most bytes `relocate` copies (transcript and side files together).
+pub const RELOCATE_MAX_BYTES: u64 = 2 << 30;
+
+/// Make conversation transcript `src` resumable from folder `dest`: copy
+/// it to `<projects>/<slug of dest, resolved>/<id>.jsonl`, and its side
+/// directory (`<id>/`: sub-agent transcripts and Claude's other side
+/// files) next to it. Copy only: `src` and everything beside it are never
+/// moved, edited or deleted (it is what a failed resume falls back on,
+/// and Claude leaves such copies itself). Returns the new transcript.
+///
+/// A copy already at the destination: kept when it is at least as large
+/// and no older (the file only ever grows); replaced when smaller and
+/// older (left from an earlier stay); anything else refused. The
+/// transcript is written beside its name and renamed into place. A side
+/// file already there is replaced only when smaller and no newer, else
+/// kept; symlinks are not followed. Past `RELOCATE_MAX_FILES` or `RELOCATE_MAX_BYTES` nothing is
+/// copied (refused, never half-copied).
+/// What `relocate` left at the destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relocated {
+    /// The transcript the conversation resumes from now.
+    pub path: PathBuf,
+    /// It was copied from the source now (false: a copy already there,
+    /// at least as far along, was kept as it is).
+    pub copied: bool,
+}
+
+pub fn relocate(projects: &Path, src: &Path, dest: &str) -> Result<Relocated> {
+    let name = src
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("{} has no file name", src.display()))?;
+    let id = src
+        .file_stem()
+        .ok_or_else(|| anyhow::anyhow!("{} has no file name", src.display()))?;
+    let real = std::fs::canonicalize(dest)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| dest.to_string());
+    let dir = projects.join(project_slug(&real));
+    let to = dir.join(name);
+    if to == src {
+        return Ok(Relocated {
+            path: to,
+            copied: false,
+        });
+    }
+    let meta = std::fs::metadata(src)?;
+    let side = src.with_file_name(id);
+    let side_files = side_files(&side)?;
+    let bytes: u64 = meta.len() + side_files.iter().map(|(_, n)| n).sum::<u64>();
+    if side_files.len() > RELOCATE_MAX_FILES || bytes > RELOCATE_MAX_BYTES {
+        bail!(
+            "its conversation is {} files, {} MB: more than rlord copies \
+             ({RELOCATE_MAX_FILES} files, {} MB); nothing copied",
+            side_files.len() + 1,
+            bytes >> 20,
+            RELOCATE_MAX_BYTES >> 20
+        );
+    }
+    let copy_it = match std::fs::metadata(&to) {
+        Err(_) => true,
+        Ok(there) => {
+            let (t_new, s_new) = (there.modified().ok(), meta.modified().ok());
+            if there.len() >= meta.len() && t_new >= s_new {
+                false
+            } else if there.len() < meta.len() && t_new <= s_new {
+                true
+            } else {
+                bail!(
+                    "{} is another copy of its conversation and isn't older: not overwritten",
+                    to.display()
+                );
+            }
+        }
+    };
+    // What goes over: side files first, the transcript last (a resume
+    // finds it only once its side files are there). A side file there
+    // already is kept unless it is smaller and no newer (an earlier copy);
+    // never one Claude wrote on since.
+    let to_side = dir.join(id);
+    let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (rel, len) in side_files {
+        let (from, into) = (side.join(&rel), to_side.join(&rel));
+        if let Ok(there) = std::fs::metadata(&into) {
+            let src_t = std::fs::metadata(&from).and_then(|m| m.modified()).ok();
+            let older = there.modified().ok() <= src_t;
+            if !(there.len() < len && older) {
+                continue;
+            }
+        }
+        plan.push((from, into));
+    }
+    if copy_it {
+        plan.push((src.to_path_buf(), to.clone()));
+    }
+    copy_all(&plan)?;
+    Ok(Relocated {
+        path: to,
+        copied: copy_it,
+    })
+}
+
+/// Copy each `(from, into)`: all to temporary names beside their places
+/// first (unique to this call), then renamed into place in order. If any
+/// copy fails, what this call made goes (its temporary files, the
+/// folders it created, files it had already put in place that weren't
+/// there before) and nothing else; the error is returned.
+fn copy_all(plan: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tag = format!("rlord-tmp-{}-{nanos}", std::process::id());
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut staged: Vec<(PathBuf, &PathBuf, bool)> = Vec::new();
+    let mut placed: Vec<PathBuf> = Vec::new();
+    let mut run = || -> Result<()> {
+        for (from, into) in plan {
+            if let Some(parent) = into.parent() {
+                // (The folders this call makes, outermost first.)
+                let mut missing: Vec<PathBuf> = parent
+                    .ancestors()
+                    .take_while(|a| !a.exists())
+                    .map(Path::to_path_buf)
+                    .collect();
+                missing.reverse();
+                std::fs::create_dir_all(parent)?;
+                dirs.extend(missing);
+            }
+            let name = into.file_name().unwrap_or_default().to_string_lossy();
+            let tmp = into.with_file_name(format!("{name}.{tag}"));
+            staged.push((tmp.clone(), into, into.exists()));
+            std::fs::copy(from, &tmp).with_context(|| format!("copying {}", from.display()))?;
+        }
+        for (tmp, into, existed) in &staged {
+            std::fs::rename(tmp, into)?;
+            if !existed {
+                placed.push(into.to_path_buf());
+            }
+        }
+        Ok(())
+    };
+    let r = run();
+    if r.is_err() {
+        for (tmp, ..) in &staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+        for p in &placed {
+            let _ = std::fs::remove_file(p);
+        }
+        for d in dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    r
+}
+
+/// The regular files under `dir` (relative paths, sizes), symlinks not
+/// followed; empty when there is no such directory. Stops counting past
+/// `RELOCATE_MAX_FILES` (the caller refuses then).
+fn side_files(dir: &Path) -> Result<Vec<(PathBuf, u64)>> {
+    let mut out = Vec::new();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(rel) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+                continue;
+            };
+            let r = rel.join(e.file_name());
+            if m.is_dir() {
+                todo.push(r);
+            } else if m.is_file() {
+                out.push((r, m.len()));
+                if out.len() > RELOCATE_MAX_FILES {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 // ---- sub-agents on disk ----
@@ -676,6 +902,34 @@ pub fn scan_subagents_read(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_compaction_shows_above_the_input_box() {
+        // (As Claude Code 2.1.348 drew it.)
+        let rule = "─".repeat(40);
+        let screen = format!(
+            "⏺ Hi.\n\n❯ /compact\n\n✶ Compacting conversation… (2s · ↓ 129 tokens)\n\n{rule}\n❯ \n{rule}\n  Opus 5.5 | Context 14.0%\n"
+        );
+        assert!(compacting_shown(&screen));
+        assert!(!dialog_shown(&screen));
+        // Hooks' output between the spinner and the box: still seen.
+        let hooks = "     PreCompact [rlord hook emit claude] completed successfully\n".repeat(15);
+        let screen = format!(
+            "⏺ Hi.\n✶ Compacting conversation… (9s)\n{hooks}\n{rule}\n❯ \n{rule}\n  Opus 5.5\n"
+        );
+        assert!(compacting_shown(&screen));
+        // Only the spinner's shape: the words in a reply aren't it.
+        let said =
+            format!("⏺ Compacting conversation is what /compact does.\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&said));
+        let quoted = format!("  Compacting conversation… was shown\n\n{rule}\n❯ \n{rule}\n");
+        assert!(!compacting_shown(&quoted));
+        // Only above the box: the same words typed in it aren't it.
+        let typed = format!("⏺ Hi.\n\n{rule}\n❯ Compacting conversation\n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&typed));
+        let done = format!("⏺ Hi.\n\n{rule}\n❯ \n{rule}\n  Opus 5.5\n");
+        assert!(!compacting_shown(&done));
+    }
 
     #[test]
     fn a_dialog_is_told_from_the_input_box() {
@@ -855,6 +1109,172 @@ mod tests {
         assert!(a.background);
         assert_eq!(a.output_tokens, 260);
         assert_eq!(a.finished_at.unwrap() - a.started_at.unwrap(), 4000);
+    }
+}
+
+#[cfg(test)]
+mod relocate_tests {
+    use super::*;
+
+    fn at(p: &Path, secs: u64) {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    struct T {
+        _tmp: tempfile::TempDir,
+        projects: PathBuf,
+        src: PathBuf,
+        dest: String,
+        to: PathBuf,
+    }
+
+    fn setup() -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let projects = root.join("projects");
+        let old = projects.join(project_slug("/w/old"));
+        std::fs::create_dir_all(old.join("c-1/subagents")).unwrap();
+        let src = old.join("c-1.jsonl");
+        std::fs::write(&src, "line one\nline two\n").unwrap();
+        std::fs::write(old.join("c-1/subagents/agent-a.jsonl"), "a\n").unwrap();
+        std::fs::write(old.join("c-1/subagents/agent-a.meta.json"), "{}").unwrap();
+        let dest = root.join("new");
+        std::fs::create_dir_all(&dest).unwrap();
+        let dest = dest.to_string_lossy().into_owned();
+        let to = projects.join(project_slug(&dest)).join("c-1.jsonl");
+        T {
+            _tmp: tmp,
+            projects,
+            src,
+            dest,
+            to,
+        }
+    }
+
+    #[test]
+    fn a_copy_leaves_the_source_as_it_was_and_takes_its_side_files() {
+        let t = setup();
+        let before = std::fs::read(&t.src).unwrap();
+        let src_time = std::fs::metadata(&t.src).unwrap().modified().unwrap();
+        assert_eq!(
+            relocate(&t.projects, &t.src, &t.dest).unwrap(),
+            Relocated {
+                path: t.to.clone(),
+                copied: true
+            }
+        );
+        assert_eq!(std::fs::read(&t.to).unwrap(), before);
+        assert_eq!(std::fs::read(&t.src).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&t.src).unwrap().modified().unwrap(),
+            src_time
+        );
+        let side = t.to.with_file_name("c-1/subagents");
+        assert!(side.join("agent-a.jsonl").is_file());
+        assert!(side.join("agent-a.meta.json").is_file());
+        assert!(!t.to.with_file_name("c-1.jsonl.rlord-tmp").exists());
+        // Again: the copy there is the same, kept.
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+    }
+
+    #[test]
+    fn a_copy_already_there_is_kept_replaced_or_refused() {
+        let t = setup();
+        std::fs::create_dir_all(t.to.parent().unwrap()).unwrap();
+        // Older and smaller: an earlier stay's copy, replaced.
+        std::fs::write(&t.to, "line one\n").unwrap();
+        at(&t.to, 1_000);
+        at(&t.src, 2_000);
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert_eq!(
+            std::fs::read(&t.to).unwrap(),
+            std::fs::read(&t.src).unwrap()
+        );
+        // Larger and newer: Claude went on there; kept as it is.
+        std::fs::write(&t.to, "line one\nline two\nline three\n").unwrap();
+        at(&t.to, 3_000);
+        assert!(!relocate(&t.projects, &t.src, &t.dest).unwrap().copied);
+        assert!(std::fs::read_to_string(&t.to).unwrap().contains("three"));
+        // Smaller but newer: another conversation's history, refused.
+        std::fs::write(&t.to, "x\n").unwrap();
+        at(&t.to, 4_000);
+        let e = relocate(&t.projects, &t.src, &t.dest)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("isn't older: not overwritten"), "{e}");
+        assert_eq!(std::fs::read_to_string(&t.to).unwrap(), "x\n");
+    }
+
+    /// A side file already at the destination is never overwritten when it
+    /// is newer or larger (Claude wrote on there); an older, smaller one
+    /// (an earlier copy) is replaced.
+    #[test]
+    fn side_files_there_already_are_kept_unless_older_and_smaller() {
+        let t = setup();
+        let side = t.to.with_file_name("c-1/subagents");
+        std::fs::create_dir_all(&side).unwrap();
+        let src_a = t.src.with_file_name("c-1/subagents/agent-a.jsonl");
+        at(&src_a, 2_000);
+        let src_m = t.src.with_file_name("c-1/subagents/agent-a.meta.json");
+        at(&src_m, 2_000);
+        // Newer and larger: kept.
+        let a = side.join("agent-a.jsonl");
+        std::fs::write(&a, "a\nmore\n").unwrap();
+        at(&a, 3_000);
+        // Newer but smaller: kept too.
+        let m = side.join("agent-a.meta.json");
+        std::fs::write(&m, "").unwrap();
+        at(&m, 3_000);
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\nmore\n");
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "");
+        // Older and smaller: replaced.
+        std::fs::write(&m, "").unwrap();
+        at(&m, 1_000);
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), "{}");
+    }
+
+    /// A side file that can't be copied: nothing of the conversation is
+    /// left at the destination (no transcript, no side files, no
+    /// temporary files, no folders this call made); the source is as it
+    /// was.
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = setup();
+        let bad = t.src.with_file_name("c-1/subagents/agent-a.meta.json");
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // (Root reads anything: nothing to test then.)
+        if std::fs::read(&bad).is_ok() {
+            return;
+        }
+        let before = std::fs::read(&t.src).unwrap();
+        assert!(relocate(&t.projects, &t.src, &t.dest).is_err());
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!t.to.exists(), "no half conversation");
+        assert!(
+            !t.to.parent().unwrap().exists(),
+            "the folders it made are gone"
+        );
+        assert_eq!(std::fs::read(&t.src).unwrap(), before);
+    }
+
+    #[test]
+    fn symlinks_in_the_side_directory_are_not_followed() {
+        let t = setup();
+        let outside = t.projects.parent().unwrap().join("secret");
+        std::fs::write(&outside, "s").unwrap();
+        let side = t.src.with_file_name("c-1");
+        std::os::unix::fs::symlink(&outside, side.join("link")).unwrap();
+        relocate(&t.projects, &t.src, &t.dest).unwrap();
+        assert!(!t.to.with_file_name("c-1/link").exists());
     }
 }
 

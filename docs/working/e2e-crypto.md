@@ -410,6 +410,9 @@ Messages above that line are the same (`web-ui-remote.md`, "Layer" table).
 
 ### Key storage in a browser device
 
+**Not built.** No page uses the WASM core outside its tests; a browser is
+not a device today. What follows is the design if one becomes one.
+
 - Device keys are generated in WASM, then encrypted with a non-extractable
   AES-GCM `CryptoKey` and stored, with that key, in IndexedDB.
 - That protects against copying the profile's database files. It does not
@@ -472,14 +475,17 @@ One key per party, two ways to present it:
   nonce with a fixed label and the relay's host name. Works in browsers
   (which cannot offer a JS-held client certificate), in WebViews, and
   behind any proxy or CDN a self-hoster puts in front.
-- **Optional: mTLS.** The same P-256 key in a self-signed client
+- **Optional: mTLS** (not built: the relay takes the signed challenge
+  only). The same P-256 key in a self-signed client
   certificate; the relay checks the key's fingerprint against its list,
   not a CA (`rustls` 0.23 with a custom client verifier; `rcgen` 0.14 to
   make the certificate). For native clients and relays that terminate TLS
   themselves. On iOS the key can stay in the Secure Enclave.
 
 The relay stores fingerprints, queue ids and an allow-list per host (which
-device identities may reach it). No accounts, no names.
+device identities may reach it). No names; each host record carries an
+account label (`local` on a self-hosted relay; docs/relay.md,
+"Accounts"), which governs access to the relay, never the keys.
 
 The two identities are tied together only inside the encrypted session:
 at pairing the device tells the host its relay public key, and the host

@@ -28,6 +28,7 @@ class FakeScreen implements Screen {
   waiting: (() => void)[] = [];
   /** Parse at once (else `parse()` runs what waits). */
   eager = true;
+  history?: (text: string) => void;
   reset(): void {
     this.resets++;
     this.out = [];
@@ -154,6 +155,45 @@ describe("a pane over the bridge", () => {
     h.data(1, "> ");
     h.data(2, "not ours");
     expect(h.screen.text()).toBe("> ");
+  });
+
+  it("asks for history when told to, and writes it after the reset, ahead of the live screen", async () => {
+    const h = harness();
+    h.bridge.push(HELLO);
+    const got: string[] = [];
+    h.screen.history = (t: string) => got.push(`${h.screen.resets}:${t}`);
+    const p = new RemotePaneLink({
+      bridge: h.t,
+      target: "overlord",
+      screen: h.screen,
+      onState: () => {},
+      history: 3000,
+    });
+    p.connect();
+    expect(h.opens()[0]).toMatchObject({
+      op: "pane.open",
+      args: { stream: 1, target: "overlord", cols: 52, rows: 40, history: 3000 },
+    });
+    h.answer({ ...OPENED, history: "old line\n" });
+    await settle();
+    // Written into the fresh screen (after its one reset).
+    expect(got).toEqual(["1:old line\n"]);
+    h.data(1, "> ");
+    expect(h.screen.text()).toBe("> ");
+  });
+
+  it("asks for no history unless told to", async () => {
+    const h = harness();
+    h.bridge.push(HELLO);
+    let wrote = false;
+    h.screen.history = () => {
+      wrote = true;
+    };
+    h.make().connect();
+    expect(h.opens()[0]?.args).not.toHaveProperty("history");
+    h.answer({ ...OPENED, history: "not asked for" });
+    await settle();
+    expect(wrote).toBe(false);
   });
 
   it("sends input, resize and close as pane messages", async () => {
@@ -377,8 +417,8 @@ describe("a pane over the bridge", () => {
     p.connect();
     h.answer();
     await settle();
-    h.closed(1, "revoked", "this phone was revoked");
-    expect(p.state).toEqual({ kind: "not_found", message: "this phone was revoked" });
+    h.closed(1, "revoked", "this device was revoked");
+    expect(p.state).toEqual({ kind: "not_found", message: "this device was revoked" });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.opens()).toHaveLength(1);
   });

@@ -16,6 +16,9 @@
 //!   another relay fails on both ends.
 //! - A live [`Session`] carries [`stream`]s; a [`MailboxSession`] is the
 //!   saveable one-message-at-a-time pipe.
+//! - [`approval`] and [`bound`]: the bytes the host's approval key and a
+//!   device's bound key sign (bytes only; the P-256 signing and checking
+//!   live with their callers).
 //!
 //! **UniFFI-ready.** The public surface keeps to what UniFFI's macros can
 //! export later without a rewrite: owned arguments and returns (`Vec<u8>`,
@@ -25,6 +28,8 @@
 //! (`crates/e2e-wasm`) is the first consumer held to it.
 #![forbid(unsafe_code)]
 
+pub mod approval;
+pub mod bound;
 mod handshake;
 mod kem;
 mod mailbox;
@@ -34,7 +39,10 @@ pub mod stream;
 #[cfg(feature = "vectors")]
 pub mod vectors;
 
-pub use handshake::{Established, FixedRandom, Initiator, Kind, Responder};
+pub use approval::{input_commit, Grant};
+#[cfg(feature = "vectors")]
+pub use handshake::FixedRandom;
+pub use handshake::{Established, Initiator, Kind, Responder};
 pub use kem::{KEM_BACKEND, KEM_CT_LEN, KEM_EK_LEN};
 pub use mailbox::{MailboxSession, MAILBOX_EXPORT_LEN, MAX_SKIP};
 pub use qr::QrPayload;
@@ -115,6 +123,20 @@ pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
         h.update(p);
     }
     h.finalize().into()
+}
+
+/// A signed transcript: `label`, then each field as a `u16` big-endian
+/// length and its bytes (the relay transcripts' encoding,
+/// `rlord_relay_proto::auth`), so no two field lists give the same bytes.
+pub(crate) fn transcript(label: &[u8], fields: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut t = Vec::with_capacity(label.len() + fields.iter().map(|f| 2 + f.len()).sum::<usize>());
+    t.extend_from_slice(label);
+    for f in fields {
+        let n = u16::try_from(f.len()).map_err(|_| Error::Format("transcript field too long"))?;
+        t.extend_from_slice(&n.to_be_bytes());
+        t.extend_from_slice(f);
+    }
+    Ok(t)
 }
 
 pub(crate) fn to_hex(b: &[u8]) -> String {
@@ -208,5 +230,36 @@ mod tests {
         assert_eq!(id, device_id(k.public()));
         assert_ne!(id, device_id(StaticKey::from_private([2; 32]).public()));
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    /// No label is a prefix of another, so a transcript or hash under one
+    /// can never read as one under another (the list in
+    /// `e2e-protocol.md`, "Signed transcripts and labels").
+    #[test]
+    fn labels_are_prefix_free() {
+        let labels: [&[u8]; 15] = [
+            b"rlord-e2e/1 device->host",
+            b"rlord-e2e/1 pair psk",
+            b"rlord-e2e/1 kk psk",
+            b"rlord-e2e/1 channel",
+            b"rlord-e2e/1 short code",
+            b"rlord-e2e/1 device id",
+            b"rlord-e2e/1 mailbox id",
+            approval::GRANT_LABEL,
+            approval::INPUT_LABEL,
+            bound::PAIR_LABEL,
+            bound::LIVE_LABEL,
+            bound::REQUEST_LABEL,
+            bound::ATTEST_LABEL,
+            // The relay's (`rlord_relay_proto::auth`), different keys but
+            // listed for completeness.
+            b"rlord-relay/1 relay",
+            b"rlord-relay/1 peer",
+        ];
+        for (i, a) in labels.iter().enumerate() {
+            for (j, b) in labels.iter().enumerate() {
+                assert!(i == j || !b.starts_with(a), "{a:?} prefixes {b:?}");
+            }
+        }
     }
 }

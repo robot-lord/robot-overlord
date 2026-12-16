@@ -69,5 +69,13 @@ export interface PaneLink {
 /** Builds a link onto a terminal's screen (the entry decides which kind). */
 export type MakeLink = (screen: Screen, onState: (s: PaneState) => void) => PaneLink;
 
+/**
+ * The desktop page's links, one maker per target (a session's id, or
+ * `overlord`): the local pane socket (main.tsx) or a stream over a paired
+ * device's bridge (macApp.tsx). The desktop's views take this, so neither
+ * entry's bundle carries the other's link.
+ */
+export type LinkFor = (target: string) => MakeLink;
+
 /** How long a hidden tab keeps its pane open. */
 export const HIDE_CLOSE_MS = 3000;

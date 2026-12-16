@@ -1,4 +1,5 @@
-//! `cargo xtask app …`: the phone app (apps/ios; Android later). The tasks
+//! `cargo xtask app …`: the phone app (apps/ios; Android later), and the
+//! Mac app (apps/macos, `app_mac.rs`: `app mac`, `app test-mac`). The tasks
 //! make what the Xcode build consumes (the phone page, the UniFFI bindings
 //! and the engine's xcframework); the Xcode build never calls them. iOS
 //! needs full Xcode: if `xcode-select` points at the command line tools,
@@ -18,6 +19,7 @@ usage: cargo xtask app <task>
 
   bindings              UniFFI's Swift (and Kotlin, once apps/android exists) for the engine
   core-ios              the engine for iOS devices and the simulator, as an xcframework
+  core-mac              the engine for this Mac (Apple Silicon), as the Mac app's xcframework
   model                 the on-device dictation model (Parakeet TDT 0.6B v3, Core ML,
                         about 483 MB): fetched at a pinned revision, SHA-256 checked,
                         cached in target/, bundled into the app
@@ -28,22 +30,39 @@ usage: cargo xtask app <task>
                         the app's XCTest and XCUITest on a simulator (--unit: XCTest only;
                         --only: one UI test, e.g. PairAndAskUITests/testShowsTheScreens;
                         the dictation model only if already cached)
-  dev [--port N]        the phone page in a desktop browser: a loopback host (fixture
-                        sessions, a fake overlord, the real relay and plugin), the
-                        engine behind `rlord-device bridge`, paired, and the page served
-                        on 127.0.0.1 (rebuilt on change); prints its URL
-  test-e2e              the phone page's store and RemoteTransport in Node over the
-                        bridge against that host: pair, list, ask, the relay and the
-                        plugin restarted, unpair (no simulator, no Xcode)
+  dev [--mac] [--port N]
+                        the phone page (--mac: the Mac app's remote page) in a desktop
+                        browser: a loopback host (fixture sessions, a fake overlord, the
+                        real relay and plugin), the engine behind `rlord-device bridge`,
+                        paired, and the page served on 127.0.0.1 (rebuilt on change);
+                        prints its URL
+  test-e2e              against that host, over the bridge: the phone page's store and
+                        RemoteTransport in Node (pair, list, ask, the relay and the plugin
+                        restarted, unpair); the Mac app's remote page's ops in Node; and
+                        that page in headless Chromium (Playwright: keys, theme, details,
+                        group edits, a pane). No simulator, no Xcode
   test-term             the real Claude Code's terminal through the phone's pane link
                         in Node (headless xterm.js), over the real relay, on the
-                        demo's fake model (needs tmux and npm; no model calls)";
+                        demo's fake model (needs tmux and npm; no model calls)
+  mac [--demo]          the Mac app (apps/macos): its remote page, bindings and engine, a
+                        Debug build signed by the team, opened for this Mac's rlord; --demo:
+                        against a throwaway demo rlord instead (its own data, tmux socket
+                        and plugin port) and the loopback host to pair with, until it quits
+  test-mac [--unit | --ui] [--only CLASS/TEST]
+                        the Mac app's XCTest and XCUITest against a demo rlord and the
+                        loopback host (--unit: the unit tests alone, no demo); XCUITest is
+                        skipped while macOS would ask for a password first
+                        (automationmodetool), unless --ui";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";
 const FFI_LIB: &str = "rlord_e2e_ffi";
 /// iOS devices and the Apple Silicon simulator (rust-toolchain.toml).
 const IOS_TARGETS: [&str; 2] = ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
+/// The Mac app's one target (Apple Silicon, the only Mac target rlord ships).
+const MAC_TARGET: &str = "aarch64-apple-darwin";
+/// The Mac app's minimum macOS (its MACOSX_DEPLOYMENT_TARGET).
+const MAC_MIN: &str = "15.0";
 /// The app's minimum iOS (the project's IPHONEOS_DEPLOYMENT_TARGET).
 const IOS_MIN: &str = "26.0";
 const XCFRAMEWORK: &str = "RlordCore.xcframework";
@@ -55,12 +74,15 @@ pub fn main(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("bindings") => bindings(&root),
         Some("core-ios") => core_ios(&root),
+        Some("core-mac") => core_mac(&root),
         Some("model") => crate::app_model::main(&root),
         Some("ios") => ios(&root, &args[1..]),
         Some("test-ios") => test_ios(&root, &args[1..]),
         Some("dev") => crate::app_dev::dev(&root, &args[1..]),
         Some("test-e2e") => crate::app_dev::test_e2e(&root, &args[1..]),
         Some("test-term") => crate::app_term::test_term(&root, &args[1..]),
+        Some("mac") => crate::app_mac::mac(&root, &args[1..]),
+        Some("test-mac") => crate::app_mac::test_mac(&root, &args[1..]),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -100,7 +122,7 @@ fn pick_developer_dir(selected: &str, xcode_installed: bool) -> Option<String> {
 }
 
 /// A command with Xcode's developer directory set if needed.
-fn xcode(program: &str) -> Command {
+pub(crate) fn xcode(program: &str) -> Command {
     let mut c = Command::new(program);
     if let Some(d) = developer_dir() {
         c.env("DEVELOPER_DIR", d);
@@ -172,6 +194,16 @@ fn bindings(root: &Path) -> Result<()> {
         std::fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
     }
     println!("wrote the Swift bindings into {}", ios.display());
+    // The Mac app compiles the same source (its xcframework takes the
+    // header and module map from the iOS folder: `core_mac`).
+    let mac_swift = crate::app_mac::mac_dir(root).join("Generated/Swift");
+    if mac_swift.exists() {
+        std::fs::remove_dir_all(&mac_swift)?;
+    }
+    std::fs::create_dir_all(&mac_swift)?;
+    let name = format!("{FFI_LIB}.swift");
+    std::fs::copy(swift.join(&name), mac_swift.join(&name))?;
+    println!("and into {}", mac_swift.display());
     if android.exists() {
         let kotlin = android.join("app/build/generated/uniffi");
         if kotlin.exists() {
@@ -258,6 +290,77 @@ fn xcframework_args(root: &Path, headers: &Path, out: &Path) -> Vec<String> {
     a
 }
 
+/// The engine for this Mac, then the Mac app's xcframework (one slice).
+fn core_mac(root: &Path) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        bail!("the Mac app builds on macOS only");
+    }
+    let headers = ios_dir(root).join("Generated/Headers");
+    let mac_swift = crate::app_mac::mac_dir(root).join(format!("Generated/Swift/{FFI_LIB}.swift"));
+    if !headers.join("module.modulemap").exists() || !mac_swift.exists() {
+        bindings(root)?;
+    }
+    let mut c = cmd::cargo();
+    c.args([
+        "build",
+        "--release",
+        "-p",
+        FFI_PACKAGE,
+        "--target",
+        MAC_TARGET,
+    ])
+    .env("MACOSX_DEPLOYMENT_TARGET", MAC_MIN);
+    if let Some(d) = developer_dir() {
+        c.env("DEVELOPER_DIR", d);
+    }
+    run(&mut c)?;
+    let out = crate::app_mac::mac_dir(root)
+        .join("Frameworks")
+        .join(XCFRAMEWORK);
+    if out.exists() {
+        std::fs::remove_dir_all(&out)?;
+    }
+    run(xcode("xcodebuild").args(mac_xcframework_args(root, &headers, &out)))?;
+    println!("built {}", out.display());
+    Ok(())
+}
+
+fn mac_xcframework_args(root: &Path, headers: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-create-xcframework".into(),
+        "-library".into(),
+        root.join(format!("target/{MAC_TARGET}/release/lib{FFI_LIB}.a"))
+            .display()
+            .to_string(),
+        "-headers".into(),
+        headers.display().to_string(),
+        "-output".into(),
+        out.display().to_string(),
+    ]
+}
+
+/// The Mac app's remote page into apps/macos/Generated/page.
+fn mac_page(root: &Path) -> Result<()> {
+    let me = std::env::current_exe().context("finding xtask")?;
+    run(Command::new(me).args(["web", "build", "--mac"]))?;
+    let from = root.join("crates/web/ui/dist-mac");
+    let to = crate::app_mac::mac_dir(root).join("Generated/page");
+    if to.exists() {
+        std::fs::remove_dir_all(&to)?;
+    }
+    copy_dir(&from, &to)?;
+    println!("copied the Mac app's remote page into {}", to.display());
+    Ok(())
+}
+
+/// Everything the Mac app's Xcode build consumes: its remote page, the
+/// bindings, the engine.
+pub(crate) fn prepare_mac(root: &Path) -> Result<()> {
+    mac_page(root)?;
+    bindings(root)?;
+    core_mac(root)
+}
+
 /// Where a build goes.
 #[derive(Debug, PartialEq)]
 enum Dest {
@@ -294,14 +397,14 @@ fn parse_dest(args: &[String]) -> Result<Dest> {
 
 /// The workspace version as Apple wants it: `CFBundleShortVersionString`
 /// is numbers only (`1.3.0`); the build number carries the `-dev.N`.
-fn apple_versions(version: &str) -> (String, String) {
+pub(crate) fn apple_versions(version: &str) -> (String, String) {
     match version.split_once("-dev.") {
         Some((base, n)) => (base.to_string(), n.to_string()),
         None => (version.to_string(), "1".to_string()),
     }
 }
 
-fn workspace_version(root: &Path) -> Result<String> {
+pub(crate) fn workspace_version(root: &Path) -> Result<String> {
     let toml = std::fs::read_to_string(root.join("Cargo.toml"))?;
     crate::version::workspace_version(&toml).context("no version in Cargo.toml")
 }
@@ -743,6 +846,23 @@ mod tests {
         );
         assert_eq!(a.iter().filter(|s| *s == "-headers").count(), 2);
         assert_eq!(a.last().unwrap(), "/o");
+    }
+
+    #[test]
+    fn the_mac_xcframework_takes_the_mac_slice_alone() {
+        let a = mac_xcframework_args(Path::new("/r"), Path::new("/h"), Path::new("/o"));
+        assert_eq!(
+            a,
+            [
+                "-create-xcframework",
+                "-library",
+                "/r/target/aarch64-apple-darwin/release/librlord_e2e_ffi.a",
+                "-headers",
+                "/h",
+                "-output",
+                "/o"
+            ]
+        );
     }
 
     #[test]

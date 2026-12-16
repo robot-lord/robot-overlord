@@ -215,6 +215,14 @@ pub struct Palette {
     pub cyan: Rgb,
     pub orange: Rgb,
     pub pink: Rgb,
+    /// A session's description (the details pane): a light blue on dark
+    /// themes, a readable blue on light ones; never yellow (it reads as a
+    /// warning) and apart from `cyan` (the branch beside it).
+    pub desc: Rgb,
+    /// The session list's dividers (`╌╌ older than 24 hours ╌╌`): soft
+    /// but plain to see, a quiet step of the accent between `faint` and
+    /// `accent_dim`, louder than the panel borders.
+    pub divider: Rgb,
 }
 
 impl Palette {
@@ -255,6 +263,8 @@ pub const THEMES: &[Palette] = &[
         cyan: i(80),
         orange: i(209),
         pink: i(176),
+        desc: i(117),
+        divider: i(103),
     },
     Palette {
         name: "rlord-light",
@@ -280,6 +290,8 @@ pub const THEMES: &[Palette] = &[
         cyan: i(30),
         orange: i(166),
         pink: i(162),
+        desc: i(25),
+        divider: i(103),
     },
     Palette {
         name: "catppuccin-mocha",
@@ -302,6 +314,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x94e2d5),
         orange: h(0xfab387),
         pink: h(0xf5c2e7),
+        desc: h(0x74c7ec),
+        divider: h(0x7483a6),
     },
     Palette {
         name: "catppuccin-latte",
@@ -324,6 +338,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x179299),
         orange: h(0xfe640b),
         pink: h(0xea76cb),
+        desc: h(0x1e66f5),
+        divider: h(0x6c82b7),
     },
     Palette {
         name: "tokyonight-night",
@@ -346,6 +362,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x7dcfff),
         orange: h(0xff9e64),
         pink: h(0x1abc9c),
+        desc: h(0x7aa2f7),
+        divider: h(0x6071a7),
     },
     Palette {
         name: "tokyonight-day",
@@ -368,6 +386,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x007197),
         orange: h(0xb15c00),
         pink: h(0x118c74),
+        desc: h(0x2e7de9),
+        divider: h(0x5a73ae),
     },
     Palette {
         name: "gruvbox-dark",
@@ -390,6 +410,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8ec07c),
         orange: h(0xfe8019),
         pink: h(0xd3869b),
+        desc: h(0x83a598),
+        divider: h(0x68847f),
     },
     Palette {
         name: "gruvbox-light",
@@ -412,6 +434,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x427b58),
         orange: h(0xaf3a03),
         pink: h(0x8f3f71),
+        desc: h(0x076678),
+        divider: h(0x627b76),
     },
     Palette {
         name: "solarized-dark",
@@ -434,6 +458,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x2aa198),
         orange: h(0xcb4b16),
         pink: h(0xd33682),
+        desc: h(0x268bd2),
+        divider: h(0x4a768e),
     },
     Palette {
         name: "solarized-light",
@@ -456,6 +482,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x2aa198),
         orange: h(0xcb4b16),
         pink: h(0xd33682),
+        desc: h(0x268bd2),
+        divider: h(0x5c869d),
     },
     Palette {
         name: "nord",
@@ -478,6 +506,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8fbcbb),
         orange: h(0xd08770),
         pink: h(0x81a1c1),
+        desc: h(0x81a1c1),
+        divider: h(0x5f789c),
     },
     Palette {
         name: "dracula",
@@ -500,6 +530,8 @@ pub const THEMES: &[Palette] = &[
         cyan: h(0x8be9fd),
         orange: h(0xffb86c),
         pink: h(0xff79c6),
+        desc: h(0x8aa9f9),
+        divider: h(0x7b7bbb),
     },
 ];
 
@@ -543,6 +575,30 @@ pub fn resolve(theme: &str, dark: bool) -> &'static Palette {
         .unwrap_or(theme);
     by_name(name)
         .unwrap_or_else(|| by_name(if dark { "rlord-dark" } else { "rlord-light" }).unwrap())
+}
+
+/// The last `system_is_dark_fresh` answer, and when it was read.
+static LAST_DARK: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+    std::sync::Mutex::new(None);
+
+/// `system_is_dark`, asked at most every few seconds: only for the
+/// overlay-open path (a key press), where asking spawns a process every
+/// time. Anything that follows a light/dark flip (`overlord.style`) asks
+/// `system_is_dark_fresh`, which also refreshes this.
+pub fn system_is_dark_cached() -> bool {
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+    let last = *LAST_DARK.lock().unwrap_or_else(|e| e.into_inner());
+    match last {
+        Some((at, dark)) if at.elapsed() < FRESH => dark,
+        _ => system_is_dark_fresh(),
+    }
+}
+
+/// `system_is_dark`, asked now, and kept for `system_is_dark_cached`.
+pub fn system_is_dark_fresh() -> bool {
+    let dark = system_is_dark();
+    *LAST_DARK.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dark));
+    dark
 }
 
 /// Whether the system is in dark mode. `RLORD_APPEARANCE=light|dark`
@@ -789,6 +845,20 @@ mod tests {
         };
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// The list's dividers read stronger than the panel borders (they mark
+    /// something), yet stay under the text (they're not content).
+    #[test]
+    fn dividers_sit_between_the_borders_and_the_text() {
+        for p in THEMES {
+            // (rlord-dark keeps the terminal's background: a dark one.)
+            let bg = p.bg.unwrap_or(i(16));
+            let d = contrast(p.divider, bg);
+            assert!(d > contrast(p.border, bg), "{}: {d:.2}:1", p.name);
+            assert!(d < contrast(p.text, bg), "{}: {d:.2}:1", p.name);
+            assert!(d >= 2.0, "{}: {d:.2}:1", p.name);
+        }
     }
 
     /// `accent_dim` labels text (switchable column headers, toolbar

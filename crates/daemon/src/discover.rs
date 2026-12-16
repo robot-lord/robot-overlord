@@ -143,7 +143,11 @@ pub(crate) fn pane_looks(s: &Session, gone: &mut HashMap<String, u8>) -> u8 {
 fn pane_gone(d: &Daemon, s: &Session, gone: &mut HashMap<String, u8>) -> Result<bool> {
     if !s.codex_daemon {
         let report = report_if_starting(s);
-        return stop_from_pane(&d.db(), s, report);
+        let stopped = stop_from_pane(&d.db(), s, report)?;
+        if stopped {
+            crate::recheck::note_head(d, s);
+        }
+        return Ok(stopped);
     }
     let looks = gone.get(&s.id).copied().unwrap_or(2);
     // (Every fifth look after the second: the daemon is asked over a
@@ -159,7 +163,11 @@ fn pane_gone(d: &Daemon, s: &Session, gone: &mut HashMap<String, u8>) -> Result<
     let running = crate::codex_daemon::turn_running(s, transcript.as_deref());
     if running != Some(true) {
         let report = report_if_starting(s);
-        return stop_from_pane(&d.db(), s, report);
+        let stopped = stop_from_pane(&d.db(), s, report)?;
+        if stopped {
+            crate::recheck::note_head(d, s);
+        }
+        return Ok(stopped);
     }
     let db = d.db();
     let key = format!("pane_gone_turn:{}", s.id);

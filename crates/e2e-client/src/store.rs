@@ -40,8 +40,9 @@ pub struct HostRecord {
     pub name: String,
 }
 
-/// Everything the engine keeps for one host.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// Everything the engine keeps for one host. Its `Debug` leaves out the
+/// secrets (the static private key, the mailbox state).
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Record {
     pub v: u32,
     /// What the host calls this device.
@@ -68,6 +69,30 @@ pub struct Record {
     /// The sessions waiting for input when a notification was last made.
     #[serde(default)]
     pub notified: Vec<String>,
+    /// When the host's pairing of this device ends (Unix seconds, from its
+    /// `hello`; None: never).
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+impl std::fmt::Debug for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HIDDEN: &str = "<redacted>";
+        f.debug_struct("Record")
+            .field("v", &self.v)
+            .field("device_name", &self.device_name)
+            .field("static_key", &HIDDEN)
+            .field("label", &self.label)
+            .field("host", &self.host)
+            .field("mailbox", &self.mailbox.as_ref().map(|_| HIDDEN))
+            .field("mailbox_seen", &self.mailbox_seen)
+            .field("boot", &self.boot)
+            .field("rev", &self.rev)
+            .field("outbox", &self.outbox)
+            .field("notified", &self.notified)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl Record {
@@ -170,6 +195,7 @@ mod tests {
             rev: None,
             outbox: Outbox::default(),
             notified: vec![],
+            expires_at: Some(1_900_000_000),
         };
         assert_eq!(r.label, "relay-abababababababab");
         assert_eq!(r.file(), "host-abababababababab.sealed");
@@ -183,5 +209,40 @@ mod tests {
         remove(dir.path(), &r.file()).unwrap();
         assert!(host_files(dir.path()).is_empty());
         assert!(Record::decode(b"{}").is_none());
+    }
+
+    /// A record's `Debug` shows what identifies it, never its private key
+    /// or its mailbox state.
+    #[test]
+    fn a_records_debug_hides_its_secrets() {
+        let key = b64(&[0x5a; 32]);
+        let mailbox = b64(&[0x6b; 48]);
+        let r = Record {
+            v: RECORD_VERSION,
+            device_name: "phone".into(),
+            static_key: key.clone(),
+            label: label_for(&[0xab; 32]),
+            host: HostRecord {
+                static_key: b64(&[2; 32]),
+                pin: "http://127.0.0.1:1#k=AA".into(),
+                fp: b64(&[3; 32]),
+                name: "mac".into(),
+            },
+            mailbox: Some(mailbox.clone()),
+            mailbox_seen: None,
+            boot: None,
+            rev: None,
+            outbox: Outbox::default(),
+            notified: vec![],
+            expires_at: None,
+        };
+        for text in [format!("{r:?}"), format!("{r:#?}")] {
+            assert!(!text.contains(&key), "{text}");
+            assert!(!text.contains(&mailbox), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+            // The host's public key, its pin and the label are shown.
+            assert!(text.contains(&b64(&[2; 32])), "{text}");
+            assert!(text.contains("relay-abababababababab"), "{text}");
+        }
     }
 }

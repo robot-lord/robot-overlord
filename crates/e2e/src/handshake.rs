@@ -98,14 +98,43 @@ fn kk_psk(ss: &[u8; 32], ct: &[u8]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(sha256(&[b"rlord-e2e/1 kk psk", ss, ct]))
 }
 
-/// Fixed randomness for test vectors. Production passes `None`: snow draws
-/// the ephemeral key and the core draws the KEM seeds from the OS.
+/// Fixed randomness for test vectors (the `vectors` feature only: the
+/// `*_fixed` handshakes). Every other handshake draws its own: snow the
+/// ephemeral key, the core the KEM seeds, from the OS.
+#[cfg(feature = "vectors")]
 #[derive(Clone)]
 pub struct FixedRandom {
     pub ephemeral: [u8; 32],
     /// Initiator: ML-KEM keygen seed (d || z). Responder: the first 32 bytes
     /// are the encapsulation randomness m.
     pub kem: [u8; 64],
+}
+
+#[cfg(feature = "vectors")]
+impl FixedRandom {
+    fn ephemeral(&self) -> &[u8; 32] {
+        &self.ephemeral
+    }
+
+    fn kem(&self) -> [u8; 64] {
+        self.kem
+    }
+}
+
+/// Without the `vectors` feature no fixed randomness can exist: the type
+/// has no values, so `fixed` below is always `None`.
+#[cfg(not(feature = "vectors"))]
+pub(crate) enum FixedRandom {}
+
+#[cfg(not(feature = "vectors"))]
+impl FixedRandom {
+    fn ephemeral(&self) -> &[u8; 32] {
+        match *self {}
+    }
+
+    fn kem(&self) -> [u8; 64] {
+        match *self {}
+    }
 }
 
 fn build(
@@ -124,7 +153,7 @@ fn build(
         b = b.remote_public_key(r)?;
     }
     if let Some(f) = fixed {
-        b = b.fixed_ephemeral_key_for_testing_only(&f.ephemeral);
+        b = b.fixed_ephemeral_key_for_testing_only(f.ephemeral());
     }
     Ok(if initiator {
         b.build_initiator()?
@@ -230,7 +259,22 @@ impl Initiator {
     /// Pairing from a scanned QR. `relay` is the relay this connection
     /// actually reached (its proven identity); the caller has already
     /// checked it against the QR's pin.
-    pub fn pair(
+    pub fn pair(qr: &QrPayload, device: &StaticKey, relay: &RelayId) -> Result<(Self, Vec<u8>)> {
+        Self::pair_with(qr, device, relay, None)
+    }
+
+    /// `pair` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn pair_fixed(
+        qr: &QrPayload,
+        device: &StaticKey,
+        relay: &RelayId,
+        fixed: &FixedRandom,
+    ) -> Result<(Self, Vec<u8>)> {
+        Self::pair_with(qr, device, relay, Some(fixed))
+    }
+
+    fn pair_with(
         qr: &QrPayload,
         device: &StaticKey,
         relay: &RelayId,
@@ -251,9 +295,19 @@ impl Initiator {
         device: &StaticKey,
         host_static: &[u8; 32],
         relay: &RelayId,
-        fixed: Option<&FixedRandom>,
     ) -> Result<(Self, Vec<u8>)> {
-        Self::known(Kind::Reconnect, device, host_static, relay, fixed)
+        Self::known(Kind::Reconnect, device, host_static, relay, None)
+    }
+
+    /// `reconnect` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn reconnect_fixed(
+        device: &StaticKey,
+        host_static: &[u8; 32],
+        relay: &RelayId,
+        fixed: &FixedRandom,
+    ) -> Result<(Self, Vec<u8>)> {
+        Self::known(Kind::Reconnect, device, host_static, relay, Some(fixed))
     }
 
     /// Keys a new mailbox with a paired host (run over a live link).
@@ -261,9 +315,19 @@ impl Initiator {
         device: &StaticKey,
         host_static: &[u8; 32],
         relay: &RelayId,
-        fixed: Option<&FixedRandom>,
     ) -> Result<(Self, Vec<u8>)> {
-        Self::known(Kind::Mailbox, device, host_static, relay, fixed)
+        Self::known(Kind::Mailbox, device, host_static, relay, None)
+    }
+
+    /// `mailbox` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn mailbox_fixed(
+        device: &StaticKey,
+        host_static: &[u8; 32],
+        relay: &RelayId,
+        fixed: &FixedRandom,
+    ) -> Result<(Self, Vec<u8>)> {
+        Self::known(Kind::Mailbox, device, host_static, relay, Some(fixed))
     }
 
     fn known(
@@ -284,7 +348,7 @@ impl Initiator {
         pairing_secret: Option<Zeroizing<[u8; 32]>>,
         fixed: Option<&FixedRandom>,
     ) -> Result<(Self, Vec<u8>)> {
-        let (dk, payload) = kem::start_initiator(fixed.map(|f| f.kem))?;
+        let (dk, payload) = kem::start_initiator(fixed.map(FixedRandom::kem))?;
         let mut msg = vec![0u8; MAX_HS_MSG];
         msg[0] = VERSION;
         msg[1] = kind as u8;
@@ -337,6 +401,27 @@ impl Responder {
         qr: &QrPayload,
         relay: &RelayId,
         msg1: &[u8],
+    ) -> Result<(Established, Vec<u8>)> {
+        Self::pair_with(host, qr, relay, msg1, None)
+    }
+
+    /// `pair` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn pair_fixed(
+        host: &StaticKey,
+        qr: &QrPayload,
+        relay: &RelayId,
+        msg1: &[u8],
+        fixed: &FixedRandom,
+    ) -> Result<(Established, Vec<u8>)> {
+        Self::pair_with(host, qr, relay, msg1, Some(fixed))
+    }
+
+    fn pair_with(
+        host: &StaticKey,
+        qr: &QrPayload,
+        relay: &RelayId,
+        msg1: &[u8],
         fixed: Option<&FixedRandom>,
     ) -> Result<(Established, Vec<u8>)> {
         let p = prologue(Kind::Pair, relay, &qr.rendezvous_id)?;
@@ -351,9 +436,27 @@ impl Responder {
         device_static: &[u8; 32],
         relay: &RelayId,
         msg1: &[u8],
-        fixed: Option<&FixedRandom>,
     ) -> Result<(Established, Vec<u8>)> {
-        Self::known(Kind::Reconnect, host, device_static, relay, msg1, fixed)
+        Self::known(Kind::Reconnect, host, device_static, relay, msg1, None)
+    }
+
+    /// `reconnect` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn reconnect_fixed(
+        host: &StaticKey,
+        device_static: &[u8; 32],
+        relay: &RelayId,
+        msg1: &[u8],
+        fixed: &FixedRandom,
+    ) -> Result<(Established, Vec<u8>)> {
+        Self::known(
+            Kind::Reconnect,
+            host,
+            device_static,
+            relay,
+            msg1,
+            Some(fixed),
+        )
     }
 
     /// Answer a mailbox keying from a known device.
@@ -362,9 +465,20 @@ impl Responder {
         device_static: &[u8; 32],
         relay: &RelayId,
         msg1: &[u8],
-        fixed: Option<&FixedRandom>,
     ) -> Result<(Established, Vec<u8>)> {
-        Self::known(Kind::Mailbox, host, device_static, relay, msg1, fixed)
+        Self::known(Kind::Mailbox, host, device_static, relay, msg1, None)
+    }
+
+    /// `mailbox` with fixed randomness (test vectors).
+    #[cfg(feature = "vectors")]
+    pub fn mailbox_fixed(
+        host: &StaticKey,
+        device_static: &[u8; 32],
+        relay: &RelayId,
+        msg1: &[u8],
+        fixed: &FixedRandom,
+    ) -> Result<(Established, Vec<u8>)> {
+        Self::known(Kind::Mailbox, host, device_static, relay, msg1, Some(fixed))
     }
 
     fn known(
@@ -391,7 +505,7 @@ impl Responder {
         let mut payload = vec![0u8; MAX_HS_MSG];
         let n = hs.read_message(noise, &mut payload)?;
         let m = match fixed {
-            Some(f) => f.kem[..32].try_into().unwrap(),
+            Some(f) => f.kem()[..32].try_into().unwrap(),
             None => crate::random::<32>()?,
         };
         let (ct, ss) = kem::respond(&payload[..n], m)?;

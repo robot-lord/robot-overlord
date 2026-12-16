@@ -32,7 +32,7 @@ manager), or import.
    PR link and a long exchange all point to real work.
 4. Reply with the proposal only, one line per conversation, import first:
 
-   `import  <full id>  <agent>  <name>  #<group>  — <one-line description>`
+   `import  <full id>  <agent>  <name>  #<group>  — <what it is, in a few words>`
 
    Always give the full id (Codex ids share long prefixes), here and
    when passing `ids` to the tools. `<agent>` is the conversation's `agent` (claude, codex). The scan
@@ -96,7 +96,8 @@ You're given the approved list (ids, plus any changes the user made).
    pass it:
    - **name**: short and specific, lowercase words and dashes (it may
      become a branch name). Use the name the user gave, if any.
-   - **description**: one line saying where the work stands now.
+   - **description**: a short paragraph: what the work is, where it
+     stands now, and what's next.
    - **tags**: the approved groups, usually one (reuse existing groups).
    - **notes**: only durable context worth keeping: the PR link, what's left.
    - `archive: true` for the archive ones; `recreate_worktree: true` where

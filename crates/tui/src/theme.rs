@@ -56,7 +56,9 @@ colors!(
     green,
     yellow,
     red,
-    cyan
+    cyan,
+    desc,
+    divider
 );
 
 pub fn faint_c() -> Color {

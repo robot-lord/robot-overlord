@@ -625,6 +625,8 @@ impl App {
     pub(crate) fn apply_view(&mut self, v: &Value) {
         if let Some(q) = v["query"].as_str() {
             self.filter = q.to_string();
+            // (What entering a session goes back to.)
+            self.base_filter = q.to_string();
         }
         if let Some(m) = v["sort"].as_str().and_then(SortMode::parse) {
             self.sort = m;
@@ -702,6 +704,22 @@ impl App {
                 self.pending_select = cmd["select"].as_str().map(str::to_string);
                 self.status_line = "overlord set the view".into();
             }
+            // The list's dividers changed (the dialog here, another TUI, or
+            // the overlord's `set_list_dividers`): drawn from now on.
+            Some("list_dividers") => {
+                if let Ok(c) = serde_json::from_value::<rlord_core::dividers::DividerConfig>(
+                    cmd["dividers"].clone(),
+                ) {
+                    if let Mode::Dividers(d) = &mut self.mode {
+                        d.saved(c.clone());
+                    }
+                    if cmd["by"] == "overlord" {
+                        self.status_line = "the overlord changed the list's dividers".into();
+                    }
+                    self.config.list.dividers = c;
+                    self.dirty = true;
+                }
+            }
             Some("overlord_setup") => self.check_overlord(),
             // Never over something the user is typing into.
             Some("keys") if !matches!(self.mode, Mode::Normal | Mode::Help | Mode::Keys(_)) => {
@@ -750,7 +768,10 @@ impl App {
         self.landing = None;
         match r {
             Err(e) => {
-                self.status_line = format!("couldn't open the overlord: {e}");
+                // (The overlord is what failed: no "ask the overlord".)
+                let mut n = crate::notice::plain("open the overlord", &e, None);
+                n.report.can_ask = false;
+                self.notify(n);
                 true
             }
             Ok(_) => false,

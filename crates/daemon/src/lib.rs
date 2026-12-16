@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod background;
 pub mod bar;
 pub mod codex_daemon;
+pub mod compact;
 pub mod context;
 pub mod control;
 pub mod discover;
@@ -24,6 +25,7 @@ pub mod profile;
 pub mod reason;
 pub mod recall;
 pub mod recheck;
+pub mod recover;
 pub mod relay;
 pub mod remote;
 pub mod repo_latest;
@@ -65,11 +67,25 @@ struct NavState {
     said: Vec<String>,
 }
 
+/// A config file as last read: its path, and its mtime and size then.
+pub(crate) type ConfigStamp = (
+    std::path::PathBuf,
+    Option<(Option<std::time::SystemTime>, u64)>,
+);
+
 pub struct Daemon {
     db: Mutex<Db>,
     /// The user's config; `config.reload` swaps it after the key screen
     /// saves (read it with `config()`).
     config: std::sync::RwLock<Arc<Config>>,
+    /// Held across every read-edit-write of config.toml the daemon makes,
+    /// with the swap and push after it (`config_lock`), so the config in
+    /// memory follows the file. (The file itself is locked across
+    /// processes by `config::edit_config_at`.)
+    config_write: Mutex<()>,
+    /// config.toml as the dividers' reads last loaded it (path, mtime and
+    /// size): unchanged, it isn't read again (`ui::dividers_now`).
+    pub(crate) config_seen: Mutex<Option<ConfigStamp>>,
     /// The repo finder's background disk scan (`repo_scan.rs`).
     repo_scan: repo_scan::Scanner,
     /// Sessions' look-up calls, rate-limited (`session_tools`).
@@ -106,6 +122,9 @@ pub struct Daemon {
     /// What `nav_problems` last logged and said in the list about
     /// rlord's keys: each again only when it changes.
     nav_state: Mutex<NavState>,
+    /// The tmux side of starting (`spawn_startup_tmux`) still running,
+    /// and how `admin.reset` waits for it (`wait_started`).
+    starting: (Mutex<bool>, std::sync::Condvar),
     tui_subscribers: AtomicUsize,
     /// The terminal (tmux client) the overlord overlay is open on, and that
     /// overlay's token (so a replaced overlay's late "closed" report can't
@@ -157,6 +176,10 @@ pub struct Daemon {
     /// Live OpenCode sessions can't be followed (no server reached): their
     /// "needs you" can't be seen (`opencode.rs` keeps it).
     pub(crate) opencode_blind: std::sync::atomic::AtomicBool,
+    /// The bars' update notice as last worked out (`update_check::notice`):
+    /// None until asked, and again after a check or a config change (which
+    /// bump the count).
+    pub(crate) update_notice: Mutex<(u64, Option<Option<update_check::Notice>>)>,
 }
 
 impl Daemon {
@@ -166,6 +189,8 @@ impl Daemon {
             me: me.clone(),
             db: Mutex::new(db),
             config: std::sync::RwLock::new(Arc::new(config)),
+            config_write: Mutex::new(()),
+            config_seen: Mutex::new(None),
             repo_scan: repo_scan::Scanner::default(),
             session_calls: session_tools::Limiter::default(),
             latest: Default::default(),
@@ -174,6 +199,7 @@ impl Daemon {
             pending_ui: Mutex::new(None),
             pending_web: Mutex::new(None),
             nav_state: Mutex::new(NavState::default()),
+            starting: (Mutex::new(false), std::sync::Condvar::new()),
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
@@ -196,6 +222,7 @@ impl Daemon {
             control: Default::default(),
             attention: Default::default(),
             opencode_blind: Default::default(),
+            update_notice: Mutex::new((0, None)),
         })
     }
 
@@ -296,6 +323,10 @@ impl Daemon {
         let mut cfg = (**w).clone();
         let r = f(&mut cfg);
         *w = Arc::new(cfg);
+        drop(w);
+        // (`[update]` may have changed: the bars' notice is worked out
+        // again; `reload_config` comes through here too.)
+        update_check::forget_notice(self);
         r
     }
 
@@ -304,19 +335,31 @@ impl Daemon {
         self.config.read().expect("config lock").clone()
     }
 
+    /// Take the config writers' lock: hold it from reading config.toml to
+    /// swapping (and pushing) what was written.
+    pub(crate) fn config_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.config_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Re-read config.toml (the key screen saved it) and re-apply what
     /// depends on it: the global keys and each session's key hints.
     pub(crate) fn reload_config(&self) -> Result<Value> {
-        let mut cfg = Config::load()?;
-        // (Not in the file: the `rlord` that opened the list set it. Kept
-        // under the same lock as the swap, so a concurrent set isn't lost.)
-        self.update_config(|c| {
-            cfg.tmux.profile_env = c.tmux.profile_env.take();
-            *c = cfg;
-        });
+        {
+            // (No writer of ours between the read and the swap.)
+            let _write = self.config_lock();
+            let mut cfg = Config::load()?;
+            // (Not in the file: the `rlord` that opened the list set it. Kept
+            // under the same lock as the swap, so a concurrent set isn't lost.)
+            self.update_config(|c| {
+                cfg.tmux.profile_env = c.tmux.profile_env.take();
+                *c = cfg;
+            });
+        }
         let report = self.bind_nav_keys();
+        // (The overlords' bars too: `sync_all` restyles them.)
         profile::sync_all(self, false);
-        overlord::style(&self.db(), &self.config());
         Ok(json!({
             "reloaded": true,
             "nav_problems": report.messages(),
@@ -324,16 +367,22 @@ impl Daemon {
         }))
     }
 
-    /// Push a UI command to the terminal's TUIs; park it for the next TUI
-    /// if none is up.
+    /// Push a UI command to the TUIs that are up now, never parked: a TUI
+    /// that starts later reads what it needs itself (config.toml), and a
+    /// parked command would take the place of one that matters more.
+    pub(crate) fn ui_push(&self, cmd: Value) {
+        let _ = self
+            .notify
+            .send(json!({"notify": "ui", "to": "terminal", "cmd": cmd}).to_string());
+    }
+
+    /// Push a UI command to TUIs; park it for the next TUI if none is up.
     pub(crate) fn ui_cmd(&self, cmd: Value) {
         if self.tui_count() == 0 {
             *self.pending_ui.lock().expect("ui mutex") =
                 Some((std::time::Instant::now(), cmd.clone()));
         }
-        let _ = self
-            .notify
-            .send(json!({"notify": "ui", "to": "terminal", "cmd": cmd}).to_string());
+        self.ui_push(cmd);
     }
 
     /// Push a UI command to `to` (`ui::target`): the terminal's TUIs, one
@@ -414,6 +463,17 @@ impl Daemon {
             let _ = self
                 .notify
                 .send(json!({"notify": "ui", "to": "web", "page": page, "cmd": cmd}).to_string());
+        }
+    }
+
+    /// A one-line notice on paired devices `ids`, on their live sessions
+    /// only (never kept for later, and no signal wakes a device for it).
+    pub(crate) fn notice_devices(&self, ids: &[String], text: &str) {
+        let cmd = json!({"cmd": "notice", "text": text});
+        for id in ids {
+            let _ = self.notify.send(
+                json!({"notify": "ui", "to": "device", "device": id, "cmd": cmd}).to_string(),
+            );
         }
     }
 
@@ -528,8 +588,11 @@ impl Daemon {
         Ok(json!({"shown": db.kv_get(SHOWN)?.is_some()}))
     }
 
-    /// Startup housekeeping: drain spooled hook events, then reconcile
-    /// DB state against the live tmux server.
+    /// The daemon's start, before its socket binds: transcript read
+    /// positions, the spooled hook events, the overlord's migration. Only
+    /// what must come before the first request, and no tmux (a slow or
+    /// stuck tmux must never keep the socket from answering): reconciling
+    /// with tmux is `startup_tmux`'s, after the socket.
     pub fn startup(&self) -> Result<()> {
         methods::set_claude_tui(&self.config());
         // The server config follows the `RLORD_TMUX_PROFILE` the list
@@ -542,7 +605,7 @@ impl Daemon {
         let db = self.db();
         // Read positions saved by the last run: transcripts are read forward
         // from there, not from the start.
-        {
+        timed("load transcript read positions", || {
             use rlord_core::agents::transcript::{seed_cursors, STATS_CURSOR_SEED};
             if let Err(e) = db.prune_transcript_cursors(5 * STATS_CURSOR_SEED) {
                 tracing::warn!(error = %e, "pruning transcript read positions");
@@ -551,27 +614,81 @@ impl Daemon {
                 Ok(saved) => seed_cursors(saved),
                 Err(e) => tracing::warn!(error = %e, "loading transcript read positions"),
             }
-        }
-        for params in drain_spool()? {
-            if let Err(e) = methods::hook_replay(&db, &params) {
-                tracing::warn!(error = %e, "spooled hook event failed");
+        });
+        // (Before the socket: these come before any hook event that
+        // arrives on it.)
+        timed("replay spooled hook events", || -> Result<()> {
+            for params in drain_spool()? {
+                if let Err(e) = methods::hook_replay(&db, &params) {
+                    tracing::warn!(error = %e, "spooled hook event failed");
+                }
+            }
+            methods::save_cursors(&db);
+            // (Only now: a daemon killed before this replays them again.)
+            spool_done();
+            Ok(())
+        })?;
+        // An overlord from when it was two sessions: now one.
+        timed("migrate the overlord", || {
+            if let Err(e) = overlord::migrate(&db) {
+                tracing::warn!(error = %e, "making the overlord one session");
+            }
+        });
+        Ok(())
+    }
+
+    /// The tmux side of the daemon's start, run on its own thread once the
+    /// socket answers: name and reconcile sessions against tmux, bind the
+    /// keys, bring every session's tmux in line. Each step is a few tmux
+    /// calls whatever the number of sessions (`tmux::run_batch`); until
+    /// they are done the list may show a session as running whose tmux has
+    /// gone.
+    /// Run `startup_tmux` on its own thread, marked as running until it
+    /// ends (however it ends) for `wait_started`.
+    pub fn spawn_startup_tmux(self: &Arc<Self>) -> std::io::Result<()> {
+        /// Marks the start done when dropped (a panic included).
+        struct Done(Arc<Daemon>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                let (lock, cv) = &self.0.starting;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                cv.notify_all();
             }
         }
-        methods::save_cursors(&db);
-        // An overlord from when it was two sessions: now one.
-        if let Err(e) = overlord::migrate(&db) {
-            tracing::warn!(error = %e, "making the overlord one session");
-        }
-        if let Err(e) = methods::sync_tmux_names(&db) {
-            tracing::warn!(error = %e, "renaming legacy tmux sessions");
-        }
-        methods::reconcile(&db)?;
-        drop(db);
-        self.bind_nav_keys();
-        profile::sync_all(self, false);
+        *self.starting.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let done = Done(Arc::clone(self));
+        std::thread::Builder::new()
+            .name("startup-tmux".into())
+            .spawn(move || timed("tmux side of starting", || done.0.startup_tmux()))
+            .map(|_| ())
+    }
+
+    /// Wait (up to `limit`) for the tmux side of starting to end: what
+    /// runs the same passes (`admin.reset`) runs after it, never beside it.
+    pub fn wait_started(&self, limit: std::time::Duration) {
+        let (lock, cv) = &self.starting;
+        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cv.wait_timeout_while(g, limit, |running| *running);
+    }
+
+    pub fn startup_tmux(&self) {
+        timed("name tmux sessions", || {
+            if let Err(e) = methods::sync_tmux_names(&|| self.db()) {
+                tracing::warn!(error = %e, "renaming legacy tmux sessions");
+            }
+        });
+        timed("reconcile sessions with tmux", || {
+            if let Err(e) = methods::reconcile(&|| self.db()) {
+                tracing::warn!(error = %e, "reconciling sessions with tmux");
+            }
+        });
+        timed("bind the nav keys", || self.bind_nav_keys());
+        timed("apply tmux profiles and bars", || {
+            profile::sync_all(self, false)
+        });
         // Who held which pane was the last daemon's: every pane is free.
-        control::sweep();
-        Ok(())
+        timed("let go of held panes", control::sweep);
+        self.changed();
     }
 
     /// Before a restart of session `r`: where its conversation is
@@ -587,11 +704,90 @@ impl Daemon {
         if overlord::is_overlord_role(&s.role) {
             return None;
         }
-        Some(moves::prepare(
+        // (Tests never read the machine's Codex home.)
+        #[cfg(not(test))]
+        let codex_home = Some(rlord_core::agents::codex::home());
+        #[cfg(test)]
+        let codex_home: Option<std::path::PathBuf> = None;
+        Some(moves::prepare_with(
             &rlord_core::agents::claude::projects_dir(),
+            codex_home.as_deref(),
             &s,
             stored.as_deref(),
         ))
+    }
+
+    /// Session `r` as a recovery reads it: the row, its transcript path
+    /// and its open folder-history row (one short DB hold).
+    fn recovery_read(
+        &self,
+        r: &str,
+    ) -> Result<(
+        rlord_core::types::Session,
+        Option<String>,
+        Option<rlord_core::db::FolderRow>,
+    )> {
+        let db = self.db();
+        let s = db.resolve_ref(r)?;
+        let stored = db.transcript_source(&s.id)?;
+        let open = db.folders_of(&s.id)?.into_iter().next();
+        Ok((s, stored, open))
+    }
+
+    /// A `session.move {how}` (a session whose folder is gone, put back
+    /// or moved on: `recover.rs`), its slow part: git, the copy. Under the
+    /// session's lock, never under the DB lock.
+    fn plan_recovery(&self, params: &Value) -> Result<recover::Plan> {
+        let (s, stored, open) = self.recovery_read(methods::p_str(params, "ref")?)?;
+        recover::plan(
+            &s,
+            stored.as_deref(),
+            open.as_ref(),
+            params,
+            &rlord_core::agents::claude::projects_dir(),
+        )
+    }
+
+    /// A `session.move {path}` without `how`: a recovery to that folder
+    /// (`how: "path"` set) when the session has something to recover and
+    /// its conversation isn't already filed there
+    /// (`recover::path_is_recovery`); else the plain repoint, as before.
+    fn route_move(&self, params: &mut Value) {
+        let Some(path) = params["path"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        else {
+            return;
+        };
+        let Some(r) = params["ref"].as_str() else {
+            return;
+        };
+        let Ok((s, stored, open)) = self.recovery_read(r) else {
+            return;
+        };
+        if recover::path_is_recovery(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+            path,
+        ) {
+            params["how"] = json!("path");
+        }
+    }
+
+    /// `session.get`'s `folder_recovery` for row `row` (when its folder,
+    /// or the one its Claude conversation is filed under, is gone): git
+    /// and the disk, outside the DB lock.
+    fn folder_recovery(&self, row: &Value) -> Option<Value> {
+        let (s, stored, open) = self.recovery_read(row["id"].as_str()?).ok()?;
+        recover::options(
+            &s,
+            stored.as_deref(),
+            &rlord_core::agents::claude::projects_dir(),
+            open.as_ref(),
+        )
     }
 
     /// `session.move`'s checks for `params` (`moves::plan_move`), never
@@ -878,16 +1074,7 @@ impl Daemon {
             ),
             Err(MethodError::Internal(e)) => {
                 tracing::warn!(method = %req.method, error = %e, "method failed");
-                let code = if e.downcast_ref::<web::Incompatible>().is_some() {
-                    rlord_core::plugin::RPC_ERR_INCOMPATIBLE
-                } else if e.downcast_ref::<web::NotAllowed>().is_some() {
-                    rlord_core::plugin::RPC_ERR_NOT_ALLOWED
-                } else if e.downcast_ref::<web::BadRequest>().is_some() {
-                    rlord_core::plugin::RPC_ERR_BAD_REQUEST
-                } else {
-                    rpc::ERR_INTERNAL
-                };
-                Response::err(id, code, e.to_string())
+                error_response(id, &e)
             }
         }
     }
@@ -1080,8 +1267,21 @@ impl Daemon {
         let restart_look = (method == "session.restart")
             .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
             .flatten();
+        // (With `how`: a recovery, which makes the folder or copies the
+        // conversation here.)
+        if method == "session.move" && params.get("how").is_none_or(Value::is_null) {
+            self.route_move(&mut params);
+        }
+        let recovering =
+            method == "session.move" && params.get("how").is_some_and(|h| !h.is_null());
+        let recovery_plan = match recovering {
+            true => Some(self.plan_recovery(&params).map_err(MethodError::Internal)?),
+            false => None,
+        };
         let move_plan = match method {
-            "session.move" => Some(self.plan_move(&params).map_err(MethodError::Internal)?),
+            "session.move" if !recovering => {
+                Some(self.plan_move(&params).map_err(MethodError::Internal)?)
+            }
             _ => None,
         };
         let db = self.db();
@@ -1111,7 +1311,11 @@ impl Daemon {
             "session.archive" => methods::session_archive(&db, &params),
             "session.unarchive" => methods::session_unarchive(&db, &params),
             "session.rename" => methods::session_rename(&db, &params),
-            "session.move" => moves::commit_move(&db, move_plan.as_ref().expect("planned")),
+            "session.move" => match (&move_plan, &recovery_plan) {
+                (Some(p), _) => moves::commit_move(&db, p),
+                (None, Some(p)) => recover::commit(&db, p),
+                (None, None) => unreachable!("planned"),
+            },
             "session.tag" => methods::session_tag(&db, &params),
             "tag.list" => methods::tag_list(&db, &params),
             "overlord.mark_reviewed" => triage::mark_reviewed(&db, &params),
@@ -1134,6 +1338,10 @@ impl Daemon {
             _ => return Err(MethodError::NotFound),
         };
         drop(db);
+        // A recovery that couldn't be recorded: what it made is removed.
+        if let (Some(p), Err(_)) = (&recovery_plan, &r) {
+            recover::undo(p);
+        }
         // Rows the warm-up hasn't loaded yet say so (the list shows it).
         let r = match (method, r) {
             ("session.list", Ok(Value::Array(mut rows))) => {
@@ -1151,6 +1359,10 @@ impl Daemon {
                 if let Some((taken, others)) = &status_filter {
                     rows.retain(|r| shown_status_matches(r, taken, others));
                 }
+                // (`folder:gone`: computed by the annotation, not stored.)
+                if params["folder_gone"] == true {
+                    rows.retain(|r| r["folder_gone"] == true);
+                }
                 usage::list(self, &params, &mut rows);
                 Ok(Value::Array(rows))
             }
@@ -1158,11 +1370,32 @@ impl Daemon {
                 let mut rows = [row];
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
-                let [row] = rows;
+                let [mut row] = rows;
+                // The ways back, when asked (not on every look):
+                // `recovery: true` (after a `folder_gone` refusal), or
+                // `"if_gone"` (the overlord's get_session). Either way
+                // only when something is gone, by the restart's own test
+                // (`recover::target`: its folder, or the folder its Claude
+                // conversation is filed under); git only then.
+                let asked = params["recovery"] == true || params["recovery"] == "if_gone";
+                if asked {
+                    if let Some(r) = self.folder_recovery(&row) {
+                        row["folder_recovery"] = r;
+                    }
+                }
                 Ok(row)
             }
             (_, r) => r,
         };
+        // Stopped: the commit its folder is on, kept for a recovery once
+        // it is gone (git, after the DB lock).
+        let stopped_by_hook = method == "hook.emit" && r.is_ok() && params["event"] == "SessionEnd";
+        if (matches!(method, "session.stop" | "session.archive") && r.is_ok()) || stopped_by_hook {
+            let r = params[if stopped_by_hook { "instance" } else { "ref" }]
+                .as_str()
+                .unwrap_or("");
+            recheck::note_head_of(self, r);
+        }
         // Archived: write down what it did (once, in the background).
         if method == "session.archive" && r.is_ok() && self.config().archive.summary {
             if let Ok(s) = self.db().resolve_ref(params["ref"].as_str().unwrap_or("")) {
@@ -1196,6 +1429,23 @@ impl Daemon {
         }
         r.map_err(MethodError::Internal)
     }
+}
+
+/// A failed method's answer: its message with every cause (`{:#}`, so a
+/// `with_context` doesn't hide why), and a typed error's `data`.
+fn error_response(id: u64, e: &anyhow::Error) -> Response {
+    let data = rpc::Coded::of(e).map(|c| c.data.clone());
+    // The web plugin's own errors carry their code (`rlord_core::plugin`).
+    let code = if e.downcast_ref::<web::Incompatible>().is_some() {
+        rlord_core::plugin::RPC_ERR_INCOMPATIBLE
+    } else if e.downcast_ref::<web::NotAllowed>().is_some() {
+        rlord_core::plugin::RPC_ERR_NOT_ALLOWED
+    } else if e.downcast_ref::<web::BadRequest>().is_some() {
+        rlord_core::plugin::RPC_ERR_BAD_REQUEST
+    } else {
+        rpc::ERR_INTERNAL
+    };
+    Response::err_with(id, code, format!("{e:#}"), data)
 }
 
 impl Daemon {
@@ -1415,6 +1665,7 @@ impl Daemon {
             }
             "overlord.ask" => ask::ask(self, params),
             "session.send" => send::send(self, params),
+            "session.compact" => compact::compact(self, params),
             "session.stash_dismiss" => stash::dismiss(self, params),
             "limits.resume" => limits::resume(self, params),
             "limits.auto_resume" => limits::set_auto_resume(self, params),
@@ -1458,6 +1709,8 @@ impl Daemon {
             "setup.import_offer" => import_offer::offer(self),
             "setup.import_answer" => import_offer::answer(self, params),
             "overlord.setup_request" => ask::setup_request(self, params),
+            // The error dialog's "ask the overlord" (`tui/src/notice.rs`).
+            "overlord.report_error" => ask::report_error(self, params),
             // (Cheap, and not `ui.`: the overlay asks twice a second, and
             // a `ui.` call wakes the attention watcher.)
             "overlord.outbox" => Ok(self.outbox.view()),
@@ -1471,7 +1724,12 @@ impl Daemon {
             "ui.view.set" => ui::set_view(self, params),
             "ui.view.default" => ui::default_view(self),
             "ui.usage" => ui::usage(self, params),
+            // The list's dividers (`[list.dividers]`): the TUI's dialog and
+            // the overlord's `set_list_dividers`.
+            "list.dividers" => ui::dividers(self, params),
             "update.status" => update_check::status(self),
+            // `rlord update --check`: a check now, in the daemon's environment.
+            "update.check" => update_check::check_now(self),
             // The list's selected session: set with `id`, read without.
             "ui.selected" => match params.get("id").and_then(Value::as_str) {
                 Some(id) => self
@@ -1678,6 +1936,14 @@ pub fn client_call_within(
     timeout: Option<std::time::Duration>,
 ) -> Result<Value> {
     use std::io::{BufRead, BufReader as StdBufReader, Write};
+    // A test never reaches the user's daemon (`paths::data_dir` already
+    // points a test binary elsewhere; this is the second lock).
+    if rlord_core::tmux::in_test_binary() && rlord_core::paths::is_real_path(socket_path) {
+        anyhow::bail!(
+            "a test tried the user's rlord daemon ({}): refused",
+            socket_path.display()
+        );
+    }
     let mut stream = std::os::unix::net::UnixStream::connect(socket_path).with_context(|| {
         format!(
             "connecting to daemon at {} (is `rlord daemon` running?)",
@@ -1694,10 +1960,16 @@ pub fn client_call_within(
     StdBufReader::new(&mut stream).read_line(&mut line)?;
     let resp: Value = serde_json::from_str(&line).context("parsing daemon response")?;
     if let Some(err) = resp.get("error") {
-        anyhow::bail!(
+        let message = format!(
             "daemon error: {}",
             err.get("message").and_then(Value::as_str).unwrap_or("?")
         );
+        // (A typed error: handed back as one, for a client that acts on
+        // its code; its message as before.)
+        if let Some(data) = err.get("data").filter(|d| d.is_object()) {
+            return Err(rpc::Coded::new(message, data.clone()).into());
+        }
+        anyhow::bail!(message);
     }
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -1938,11 +2210,53 @@ pub fn spool_hook_event(params: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Run one step of the daemon's start and log how long it took: at debug
+/// level, or info when it took over a second (`RUST_LOG=rlord_daemon=debug`
+/// shows them all).
+pub fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let r = f();
+    let ms = t.elapsed().as_millis() as u64;
+    if ms > 1000 {
+        tracing::info!(step, ms, "start step slow");
+    } else {
+        tracing::debug!(step, ms, "start step");
+    }
+    r
+}
+
+/// The spool's events, kept on disk until they are applied: the spool is
+/// moved aside to `hooks.replaying.jsonl` (new hook events start a fresh
+/// spool meanwhile), and `spool_done` removes that once every event is
+/// applied. A daemon killed while replaying leaves it, and the next start
+/// replays it first (at least once, never lost).
 fn drain_spool() -> Result<Vec<Value>> {
     let path = spool_path();
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    let replaying = replaying_path();
+    if path.exists() {
+        // Never fatal: a spool rlord can't move or read is logged and left,
+        // so the daemon still starts (it is only replayed hook events).
+        let moved = if replaying.exists() {
+            // (A replay cut short: this spool's events go after it.)
+            use std::io::Write;
+            std::fs::read(&path).and_then(|more| {
+                let mut f = rlord_core::private::append(&replaying)?;
+                f.write_all(&more)?;
+                f.sync_all()?;
+                std::fs::remove_file(&path)
+            })
+        } else {
+            std::fs::rename(&path, &replaying)
+        };
+        if let Err(e) = moved {
+            tracing::warn!(error = %e, spool = %path.display(), "couldn't move the hook spool for replay; left as is");
+        }
+    }
+    let Ok(raw) = std::fs::read(&replaying) else {
         return Ok(vec![]);
     };
+    // (A torn write may hold bytes that aren't UTF-8: those lines are skipped.)
+    let content = String::from_utf8_lossy(&raw);
     let events: Vec<Value> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -1951,8 +2265,17 @@ fn drain_spool() -> Result<Vec<Value>> {
     if !events.is_empty() {
         tracing::info!(count = events.len(), "draining spooled hook events");
     }
-    std::fs::remove_file(&path).ok();
     Ok(events)
+}
+
+/// The spooled events being replayed (`drain_spool`).
+fn replaying_path() -> PathBuf {
+    spool_path().with_file_name("hooks.replaying.jsonl")
+}
+
+/// Every spooled event is applied: the replayed spool goes.
+fn spool_done() {
+    let _ = std::fs::remove_file(replaying_path());
 }
 
 /// A status that isn't stored but laid over rows after the query.
@@ -1985,6 +2308,8 @@ pub(crate) fn annotate_status(d: &Daemon, rows: &mut [Value], remote: bool) {
     }
     send::annotate(d, rows);
     stash::annotate(d, rows);
+    compact::annotate(d, rows);
+    moves::annotate_folders(rows);
     annotate_shown(d, rows);
 }
 
@@ -2110,6 +2435,11 @@ fn refuse_blocked(v: Value) -> Result<Value> {
         None => Ok(v),
     }
 }
+
+/// The gated tmux tests (`RLORD_TMUX_TESTS=1`) share the process-wide
+/// `RLORD_TMUX_SOCKET` and kill their scratch server: run them one at a time.
+#[cfg(test)]
+pub(crate) static TMUX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -2316,6 +2646,16 @@ mod tests {
             d.rpc("ui.pending", json!({})).unwrap(),
             json!({"cmd": "keys"})
         );
+    }
+
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(tmux::in_test_binary());
+        let name = tmux::socket_name();
+        assert_ne!(name, "rlord");
+        // What the tests spawn inherits it.
+        assert_eq!(std::env::var("RLORD_TMUX_SOCKET").ok(), Some(name));
     }
 
     /// A failed start shows as `error` (first in precedence) while it is
@@ -2890,6 +3230,9 @@ mod tests {
         // One session's details may read a small unread transcript.
         let one = call("session.get", json!({"ref": "01a"})).await.unwrap();
         assert_eq!(one["usage"]["turns"], 2, "{one}");
+        // Its folders, the current one first; not on the list's rows.
+        assert_eq!(one["folders"][0]["to"], Value::Null, "{one}");
+        assert!(row("01a").get("folders").is_none(), "{v}");
         server.abort();
     }
 
@@ -3138,6 +3481,116 @@ mod tests {
             send_hook_event_for_reply(&dir.path().join("absent.sock"), &json!({})),
             (HookSent::Unreachable, None)
         );
+    }
+
+    /// A test binary can't reach the user's daemon: its socket path is a
+    /// scratch one, and `client_call` refuses the real one outright.
+    #[test]
+    fn a_test_never_calls_the_users_daemon() {
+        let ours = rlord_core::paths::socket_path();
+        assert!(
+            !rlord_core::paths::is_real_path(&ours),
+            "{}",
+            ours.display()
+        );
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let real = std::path::Path::new(&home).join(".local/share/robot-overlord/run/daemon.sock");
+        let e = client_call(&real, "ping", json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("refused"), "{e}");
+    }
+
+    /// The overlord's `get_session` (`recovery: "if_gone"`) gets the ways
+    /// back also for a Claude session whose own folder is there but whose
+    /// conversation is filed under a folder that is gone (what a restart
+    /// refuses with `folder_gone`); none when nothing is gone.
+    #[test]
+    fn if_gone_covers_a_conversation_filed_under_a_gone_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(tmp.path()).unwrap();
+        let here_s = here.to_string_lossy().into_owned();
+        let gone = here.join("gone").to_string_lossy().into_owned();
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Config::default());
+        let id = format!("ifgone-{}", std::process::id());
+        d.db()
+            .insert_session(&rlord_core::db::NewSession {
+                id: "01ig",
+                name: "ig",
+                agent: "claude",
+                agent_session: Some(&id),
+                project_path: &here_s,
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        let ask = || {
+            d.rpc("session.get", json!({"ref": "01ig", "recovery": "if_gone"}))
+                .unwrap()
+        };
+        assert!(ask()["folder_recovery"].is_null(), "nothing gone");
+        // (The test binary's own scratch Claude folder: never the user's.)
+        let projects = rlord_core::agents::claude::projects_dir();
+        if let Some(h) = std::env::var_os("HOME") {
+            assert!(!projects.starts_with(std::path::Path::new(&h).join(".claude")));
+        }
+        let dir = projects.join(rlord_core::agents::claude::project_slug(&gone));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({"type": "user", "cwd": gone});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        let v = ask();
+        assert_eq!(v["folder_recovery"]["folder"], gone.as_str(), "{v}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A typed error crosses the socket with its data: the client gets a
+    /// `Coded` back (a plain error stays plain), and its message reads as
+    /// any daemon error does (what the CLI prints).
+    #[test]
+    fn a_typed_error_round_trips() {
+        let coded: anyhow::Error = rpc::Coded::new(
+            "s's folder /w/s is gone",
+            json!({"code": "folder_gone", "session": "01s"}),
+        )
+        .into();
+        let wire = |r: Response| {
+            let mut b = serde_json::to_vec(&r).unwrap();
+            b.push(b'\n');
+            b
+        };
+        let typed = wire(error_response(1, &coded));
+        let plain = wire(error_response(1, &anyhow::anyhow!("no")));
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |answer: Vec<u8>| {
+            let sock = dir.path().join("d.sock");
+            let _ = std::fs::remove_file(&sock);
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            let t = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (mut c, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&c).read_line(&mut line).unwrap();
+                c.write_all(&answer).unwrap();
+            });
+            let r = client_call(&sock, "session.restart", json!({"ref": "s"}));
+            t.join().unwrap();
+            r.unwrap_err()
+        };
+        let e = ask(typed);
+        let c = rpc::Coded::of(&e).expect("typed");
+        assert_eq!(c.code(), Some("folder_gone"));
+        assert_eq!(c.data["session"], "01s");
+        assert_eq!(e.to_string(), "daemon error: s's folder /w/s is gone");
+        let e = ask(plain);
+        assert!(rpc::Coded::of(&e).is_none());
+        assert_eq!(e.to_string(), "daemon error: no");
     }
 
     /// A session's own hook gets its background back; a hook from outside
@@ -3717,7 +4170,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ev.payload,
-            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook"})
+            json!({"from": "/r/a", "to": "/r/.worktrees/b", "by": "hook", "why": "moved"})
         );
         // Worked out from a row that has moved on since: not applied.
         let mut stale = to_b();

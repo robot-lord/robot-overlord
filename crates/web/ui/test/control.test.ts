@@ -19,7 +19,7 @@ const PHONE = "device:ab12cd34ef560789";
 
 const held = (holder: string, more: Partial<Control> = {}): Control => ({
   holder,
-  by: holder === "terminal" ? "terminal" : holder.startsWith("page:") ? "web" : "phone",
+  by: holder === "terminal" ? "terminal" : holder.startsWith("page:") ? "web" : "device",
   name: holder === "terminal" ? "laptop's terminal" : "Ann's iPhone",
   away: false,
   cols: 120,

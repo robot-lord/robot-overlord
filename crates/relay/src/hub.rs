@@ -43,6 +43,29 @@ pub const DEVICE_FRAMES: usize = 128;
 pub const LINK_FRAMES: usize = 64;
 /// Control messages queued to a peer that doesn't read before it is closed.
 const MAX_PENDING_TEXT: usize = 1024;
+/// What a mailbox message adds to its payload on the wire, at most (the
+/// lane, the sequence number, and toward a host the device's fingerprint).
+const MAILBOX_FRAME_OVERHEAD: usize = 64;
+
+/// Bytes of mailbox frames a connection may have queued and not yet
+/// written before it is closed as not reading ([`Outbox::frame`]). Live
+/// frames are not counted: their permits bound them already
+/// ([`DEVICE_FRAMES`], [`LINK_FRAMES`]). Mailbox frames hold no permit, but
+/// an honest peer has no more of them waiting than its queues hold: it
+/// acknowledges a message only once it has read it, and a queue holds at
+/// most `mailbox_messages` messages and `mailbox_bytes` bytes. A device has
+/// one queue toward it, a host one per device on its list (all delivered
+/// at once when it connects). Twice that, for messages that expired from
+/// a queue while still waiting to be written. With the default limits:
+/// about 266 KiB for a device, 4.2 MiB for a host.
+pub fn mailbox_cap(role: Role, limits: &Limits) -> usize {
+    let queue = limits.mailbox_bytes + limits.mailbox_messages * MAILBOX_FRAME_OVERHEAD;
+    let queues = match role {
+        Role::Host => limits.devices_per_host.max(1),
+        Role::Device | Role::Pair => 1,
+    };
+    2 * queues * queue
+}
 
 pub type RendezvousId = [u8; 16];
 
@@ -50,7 +73,8 @@ pub type RendezvousId = [u8; 16];
 pub enum Out {
     Text(String),
     /// A binary frame; a live frame holds one permit (the link's, or the
-    /// device connection's) until it is written.
+    /// device connection's) until it is written. One without (a mailbox
+    /// frame) counts toward the outbox's `mailbox` bytes until written.
     Frame(Vec<u8>, Option<OwnedSemaphorePermit>),
     Close(u16, &'static str),
 }
@@ -62,12 +86,17 @@ pub struct Outbox {
     tx: mpsc::UnboundedSender<Out>,
     pub permits: Arc<Semaphore>,
     pending: Arc<AtomicUsize>,
+    /// Bytes of mailbox frames queued and not yet written, and the most
+    /// allowed ([`mailbox_cap`], set when the peer is admitted).
+    mailbox: Arc<AtomicUsize>,
+    mailbox_cap: Arc<AtomicUsize>,
     kill: Arc<watch::Sender<bool>>,
 }
 
 pub struct OutboxEnds {
     pub rx: mpsc::UnboundedReceiver<Out>,
     pub pending: Arc<AtomicUsize>,
+    pub mailbox: Arc<AtomicUsize>,
     pub kill: watch::Receiver<bool>,
 }
 
@@ -76,20 +105,34 @@ impl Outbox {
         let (tx, rx) = mpsc::unbounded_channel();
         let (kill_tx, kill_rx) = watch::channel(false);
         let pending = Arc::new(AtomicUsize::new(0));
+        let mailbox = Arc::new(AtomicUsize::new(0));
         (
             Outbox {
                 id,
                 tx,
                 permits: Arc::new(Semaphore::new(DEVICE_FRAMES)),
                 pending: pending.clone(),
+                mailbox: mailbox.clone(),
+                // A device's until the peer is admitted (nothing is sent
+                // before).
+                mailbox_cap: Arc::new(AtomicUsize::new(mailbox_cap(
+                    Role::Device,
+                    &Limits::default(),
+                ))),
                 kill: Arc::new(kill_tx),
             },
             OutboxEnds {
                 rx,
                 pending,
+                mailbox,
                 kill: kill_rx,
             },
         )
+    }
+
+    /// The most mailbox bytes this connection may have waiting.
+    pub fn set_mailbox_cap(&self, cap: usize) {
+        self.mailbox_cap.store(cap, Ordering::Relaxed);
     }
 
     pub fn send(&self, m: &FromRelay) {
@@ -100,7 +143,18 @@ impl Outbox {
         let _ = self.tx.send(Out::Text(m.to_json()));
     }
 
+    /// Queue a binary frame. A mailbox frame (no permit) that would take
+    /// the bytes waiting past the cap closes the connection instead: the
+    /// peer isn't reading.
     pub fn frame(&self, b: Vec<u8>, permit: Option<OwnedSemaphorePermit>) {
+        if permit.is_none() {
+            let waiting = self.mailbox.fetch_add(b.len(), Ordering::Relaxed) + b.len();
+            if waiting > self.mailbox_cap.load(Ordering::Relaxed) {
+                self.mailbox.fetch_sub(b.len(), Ordering::Relaxed);
+                self.kill(close::TOO_SLOW, "not reading", None);
+                return;
+            }
+        }
         let _ = self.tx.send(Out::Frame(b, permit));
     }
 
@@ -205,11 +259,17 @@ impl Queue {
         }
     }
 
-    fn ack(&mut self, seq: u64) {
+    /// Drop the messages up to `seq`. False, changing nothing, for a `seq`
+    /// this queue never handed out: a peer acknowledges only what it read.
+    fn ack(&mut self, seq: u64) -> bool {
+        if seq > self.next_seq {
+            return false;
+        }
         while self.msgs.front().is_some_and(|m| m.seq <= seq) {
             let m = self.msgs.pop_front().unwrap();
             self.bytes -= m.payload.len();
         }
+        true
     }
 }
 
@@ -225,6 +285,17 @@ struct Inner {
     flags: HashSet<Pair>,
     to_device: HashMap<Pair, Queue>,
     to_host: HashMap<Pair, Queue>,
+    /// The last number each queue swept away empty handed out, so the same
+    /// pair's next queue goes on from it: both receivers drop what is at or
+    /// under their `(boot, seq)` watermark, so a queue's numbers must never
+    /// go back while the relay runs. A pair's number lives here or in its
+    /// queue, never both. Kept until the device leaves its host's
+    /// allow-list or the host is forgotten (`forget_device`,
+    /// `forget_host`): at most one entry per (host, allowed device,
+    /// direction) the registry lists, about 100 bytes each.
+    swept_to_device: HashMap<Pair, u64>,
+    swept_to_host: HashMap<Pair, u64>,
+    /// Unauthenticated connections, by network ([`unauth_key`]).
     unauth: HashMap<IpAddr, usize>,
     /// The last link id given. One counter for the whole relay, so a host
     /// that reconnects never sees an id its last connection used (a stale
@@ -304,6 +375,8 @@ impl Inner {
         self.flags.remove(&pair);
         self.to_device.remove(&pair);
         self.to_host.remove(&pair);
+        self.swept_to_device.remove(&pair);
+        self.swept_to_host.remove(&pair);
         if self.devices.get(device).is_some_and(|d| d.host == *host) {
             let d = self.devices.remove(device).unwrap();
             d.out
@@ -312,6 +385,57 @@ impl Inner {
                 self.unlink(host, l, device, LinkKind::Device, d.out.id);
             }
         }
+    }
+}
+
+impl Inner {
+    /// Forgets the queues and numbers of a host the registry no longer
+    /// has (removed, or expired unused).
+    fn forget_host(&mut self, host: &Fp) {
+        self.flags.retain(|(h, _)| h != host);
+        self.to_device.retain(|(h, _), _| h != host);
+        self.to_host.retain(|(h, _), _| h != host);
+        self.swept_to_device.retain(|(h, _), _| h != host);
+        self.swept_to_host.retain(|(h, _), _| h != host);
+    }
+}
+
+/// The queue for `pair` in `queues`, made (numbered on from the last one
+/// swept, in `swept`) if there is none.
+fn queue_for<'a>(
+    queues: &'a mut HashMap<Pair, Queue>,
+    swept: &mut HashMap<Pair, u64>,
+    pair: Pair,
+) -> &'a mut Queue {
+    queues.entry(pair).or_insert_with(|| Queue {
+        next_seq: swept.remove(&pair).unwrap_or(0),
+        ..Queue::default()
+    })
+}
+
+/// Drops the empty queues in `queues`, keeping each one's last number in
+/// `swept`.
+fn sweep_queues(queues: &mut HashMap<Pair, Queue>, swept: &mut HashMap<Pair, u64>) {
+    queues.retain(|pair, q| {
+        if !q.msgs.is_empty() {
+            return true;
+        }
+        swept.insert(*pair, q.next_seq);
+        false
+    });
+}
+
+/// An acknowledgement of `seq` for `pair`: false for one above the highest
+/// number handed out (its queue's, or the last swept queue's).
+fn ack_queue(
+    queues: &mut HashMap<Pair, Queue>,
+    swept: &HashMap<Pair, u64>,
+    pair: &Pair,
+    seq: u64,
+) -> bool {
+    match queues.get_mut(pair) {
+        Some(q) => q.ack(seq),
+        None => swept.get(pair).is_none_or(|&last| seq <= last),
     }
 }
 
@@ -396,9 +520,10 @@ impl Hub {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Counts an unauthenticated connection from `ip`; `None` over the
-    /// limit.
+    /// Counts an unauthenticated connection from `ip`'s network
+    /// ([`unauth_key`]); `None` over the limit.
     pub fn unauth_enter(self: &Arc<Self>, ip: IpAddr) -> Option<UnauthGuard> {
+        let ip = unauth_key(ip);
         let mut g = self.lock();
         let n = g.unauth.entry(ip).or_insert(0);
         if *n >= self.cfg.unauthenticated_per_address {
@@ -436,6 +561,7 @@ impl Hub {
     /// A close code when it can't be admitted.
     pub fn register(&self, p: &Peer) -> Result<(), u16> {
         let now = Instant::now();
+        p.out.set_mailbox_cap(mailbox_cap(p.role, &p.limits));
         let mut guard = self.lock();
         let g = &mut *guard;
         match p.role {
@@ -744,8 +870,10 @@ impl Hub {
                 let Some(device) = device.as_ref().and_then(fp_of) else {
                     return err(n, code::BAD);
                 };
-                if let Some(q) = self.lock().to_host.get_mut(&(p.fp, device)) {
-                    q.ack(seq);
+                let mut guard = self.lock();
+                let g = &mut *guard;
+                if !ack_queue(&mut g.to_host, &g.swept_to_host, &(p.fp, device), seq) {
+                    return err(n, code::BAD);
                 }
                 FromRelay::Ok { n }
             }
@@ -761,8 +889,10 @@ impl Hub {
                     device: None,
                 },
             ) => {
-                if let Some(q) = self.lock().to_device.get_mut(&(p.host, p.fp)) {
-                    q.ack(seq);
+                let mut guard = self.lock();
+                let g = &mut *guard;
+                if !ack_queue(&mut g.to_device, &g.swept_to_device, &(p.host, p.fp), seq) {
+                    return err(n, code::BAD);
                 }
                 FromRelay::Ok { n }
             }
@@ -836,13 +966,14 @@ impl Hub {
                             return Route::Reply(refused(code::BAD, Some(&device)));
                         }
                     }
-                    let mut g = self.lock();
+                    let mut guard = self.lock();
+                    let g = &mut *guard;
                     let pair = (p.fp, device);
-                    let seq =
-                        match enqueue(g.to_device.entry(pair).or_default(), &p.limits, &payload) {
-                            Ok(seq) => seq,
-                            Err(c) => return Route::Reply(refused(c, Some(&device))),
-                        };
+                    let q = queue_for(&mut g.to_device, &mut g.swept_to_device, pair);
+                    let seq = match enqueue(q, &p.limits, &payload) {
+                        Ok(seq) => seq,
+                        Err(c) => return Route::Reply(refused(c, Some(&device))),
+                    };
                     if let Some(d) = g.devices.get(&device).filter(|d| d.host == p.fp) {
                         d.out
                             .frame(ToDevice::Mailbox { seq, payload }.encode(), None);
@@ -891,7 +1022,8 @@ impl Hub {
                     if p.role == Role::Pair {
                         return Route::Reply(refused(code::BAD, None));
                     }
-                    let mut g = self.lock();
+                    let mut guard = self.lock();
+                    let g = &mut *guard;
                     // Still this host's device: one taken off its list is
                     // forgotten (under this lock) before its connection
                     // closes, and must not queue anything after that.
@@ -903,8 +1035,8 @@ impl Hub {
                         return Route::Reply(refused(code::UNKNOWN, None));
                     }
                     let pair = (p.host, p.fp);
-                    let seq = match enqueue(g.to_host.entry(pair).or_default(), &p.limits, &payload)
-                    {
+                    let q = queue_for(&mut g.to_host, &mut g.swept_to_host, pair);
+                    let seq = match enqueue(q, &p.limits, &payload) {
                         Ok(seq) => seq,
                         Err(c) => return Route::Reply(refused(c, None)),
                     };
@@ -947,8 +1079,8 @@ impl Hub {
             for q in g.to_device.values_mut().chain(g.to_host.values_mut()) {
                 q.expire(now);
             }
-            g.to_device.retain(|_, q| !q.msgs.is_empty());
-            g.to_host.retain(|_, q| !q.msgs.is_empty());
+            sweep_queues(&mut g.to_device, &mut g.swept_to_device);
+            sweep_queues(&mut g.to_host, &mut g.swept_to_host);
             g.hosts.keys().copied().collect()
         };
         for h in &hosts {
@@ -958,7 +1090,10 @@ impl Hub {
                 }
                 // Every admitted host has a record, so a missing one was
                 // removed (`rlord-relay host remove`).
-                Ok(None) => self.close_host(h, close::NOT_ALLOWED),
+                Ok(None) => {
+                    self.close_host(h, close::NOT_ALLOWED);
+                    self.forget_host(h);
+                }
                 _ => {}
             }
         }
@@ -981,9 +1116,16 @@ impl Hub {
             if !connected.contains(&fp) && now.saturating_sub(h.last_seen) > expiry.as_secs() {
                 tracing::info!(host = %short(&fp), "forgetting an unused host");
                 self.registry.remove_host(&fp)?;
+                self.forget_host(&fp);
             }
         }
         Ok(())
+    }
+
+    /// Forgets a host's mailbox queues and their numbers: the registry no
+    /// longer has it.
+    pub fn forget_host(&self, host: &Fp) {
+        self.lock().forget_host(host);
     }
 
     /// Closes a host's connection and its devices' and pairing devices':
@@ -1038,7 +1180,20 @@ fn enqueue(q: &mut Queue, limits: &Limits, payload: &[u8]) -> Result<u64, &'stat
     Ok(q.next_seq)
 }
 
-/// Releases one unauthenticated slot of an address.
+/// What the limit on unauthenticated connections counts by: an IPv4
+/// address as it is, an IPv6 address by its /64 (one subscriber's network
+/// holds 2^64 addresses, so counting exact ones limits nothing), and an
+/// IPv4-mapped IPv6 address as its IPv4 address.
+fn unauth_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(
+            u128::from(v6) & !u128::from(u64::MAX),
+        )),
+        v4 => v4,
+    }
+}
+
+/// Releases one unauthenticated slot of a network.
 pub struct UnauthGuard {
     hub: Arc<Hub>,
     ip: IpAddr,
@@ -1272,5 +1427,260 @@ mod tests {
             matches!(r, Route::Reply(FromRelay::Refused { ref code, .. }) if code == code::UNKNOWN)
         );
         assert!(hub.lock().to_host.is_empty());
+    }
+
+    /// IPv6 addresses count by their /64; IPv4 ones, and IPv4-mapped IPv6
+    /// ones, by the address.
+    #[test]
+    fn unauthenticated_connections_count_by_network() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(unauth_key(ip("203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(unauth_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
+        assert_eq!(
+            unauth_key(ip("2001:db8:1:2:aaaa:bbbb:cccc:dddd")),
+            ip("2001:db8:1:2::")
+        );
+        assert_ne!(
+            unauth_key(ip("2001:db8:1:2::1")),
+            unauth_key(ip("2001:db8:1:3::1"))
+        );
+
+        let (hub, _dir) = hub();
+        let hub = Arc::new(hub);
+        let limit = hub.cfg.unauthenticated_per_address;
+        // One /64, a new address each time: the limit holds.
+        let mut held: Vec<UnauthGuard> = (0..limit)
+            .map(|i| {
+                hub.unauth_enter(ip(&format!("2001:db8::{:x}", i + 1)))
+                    .unwrap()
+            })
+            .collect();
+        assert!(hub.unauth_enter(ip("2001:db8::ffff:1")).is_none());
+        // Another /64, and an IPv4 address, are counted apart.
+        assert!(hub.unauth_enter(ip("2001:db8:0:1::1")).is_some());
+        let v4: Vec<UnauthGuard> = (0..limit)
+            .map(|_| hub.unauth_enter(ip("198.51.100.1")).unwrap())
+            .collect();
+        assert!(hub.unauth_enter(ip("::ffff:198.51.100.1")).is_none());
+        // One leaves: room again, and the counts go when all have.
+        held.pop();
+        assert!(hub.unauth_enter(ip("2001:db8::abcd")).is_some());
+        drop(held);
+        drop(v4);
+        assert!(hub.lock().unauth.is_empty());
+    }
+
+    /// The host's mailbox frame to its device, as it sends it.
+    fn to_device(hub: &Hub, h: &Conn, device: Fp, payload: Vec<u8>) -> FromRelay {
+        match hub.binary(&h.peer, &FromHost::Mailbox { device, payload }.encode()) {
+            Route::Reply(r) => r,
+            _ => panic!("unexpected route"),
+        }
+    }
+
+    /// A device that acknowledges mailbox messages without reading them is
+    /// closed once what waits for it passes the cap; one that reads (its
+    /// writer takes each frame off) never is.
+    #[test]
+    fn a_device_that_doesnt_read_its_mailbox_is_closed() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let mut d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        let cap = mailbox_cap(Role::Device, &hub.cfg.limits);
+        assert!(cap >= 2 * hub.cfg.limits.mailbox_bytes, "{cap}");
+        let payload = vec![7u8; 16 * 1024];
+        let fits = cap / (payload.len() + 9);
+        // Reading: the writer takes each frame and its bytes off.
+        for i in 0..(3 * fits) as u64 {
+            let r = to_device(&hub, &h, dfp, payload.clone());
+            assert!(
+                matches!(r, FromRelay::Queued { seq, .. } if seq == i + 1),
+                "{r:?}"
+            );
+            let ack = ToRelay::Ack {
+                n: i,
+                seq: i + 1,
+                device: None,
+            };
+            assert_eq!(hub.control(&d.peer, ack), FromRelay::Ok { n: i });
+            while let Ok(o) = d.ends.rx.try_recv() {
+                if let Out::Frame(b, None) = o {
+                    d.ends.mailbox.fetch_sub(b.len(), Ordering::Relaxed);
+                }
+            }
+        }
+        assert!(!d.killed());
+        // Not reading, but acknowledging what it never read.
+        for sent in (3 * fits as u64 + 1..).take(fits) {
+            to_device(&hub, &h, dfp, payload.clone());
+            let ack = ToRelay::Ack {
+                n: sent,
+                seq: sent,
+                device: None,
+            };
+            hub.control(&d.peer, ack);
+        }
+        assert!(!d.killed(), "within the cap");
+        to_device(&hub, &h, dfp, payload.clone());
+        assert!(d.killed());
+        assert!(d.ends.mailbox.load(Ordering::Relaxed) <= cap);
+        // The host is unaffected.
+        assert!(!h.killed());
+    }
+
+    /// The cap scales with the queues a peer may be sent: a host's covers
+    /// every device's queue delivered at once.
+    #[test]
+    fn a_hosts_cap_covers_every_devices_queue() {
+        let l = Limits::default();
+        let one = mailbox_cap(Role::Device, &l);
+        assert_eq!(mailbox_cap(Role::Host, &l), l.devices_per_host * one);
+        assert!(one > l.mailbox_bytes + l.mailbox_messages * MAILBOX_FRAME_OVERHEAD);
+        assert!(mailbox_cap(Role::Host, &l) < 8 * 1024 * 1024);
+    }
+
+    /// An acknowledgement of a message the queue never handed out is
+    /// refused (`bad`) and deletes nothing, from a device and from a host.
+    #[test]
+    fn an_ack_ahead_of_the_queue_is_refused() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        // Host to device: seq 1 handed out.
+        to_device(&hub, &h, dfp, b"m".to_vec());
+        let ahead = ToRelay::Ack {
+            n: 1,
+            seq: 2,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(1, code::BAD));
+        assert_eq!(hub.lock().to_device[&(hfp, dfp)].msgs.len(), 1);
+        let ok = ToRelay::Ack {
+            n: 2,
+            seq: 1,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ok), FromRelay::Ok { n: 2 });
+        assert!(hub.lock().to_device[&(hfp, dfp)].msgs.is_empty());
+        // Device to host.
+        hub.binary(&d.peer, &FromDevice::Mailbox(b"q".to_vec()).encode());
+        let dev = Some(B64(dfp.to_vec()));
+        let ahead = ToRelay::Ack {
+            n: 3,
+            seq: 9,
+            device: dev.clone(),
+        };
+        assert_eq!(hub.control(&h.peer, ahead), err(3, code::BAD));
+        assert_eq!(hub.lock().to_host[&(hfp, dfp)].msgs.len(), 1);
+        let ok = ToRelay::Ack {
+            n: 4,
+            seq: 1,
+            device: dev,
+        };
+        assert_eq!(hub.control(&h.peer, ok), FromRelay::Ok { n: 4 });
+        assert!(hub.lock().to_host[&(hfp, dfp)].msgs.is_empty());
+    }
+
+    /// A queue's numbers never go back while the relay runs: both
+    /// receivers keep a `(boot, seq)` watermark and drop what is at or
+    /// under it, so a queue numbered from 1 again after a sweep emptied it
+    /// would lose its next messages. Both directions.
+    #[test]
+    fn a_swept_queue_keeps_its_numbers() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        // (A record, so the sweep keeps the host.)
+        hub.registry.add_host(&hfp, "a").unwrap();
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        let queued = |r: FromRelay| match r {
+            FromRelay::Queued { seq, .. } => seq,
+            r => panic!("{r:?}"),
+        };
+        let from_device = || match hub.binary(&d.peer, &FromDevice::Mailbox(b"q".to_vec()).encode())
+        {
+            Route::Reply(r) => queued(r),
+            _ => panic!("unexpected route"),
+        };
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 1);
+        assert_eq!(from_device(), 1);
+        let to_d = ToRelay::Ack {
+            n: 1,
+            seq: 1,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, to_d), FromRelay::Ok { n: 1 });
+        let to_h = ToRelay::Ack {
+            n: 2,
+            seq: 1,
+            device: Some(B64(dfp.to_vec())),
+        };
+        assert_eq!(hub.control(&h.peer, to_h), FromRelay::Ok { n: 2 });
+        // Emptied, then swept.
+        hub.sweep();
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 2);
+        assert_eq!(from_device(), 2);
+        // An ack above the highest number handed out is still refused.
+        let ahead = ToRelay::Ack {
+            n: 3,
+            seq: 3,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(3, code::BAD));
+        // Swept again: an ack above the last number is refused too, one at
+        // or under it is not.
+        for (n, seq) in [(4, 2), (5, 2)] {
+            let ack = if n == 4 {
+                ToRelay::Ack {
+                    n,
+                    seq,
+                    device: None,
+                }
+            } else {
+                ToRelay::Ack {
+                    n,
+                    seq,
+                    device: Some(B64(dfp.to_vec())),
+                }
+            };
+            let peer = if n == 4 { &d.peer } else { &h.peer };
+            assert_eq!(hub.control(peer, ack), FromRelay::Ok { n });
+        }
+        hub.sweep();
+        assert!(hub.lock().to_device.is_empty() && hub.lock().to_host.is_empty());
+        let ahead = ToRelay::Ack {
+            n: 6,
+            seq: 3,
+            device: None,
+        };
+        assert_eq!(hub.control(&d.peer, ahead), err(6, code::BAD));
+        // The numbers go when the device leaves the allow-list (and when
+        // the host is forgotten): what is kept is bounded by the lists.
+        assert_eq!(hub.lock().swept_to_device.len(), 1);
+        hub.control(
+            &h.peer,
+            ToRelay::Devices {
+                n: 7,
+                allow: vec![],
+            },
+        );
+        let g = hub.lock();
+        assert!(g.swept_to_device.is_empty() && g.swept_to_host.is_empty());
+        drop(g);
+        let mut g = hub.lock();
+        g.swept_to_host.insert((hfp, dfp), 9);
+        g.forget_host(&hfp);
+        assert!(g.swept_to_host.is_empty());
     }
 }

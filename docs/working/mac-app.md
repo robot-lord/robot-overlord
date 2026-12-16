@@ -1,9 +1,13 @@
 # The Mac app
 
-**Status:** planned
+**Status:** in progress
 
-A macOS app around the desktop web page. Plan only: nothing here is
-built. Read with `docs/working/web-desktop.md` (the desktop page, rounds
+A macOS app around the desktop web page. Rounds A (local mode), B
+(native integration, trimmed to the user's calls), C (the desktop page
+over the relay) and D (remote mode in the app) are built, and round
+E's signing slice (call 15) came forward; see
+"Progress" at the end, which also records where the build departs
+from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
 phone app) and "Web UI", "Remote access" and "The phone app" in
 `docs/architecture.md`.
@@ -569,9 +573,9 @@ contract goes in "The phone app" in `docs/architecture.md` when built
   Connect API key, `MACOS_NOTARY_KEY_P8`, `MACOS_NOTARY_KEY_ID`,
   `MACOS_NOTARY_ISSUER`. A publishing run without them fails; a dry run
   skips notarizing with a warning, as signing does today.
-- If remote mode's enclave keys need a provisioning profile (risk 2),
-  CI also needs the Developer ID profile (`MACOS_APP_PROFILE`), embedded
-  before signing.
+- Remote mode's enclave keys need a provisioning profile (risk 2, call
+  15), so CI also needs the Developer ID profile (`MACOS_APP_PROFILE`),
+  embedded before signing, with the same `keychain-access-groups`.
 - CI's macOS job needs full Xcode with the macOS SDK the app targets;
   the runner image's Xcode version becomes something the release
   depends on (`xtask/src/tools.rs` records the minimum, the job fails
@@ -736,7 +740,9 @@ mode; `pane.open`'s `history` and the pane limit.
 Accept: `app test-mac` remote and local; two Macs by hand (pair,
 work, sleep, wake, unpair, view-only, revoke from the host).
 
-**Round E: distribution.** Medium; all xtask and CI. Hardened-runtime
+**Round E: distribution.** Medium; all xtask and CI. (Development
+signing with the team and the keychain group came forward: call 15.)
+Hardened-runtime and Developer ID
 signing, the `.dmg`, notarizing, the asset and `SHA256SUMS`, the cask,
 `rlord app install` and `rlord update`, `release.yml`'s job, the
 update notices in the page.
@@ -769,6 +775,15 @@ sooner.
    fallback is software keys sealed under a keychain item, which is
    weaker than the phone and a decision for the user. Proven in a spike
    at the start of round D, before the pairing screen is built.
+   *Result (round D):* an ad hoc build gets `errSecMissingEntitlement`
+   (-34018) for a permanent enclave key, with or without the data
+   protection keychain. CryptoKit's `SecureEnclave.P256` keys work with
+   no entitlement: the private key never leaves the enclave, and the app
+   keeps its handle (`dataRepresentation`) in a 0600 file. Weaker than
+   the phone's keychain item: another process of the same user can use
+   the handle on this Mac (not copy the key off it). Built that way
+   first; then the user's call 15: sign the app with the team and keep
+   the keys in the keychain access group, as the phone does.
 3. **Loopback loads under App Transport Security.** The plan relies on
    `NSAllowsLocalNetworking` alone covering `http://127.0.0.1` and its
    `ws://`. If WebKit wants more, the carve-out's wording changes; it
@@ -854,3 +869,681 @@ sooner.
 11. Name "rlord", bundle id `com.robot-lord.rlord.mac`: yes.
 
 Guiding principle (user): same UI as the web app wherever possible; it simplifies development, and the goal is easy first-class access to rlord.
+
+## User's calls (2026-12-10)
+
+12. Links in the app's page open in the user's default browser
+    (`NSWorkspace.open`): http and https only, the page's `isWebLink`
+    rule. Navigation inside the web view stays locked to the loopback
+    page. Built (`apps/macos/rlord/Links.swift`, `LocalPage.swift`): a
+    `window.open` (the terminal's links), a `target="_blank"` link and a
+    plain link click go to the browser; a script moving the page
+    (`location.href`) is refused and goes nowhere; any other scheme is
+    dropped. WebKit drops a `window.open` the content rules block before
+    asking the app, so the rules gain one exemption: `popup` loads reach
+    the UI delegate, which makes no window. A script's `window.open`
+    without the user's gesture still opens nothing (WebKit's popup
+    blocker). Tested (`LinkTests`, `LivePageTests`).
+13. Automation Mode for the UI tests: the user enables it
+    (`sudo automationmodetool enable-automationmode-without-authentication`)
+    themselves. Done; the UI tests run (Progress, round A).
+14. A global hotkey after all, with no new UI. `[mac] hotkey` in rlord's
+    config, default `ctrl+opt+o`; `hotkey = ""` turns it off (the one
+    spelling, in the config template). It brings the app's window forward,
+    showing it if it was closed; nothing else (no hide when in front). A
+    Carbon hot key (`RegisterEventHotKey`): no Accessibility permission. A
+    value the app can't use is logged and leaves no hotkey, never a crash.
+    Built (`apps/macos/rlord/Hotkey.swift`, below).
+15. Sign the Mac app properly now, not ad hoc, so its device keys live as
+    the phone's do: Secure Enclave keys with their references in the data
+    protection keychain under the app's keychain access group, no handle
+    files. Round E's signing slice comes forward (development signing
+    with the team's profile); notarization, Developer ID distribution,
+    the icon and the cask stay in round E. No fallback: an unsigned build
+    fails clearly with how to fix it. Paired test state is discarded (no
+    migration). Built: "Signing slice" in Progress.
+16. A computer that unpairs or revokes this Mac from its side (the
+    engine's `unpaired` or `revoked`) is not dropped: it stays listed,
+    marked unpaired across launches, and the window shows one plain
+    line ("<name> no longer accepts this Mac.") with "Pair again" (a
+    pairing by code under its name; once paired it replaces the old
+    entry and its keys) and "Remove" (files, keys and data store, as
+    Unpair). The Server menu marks it. The user's own Unpair still
+    removes it after the confirm. Reverses the auto-drop of the review
+    fixes. Built: "The user's calls 16 and 17" in Progress.
+17. View-only devices get greyed-out controls, not hidden ones: on the
+    Mac's remote page and the phone's, the overlord box, "+ New session"
+    and the code-folder form stay visible, disabled, with "View only".
+    Reverts the hiding of the review fixes; the host's refusals stay.
+    Built: below.
+18. Paired devices can expire, set at pairing time on the host only:
+    Never (the default), 7 days, 1 month or 1 year in the Devices
+    screens, any duration with `rlord relay pair --expires`. No extend
+    action: pair again. Past it the host refuses the device as a revoke
+    does (on connect and while connected); the Devices lists show it as
+    expired (removable) and when the others expire. The device gets the
+    revoke's signal: the Mac its unpaired screen, the phone its own.
+    Never an MCP tool or a remote op. Built: "The user's call 18" in
+    Progress.
+
+## User's calls (2026-12-11)
+
+19. Replacing call 18's declined item: devices say their pairing
+    expired, the cheap way. The device learns its `expires_at` while
+    connected (the hello) and keeps it; a revoke at or after it reads as
+    expired: the Mac "<name>: this Mac's pairing expired." (Pair again,
+    Remove), the phone "This device's pairing with <name> expired." No
+    push from the host before the drop. Built: "The user's call 19" in
+    Progress.
+
+## Progress
+
+### Round A: local mode (branch `feat/mac-app`, from `feat/web-ui-6`)
+
+Built:
+
+- `apps/macos`: an AppKit app (`main.swift`, `Window.swift`,
+  `MainMenu.swift`), bundle id `com.robot-lord.rlord.mac`, macOS 15,
+  arm64, signed ad hoc, not sandboxed. `Target.swift` holds the window's
+  target (`.local` only) and the `TargetMode` a target gives the window;
+  the server picker adds remote targets beside it.
+- Local mode: `Rlord.swift` finds `rlord` (`RLORD_BIN` alone if set, else
+  the user's choice, the usual places, the login shell's `command -v`)
+  and runs it; `LocalMode.swift` runs `rlord web url --json` and shows the
+  page or a screen (no rlord, no plugin with its install button,
+  installing, failed with `rlord web status`); `LocalPage.swift` (the one
+  file with loopback URLs) accepts only `http://127.0.0.1:<port>/#t=<64
+  hex>` (and `[::1]`), compiles the content rules for that origin's `http`
+  and `ws` (and popups, call 12), allows main-frame navigations to its `/` only, and registers
+  `rlordShell` only (never `rlord`), from its own main frame only.
+- `apps/shared/Page.swift`: the bundled page's serving (`PageAssets`,
+  `PageSchemeHandler`, the policy, the rules, `sameDocument`), moved out
+  of `apps/ios/rlord/WebView.swift`; both projects add the folder.
+- `rlord web url --json`: `{url, port, version}`, or `{error, installed}`
+  and exit 1.
+- The page (`desktop/shell.ts`): `findShell` and `Reauth`; it asks the
+  shell (`{"type":"reauth"}`) at once on `unauthorized` (or no token) and
+  after 5 s of a closed control socket, once per episode.
+- Rules: the CLAUDE.md bullet as proposed (pointing here until "The Mac
+  app" exists in docs/architecture.md); check-deps 10 to 12 with unit
+  tests and a check of the tree as it is; `web_app.rs`'s local-page check
+  allows `messageHandlers` only as `rlordShell`.
+- `cargo xtask app mac [--demo]`, `cargo xtask app test-mac [--unit |
+  --ui] [--only CLASS/TEST]` (`xtask/src/app_mac.rs`).
+
+Acceptance:
+
+- The page loads and works: live XCTests against the scratch demo load
+  it in the app's window, open a session's pane and type into it with
+  real key events (the text reaches the agent's tmux pane).
+- No rlord, no plugin: their screens (live XCTests, the second with a
+  stand-in rlord). The install button isn't exercised (it downloads).
+- A stopped plugin and a rotated token come back with no step from the
+  user (live XCTests: `rlord web stop`, `rlord web new-token`).
+- Swift policy tests (URL form, navigation, frame origin, content rules,
+  messages, engine messages refused, the kept keys) and check-deps pass;
+  `app test-ios` passes after the move.
+- Risk 3 is retired: `NSAllowsLocalNetworking` alone lets the web view
+  load the page and its websockets from 127.0.0.1; the content rules
+  block another port, `localhost` and https (checked from inside the page).
+
+Where the build departs from the plan:
+
+- AppKit's life cycle, not SwiftUI's `App`: SwiftUI adds menus and key
+  equivalents of its own; the app owns its menu outright (call 7).
+  SwiftUI draws only the shell's own screens.
+- The menu is the app menu, Edit and Window only (call 7): no View,
+  Session or Help menu, no "Reload page", no Settings item yet. Cmd-W is
+  Window, Close (call 4); the window hides, the app stays until Cmd-Q, the
+  Dock icon brings it back. The plan's "Cmd-W leaves it open" test is now
+  "Cmd-W closes it". The kept keys: Cmd-Q, H, Option-Cmd-H, Z, Shift-Cmd-Z,
+  X, C, V, A, W, M, Ctrl-Cmd-F (a unit test lists them).
+- `apps/shared` holds the page serving only. `Keys.swift`, the bridge's
+  message table and the engine start move in round D, with the engine's
+  macOS slice: they need the UniFFI bindings the Mac app doesn't link yet.
+- `reauth` and a minimal `desktop/shell.ts` landed in round A, not B: the
+  token and plugin acceptance needs them. The rest of the shell bridge is
+  still round B's.
+- Each load the shell starts makes a new web view (same data store): a
+  new token only in the fragment would be a same-document change the page
+  never reads. A page that asks more than three times a minute gets the
+  failure screen instead of another reload.
+- Check 10 also skips SwiftPM manifests (`Package.swift`: Dictation's
+  names its source repository) and scans comments. Check 12 can't look for
+  `LocalPage.swift` in the iOS project's file list (its folders are
+  synchronized): it fails if the project names `LocalPage` or `macos`, or
+  if `LocalPage.swift` exists anywhere but `apps/macos/rlord/`.
+- UI tests: XCUITest on macOS needs Automation Mode without a password
+  (call 13, done on this Mac); `test-mac` skips `rlordUITests` when
+  `automationmodetool` says it would ask, unless `--ui` is given. Xcode
+  signs the macOS UI test runner into the App Sandbox (it may write only
+  its own container), so it couldn't drive the demo through the control
+  folder: `test-mac` builds first (`build-for-testing`), re-signs
+  `rlordUITests-Runner.app` ad hoc without the sandbox, then runs
+  (`test-without-building`). All six `LocalModeUITests` pass. The same
+  flows also run as live XCTests hosted in the app
+  (`rlordTests/LiveLocalModeTests.swift`, `LivePageTests.swift`).
+
+Owed (round A's, carried into round B below):
+
+- The app icon (macOS sizes); it shows the generic one.
+- The daemon's `PATH` from a Finder-launched app: done in round B
+  (`LoginEnv`).
+- A settings window and "Reload page": dropped in round B (call 7).
+
+### Round B: native integration (branch `feat/mac-app`)
+
+Built:
+
+- The bridge, page side (`desktop/shell.ts`): `settings` and `notify.ask`
+  answered through the handler's promise (`WKScriptMessageHandlerWithReply`;
+  the shell answers `{platform: "macos", keys: "all", notify}`), `badge`,
+  `notify {id, title, body, route}`, `copy {text}`, and `reauth` as
+  before. Shell to page: a `rlordshell` event on window, `{type: "open",
+  route}`. Shell side: `apps/macos/rlord/Bridge.swift` (the message table
+  with bounds, `Native`, `AppNative`), wired in `LocalPage.swift`.
+- Dock badge: `Alerts.waiting`'s count, sent when it changes while
+  connected (`Badge`); after 5 s without a connection the page sends 0
+  (no number rather than a stale one); the shell clears it when the page
+  goes (a screen, quit).
+- Notifications: with a shell, `NotifyRule` posts to the shell, which uses
+  `UNUserNotificationCenter` (one per session id, a newer one replaces;
+  shown even with the app in front). Permission is asked on the user's
+  click on the page's existing switch (`notify.ask`), and the page shows
+  "macOS blocks them" when denied. A click brings the window forward and
+  the page opens the route.
+- Keys: with a shell the page hides "keys to the agent" (button and
+  switcher command) and says which keys the app keeps (`APP_KEPT_LINE` in
+  `calls.ts`, kept in step with `MainMenu.swift` by hand: both comment the
+  other).
+- The agent's copy (OSC 52) goes through the shell's `copy`: WebKit's
+  clipboard wants a gesture, which pane output never is.
+- Window state: the frame was already autosaved (round A). The page in the
+  app keeps its last session (`rlord.app.place` in its own storage) and
+  opens there when loaded on the list, so a relaunch or a fresh link (a
+  rotated token) comes back to it. Page side, not the shell's: the shell
+  never learns routes.
+- `LoginEnv` (`Rlord.swift`): the app runs `rlord` with the user's login
+  shell's environment (`$SHELL -l -c`, `env -0` after a marker, once per
+  launch) over its own, minus `PWD`, `OLDPWD`, `SHLVL`, `_`. A daemon
+  that `rlord web url` starts from a Finder-launched app then has the
+  user's `PATH` (and the rest), as from a terminal. Off under
+  `RLORD_NO_LOGIN_SHELL=1`; a failing shell leaves the app's environment.
+  `-l` only, not `-i`, as rlord's own login-shell look-ups.
+
+- The global hotkey (call 14): `[mac] hotkey` (`MacConfig`), which the app
+  learns from `rlord web url --json` (`hotkey`: the string, or null when
+  the config doesn't load; the app then uses the default). The app reads
+  no config file. A change takes effect at the next look-up (a fresh link,
+  "Try again") or relaunch. Spelling: modifiers and one key joined by `+`,
+  any case (`ctrl`/`control`, `opt`/`option`/`alt`, `cmd`/`command`,
+  `shift`; a letter, digit, `f1`-`f20`, `space`), at least one of ctrl, opt
+  or cmd; keys are physical ANSI positions. The hot key is held only while
+  the window doesn't have the keyboard (another app in front, or the
+  window closed): in the window the key reaches the page and the terminal.
+  Key conflicts, for the record: while another app is in front,
+  `ctrl+opt+o` is rlord's, not that app's (Emacs's C-M-o, `split-line`,
+  is lost there, though not in rlord's own panes); `ctrl+opt` is
+  VoiceOver's modifier (VO-O is unbound by default, so VoiceOver keeps
+  working, but a VoiceOver user may want another key). If another app has
+  registered the same key first, registering fails and is logged.
+
+Skipped, with why (the user's call 7: no app-specific UI):
+
+- The app's settings window, "Reload page", the View, Session and Help
+  menus, and the menu bar item (`NSStatusItem`).
+- The engine's own `notify` being dropped while the page runs: remote mode
+  only (round D).
+
+Acceptance:
+
+- Hotkey: `HotkeyParseTests` (spellings, off, bad values say why);
+  `GlobalHotkeyTests` registers a key, hears a Carbon press event, and
+  lets go when disarmed, off or bad; `testThePageCarriesTheHotkey`; Rust:
+  the template's default, `""`, `url_answer`'s `hotkey`. UI test: with the
+  window closed and Finder in front, `ctrl+opt+o` brings it back.
+- Kept keys: `MainMenuTests` (unchanged list). Given keys: a live XCTest
+  sends Cmd-K, Cmd-T, Cmd-N, Cmd-1, Cmd-[, Ctrl-W, Ctrl-Tab, Option-D,
+  Option-O and Shift-Cmd-K through `NSApp.sendEvent` (the menu first, as a
+  typed key) and the page receives each with its code and modifiers.
+- `web e2e` with a fake shell (`shell.spec.ts`): the badge follows what
+  needs you, notifications go to the shell when away with the route,
+  the shell's click opens the session, denied says where to allow, no
+  Keyboard Lock, the window opens where it was (a browser tab doesn't).
+- Swift: the message table and bounds, the badge label, the permission
+  mapping, routes; live: the bridge's answers and what it drives (a fake
+  `Native`), a click's route reaching the page; `LoginEnv` against a
+  stand-in login shell.
+
+Gates run: fmt, clippy, `cargo test --workspace` with tmux tests (two
+timing tests, `engine` and `remote_pane`'s flood, failed under load and
+pass alone; no Rust changed), check-deps, `web check`, `web e2e` (44),
+`app test-ios` (its pairing UI test stalled once and passes alone), and
+`app test-mac --ui`: its 40 unit and live tests and all six
+`LocalModeUITests`. (XCUITest can't bring an app forward while the screen
+is locked: "Failed to activate application… Running Background".)
+
+By hand (not done by an agent; they need a real rlord and the OS's
+prompts):
+
+- A real notification while another app is in front, and its click;
+  the first-time permission prompt; "denied" after turning it off in
+  System Settings.
+- The Dock badge counting up and down with real sessions.
+- Typing Cmd-T, Cmd-K, Ctrl-W, Option-D in a real pane; Option characters.
+- Quit and relaunch: the window's place and the session.
+- A Finder-launched app with no daemon running: sessions it starts find
+  their agents (`LoginEnv`).
+
+Owed:
+
+- The app icon (macOS sizes).
+- `APP_KEPT_LINE` and `MainMenu`'s keys are two lists in two languages; a
+  test across them would need the page's bundle in the Swift tests.
+
+### Round C: the desktop page over the relay (branch `feat/mac-app`)
+
+Built:
+
+- Remote API 4 (`web::API`; the engine's `API_MIN..=API_MAX` is 3..=4;
+  `remote_api.json` regenerated). Newly remote: `keys.list`,
+  `term.theme`, `session.details`, `tag.order`, `tag.rename`,
+  `overlord.ask`, `form.setup`, `overlord.setup_request` (call 3), each
+  tested from a device in `web_api.rs`. Look-ups among them are
+  idempotent and in the engine's `outbox::is_lookup`. Local-only now:
+  `device.*` alone (`device.leave` unchanged). A view-only device is
+  refused `overlord.ask` (`not_allowed`), as its keys are.
+- Surface naming: device surfaces are `"device"` everywhere (`"on"`,
+  `ui.state.device`, `by` in control), `overlord.md` and `mcp.rs` say "a
+  paired device". `proto.ts` still accepts `"phone"` in `by` from an
+  older host.
+- Page: `desktop/App.tsx` (the tree and wiring) split from `main.tsx`;
+  `macApp.tsx` (RemoteTransport, RemotePaneLink, `MAC_REMOTE_CAPS`),
+  `desktop/Connect.tsx` (starting, no bridge, too old, pairing: scan,
+  name, code). `Caps` gains `details`, `groups`, `theme`, `history`;
+  the phone's caps are unchanged. Views take a `LinkFor`, so neither
+  app bundle has the pane websocket. `term.ts`'s `fitSize` restores its
+  style through CSSOM (the app policy refused the attribute; this was
+  latent on the phone too).
+- xtask: `web build --mac`, `web check-app --mac` (the phone page's
+  rules on `dist-mac`), `app dev --mac`, and `app test-e2e` runs the
+  phone page, the Mac page's ops in Node (`test/app-e2e/mac.test.ts`)
+  and the Mac page in headless Chromium (`test/mac-e2e/remote.spec.ts`,
+  `playwright.mac.config.ts`: pair, keys, theme, details, a group
+  rename, the overlord's pane typed into, no CSP refusal other than
+  xterm.js's own `<style>`). CI builds `--mac`; the Playwright cache
+  moved before `app test-e2e`.
+
+Deviations:
+
+- No device kind at pairing: the surface is called "device" whatever it
+  is, and the device's name tells them apart. Nothing in the overlord's
+  behaviour needed the kind.
+- Pairing in the page uses the shell's `scan`; the paste flow and the
+  shell side are round D.
+- `pane.open`'s `history` and the pane limit stay in round D: the remote
+  desktop page has no scrollback history; a wheel scroll goes to tmux's
+  copy mode.
+
+Gates run: fmt, clippy, `cargo test --workspace` with tmux tests (1427;
+`hostile.rs`'s replayed-message test timed out once under load and
+passes alone), check-deps, `web check`, `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 6, Mac ops 4,
+Mac page in Chromium 4), `app test-ios` (its screenshot tests skip
+without a shots folder), `app test-mac`: 46 unit and live tests pass;
+its XCUITest failed to activate the app with the screen locked
+("Running Background"), so the UI tests are still to run.
+
+Owed:
+
+- `app test-mac --ui` with the screen unlocked.
+- `connWords` still says "phone" in a few lines ("no longer knows this
+  phone"); the Mac page shows them.
+- The phone app against an `api` 4 host is covered by `app test-e2e`
+  and `app test-ios`; not by hand on a device.
+
+### Round D: remote mode in the app (branch `feat/mac-app`)
+
+Built:
+
+- The engine's macOS slice: `cargo xtask app core-mac` (an
+  `aarch64-apple-darwin` static library in
+  `apps/macos/Frameworks/RlordCore.xcframework`, macOS 15), the UniFFI
+  Swift bindings copied to `apps/macos/Generated/Swift`, the remote page
+  (`web build --mac`) to `apps/macos/Generated/page` (a bundle
+  resource). `app mac` and `app test-mac` make all three first
+  (`app::prepare_mac`); none is committed.
+- Keys (`MacKeys.swift`): CryptoKit Secure Enclave signing keys and a
+  vault (an enclave key-agreement key; each seal is an ephemeral P-256
+  ECDH, HKDF-SHA256, AES-GCM), their handles in the remote's `keys/`
+  (since replaced: signing slice below).
+  Software keys only where there is no enclave, and a release build
+  refuses remote mode there.
+- Remote mode (`RemoteMode.swift`, `RemotePage.swift`): one engine, one
+  bundled page and one folder per paired computer
+  (`<app data>/remotes/<id>/`; app data is Application Support's
+  `com.robot-lord.rlord.mac`, or `RLORD_MAC_DATA` in debug builds). The
+  page is the phone's policy: `rlord-app://page/`, `connect-src 'none'`,
+  content rules (plus the `popup` exemption of call 12), first load and
+  same-document only, links to the browser. `rlord` carries the engine
+  bridge, `rlordShell` the badge, notifications and clipboard (shared
+  with local mode, `serveShell`). The shell serves `pair_code`,
+  `settings`, `paste` and `copy` and drops the phone's camera,
+  dictation and haptics. `lifecycle(true)` from start to quit, the
+  network from `NWPathMonitor`.
+- Pairing by paste: the page's pairing screen is a "Pairing code" field;
+  `pair_code` scans it with this Mac's name (`Host.current()`) as the
+  default device name. `rlord-device bridge` serves `pair_code` too.
+- The Server menu (`Servers.swift`, no key equivalents): This Mac, each
+  paired computer by its host's name, "Pair with Another Computer…",
+  "Unpair <name>…" (after an alert). The window's subtitle names the
+  server. Every paired computer's engine runs while the app does; this
+  Mac's starts when first shown. The Dock's badge sums every server's;
+  a notification carries its server and its click goes back there.
+  `servers.json` keeps the list and the choice. A pairing left before
+  it finishes is dropped when the user picks another server in the menu
+  (a notification's click keeps it); a computer is dropped only when the
+  user unpairs or removes it (one the host unpaired or revoked stays,
+  marked: call 16). The
+  "no rlord" screen also offers "Pair with another computer…".
+- `pane.open` takes `history` (lines): the answer carries the pane's
+  inline history (newest whole lines within 128 KiB), and the view
+  client leaves the mouse to the page. The Mac page asks for it
+  (`MAC_REMOTE_CAPS.history`). Three panes per device (was two): the
+  desktop page shows two, and a switch opens the next before the old
+  one's close lands. Additive within API 4 (no bump; vectors
+  unaffected).
+- The user's review of round C (2026-12-10): the "This page" block is
+  the notifications switch alone inside the app; the "isn't running"
+  note centres left of the details panel; pairing offers this Mac's
+  name; connection and pairing messages say "this device" (page and
+  engine).
+- Tests: `RemoteTests` (the shell's message table, `conn`, the remote
+  page's rules, the server list, the Server menu has no keys, enclave
+  and software keys), `LiveRemoteTests` (in-process against the
+  loopback host: pair by paste, the name, the list, typing into the
+  overlord, a relay restart, unpair), `RemoteModeUITests` (Server menu,
+  paste, the name, switching, unpair, with the real window's
+  screenshots `mac-app-*.png`). `test-mac` starts the loopback host
+  beside the demo; `app mac --demo` does too and prints a code to paste.
+
+Deviations:
+
+- No device kind at pairing (as round C): nothing needs it.
+- Keys were CryptoKit enclave keys with file handles, not keychain items
+  (risk 2's result); replaced by keychain items in the signing slice
+  (call 15).
+- The menu is "Server", not "Connect to"; no mode chooser beyond it
+  (call 7).
+- The bridge's message table and the engine start stay in each app
+  (`Shell.swift`, `RemoteMode.swift`) rather than moving to
+  `apps/shared`: the Mac's table differs (paste flow, no camera or
+  dictation, the desktop shell's own channel).
+- The engine's own count notifications are dropped on the Mac: the
+  page's (`rlordShell` `notify`) cover them while the app runs.
+
+Gates run: fmt, clippy, `cargo test --workspace` with tmux tests
+(1430), check-deps, `web check` (285), `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 6, Mac ops 4, Mac
+page in Chromium 4), `app test-ios`, `app test-mac --only rlordTests`
+(56 unit and live tests, `LiveRemoteTests` among them). Then, with the
+screen unlocked, `app test-mac --ui`: 56 unit and live tests and 8 UI
+tests (`LocalModeUITests` 7, `RemoteModeUITests` 1) pass; the app's own
+screenshots are `mac-app-pair-code.png`, `mac-app-pair-name.png`,
+`mac-app-remote.png` and `mac-app-unpair.png` in
+`target/web-e2e/mac-shots`, beside the Chromium ones.
+
+Owed:
+
+- While a pairing is in progress the window's subtitle says "Another
+  computer" (the list's fallback name); "Pairing…" would match the
+  menu.
+- Two Macs by hand: pair, work, sleep, wake, unpair, view-only, revoke
+  from the host.
+- ~~The user's call on the key storage~~: call 15, built below.
+
+### Signing slice, from round E (branch `feat/mac-app`, call 15)
+
+Built:
+
+- Signing: `apps/macos/Config/Base.xcconfig` signs with the team
+  (`DEVELOPMENT_TEAM`, as the iOS app's does), Xcode's automatic
+  signing, "Apple Development"; `rlord.entitlements` has one key,
+  `keychain-access-groups` = `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`.
+  Xcode uses the team's wildcard "Mac Team Provisioning Profile: *"
+  (it covers the group) and adds `application-identifier` and
+  `team-identifier`. `app mac` and `app test-mac` (both builds,
+  `--unit` too) pass `-allowProvisioningUpdates
+  -allowProvisioningDeviceRegistration`; a failed build says to sign in
+  to Xcode (Settings, Accounts) or set a team in `Local.xcconfig`. The
+  first such build needed the user to add the team's Apple ID in Xcode
+  (it had none: "No Accounts"); it then registered this Mac and made
+  the profile with no portal step.
+- Keys (`MacKeys.swift`): the phone's shape. `SecKeyCreateRandomKey` in
+  the enclave (`privateKeyUsage`, `AfterFirstUnlockThisDeviceOnly`),
+  permanent, `kSecUseDataProtectionKeychain`, the access group read
+  from the app's own signature (`SecTaskCopyValueForEntitlement`). Tags
+  carry the remote's folder path and the label; `kSecAttrLabel` is the
+  folder path, so `forget` removes a remote's keys (`wipe`), and
+  `Servers.launch` removes the keys of every folder that is gone
+  (`sweep`: a pairing never finished, a demo's or test's scratch
+  folder). The vault is the phone's ECIES
+  (`eciesEncryptionCofactorVariableIVX963SHA256AESGCM`), replacing the
+  CryptoKit format. No handle files, no `keys/` folder. A build without
+  the group shows "can't keep keys in the keychain" with how to build it.
+  Software keys (no enclave, debug only) go in the same keychain.
+- `app dev --mac` needs nothing: it runs the page in a browser over
+  `rlord-device bridge`, no Xcode build.
+- The UI test runner is still re-signed ad hoc without the App Sandbox;
+  the app it drives keeps the team's signature.
+
+Tests: `MacKeysTests` (enclave and software round trips through the
+keychain from fresh objects, no file in the folder, another remote's
+keys apart, `wipe`, `sweep`, the group is the app's), `LiveRemoteTests`
+(the paired remote's keys are in the keychain under its label, none in
+its folder; `forget` removes them), and the xtask flags and hint.
+
+Gates run: fmt, clippy, check-deps, `web check` (285), `cargo test
+--workspace` with tmux tests (1431), `app test-ios`, `app test-mac
+--ui`: 64 of 65 pass; `testTheHotkeyBringsTheWindowForward` failed once
+(Finder took 20 s to go idle after the key) and passes alone.
+
+Owed (round E): hardened runtime, Developer ID signing with a Developer
+ID profile carrying the same group (and `MACOS_APP_PROFILE` in CI),
+notarization, the `.dmg`, the cask, `rlord app install`, the icon.
+
+### PR #110 review fixes (branch `feat/mac-app`)
+
+- A view-only device is refused `overlord.new_session` and
+  `overlord.setup_request` as it is `overlord.ask` (`web.rs`; tested in
+  `web_api.rs`). The desktop page showed the overlord box only where the
+  screen may type (since replaced: call 17 greys it out instead).
+- A notification's route waits for its page (`RouteHold`, per mode)
+  until the page's first `settings` since it loaded, then goes once: a
+  cold launch, or this Mac's page while a remote is shown.
+- Only the Server menu drops a pairing in progress; a notification's
+  click for another server keeps it under "Pairing…".
+- A computer that reports `revoked` is dropped as an unpaired one is
+  (files, keys, data store). No notice: the unpaired path has none.
+  (Since replaced: call 16 keeps it, marked unpaired.)
+- The unpair sheet says to revoke this Mac on that computer if it is
+  offline.
+- A remote whose id isn't a UUID is refused (a failure screen), never
+  given a stand-in data store.
+- `Servers` takes its data folder and a remote factory (`RemoteTarget`),
+  so `ServersTests` runs it with stand-in remotes.
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1432), `web check` (287), `web e2e` (40 of 41; `the overlord key
+from the list…` is flaky, failing 1 of 4 runs on the branch before these
+fixes too), `app test-e2e`, `app test-ios`, `app test-mac --ui`: 64 unit
+and live tests and 8 UI tests, `testTheHotkeyBringsTheWindowForward`
+failing once and passing alone (as before).
+
+Owed: ~~a view-only device still sees "+ New session" and the
+code-folder form~~ and ~~whether a dropped computer leaves a notice~~:
+the user's calls 16 and 17, built below.
+
+### The user's calls 16 and 17 (branch `feat/mac-app`)
+
+Built:
+
+- Call 16 (`Servers.swift`, `RemoteMode.swift`, `Window.swift`): an
+  engine's `revoked`, or `unpaired` for a computer seen paired this run,
+  marks the entry `unpaired` in `servers.json` (`RemoteInfo.unpaired`,
+  read as false when absent) and calls `showUnpaired`: the engine and
+  page stop and the window shows `Screen.unpaired` ("<name> no longer
+  accepts this Mac.", "Pair again", "Remove"). At launch an unpaired
+  entry gets that screen and no engine. "Pair again" (`pairAgain`) is a
+  new pairing (new id, folder, keys, data store) shown under the old
+  name (`Servers.name`; a plain pairing's subtitle is now "Pairing…");
+  once paired it takes the old entry's place and the old one is
+  forgotten. Left for another server in the menu, it goes and the
+  entry stays unpaired. "Remove" (`remove`) forgets it as Unpair does,
+  without asking the engine. The menu says "<name> (unpaired)" and has
+  no Unpair item for it. The user's Unpair (`unpairConfirmed`, after the
+  sheet) is told apart by `leaving` and still drops it.
+- Call 17 (`crates/web/ui`): `components/ViewOnly.tsx` (muted "View
+  only", `VIEW_ONLY` in `ui.ts`, the pane bar's words too) beside each
+  disabled control: the overlord box (`Tell`), "+ New session" (the
+  desktop list's and the phone's title bar), "Code folder" in the
+  desktop header, and the New session and code-folder forms' Send (for
+  a form open when the switch flips). `List.open` refuses those two
+  forms on a view-only device (`mayOpen`) with a "View only" toast, so
+  `n` and the palette match the disabled buttons. `tells` is gone.
+  Inline words rather than a tooltip: the phone has no hover.
+- The switch reaches a connected device at once: the plugin sends
+  `{"event":"input","input"}` to its live links on `device.input`
+  (`remote/mod.rs`); the engine passes unknown events to the page, and
+  `wirePhone` sets `store.input`. Without it the page only learned on
+  the next hello (a reconnect). Additive within API 4.
+
+Tests: `ServersTests` (kept unpaired for `revoked` and `unpaired`,
+across a relaunch with no engine started; an `unpaired` never seen
+paired marks nothing; the user's Unpair removes; Pair again replaces,
+or leaves the entry when abandoned; Remove), `LiveRemoteTests`
+(`testARevokedComputerStaysUntilPairedAgain`: the host revokes, the
+entry stays with the unpaired screen, Pair again by a new code replaces
+it and the old folder and keys go, then the user's Unpair),
+`RemoteModeUITests` (revoked on the host, the screen and menu, Pair
+again by paste), vitest (`mayOpen`, `VIEW_ONLY`, the live `input`
+event in `phoneApp.test.ts`), `remote_pane.rs` (the event reaches a
+live device both ways), app-e2e phone (made view-only: told without a
+reconnect, its new session refused), mac-e2e (made view-only: the box,
+New session and Code folder disabled with "View only", `n` toasts).
+`ServersTests.testTheUnpairedScreenIsDrawn` renders the unpaired screen
+off screen (`ImageRenderer`) into the shots folder.
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1432), `web check` (289), `web e2e` (44), `web build
+--app`/`--mac` with `check-app`, `app test-e2e` (phone 7, Mac ops 4,
+Mac page in Chromium 5), `app test-ios`, `app test-mac --only
+rlordTests` (70, the live ones among them). The screen was locked, so
+`app test-mac --ui` didn't run: `RemoteModeUITests`' revoke and Pair
+again steps and the real window's `mac-app-unpaired.png` are owed.
+Shots in `target/web-e2e/mac-shots`: `mac-view-only.png` (Chromium),
+`mac-app-unpaired-screen.png` (rendered), the other Chromium `mac-*.png`
+refreshed; the `mac-app-*.png` window shots are from the last UI run.
+
+Owed: the UI test run above (`app test-mac --ui`, screen unlocked). A
+phone in the background misses the live `input` event and learns at
+its next hello.
+
+### The user's call 18: devices expire (branch `feat/mac-app`)
+
+- Host side (`crates/web/src/remote/`): `Device.expires_at` (Unix
+  seconds; absent: never, so old records read as never), set at
+  `confirm` from the pairing's `lifetime` (`relay.pair {lifetime}`).
+  `Devices::by_fp` and `allow` skip an expired device, so it gets no link,
+  no mailbox frame and no place on the relay's allow-list.
+  `Actor::lapse_devices` runs every tick: a device whose time is up is
+  dropped from its live links, its mailbox forgotten, the audit says
+  "expired", and the relay gets the shorter list (it closes the device
+  with 4403). The record stays, reported `expired: true` with
+  `expires_at`, until `relay.revoke` removes it; pairing it again
+  replaces it. A connection is wanted only for a device not expired.
+- Daemon: `relay.pair` and the page's `device.pair` take `lifetime`
+  (seconds, 1 to 100 years, or null), passed on only when set; the
+  mirror keeps `expires_at` and `expired`; `relay::paired` leaves expired
+  devices out (no surface, no pane), `snapshot.relay.devices` doesn't
+  count them. Nothing for the overlord: it never sees device records.
+- Choosing: `rlord relay pair --expires DUR` (`never`, or a number with
+  `s`, `m`, `h`, `d`, `w`, `y`: `rlord_core::device_expiry::parse`); the
+  TUI's Devices screen has `e` (never, 7 days, 1 month, 1 year, round
+  again; the keys line says the choice); the page's Devices modal has an
+  Expires select beside "Pair a device". Lists: the CLI's `devices` has
+  an EXPIRES column and `status` counts expired ones; the TUI and the
+  page say "expires in 6d" or "expired", and Remove (`d` in the TUI)
+  for an expired one.
+- The device side is unchanged: the engine's 4403 is `revoked` (its
+  comment already said "or it expired"), so the Mac's persisted
+  unpaired screen and the phone's unpaired screen come for free. Telling
+  "expired" apart on the device would need the host to say so before it
+  drops the link, and a device away at that moment would still only see
+  4403: not done (not cheap).
+- No protocol change on the wire: `e2e-protocol.md` §5 (host and daemon)
+  has the new fields; the vectors are untouched.
+- `remote_stack` takes `pair-for SECS` (the Swift live test's host).
+
+Tests: `device_expiry` (parsing, the choices match the flag, text),
+`devices.rs` (an expired device refused but kept, old records never
+expire), `remote/mod.rs` (`lifetime` values), daemon `relay.rs`
+(normalize), `web_api.rs` (`lifetime` forwarded from both, refused when
+bad and from a device; the mirror's expired device listed but not
+counted; an expired phone is no surface), `remote.rs`
+(`an_expired_device_is_refused_as_a_revoked_one`: a live link closed on
+time, 4403 after, listed as expired, paired again and let in, removed),
+`engine_surface.rs` (`an_expired_phone_is_told_as_a_revoked_one`: the
+engine says `revoked` and forgets the host), the TUI (`e`, the list,
+`d remove`), the CLI (the flag, the column, the status line), vitest
+(`expiryText`, `LIFETIMES`, the fixtures), `LiveRemoteTests.
+testAnExpiredComputerShowsTheUnpairedScreen` (paired for 15 s: the
+unpaired screen, the host's record expired, Remove).
+
+
+Gates run: fmt, clippy, check-deps, `cargo test --workspace` with tmux
+tests (1440), `web check` (290), `web e2e` (44), `app test-e2e` (phone
+7, Mac ops 4, Mac page in Chromium 5), `app test-ios`, `app test-mac
+--only rlordTests` (71, the new live test among them). The screen was
+locked, so `app test-mac --ui` didn't run (owed, as for calls 16 and
+17). Shots of the page's Devices modal (the Expires choice, a device
+expiring in 6 days, an expired one with Remove; a 7-day pairing code),
+dark and light, over the scratch `remote_stack`:
+`target/web-e2e/expiry-shots/web-devices-{dark,light}.png` and
+`web-devices-pairing-7d-{dark,light}.png`. The TUI's screen is checked
+by its drawn-text tests, not shot.
+
+### The user's call 19: devices say their pairing expired (branch `feat/mac-app`)
+
+- Host: the device's `hello` has `expires_at` (Unix seconds, null for
+  never; `remote/session.rs`). Additive within remote API 4; the hello
+  isn't in `remote_api.json` (that pins ops and snapshot keys), so the
+  web tests check it.
+- Engine (`crates/e2e-client`): `Record.expires_at` (serde default, so
+  old records read as never), updated and saved when a hello says
+  otherwise. On 4403, `expires_at <= now + 60 s` (`EXPIRY_SKEW_S`: the
+  host drops the link by its own clock) gives `Stop::Expired`: state
+  `revoked` as before, plus `expired: true` and a detail that says the
+  pairing expired. Consumers that don't know `expired` see a revoke.
+- Mac: `ConnInfo.expired`; `RemoteInfo.expired` in `servers.json` (set
+  with `unpaired`, so a relaunch keeps the wording); `Screen.unpaired(name,
+  expired:)` says "<name>: this Mac's pairing expired." with the same
+  Pair again and Remove. The Server menu still says "(unpaired)".
+- Phone page (`phone.ts`): the pair screen's reason "This device's
+  pairing with <name> expired. Pair it again to use it." and the header
+  "this device's pairing with <name> expired".
+
+Tests: the engine (`a_revoke_after_the_hellos_expiry_says_expired`:
+kept, cleared by a null hello, expired after it, revoked before it or
+with none), `remote.rs` (the hello says `expires_at`, null after pairing
+again), `engine_surface.rs` (the expired phone's `conn` has `expired`),
+vitest (`phone.test.ts`), Swift (`ConnInfo` parsing,
+`testAnExpiredPairingSaysSo`, the live
+`testAnExpiredComputerShowsTheUnpairedScreen` now expects the expired
+screen).
+
+Also: CI's `advisories` failed on RUSTSEC-2026-0626 (snow 0.10.0) and
+RUSTSEC-2026-0620 (curve25519-dalek 4.1.3). Fixed by updating, not by
+exceptions: snow 0.10.3 and the e2e pins it resolves (curve25519-dalek
+5.1, chacha20poly1305 0.11, sha2 0.11, getrandom 0.4); the mailbox moved
+to aead 0.6's `AeadInOut`. The vectors are unchanged.

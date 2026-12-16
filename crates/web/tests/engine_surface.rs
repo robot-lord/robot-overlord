@@ -163,7 +163,7 @@ async fn a_phone_leaves_by_itself() {
     let id = device_id(&mut phone).await;
     keyed(&id, 1).await;
     let hello = last(&mut phone, "hello");
-    assert_eq!(hello["api"], 3, "{hello}");
+    assert_eq!(hello["api"], 4, "{hello}");
     assert_eq!(hello["page"], id.as_str(), "{hello}");
     assert_eq!(hello["device"], id.as_str(), "{hello}");
     // Its folder (keys and host record), copied before it leaves.
@@ -175,7 +175,7 @@ async fn a_phone_leaves_by_itself() {
     assert!(
         c["detail"]
             .as_str()
-            .is_some_and(|d| d.contains("has removed this phone")),
+            .is_some_and(|d| d.contains("has removed this device")),
         "the host's answer came: {c}"
     );
     assert!(rlord_e2e_client::store::host_files(dir.path()).is_empty());
@@ -191,6 +191,44 @@ async fn a_phone_leaves_by_itself() {
     twin.engine.lifecycle(true);
     twin.conn("revoked", LONG).await.unwrap();
     assert!(rlord_e2e_client::store::host_files(copy.path()).is_empty());
+}
+
+/// A phone paired for a while (the user's choice on the computer): once
+/// its time is up the host refuses it as it refuses a revoked one, so
+/// the engine says `revoked` and forgets the host, and the phone shows
+/// its unpaired screen. Its hello said when, so the engine adds
+/// `expired` and the phone says the pairing expired. The computer still
+/// lists it, as expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_phone_is_told_as_a_revoked_one() {
+    let _g = LOCK.lock().await;
+    let _w = world(1).await;
+    let (mut phone, dir) = pair_with(
+        "lent",
+        rlord_e2e_client::Tuning::default(),
+        json!({"lifetime": 3}),
+    )
+    .await;
+    let id = device_id(&mut phone).await;
+    phone.conn("revoked", LONG).await.unwrap();
+    let c = last(&mut phone, "conn");
+    assert_eq!(c["expired"], true, "{c}");
+    assert!(
+        c["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("pairing with") && d.contains("expired")),
+        "{c}"
+    );
+    assert!(rlord_e2e_client::store::host_files(dir.path()).is_empty());
+    let s = status_until("expired", |s| {
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == id.as_str() && d["expired"] == true)
+    })
+    .await;
+    assert!(s["devices"].to_string().contains(&id), "{s}");
 }
 
 /// A UI command for the phone reaches its page live, as a `ui` event; the
@@ -214,10 +252,10 @@ async fn a_ui_command_reaches_the_phone_live() {
         .unwrap();
     assert!(a["ok"].is_object(), "{a}");
     status_until("linked", |s| linked(s, &id)).await;
-    target_until("phone").await;
+    target_until("device").await;
     phone.mark();
     let t = tool("show_list", json!({})).await;
-    assert_eq!(t["on"], "phone", "{t}");
+    assert_eq!(t["on"], "device", "{t}");
     let ev = phone
         .wait("the ui command", WAIT, |v| v["event"] == "ui")
         .await
@@ -269,13 +307,13 @@ async fn a_parked_command_is_pulled_at_the_next_hello() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(seen.lock().unwrap().asked, 0);
     // The overlord sets the list's view: it is the phone's, parked.
-    target_until("phone").await;
+    target_until("device").await;
     let t = tool(
         "set_list_view",
         json!({"query": "tag:phone", "show": false}),
     )
     .await;
-    assert_eq!(t["on"], "phone", "{t}");
+    assert_eq!(t["on"], "device", "{t}");
     signals_until(&seen, "the host's signal", |s| s.asked >= 1).await;
     bring_back(&mut phone).await;
     assert_eq!(seen.lock().unwrap().ready.last(), Some(&Some(1)));
@@ -327,10 +365,10 @@ async fn the_phone_is_the_target_after_it_sent_a_form() {
         .await
         .unwrap();
     assert_ne!(a["error"]["code"], "not_allowed", "{a}");
-    target_until("phone").await;
+    target_until("device").await;
     phone.mark();
     let t = tool("set_list_view", json!({"query": "tag:hand", "show": false})).await;
-    assert_eq!(t["on"], "phone", "{t}");
+    assert_eq!(t["on"], "device", "{t}");
     let ev = phone
         .wait("the view", WAIT, |v| v["event"] == "ui")
         .await
@@ -338,7 +376,7 @@ async fn the_phone_is_the_target_after_it_sent_a_form() {
     assert_eq!(ev["cmd"]["cmd"], "set_view", "{ev}");
     assert_eq!(ev["cmd"]["view"]["query"], "tag:hand", "{ev}");
     let s = rpc("ui.state", json!({})).await.unwrap();
-    assert_eq!(s["phone"]["open"], true, "{s}");
+    assert_eq!(s["device"]["open"], true, "{s}");
 }
 
 /// A local page's request; its answer.

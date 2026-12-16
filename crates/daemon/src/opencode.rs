@@ -49,7 +49,7 @@ use serde_json::json;
 
 use rlord_core::agents::opencode::{self, Turn};
 use rlord_core::agents::opencode_service::{
-    map_event, Events, Posted, Service, Signal, EVENT_TYPES,
+    map_event, Compaction, Events, Posted, Service, Signal, EVENT_TYPES,
 };
 use rlord_core::agents::Agent;
 use rlord_core::db::Db;
@@ -275,7 +275,11 @@ fn panes(d: &Daemon, live: &[Session], gone: &mut HashMap<String, u8>) -> Result
     for s in live {
         if crate::discover::pane_looks(s, gone) >= 2 {
             let report = crate::discover::report_if_starting(s);
-            changed |= crate::discover::stop_from_pane(&d.db(), s, report)?;
+            let stopped = crate::discover::stop_from_pane(&d.db(), s, report)?;
+            if stopped {
+                crate::recheck::note_head(d, s);
+            }
+            changed |= stopped;
         }
     }
     Ok(changed)
@@ -339,6 +343,8 @@ fn step(cur: Status, blocked: &mut BTreeSet<String>, signal: &Signal) -> Step {
                 ..Default::default()
             }
         }
+        // (A compaction's steps: `on_signal`; its turn shows as any other.)
+        Signal::Compaction(..) => Step::default(),
         Signal::Answered(what) => {
             blocked.remove(what);
             // Working again once nothing is waited on.
@@ -477,6 +483,23 @@ fn on_signal(
     let Some(s) = owner(d, f, id, prompt)? else {
         return Ok(false); // not one of rlord's
     };
+    // A compaction rlord asked for (compact.rs): begun, or over (then
+    // what waits for it goes). Nothing for one OpenCode started itself
+    // (`reason: "auto"`): rlord's goes on.
+    if let Signal::Compaction(step, asked) = signal {
+        if !asked {
+            return Ok(false);
+        }
+        let db = d.db();
+        let now = now_ms();
+        return match step {
+            Compaction::Started => crate::compact::started(&db, &s.id).map(|()| false),
+            Compaction::Ended => crate::compact::finished(&db, &s.id, "opencode events", now),
+            Compaction::Failed => {
+                crate::compact::failed(&db, &s.id, "OpenCode says the compaction failed", now)
+            }
+        };
+    }
     let mut changed = apply(&d.db(), &mut f.blocked, &s, signal)?;
     if *signal == Signal::Created {
         changed |= apply_deferred(d, Some(svc), &[&s])?;

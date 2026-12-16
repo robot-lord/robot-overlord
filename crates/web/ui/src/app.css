@@ -483,6 +483,13 @@ textarea {
 .tell-note:empty {
   display: none;
 }
+/* By a control a view-only device can't use (components/ViewOnly.tsx). */
+.view-only {
+  align-self: center;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 /* Dialogs, the banner for a parked form, and notices. */
 .modal-back {
@@ -729,6 +736,15 @@ textarea {
 .devices h3 {
   margin: 12px 0 0;
   font-size: 14px;
+}
+.devices .expired {
+  color: var(--bad);
+}
+.devices .lifetime {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
 }
 .devices .pending .code {
   font-family: ui-monospace, monospace;

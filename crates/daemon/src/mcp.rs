@@ -29,6 +29,9 @@ fn b(desc: &str) -> Value {
 }
 
 const SESSION_REF: &str = "Session id, id prefix, or name";
+/// A session's `description` field, wherever it is set.
+const DESCRIPTION: &str = "A short paragraph, a few sentences: what the session is doing now, \
+     where it stands, what's next or what blocks it (not a one-word label)";
 
 /// The tools `rlord mcp` serves without `--overlord`: look-ups that change
 /// nothing (no session, tag, view, kv watermark or UI state), start no
@@ -91,8 +94,17 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
         "a user setting the overlord changes only on the user's explicit word",
     ),
     (
+        "set_list_dividers",
+        "the look of the user's own session list, not a session's business",
+    ),
+    (
         "resume_after_limit",
         "overlord upkeep that fans out to every limited session",
+    ),
+    (
+        "compact_session",
+        "throws away detail of another session's context, the overlord's call when it routes work; \
+         a worker's own session is mid-turn while it calls, so it can't compact itself",
     ),
     (
         "scan_agent_sessions",
@@ -343,33 +355,33 @@ pub fn tools() -> Value {
     create_props["prefer"] = json!({"type": "string", "enum": ["local", "remote"],
         "description": "Only with `base`, after a launch refused because that branch's local and remote sides have diverged: the side the user chose"});
     create_props["base"] = s("Where a new branch starts. Omit: the user's configured default ([session] base: the latest default branch, or \"head\"). \"latest\": the latest default branch, fetched, whatever the config says. A branch name, or <remote>/<branch> for the remote's: its newest commit, to build on it (refused if the local and remote branch have diverged: ask the user, then pass `prefer`). \"head\": whatever the repo's main checkout has now. Ignored when `branch` already exists or there is no worktree. The answer's `base` says which commit was used.");
-    create_props["go"] = b("Show the new session on the user's screen (their terminal, the web UI or their phone: the one they used last; default false)");
+    create_props["go"] = b("Show the new session on the user's screen (their terminal, the web UI or a paired device: the one they used last; default false)");
     create_props["remote_control"] = b("Turn on Remote Control (continue it from the Claude app) once launched; only when the user asks. Claude Code sessions only.");
     json!([
         tool("list_sessions",
             "List agent sessions with their meta-context (status, model, repo/branch, tags, description, recent activity). Status is one of: working; needs you (blocked mid-turn on the user: a permission prompt or a question); your turn (its turn is over, the next prompt is the user's); background work (its turn is over but background work it started still runs, `async_tasks` subagents, `async_labels` says what: the user is waiting on the agent; it carries on by itself when they finish. Background shells (dev servers, watchers) don't change the status: `async_shells` lists them); stopped; starting; error; limited (the agent stopped on a usage limit: `limited_until` says when it resets, `limit_reset` that the limit just reset and within a minute it can be sent to again (it carries on by itself only if `resume_scheduled`), `resume_scheduled` whether resume_after_limit will pick it up). The overlord itself is not listed.",
             json!({
-                "query": s("Search: free words match name/project/tag; status:needs (needs you) status:turn (your turn) status:working status:bg (waiting on background work) status:limited (stopped on a usage limit) tag:x proj:x agent:x filter"),
+                "query": s("Search: free words match name/project/tag; status:needs (needs you) status:turn (your turn) status:working status:bg (waiting on background work) status:limited (stopped on a usage limit) folder:gone (its folder is gone) tag:x proj:x agent:x filter"),
                 "archived": {"type": "string", "enum": ["live", "only", "all"], "description": "default live"},
                 "sort": sort.clone(),
                 "usage": usage,
                 "reverse": b("Reverse the sort"),
             }), &[]),
         tool("get_session",
-            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents.",
+            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("read_screen",
             "The text currently on a session's terminal (its live pane), last N lines.",
             json!({"session": s(SESSION_REF), "lines": {"type": "integer", "description": "default 60"}}),
             &["session"]),
         tool("get_ui_state",
-            "What the user is looking at. `target`: the screen your UI tools land on (terminal, web, phone, or none: the one they used last). `terminal`: which session their terminal shows; `web`: what the web UI's most recent page shows (session or list, an open form), null when none is open; `phone`: the same for their paired phone (`open`: connected now), null when it hasn't been used; whether your overlay is open; the list's current view (on the target screen) and default view.",
+            "What the user is looking at. `target`: the screen your UI tools land on (terminal, web, device, or none: the one they used last). `terminal`: which session their terminal shows; `web`: what the web UI's most recent page shows (session or list, an open form), null when none is open; `device`: the same for their paired device, a phone or the Mac app on another computer (`name`: what it is called; `open`: connected now), null when none has been used; whether your overlay is open; the list's current view (on the target screen) and default view.",
             json!({}), &[]),
         tool("goto_session",
-            "Show a session on the user's screen (their terminal, the web UI or their phone: the one they used last; in a terminal, hides your overlay). Stopped sessions are resumed first. The answer's `on` says which screen.",
+            "Show a session on the user's screen (their terminal, the web UI or a paired device: the one they used last; in a terminal, hides your overlay). Stopped sessions are resumed first. The answer's `on` says which screen.",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("show_list",
-            "Show the user the rlord session list on their screen (their terminal, the web UI or their phone: the one they used last; in a terminal, hides your overlay).",
+            "Show the user the rlord session list on their screen (their terminal, the web UI or a paired device: the one they used last; in a terminal, hides your overlay).",
             json!({}), &[]),
         tool("search_history",
             "Search what sessions said and did: their summaries, descriptions, notes and full transcripts (archived ones too). Returns matching sessions, best first, each with a few short snippets and the transcript line of each. Bounded; plain text search, every word must appear. Not your own conversations: those are `recall`.",
@@ -398,10 +410,10 @@ pub fn tools() -> Value {
             "Every key rlord binds (global keys, the list's keys) as set now, each with what stands in its way: taken (won't work as set) or shadows (rlord takes it from Claude Code, the shell or the user's tmux).",
             json!({}), &[]),
         tool("open_keys",
-            "Open the key screen, optionally at one key: in the user's terminal when one is attached (in a terminal, hides your overlay). The user presses the new key there: rlord tests it reaches rlord, checks it, and saves it to config.toml when they confirm. With only the web UI open, it shows the keys read-only (changing one needs a terminal: the answer's `on` and note say so). Never on their phone.",
+            "Open the key screen, optionally at one key: in the user's terminal when one is attached (in a terminal, hides your overlay). The user presses the new key there: rlord tests it reaches rlord, checks it, and saves it to config.toml when they confirm. With only the web UI open, it shows the keys read-only (changing one needs a terminal: the answer's `on` and note say so). Never on a paired device.",
             json!({"key": s("Key id from keys_list (e.g. tmux.back, keys.quit); omit for the whole list")}), &[]),
         tool("set_list_view",
-            "Set the session list's tab, filter and sort on the user's screen (their terminal, the web UI or their phone: the one they used last), optionally save it as the default view, and show it to the user. The list has two tabs: 'sessions' (flat) and 'groups' (sessions by tag: tags are the groups).",
+            "Set the session list's tab, filter and sort on the user's screen (their terminal, the web UI or a paired device: the one they used last), optionally save it as the default view, and show it to the user. The list has two tabs: 'sessions' (flat) and 'groups' (sessions by tag: tags are the groups).",
             json!({
                 "tab": {"type": "string", "enum": ["sessions", "groups"], "description": "Which tab to show"},
                 "group": s("On the groups tab, the group (tag) to open; \"\" = untagged. Implies tab groups."),
@@ -414,6 +426,19 @@ pub fn tools() -> Value {
                 "select": s("Session to highlight in the list"),
                 "save_as_default": b("Also make this the default view the list opens with"),
                 "show": b("Take the user to the list (default true)"),
+            }), &[]),
+        tool("set_list_dividers",
+            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
+            json!({
+                "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
+                         "description": "Which sort's dividers `add`, `remove` or `thresholds` change; only with one of them (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
+                "thresholds": {"type": "array", "items": {"type": "string"},
+                               "description": "Every threshold for that sort, replacing its list: times back from now like \"30m\", \"4h\", \"24h\", \"3d\", \"1w\"; for usage, percentages like \"70%\"; [] removes its dividers. Prefer add/remove: they change the list as it is now"},
+                "add": {"type": "array", "items": {"type": "string"},
+                        "description": "Thresholds to add to that sort's list as it is now (\"24h\", or \"70%\" for usage)"},
+                "remove": {"type": "array", "items": {"type": "string"},
+                           "description": "Thresholds to take out of that sort's list (\"1d\" removes \"24h\": the same time)"},
+                "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
             }), &[]),
         tool("find_repos",
             "Find git repos to launch sessions in: known repos (most recent first, default marked) plus repos discovered on disk. `scanning: true` means the first disk scan of the roots is still running, so only known repos are listed: ask again shortly if the repo isn't there. `skipped`: folders the scan stayed out of (a macOS privacy prompt, another disk): a repo in one is found by its path, not by scanning.",
@@ -460,18 +485,18 @@ pub fn tools() -> Value {
                 "related": {"type": "array", "items": {"type": "string"},
                             "description": "More related sessions for its background, as for create_session (the original is linked already)"},
                 "name": s("Its name (default: <original>-fork, then -fork-2, …)"),
-                "description": s("Its one-line description (default: the original's)"),
+                "description": s("Its description, a short paragraph (default: the original's)"),
                 "model": s("Another model than the original's, one of that agent's (default: the original's)"),
                 "worktree": b("Work in a new git worktree branched from the original's last commit instead of its folder (default false). Claude Code and Codex only; uncommitted changes don't come along. Only when the user asks, or the two must not touch the same files."),
                 "branch": s("The new worktree's branch, with worktree only (default: derived from the name)"),
-                "go": b("Show the fork on the user's screen (their terminal, the web UI or their phone: the one they used last; default false)"),
+                "go": b("Show the fork on the user's screen (their terminal, the web UI or a paired device: the one they used last; default false)"),
             }), &["session"]),
         tool("update_session",
             "Edit a session's meta-context. Only the fields given change.",
             json!({
                 "session": s(SESSION_REF),
                 "name": s("New name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
                 "notes": s("Replace the free-form notes"),
                 "add_context": s("Add a note to the session's background (for its agent, labelled as yours, not the user's): a fact or pointer it needs. The answer's `background_delivery` says when the agent gets it: next_prompt (with its next prompt), next_start (at its next start), file_only (written to its background file only). Not next_prompt and it must know now: also pass it with send_to_session. At most 8000 characters."),
                 "add_related": {"type": "array", "items": {"type": "string"},
@@ -490,7 +515,7 @@ pub fn tools() -> Value {
                 "add_tags": {"type": "array", "items": {"type": "string"}},
                 "remove_tags": {"type": "array", "items": {"type": "string"}},
                 "name": s("New name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
             }, "required": ["session"]}}}), &["changes"]),
         tool("rename_group",
             "Rename a group (tag) on every session that has it; merges into an existing group of the new name.",
@@ -508,7 +533,7 @@ pub fn tools() -> Value {
             json!({"order": {"type": "array", "items": {"type": "string"}, "description": "Tags, most important first; [] clears"}}),
             &["order"]),
         tool("attention",
-            "What waits on the user, in order (plain code, no screen or transcript reads): needs_you (blocked on a permission prompt or a question; reason permission|question) oldest first, then your_turn (a finished turn they haven't looked at since; reason finished|failed; prompted_by rlord when rlord sent the prompt) oldest first. Each entry: session, name, kind, reason, since, waited, seen, settled. Also the counts, and cant_tell: live sessions whose needs-you can't be seen (Codex before its hooks are trusted, OpenCode with its server out of reach). The overlord's own sessions are never listed.",
+            "What waits on the user, in order (plain code, no screen or transcript reads): needs_you (blocked on a permission prompt or a question; reason permission|question) oldest first, then your_turn (a finished turn they haven't looked at since; reason finished|failed; prompted_by rlord when rlord sent the prompt) oldest first. Each entry: session, name, kind, reason, since, waited, seen, settled. Also the counts, cant_tell: live sessions whose needs-you can't be seen (Codex before its hooks are trusted, OpenCode with its server out of reach), and folder_gone: running sessions whose folder is gone (a removed worktree; reason \"folder gone\"). The overlord's own sessions are never listed.",
             json!({"limit": {"type": "integer", "description": "Max entries (default 20)"}}),
             &[]),
         tool("triage",
@@ -536,7 +561,7 @@ pub fn tools() -> Value {
             json!({"sessions": {"type": "array", "items": {"type": "object", "properties": {
                 "id": s("Conversation id from scan_agent_sessions"),
                 "name": s("Short display name"),
-                "description": s("One-line description"),
+                "description": s(DESCRIPTION),
                 "notes": s("Durable context (PR link, what's left)"),
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "archive": b("Import as archived (history only; required when its folder is gone and can't be recreated)"),
@@ -550,6 +575,13 @@ pub fn tools() -> Value {
                 "context": s("Optional: what the session needs from your conversation to act on this message, in your words. Sent with it, labelled as yours, not the user's. Facts for its work as a whole go in its background instead (update_session add_context)"),
                 "when_idle": b("Session mid-turn: deliver when its turn is over instead of refusing (default false)"),
             }), &["session", "text"]),
+        tool("compact_session",
+            "Compact a session's context, the agent's own way: rlord types `/compact` at a Claude Code or Codex session's idle prompt, or asks Codex's background server or OpenCode's server. For sending more work to a session whose context is nearly full: pass the work as `then` (and `context`), queued and framed as send_to_session frames it, delivered once the compaction is over. Only at its idle prompt (\"your turn\") with nothing typed in its input and nobody typing in it; refused mid-turn or needing the user (send the work with send_to_session when_idle instead), and for stopped, starting, error, usage-limited and archived sessions and yourself. While it compacts, messages to it wait (send_to_session queues only with when_idle). Answers `compacting: true` with `via` and `context_pct_before`, and `then` when it queued it (queued before the agent is asked, so it isn't lost); `warning` if something after asking failed or the agent's server didn't confirm in time (messages wait all the same; don't resend); already compacting: `then` joins what waits. Refused: the reason, and nothing queued.",
+            json!({
+                "session": s(SESSION_REF),
+                "then": s("Optional: the user's words for the work to do after the compaction, verbatim (no framing: rlord adds it)"),
+                "context": s("Optional, with `then`: what the session needs from your conversation to act on it, in your words, labelled as yours"),
+            }), &["session"]),
         tool("resume_after_limit",
             "Pick sessions up when their usage limit resets. A session the agent stopped on a usage limit shows `status: limited` with `limited_until`. This schedules one resume per session: once its limit has reset (plus a minute) the session is sent the message, typed in as send_to_session types, unless it was used since the limit hit (the user typed, or it answered): then it is left alone. If the limit hits again the resume waits for the next reset. Scheduled resumes survive an rlord restart. Only when the user asks, unless the user turned on `[limits] auto_resume`: then rlord schedules every limited session itself (`resume_scheduled` already set). Without `sessions`: every session limited right now. With `cancel: true` it calls scheduled resumes off instead (without `sessions`: all of them); the limit stays shown.",
             json!({
@@ -570,10 +602,13 @@ pub fn tools() -> Value {
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
         tool("move_session",
-            "Repoint a session at the folder its conversation lives in. rlord follows a Claude session that changes worktree by itself; use this when a restart's refusal names `rlord move`, or the user says a session lives elsewhere. Without `path`, rlord finds the conversation on disk. Changes rlord's record only. Claude sessions only; a running session only to where its conversation already is. A conversation filed under a folder that is gone can't be moved: the folder has to be put back (the answer says how).",
+            "Fix where a session lives. A session can outlive its worktree: when its folder is gone (`folder_gone` in list_sessions), get_session lists `folder_recovery` options; pass one as `how` (`recreate` puts the worktree back at the same path and is the usual choice) and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
             json!({
                 "session": s(SESSION_REF),
-                "path": s("Absolute folder to point it at. Omit to use the folder its conversation is filed under"),
+                "how": {"type": "string", "enum": ["conversation", "recreate", "recreate_new", "checkout", "main", "path"],
+                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
+                "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under). A path alone for a session whose folder is gone takes its conversation along when it isn't filed there already"),
+                "restart": {"type": "boolean", "description": "Restart it once moved (default false)"},
             }), &["session"]),
     ])
 }
@@ -628,6 +663,10 @@ fn status_fields(s: &Value) -> Vec<(&'static str, Value)> {
         out.push(("limited_until", s["limit"]["until"].clone()));
         out.push(("limit_reset", s["limit"]["reset"].clone()));
         out.push(("resume_scheduled", s["limit"]["resume"].clone()));
+    }
+    // rlord compacting it on request: messages to it wait.
+    if s["compacting"] == true {
+        out.push(("compacting", json!(true)));
     }
     // A failed start: what its pane showed, its last lines clipped.
     if let Some(e) = s["start_error"].as_object() {
@@ -688,7 +727,11 @@ fn summarize(s: &Value) -> Value {
         "id": s["id"], "name": s["name"],
         "agent": s["agent"], "model": s["model"],
         "repo": s["repo_path"], "dir": s["project_path"], "branch": s["branch"],
-        "tags": s["tags"], "description": s["description"],
+        "tags": s["tags"],
+        // (Bounded: list_sessions returns every session's.)
+        "description": s["description"].as_str().map(|d| {
+            rlord_core::agents::transcript::clip(d, crate::session_tools::DESCRIPTION_MAX)
+        }),
         "pinned": s["pinned"], "archived": !s["archived_at"].is_null(),
         "last_agent_msg": ts("last_agent_msg_at"), "last_user_msg": ts("last_user_msg_at"),
         // A prompt rlord typed in (your send_to_session, a resume): not
@@ -721,6 +764,11 @@ fn summarize(s: &Value) -> Value {
     let live_forks = s["live_fork_count"].as_u64().unwrap_or(0);
     if live_forks > 0 {
         row["live_forks"] = json!(live_forks);
+    }
+    // Its folder is gone (a removed worktree): get_session has the
+    // recovery options.
+    if s["folder_gone"] == true {
+        row["folder_gone"] = json!(true);
     }
     for (k, v) in status_fields(s) {
         row[k] = v;
@@ -968,6 +1016,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                     "reverse": args.get("reverse").and_then(Value::as_bool).unwrap_or(false),
                     "status": q.status, "tag": q.tag, "agent": q.agent,
                     "project": q.project, "group": q.group, "search": q.search,
+                    "folder_gone": q.folder_gone,
                 }),
             )?;
             let rows: Vec<Value> = list
@@ -978,7 +1027,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "get_session" => {
             let r = session_ref(args)?;
-            let mut s = d.rpc("session.get", json!({"ref": r}))?;
+            let mut s = d.rpc("session.get", json!({"ref": r, "recovery": "if_gone"}))?;
             let id = s["id"].clone();
             s["recent_events"] = d.rpc("session.log", json!({"ref": id, "limit": 15}))?;
             s["subagents"] = d.rpc("session.subagents", json!({"ref": id}))?;
@@ -1027,6 +1076,19 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                 }
             }
             d.rpc("ui.view.set", Value::Object(p))
+        }
+        "set_list_dividers" => {
+            let mut p = Map::new();
+            for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+                if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
+                    p.insert(k.into(), v.clone());
+                }
+            }
+            p.insert("by".into(), json!("overlord"));
+            let v = d.rpc("list.dividers", Value::Object(p))?;
+            let now: rlord_core::dividers::DividerConfig =
+                serde_json::from_value(v).context("the daemon's dividers")?;
+            Ok(json!({"list_dividers": crate::ui::dividers_view(&now)}))
         }
         "find_repos" => {
             let r = d.rpc("repo.find", json!({}))?;
@@ -1358,6 +1420,12 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             }
             d.rpc("session.send", p)
         }
+        // (Hidden from workers: `WORKER_HIDDEN`.)
+        "compact_session" => d.rpc(
+            "session.compact",
+            json!({"ref": session_ref(args)?, "then": arg_str(args, "then"),
+                   "context": arg_str(args, "context")}),
+        ),
         "resume_after_limit" => {
             let mut p = Map::new();
             for k in ["sessions", "message", "cancel"] {
@@ -1394,11 +1462,22 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "move_session" => {
             let r = session_ref(args)?;
-            d.rpc(
-                "session.move",
-                json!({"ref": r, "path": arg_str(args, "path"),
-                       "by": if by.session().is_some() { "session" } else { "overlord" }}),
-            )
+            let mut params = json!({"ref": r, "path": arg_str(args, "path"),
+                   "by": if by.session().is_some() { "session" } else { "overlord" }});
+            if let Some(how) = arg_str(args, "how") {
+                params["how"] = json!(how);
+            }
+            let mut v = d.rpc("session.move", params)?;
+            // (Restarted only once moved; a failed restart is its own
+            // error, with the folder already fixed.)
+            if args.get("restart").and_then(Value::as_bool) == Some(true) {
+                let id = v["moved"].as_str().unwrap_or(&r).to_string();
+                v["restarted"] = match d.rpc("session.restart", json!({"ref": id})) {
+                    Ok(_) => json!(true),
+                    Err(e) => json!({"error": format!("{e:#}")}),
+                };
+            }
+            Ok(v)
         }
         other => bail!("unknown tool '{other}'"),
     }
@@ -1460,6 +1539,18 @@ mod tests {
         );
     }
 
+    /// list_sessions' rows bound each description (a paragraph, not a
+    /// page).
+    #[test]
+    fn a_row_bounds_its_description() {
+        let long = "word ".repeat(400);
+        let row = summarize(&json!({"id": "x", "description": long}));
+        let d = row["description"].as_str().unwrap();
+        assert_eq!(d.chars().count(), crate::session_tools::DESCRIPTION_MAX + 1);
+        let row = summarize(&json!({"id": "x", "description": "Fixing it. Next: CI."}));
+        assert_eq!(row["description"], "Fixing it. Next: CI.");
+    }
+
     /// A failed start reaches the overlord as `error` with what its pane
     /// showed, clipped.
     #[test]
@@ -1484,6 +1575,7 @@ mod tests {
         "summarize_sessions",
         "open_keys",
         "set_list_view",
+        "set_list_dividers",
         "get_session_defaults",
         "list_agents",
         "set_code_folder",
@@ -1499,6 +1591,7 @@ mod tests {
         "scan_agent_sessions",
         "import_sessions",
         "send_to_session",
+        "compact_session",
         "resume_after_limit",
         "set_auto_resume",
         "session_action",
@@ -1837,6 +1930,43 @@ mod tests {
             p,
             json!({"prompt": "fix it", "context": "repo is /r", "related": ["auth"], "base": "feat"})
         );
+    }
+
+    /// `set_list_dividers` without arguments reads them, by the sort names
+    /// the tools use (as `get_ui_state` has them); a sort without dividers
+    /// is refused. (Saving: `ui::divider_tests`.)
+    #[test]
+    fn list_dividers_read_by_sort_name() {
+        let db = rlord_core::db::Db::open_in_memory().unwrap();
+        let d = crate::Daemon::new(db, Default::default());
+        let want = json!({"enabled": true, "updated": ["24h", "1w"], "user": ["24h", "1w"],
+                          "state": [], "created": [], "usage": []});
+        let v = call(&d, "set_list_dividers", &json!({})).unwrap();
+        assert_eq!(v["list_dividers"], want);
+        assert_eq!(crate::ui::dividers_view(&d.config().list.dividers), want);
+        let e = call(
+            &d,
+            "set_list_dividers",
+            &json!({"sort": "name", "thresholds": ["1h"]}),
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("no dividers"), "{e:#}");
+        // add/remove are offered (preferred over the whole list).
+        let tool = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "set_list_dividers")
+            .cloned()
+            .unwrap();
+        for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+            assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
+        }
+        // A sort with nothing to set is refused, not read.
+        let e = call(&d, "set_list_dividers", &json!({"sort": "user"})).unwrap_err();
+        assert!(format!("{e:#}").contains("changes nothing"), "{e:#}");
+        // Hidden from workers: the user's own list.
+        assert!(hidden_from_workers("set_list_dividers"));
     }
 
     #[test]

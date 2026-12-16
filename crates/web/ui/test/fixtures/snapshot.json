@@ -32,6 +32,7 @@
     "attention_reason": null,
     "branch": "main",
     "codex_daemon": false,
+    "compacting": null,
     "control": null,
     "conversations": {
       "earlier": 0,
@@ -117,7 +118,7 @@
     "enabled": false,
     "pending": null
   },
-  "rev": "e57fa3095361-0",
+  "rev": "3fc044ba48b5-0",
   "rows": [
     {
       "agent": "claude",
@@ -132,6 +133,7 @@
       "attention_reason": null,
       "branch": "main",
       "codex_daemon": false,
+      "compacting": null,
       "control": null,
       "created_at": 1,
       "description": "",
@@ -186,6 +188,7 @@
       "attention_reason": null,
       "branch": "main",
       "codex_daemon": false,
+      "compacting": null,
       "control": null,
       "created_at": 1,
       "description": "",
@@ -241,6 +244,7 @@
       "attention_reason": null,
       "branch": "main",
       "codex_daemon": false,
+      "compacting": null,
       "control": null,
       "created_at": 1,
       "description": "",

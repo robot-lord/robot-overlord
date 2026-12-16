@@ -44,7 +44,8 @@ registration = "token"
 #max_connections = 10000
 # Devices on one host's allow-list.
 #devices_per_host = 16
-# Connections from one address that haven't authenticated yet.
+# Connections from one address (an IPv6 one: its /64) that haven't
+# authenticated yet.
 #unauthenticated_per_address = 8
 
 # What one connection may send: bytes per second on average, and in one
