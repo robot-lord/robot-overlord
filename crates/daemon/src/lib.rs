@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod methods;
 pub mod moves;
 pub mod opencode;
+mod overlay_resize;
 pub mod overlord;
 pub mod own;
 pub mod profile;
@@ -109,11 +110,13 @@ pub struct Daemon {
     /// and how `admin.reset` waits for it (`wait_started`).
     starting: (Mutex<bool>, std::sync::Condvar),
     tui_subscribers: AtomicUsize,
-    /// The terminal (tmux client) the overlord overlay is open on, and that
-    /// overlay's token (so a replaced overlay's late "closed" report can't
-    /// clear its successor).
-    pub(crate) overlay: Mutex<Option<(String, u64)>>,
+    /// The overlord overlay, while open: its terminal (tmux client), its
+    /// token and how it was opened (`ui::Overlay`).
+    pub(crate) overlay: Mutex<Option<ui::Overlay>>,
     pub(crate) overlay_seq: std::sync::atomic::AtomicU64,
+    /// Its terminal's resizes, settling before it is opened again at the
+    /// new size (overlay_resize.rs).
+    pub(crate) overlay_resize: overlay_resize::Resize,
     /// A form's request on its way to the overlord, for the overlay
     /// (`ask::deliver`).
     pub(crate) outbox: ask::Outbox,
@@ -171,6 +174,7 @@ impl Daemon {
             tui_subscribers: AtomicUsize::new(0),
             overlay: Mutex::new(None),
             overlay_seq: std::sync::atomic::AtomicU64::new(1),
+            overlay_resize: Default::default(),
             outbox: Default::default(),
             overlord_send: Mutex::new(()),
             sessions: Default::default(),
@@ -838,6 +842,14 @@ impl Daemon {
                 self.attention.poke();
                 return Ok(json!({"ok": true}));
             }
+            // The overlay's terminal changed size (tmux's resize hook):
+            // it is opened again at the new size once that settles.
+            "overlay.resized" => {
+                if let Some(c) = params.get("client").and_then(Value::as_str) {
+                    overlay_resize::resized(self, c);
+                }
+                return Ok(json!({"ok": true}));
+            }
             _ => {}
         }
         if let Some(r) = self.call_ui(method, &params) {
@@ -1380,11 +1392,7 @@ impl Daemon {
             "ui.overlay.report" => {
                 // The overlay closed itself (Option-O inside it, or exit).
                 if params.get("open").and_then(Value::as_bool) == Some(false) {
-                    let token = params.get("token").and_then(Value::as_u64);
-                    let mut o = self.overlay.lock().expect("ui mutex");
-                    if o.as_ref().map(|(_, t)| Some(*t)) == Some(token) {
-                        *o = None;
-                    }
+                    ui::overlay_closed(self, params.get("token").and_then(Value::as_u64));
                 }
                 Ok(json!({"ok": true}))
             }

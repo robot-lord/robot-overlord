@@ -271,12 +271,48 @@ fn switch_user_to(tmux_session: &str) -> Result<bool> {
     Ok(false)
 }
 
+/// The overlord overlay as the daemon opened it: everything opening it
+/// again at a new size needs (`reopen_overlay`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Overlay {
+    /// The terminal (tmux client) it is open on.
+    pub client: String,
+    /// Its token (so a replaced overlay's late "closed" report can't clear
+    /// its successor).
+    pub token: u64,
+    /// Opened by a form that just sent the overlord a request (`--outbox`).
+    pub landing: bool,
+}
+
+/// Record the overlay (`d.overlay`, under its lock: `slot`) and the client
+/// it is on for tmux's resize hook (`tmux::OVERLAY_CLIENT_OPT`), together.
+/// The tmux side is best-effort: a stale one costs a resize a call to the
+/// daemon, which then finds no overlay there.
+fn set_overlay(slot: &mut Option<Overlay>, to: Option<Overlay>) {
+    let client = to.as_ref().map(|o| o.client.as_str());
+    if slot.as_ref().map(|o| o.client.as_str()) != client || client.is_none() {
+        if let Err(e) = tmux::set_overlay_client(client) {
+            tracing::debug!(error = %e, "recording the overlay's client for tmux");
+        }
+    }
+    *slot = to;
+}
+
+/// The overlay closed itself (`ui.overlay.report`): forgotten, unless a
+/// newer one (another token) has replaced it.
+pub(crate) fn overlay_closed(d: &Daemon, token: Option<u64>) {
+    let mut slot = d.overlay.lock().expect("ui mutex");
+    if slot.as_ref().map(|o| o.token) == token && token.is_some() {
+        set_overlay(&mut slot, None);
+    }
+}
+
 /// Close the overlord overlay wherever it is open.
 fn hide_overlord(d: &Daemon) {
     for c in tmux::list_clients() {
         let _ = tmux::close_popup(&c.name);
     }
-    *d.overlay.lock().expect("ui mutex") = None;
+    set_overlay(&mut d.overlay.lock().expect("ui mutex"), None);
 }
 
 /// Close the overlay if it is open on `client`; returns whether it was.
@@ -288,7 +324,7 @@ pub fn close_overlay_on(d: &Daemon, params: &Value) -> Result<Value> {
             .lock()
             .expect("ui mutex")
             .as_ref()
-            .is_some_and(|(o, _)| o == c)
+            .is_some_and(|o| o.client == c)
     });
     if open_here {
         hide_overlord(d);
@@ -341,7 +377,7 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         .lock()
         .expect("ui mutex")
         .as_ref()
-        .is_some_and(|(c, _)| *c == client);
+        .is_some_and(|o| o.client == client);
     if open_here && show != Some(true) {
         hide_overlord(d);
         return Ok(json!({"overlord": "hidden"}));
@@ -354,6 +390,20 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
     if show == Some(true) {
         let _ = tmux::close_popup(&client);
     }
+    open_overlay(d, &client, params["landing"] == true, None)?;
+    Ok(json!({"overlord": "shown"}))
+}
+
+/// Open the overlord overlay on `client` (closing any popup there first)
+/// at its configured size, and record it. `landing`: a form just sent the
+/// overlord a request (`--outbox`). `only_if`: opened again, only while
+/// this is still the overlay (`reopen_overlay`); false when it wasn't.
+fn open_overlay(
+    d: &Daemon,
+    client: &str,
+    landing: bool,
+    only_if: Option<&Overlay>,
+) -> Result<bool> {
     let token = d
         .overlay_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -372,11 +422,7 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         } else {
             "light"
         },
-        if params["landing"] == true {
-            " --outbox"
-        } else {
-            ""
-        },
+        if landing { " --outbox" } else { "" },
         if !cfg!(test) && d.config().tmux.option_chars_on() {
             " --option-chars"
         } else {
@@ -405,20 +451,46 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
         " ◆ overlord{fresh} · {} close ",
         tmux::key_label(&d.config().tmux.overlord)
     );
+    let cfg = d.config();
+    let mut slot = d.overlay.lock().expect("ui mutex");
+    // (A resize's reopen: not if the overlay it was for has since closed
+    // or been replaced, by then at the terminal's new size.)
+    if only_if.is_some_and(|o| slot.as_ref() != Some(o)) {
+        return Ok(false);
+    }
+    // (Under the lock, so the old overlay's "closed" report, which the
+    // reopen sets off, waits for the new token: never clears it.)
     tmux::open_popup(
-        &client,
-        &d.config().overlord.width,
-        &d.config().overlord.height,
+        client,
+        &cfg.overlord.width,
+        &cfg.overlord.height,
         &title,
-        &format!("fg={}", crate::overlord::color(&d.config())),
+        &format!("fg={}", crate::overlord::color(&cfg)),
         // The terminal's own colours: the agent inside picked its text
         // colours for those (a painted background clashed with them). The
         // overlord's colour is on the border and title.
         tmux::plain_popup_style(),
         &cmd,
     )?;
-    *d.overlay.lock().expect("ui mutex") = Some((client, token));
-    Ok(json!({"overlord": "shown"}))
+    set_overlay(
+        &mut slot,
+        Some(Overlay {
+            client: client.to_string(),
+            token,
+            landing,
+        }),
+    );
+    Ok(true)
+}
+
+/// Open the overlay again on its terminal, as it was opened, at the size
+/// its config gives the terminal now: tmux sizes a popup once, when it
+/// opens (`overlay_resize`). Not if `was` is no longer the overlay. The
+/// new overlay starts afresh: what it shows comes from the daemon (the
+/// active overlord, a form's request), its transient view state (copy
+/// mode, a switcher notice) doesn't carry over.
+pub(crate) fn reopen_overlay(d: &Daemon, was: &Overlay) -> Result<bool> {
+    open_overlay(d, &was.client, was.landing, Some(was))
 }
 
 /// Post-restart cleanup for `rlord reset`: close overlays, drop parked UI

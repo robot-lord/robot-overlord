@@ -807,27 +807,70 @@ const PRESENCE_HOOKS: [&str; 5] = [
     "client-detached",
 ];
 
-/// Set the presence hooks on rlord's server, at their own index (90) so
-/// the user's own hooks of the same name stay.
+/// Server option naming the client the overlord's overlay is open on
+/// (unset: none), kept by the daemon beside its own record
+/// (`ui::set_overlay`). The resize hook reads it, so a terminal without
+/// the overlay resizes without starting a process.
+pub const OVERLAY_CLIENT_OPT: &str = "@rlord_overlay_client";
+
+/// The hook that tells the daemon a terminal changed size, so an overlay
+/// open there is opened again at its configured size: tmux sizes a popup
+/// once, when it opens, and has no command to resize an open one.
+pub const RESIZE_HOOK: &str = "client-resized";
+
+/// `client-resized`'s command: `rlord overlay-resized <client>` in the
+/// background, only on the client the overlay is open on
+/// (`OVERLAY_CLIENT_OPT`, compared by tmux itself: the hook fires on
+/// every resize of every client), and never without a client (`set-hook
+/// -R`, where both would read empty). Checked on a scratch tmux 3.8
+/// socket with a real client resized.
+fn resize_hook(rlord_bin: &str) -> String {
+    let run = format!(
+        "run-shell -b {}",
+        tmux_dq(&format!(
+            "{} overlay-resized #{{q:client_name}}",
+            shell_quote(rlord_bin)
+        ))
+    );
+    format!(
+        "if -F {} {}",
+        tmux_dq(&format!(
+            "#{{&&:#{{client_name}},#{{==:#{{client_name}},#{{{OVERLAY_CLIENT_OPT}}}}}}}"
+        )),
+        tmux_dq(&run)
+    )
+}
+
+/// Set the client hooks on rlord's server: the presence hooks and the
+/// resize hook (`RESIZE_HOOK`), at their own index (90) so the user's own
+/// hooks of the same name stay. Set again, in place, on every
+/// `bind_nav_keys` (start, `rlord reset`), so never more than one each.
 pub fn set_presence_hooks(rlord_bin: &str) -> Result<()> {
     let cmd = format!(
         "run-shell -b {}",
         tmux_dq(&format!("{} attention poke", shell_quote(rlord_bin)))
     );
+    let hook = |h: &str, cmd: String| -> Vec<String> {
+        vec!["set-hook".into(), "-g".into(), format!("{h}[90]"), cmd]
+    };
     // One call; a hook this tmux lacks doesn't stop the others
     // (`run_batch` then sets them one by one).
-    let cmds: Vec<Vec<String>> = PRESENCE_HOOKS
+    let mut cmds: Vec<Vec<String>> = PRESENCE_HOOKS
         .iter()
-        .map(|h| {
-            vec![
-                "set-hook".into(),
-                "-g".into(),
-                format!("{h}[90]"),
-                cmd.clone(),
-            ]
-        })
+        .map(|h| hook(h, cmd.clone()))
         .collect();
+    cmds.push(hook(RESIZE_HOOK, resize_hook(rlord_bin)));
     run_batch(&cmds).context("presence hooks not set")
+}
+
+/// Record (Some) or clear (None) the client the overlay is open on, for
+/// the resize hook (`OVERLAY_CLIENT_OPT`).
+pub fn set_overlay_client(client: Option<&str>) -> Result<()> {
+    match client {
+        Some(c) => run(&["set-option", "-g", OVERLAY_CLIENT_OPT, c])?,
+        None => run(&["set-option", "-gu", OVERLAY_CLIENT_OPT])?,
+    };
+    Ok(())
 }
 
 /// Point a specific client at a session.
@@ -3087,6 +3130,17 @@ mod tests {
 
     use super::*;
 
+    /// The resize hook runs rlord only on the overlay's client, and quotes
+    /// both rlord's path and the client name for the shell.
+    #[test]
+    fn the_resize_hook_runs_only_on_the_overlays_client() {
+        assert_eq!(
+            resize_hook("/opt/my bin/rlord"),
+            "if -F \"#{&&:#{client_name},#{==:#{client_name},#{@rlord_overlay_client}}}\" \
+             \"run-shell -b \\\"'/opt/my bin/rlord' overlay-resized #{q:client_name}\\\"\""
+        );
+    }
+
     fn cmd(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
@@ -3617,6 +3671,35 @@ mod tests {
             source();
             assert_eq!(gopt(theme), "reported");
         }
+        // The client hooks: the resize hook at index 90 beside the
+        // presence hooks, once however often they are set, and never run
+        // without a client (`-R` here) even with no overlay recorded.
+        let ran = std::env::temp_dir().join(format!("rlord-resized-{}", std::process::id()));
+        let fake = ran.with_extension("sh");
+        let _ = std::fs::remove_file(&ran);
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\ntouch {}\n", shell_quote(&ran.to_string_lossy())),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fake = fake.to_string_lossy().to_string();
+        set_presence_hooks(&fake).unwrap();
+        set_presence_hooks(&fake).unwrap();
+        let resized = run(&["show-hooks", "-g", RESIZE_HOOK]).unwrap();
+        assert_eq!(resized.lines().count(), 1, "{resized}");
+        assert!(resized.starts_with("client-resized[90] "), "{resized}");
+        set_overlay_client(Some("/dev/ttys999")).unwrap();
+        assert_eq!(gopt(OVERLAY_CLIENT_OPT), "/dev/ttys999");
+        set_overlay_client(None).unwrap();
+        assert_eq!(gopt(OVERLAY_CLIENT_OPT), "");
+        run(&["set-hook", "-gR", RESIZE_HOOK]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!ran.exists(), "the resize hook ran without a client");
+        let _ = std::fs::remove_file(&fake);
         // A pick (not a report) is picked again on a reload.
         run(&["set-option", "-g", theme, "stale"]).unwrap();
         run(&["set-option", "-g", BAR_PICK, "1"]).unwrap();

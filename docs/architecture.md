@@ -2048,7 +2048,20 @@ including when the active one hits a usage limit.
   (`paste-buffer -p`). It doesn't use a nested `tmux attach`, which fails
   inside popups. Inside a popup, keys reach the program rather than tmux's key
   table, so the program itself treats Option-O (Alt-O) as "close". Navigation tools
-  close popups (`display-popup -C`) before moving the user.
+  close popups (`display-popup -C`) before moving the user. tmux sizes a
+  popup once, when it opens (`[overlord] width`/`height` of the terminal
+  then), and can't resize an open one. So the overlay follows its terminal
+  by being opened again: a `client-resized[90]` hook, set with the presence
+  hooks (`tmux::set_presence_hooks`), runs `rlord overlay-resized
+  <client>` only on the client named in `@rlord_overlay_client` (tmux
+  compares it, so other terminals' resizes start no process). The daemon
+  keeps that option beside its own record of the overlay (`ui::set_overlay`),
+  and once the size has held still for 200ms (`overlay_resize.rs`: a drag
+  is one reopen) opens the overlay again the way it was opened
+  (`ui::reopen_overlay`: same command, `--outbox` kept, new token), unless
+  it has since closed or been replaced. The new overlay starts afresh:
+  the active overlord and a form's request come from the daemon, but its
+  own view state (copy mode, a switcher notice) is gone.
 - **tmux locale**: every tmux invocation forces a UTF-8 `LC_CTYPE` when the
   environment has none (`en_US.UTF-8` on macOS, `C.UTF-8` on Linux). Under
   launchd there is no `LANG`, and tmux then rewrites tabs and non-ASCII characters in command output to `_`.
