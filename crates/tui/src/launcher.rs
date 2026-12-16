@@ -387,6 +387,7 @@ impl App {
             row(k(Action::Filter), "search"),
             sub("Sessions"),
             row(k(Action::Attach), "attach (resumes a stopped one)"),
+            row(k(Action::Attach), "on ◆ overlord: its overlay"),
             row(k(Action::New), "new session (ask the overlord)"),
             row(k(Action::NewManual), "new session (form)"),
             row(k(Action::Fork), "fork (a copy of its conversation)"),
@@ -443,6 +444,10 @@ impl App {
             row(tk(&t.overlord), "close"),
             Line::styled(
                 "    your tmux copy-mode keys work there too",
+                theme::muted(),
+            ),
+            Line::styled(
+                "    full screen: ◆ overlord's right-click menu",
                 theme::muted(),
             ),
             Line::from(""),

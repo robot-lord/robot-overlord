@@ -17,6 +17,12 @@
 //! overlay as the key does. tmux swallows clicks outside a popup, so the
 //! status bar's hints can't be clicked while it is up; this is the mouse
 //! way out.
+//!
+//! tmux sizes a popup once, when it opens, and can't resize an open one.
+//! So the overlay watches its terminal's size (`--client`, read with each
+//! frame's capture): once a change has held still for `RESIZE_QUIET`, it
+//! leaves copy mode as it does on closing and asks the daemon to open it
+//! again at the configured size (`ui.overlay.reopen`, `ResizeWatch`).
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -40,13 +46,24 @@ use rlord_daemon::overlord;
 /// Frame interval: how often the overlord's pane is re-captured.
 const FRAME_MS: u64 = 40;
 
+/// How long the terminal's new size must hold before the overlay is
+/// opened again at it: dragging a window edge is one reopen, at the end.
+const RESIZE_QUIET: Duration = Duration::from_millis(200);
+
 /// `token` identifies this overlay to the daemon (it was minted when the
 /// daemon opened the popup). `outbox`: a form just sent the overlord a
 /// request; its top row says so until it is delivered. `option_chars`:
 /// the Option-character fallback is on (the daemon worked it out once,
 /// `TmuxKeys::option_chars_on`). `dark`: the system's appearance, as the
-/// daemon knows it (None: asked here).
-pub fn run(token: Option<u64>, outbox: bool, option_chars: bool, dark: Option<bool>) -> Result<()> {
+/// daemon knows it (None: asked here). `client`: the terminal it is open
+/// on, whose size it follows (None: it doesn't).
+pub fn run(
+    token: Option<u64>,
+    outbox: bool,
+    option_chars: bool,
+    dark: Option<bool>,
+    client: Option<String>,
+) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
@@ -67,7 +84,8 @@ pub fn run(token: Option<u64>, outbox: bool, option_chars: bool, dark: Option<bo
         dark.unwrap_or_else(rlord_core::themes::system_is_dark),
     ));
     let outbox = outbox.then(watch_outbox);
-    let r = show(&mut terminal, &keys, outbox.as_ref());
+    let watch = client.as_deref().zip(token);
+    let r = show(&mut terminal, &keys, outbox.as_ref(), watch);
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         DisableBracketedPaste,
@@ -79,14 +97,19 @@ pub fn run(token: Option<u64>, outbox: bool, option_chars: bool, dark: Option<bo
 }
 
 /// Show the active overlord until the overlay is closed; when the user
-/// switches, the newly active one, in the same overlay.
+/// switches, the newly active one, in the same overlay. `watch`: its
+/// terminal (client) and its token, to be opened again at the terminal's
+/// new size.
 fn show(
     terminal: &mut ratatui::DefaultTerminal,
     keys: &OverlayKeys,
     outbox: Option<&mpsc::Receiver<Option<Notice>>>,
+    watch: Option<(&str, u64)>,
 ) -> Result<()> {
     // Why the last switch didn't happen (shown in the switcher).
     let mut notice: Option<String> = None;
+    // (Across switches: the size the popup opened at stays the measure.)
+    let mut resize = ResizeWatch::default();
     loop {
         let view = View::load(keys, notice.take());
         // Its pane, window and options: one tmux call.
@@ -94,7 +117,17 @@ fn show(
         let pane = shown.pane.clone();
         // The user's tmux prefix there (prefix then `[` enters copy mode).
         let prefix = parse_key(&shown.prefix);
-        let exit = run_loop(terminal, &view, &shown, keys, prefix, outbox);
+        let client = watch.map(|(c, _)| c);
+        let exit = run_loop(
+            terminal,
+            &view,
+            &shown,
+            keys,
+            prefix,
+            outbox,
+            client,
+            &mut resize,
+        );
         // Never leave the overlord in copy mode: what's sent to it next
         // would be taken by the mode's keys.
         let _ = tmux::cancel_mode(&pane);
@@ -102,6 +135,22 @@ fn show(
         let _ = tmux::auto_size_window(&view.tmux);
         match exit? {
             Exit::Close => return Ok(()),
+            // (Out of copy mode just above.) The daemon reopens it only
+            // while this token is still its overlay: a close under way
+            // (Option-O through tmux, a navigation) wins, and this one
+            // ends. It closes this popup as it opens the new one.
+            Exit::Reopen => {
+                let token = watch.map(|(_, t)| t);
+                match client_call(
+                    &paths::socket_path(),
+                    "ui.overlay.reopen",
+                    json!({"token": token}),
+                ) {
+                    Ok(_) => return Ok(()),
+                    // No daemon to ask: stay, at this size.
+                    Err(_) => resize.settle(),
+                }
+            }
             Exit::Switch(agent) => {
                 // (Starting one for the first time takes a moment.)
                 terminal.draw(|f| {
@@ -126,6 +175,8 @@ fn show(
 /// How `run_loop` ended.
 enum Exit {
     Close,
+    /// The terminal's size changed and settled: open the overlay again.
+    Reopen,
     /// Make this agent's overlord the active one, and show it.
     Switch(String),
 }
@@ -441,6 +492,43 @@ fn hits_close(width: u16, column: u16) -> bool {
     column >= width.saturating_sub(CLOSE_W)
 }
 
+/// The overlay's terminal's size, watched for a change that settles.
+#[derive(Debug, Default)]
+struct ResizeWatch {
+    /// The size the popup was sized for (the first one seen).
+    opened_at: Option<(u16, u16)>,
+    /// A different size, and since when it has held.
+    changed: Option<((u16, u16), Instant)>,
+}
+
+impl ResizeWatch {
+    /// The terminal is `size` at `now`: true once a change from the size
+    /// the popup opened at has held for `RESIZE_QUIET`. Back at that size
+    /// before then: nothing to do.
+    fn see(&mut self, size: (u16, u16), now: Instant) -> bool {
+        let opened_at = *self.opened_at.get_or_insert(size);
+        if size == opened_at {
+            self.changed = None;
+            return false;
+        }
+        match self.changed {
+            Some((s, since)) if s == size => now.duration_since(since) >= RESIZE_QUIET,
+            _ => {
+                self.changed = Some((size, now));
+                false
+            }
+        }
+    }
+
+    /// Stay at the size seen last (the reopen couldn't be asked for).
+    fn settle(&mut self) {
+        if let Some((s, _)) = self.changed.take() {
+            self.opened_at = Some(s);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_loop(
     terminal: &mut ratatui::DefaultTerminal,
     view: &View,
@@ -448,6 +536,8 @@ fn run_loop(
     keys: &OverlayKeys,
     prefix: Option<(bool, bool, char)>,
     outbox_rx: Option<&mpsc::Receiver<Option<Notice>>>,
+    client: Option<&str>,
+    resize: &mut ResizeWatch,
 ) -> Result<Exit> {
     let pane = shown.pane.as_str();
     // The switcher takes the top row; the overlord's pane gets the rest.
@@ -574,8 +664,12 @@ fn run_loop(
         }
         if last.elapsed() >= Duration::from_millis(FRAME_MS) {
             last = Instant::now();
-            match tmux::capture_frame(pane) {
+            match tmux::capture_frame(pane, client) {
                 Ok(f) => {
+                    if f.client_size.is_some_and(|s| resize.see(s, last)) {
+                        log(&format!("terminal resized to {:?}", f.client_size));
+                        return Ok(Exit::Reopen);
+                    }
                     if f.in_mode && !in_mode {
                         buffer_at_entry = Some(tmux::newest_buffer());
                         history_at_entry.get_or_insert(f.history);
@@ -1398,6 +1492,42 @@ fn tmux_key(k: &KeyEvent) -> Option<TmuxKey> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A drag of the window edge reopens once, after the size holds
+    /// still; a size that comes back to where the popup opened does
+    /// nothing.
+    #[test]
+    fn the_overlay_reopens_once_its_terminal_size_settles() {
+        use super::{ResizeWatch, RESIZE_QUIET};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut w = ResizeWatch::default();
+        assert!(!w.see((100, 30), t0), "the size it opened at");
+        assert!(!w.see((100, 30), ms(1000)));
+        // A drag: each new size starts the wait again.
+        assert!(!w.see((110, 30), ms(1040)));
+        assert!(!w.see((120, 32), ms(1080)));
+        assert!(!w.see((130, 34), ms(1120)));
+        assert!(!w.see(
+            (130, 34),
+            ms(1120) + RESIZE_QUIET - Duration::from_millis(1)
+        ));
+        assert!(w.see((130, 34), ms(1120) + RESIZE_QUIET));
+        // Back where it opened before settling: nothing.
+        let mut w = ResizeWatch::default();
+        w.see((100, 30), t0);
+        assert!(!w.see((90, 30), ms(40)));
+        assert!(!w.see((100, 30), ms(80)));
+        assert!(!w.see((100, 30), ms(1000)));
+        // The reopen couldn't be asked for: the new size is the measure.
+        let mut w = ResizeWatch::default();
+        w.see((100, 30), t0);
+        w.see((90, 30), ms(40));
+        assert!(w.see((90, 30), ms(40) + RESIZE_QUIET));
+        w.settle();
+        assert!(!w.see((90, 30), ms(2000)));
+    }
 
     /// The top row says what the form did, after the switcher (whose
     /// notice or hint stays), and fits: the hint goes first, then the

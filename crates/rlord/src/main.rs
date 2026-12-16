@@ -519,14 +519,10 @@ enum Command {
         /// sparing the overlay asking on every open)
         #[arg(long, value_parser = ["light", "dark"])]
         appearance: Option<String>,
-    },
-    /// Tell the daemon a terminal changed size, so the overlay open there
-    /// is opened again at its configured size (run by tmux's
-    /// `client-resized` hook; never starts a daemon)
-    #[command(hide = true)]
-    OverlayResized {
-        /// The tmux client
-        client: String,
+        /// The terminal (tmux client) it is open on: when that changes
+        /// size, the overlay asks to be opened again at it
+        #[arg(long)]
+        client: Option<String>,
     },
 }
 
@@ -806,12 +802,14 @@ fn main() -> Result<()> {
             outbox,
             option_chars,
             appearance,
-        } => rlord_tui::run_overlay(token, outbox, option_chars, appearance.map(|a| a == "dark")),
-        Command::OverlayResized { client } => {
-            // (Best effort: no daemon, no overlay.)
-            let _ = call_running("overlay.resized", json!({"client": client}));
-            Ok(())
-        }
+            client,
+        } => rlord_tui::run_overlay(
+            token,
+            outbox,
+            option_chars,
+            appearance.map(|a| a == "dark"),
+            client,
+        ),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
                 nav_overlord()

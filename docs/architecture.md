@@ -2051,17 +2051,19 @@ including when the active one hits a usage limit.
   close popups (`display-popup -C`) before moving the user. tmux sizes a
   popup once, when it opens (`[overlord] width`/`height` of the terminal
   then), and can't resize an open one. So the overlay follows its terminal
-  by being opened again: a `client-resized[90]` hook, set with the presence
-  hooks (`tmux::set_presence_hooks`), runs `rlord overlay-resized
-  <client>` only on the client named in `@rlord_overlay_client` (tmux
-  compares it, so other terminals' resizes start no process). The daemon
-  keeps that option beside its own record of the overlay (`ui::set_overlay`),
-  and once the size has held still for 200ms (`overlay_resize.rs`: a drag
-  is one reopen) opens the overlay again the way it was opened
-  (`ui::reopen_overlay`: same command, `--outbox` kept, new token), unless
-  it has since closed or been replaced. The new overlay starts afresh:
-  the active overlord and a form's request come from the daemon, but its
-  own view state (copy mode, a switcher notice) is gone.
+  by being opened again, and it watches the size itself: the daemon passes
+  its client (`--client`), and each frame's capture reads that client's
+  size in the same tmux call (`tmux::capture_frame`). Once a new size has
+  held still for 200ms (`overlay::ResizeWatch`: a drag is one reopen), the
+  overlay leaves copy mode as it does on closing, then asks
+  `ui.overlay.reopen` with its token. The daemon opens it again the way it
+  was opened (`ui::open_overlay`: same command, `--outbox` kept, new
+  token) only while that token is still the recorded overlay, so a close
+  under way (Option-O through tmux, a navigation: `hide_overlord` drops
+  the record first) wins. The record changes before the popup call, never
+  with tmux under the lock, so the old overlay's "closed" report finds
+  another token. The new overlay starts afresh: the active overlord and a
+  form's request come from the daemon; a switcher notice is gone.
 - **The overlord's row** opens the overlay too: inside rlord's tmux, Enter
   (or a click) on it calls `ui.overlord` forced open (`show: true`, as
   `land_in_overlord` without `landing`: `App::enter_overlord`), so it

@@ -284,35 +284,28 @@ pub(crate) struct Overlay {
     pub landing: bool,
 }
 
-/// Record the overlay (`d.overlay`, under its lock: `slot`) and the client
-/// it is on for tmux's resize hook (`tmux::OVERLAY_CLIENT_OPT`), together.
-/// The tmux side is best-effort: a stale one costs a resize a call to the
-/// daemon, which then finds no overlay there.
-fn set_overlay(slot: &mut Option<Overlay>, to: Option<Overlay>) {
-    let client = to.as_ref().map(|o| o.client.as_str());
-    if slot.as_ref().map(|o| o.client.as_str()) != client || client.is_none() {
-        if let Err(e) = tmux::set_overlay_client(client) {
-            tracing::debug!(error = %e, "recording the overlay's client for tmux");
-        }
-    }
-    *slot = to;
+/// The overlay recorded in `slot`, if its token is `token`: the one an
+/// overlay's own report or request is about. A replaced or closed one's
+/// (another token, or none recorded) is not.
+fn overlay_of(slot: &Option<Overlay>, token: Option<u64>) -> Option<&Overlay> {
+    slot.as_ref().filter(|o| token == Some(o.token))
 }
 
 /// The overlay closed itself (`ui.overlay.report`): forgotten, unless a
 /// newer one (another token) has replaced it.
 pub(crate) fn overlay_closed(d: &Daemon, token: Option<u64>) {
     let mut slot = d.overlay.lock().expect("ui mutex");
-    if slot.as_ref().map(|o| o.token) == token && token.is_some() {
-        set_overlay(&mut slot, None);
+    if overlay_of(&slot, token).is_some() {
+        *slot = None;
     }
 }
 
 /// Close the overlord overlay wherever it is open.
 fn hide_overlord(d: &Daemon) {
+    *d.overlay.lock().expect("ui mutex") = None;
     for c in tmux::list_clients() {
         let _ = tmux::close_popup(&c.name);
     }
-    set_overlay(&mut d.overlay.lock().expect("ui mutex"), None);
 }
 
 /// Close the overlay if it is open on `client`; returns whether it was.
@@ -396,14 +389,10 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
 
 /// Open the overlord overlay on `client` (closing any popup there first)
 /// at its configured size, and record it. `landing`: a form just sent the
-/// overlord a request (`--outbox`). `only_if`: opened again, only while
-/// this is still the overlay (`reopen_overlay`); false when it wasn't.
-fn open_overlay(
-    d: &Daemon,
-    client: &str,
-    landing: bool,
-    only_if: Option<&Overlay>,
-) -> Result<bool> {
+/// overlord a request (`--outbox`). `only_if`: opened again in place of
+/// the overlay with this token, only while it still is the overlay
+/// (`reopen_overlay`); false when it wasn't.
+fn open_overlay(d: &Daemon, client: &str, landing: bool, only_if: Option<u64>) -> Result<bool> {
     let token = d
         .overlay_seq
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -414,9 +403,12 @@ fn open_overlay(
     // overlay never asks the keyboard layout itself).
     // `--appearance`: the system's light or dark, as the daemon knows it
     // (the overlay would otherwise spawn a process to ask, every open).
+    // `--client`: its terminal, whose size the overlay watches
+    // (`reopen_overlay`).
     let cmd = format!(
-        "exec {} overlay --token {token} --appearance {}{}{}",
+        "exec {} overlay --token {token} --client {} --appearance {}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        tmux::shell_quote(client),
         if rlord_core::themes::system_is_dark_cached() {
             "dark"
         } else {
@@ -452,15 +444,24 @@ fn open_overlay(
         tmux::key_label(&d.config().tmux.overlord)
     );
     let cfg = d.config();
-    let mut slot = d.overlay.lock().expect("ui mutex");
-    // (A resize's reopen: not if the overlay it was for has since closed
-    // or been replaced, by then at the terminal's new size.)
-    if only_if.is_some_and(|o| slot.as_ref() != Some(o)) {
-        return Ok(false);
+    let opened = Overlay {
+        client: client.to_string(),
+        token,
+        landing,
+    };
+    // Recorded before the popup opens (and no tmux call under the lock):
+    // the old overlay's "closed" report, which a reopen sets off, then
+    // finds another token and clears nothing.
+    {
+        let mut slot = d.overlay.lock().expect("ui mutex");
+        // (A reopen: not if the overlay closed or was replaced meanwhile;
+        // a close in progress wins.)
+        if only_if.is_some_and(|t| overlay_of(&slot, Some(t)).is_none()) {
+            return Ok(false);
+        }
+        *slot = Some(opened.clone());
     }
-    // (Under the lock, so the old overlay's "closed" report, which the
-    // reopen sets off, waits for the new token: never clears it.)
-    tmux::open_popup(
+    let r = tmux::open_popup(
         client,
         &cfg.overlord.width,
         &cfg.overlord.height,
@@ -471,26 +472,32 @@ fn open_overlay(
         // overlord's colour is on the border and title.
         tmux::plain_popup_style(),
         &cmd,
-    )?;
-    set_overlay(
-        &mut slot,
-        Some(Overlay {
-            client: client.to_string(),
-            token,
-            landing,
-        }),
     );
-    Ok(true)
+    if r.is_err() {
+        let mut slot = d.overlay.lock().expect("ui mutex");
+        if slot.as_ref() == Some(&opened) {
+            *slot = None;
+        }
+    }
+    r.map(|()| true)
 }
 
-/// Open the overlay again on its terminal, as it was opened, at the size
-/// its config gives the terminal now: tmux sizes a popup once, when it
-/// opens (`overlay_resize`). Not if `was` is no longer the overlay. The
-/// new overlay starts afresh: what it shows comes from the daemon (the
-/// active overlord, a form's request), its transient view state (copy
-/// mode, a switcher notice) doesn't carry over.
-pub(crate) fn reopen_overlay(d: &Daemon, was: &Overlay) -> Result<bool> {
-    open_overlay(d, &was.client, was.landing, Some(was))
+/// `ui.overlay.reopen`: the overlay with `token` saw its terminal's size
+/// change and settle (tmux sizes a popup once, when it opens), and has
+/// left copy mode: open it again on that terminal as it was opened
+/// (`--outbox` kept), at the size its config now gives. Only while that
+/// token is still the recorded overlay: one closed (Option-O, a
+/// navigation) or replaced meanwhile stays so. The new overlay starts
+/// afresh; what it shows (the active overlord, a form's request) comes
+/// from the daemon.
+pub fn reopen_overlay(d: &Daemon, params: &Value) -> Result<Value> {
+    let token = params.get("token").and_then(Value::as_u64);
+    let was = overlay_of(&d.overlay.lock().expect("ui mutex"), token).cloned();
+    let reopened = match was {
+        Some(o) => open_overlay(d, &o.client, o.landing, Some(o.token))?,
+        None => false,
+    };
+    Ok(json!({"reopened": reopened}))
 }
 
 /// Post-restart cleanup for `rlord reset`: close overlays, drop parked UI
@@ -985,6 +992,43 @@ pub fn keys_open(d: &Daemon, params: &Value) -> Result<Value> {
     Ok(
         json!({"shown": "key screen", "note": "the user presses the new key there; it's tested and saved to config.toml when they confirm"}),
     )
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use rlord_core::db::Db;
+
+    /// An overlay's own report or reopen request counts only while its
+    /// token is the recorded one: not once it was closed (a close under
+    /// way wins) or replaced. (No tmux: a refused reopen opens nothing.)
+    #[test]
+    fn only_the_recorded_overlay_is_reopened_or_forgotten() {
+        let o = Overlay {
+            client: "/dev/ttys1".into(),
+            token: 7,
+            landing: true,
+        };
+        assert_eq!(overlay_of(&Some(o.clone()), Some(7)), Some(&o));
+        assert_eq!(overlay_of(&Some(o.clone()), Some(6)), None);
+        assert_eq!(overlay_of(&Some(o.clone()), None), None);
+        assert_eq!(overlay_of(&None, Some(7)), None);
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Default::default());
+        let seq = || d.overlay_seq.load(std::sync::atomic::Ordering::SeqCst);
+        let before = seq();
+        // Closed meanwhile: refused.
+        let r = reopen_overlay(&d, &json!({"token": 7})).unwrap();
+        assert_eq!(r["reopened"], false);
+        // Replaced: refused, and the newer one kept.
+        *d.overlay.lock().unwrap() = Some(o.clone());
+        let r = reopen_overlay(&d, &json!({"token": 6})).unwrap();
+        assert_eq!(r["reopened"], false);
+        assert_eq!(seq(), before, "nothing opened");
+        overlay_closed(&d, Some(6));
+        assert_eq!(*d.overlay.lock().unwrap(), Some(o));
+        overlay_closed(&d, Some(7));
+        assert_eq!(*d.overlay.lock().unwrap(), None);
+    }
 }
 
 #[cfg(test)]
