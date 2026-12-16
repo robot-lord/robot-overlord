@@ -56,19 +56,21 @@ const RESIZE_QUIET: Duration = Duration::from_millis(200);
 /// the Option-character fallback is on (the daemon worked it out once,
 /// `TmuxKeys::option_chars_on`). `dark`: the system's appearance, as the
 /// daemon knows it (None: asked here). `client`: the terminal it is open
-/// on, whose size it follows (None: it doesn't).
+/// on, whose size it follows (None: it doesn't); `size`: that terminal's
+/// size when the popup opened (None: the first size seen).
 pub fn run(
     token: Option<u64>,
     outbox: bool,
     option_chars: bool,
     dark: Option<bool>,
     client: Option<String>,
+    size: Option<(u16, u16)>,
 ) -> Result<()> {
     let report = |open: bool| {
         let _ = client_call(
             &paths::socket_path(),
             "ui.overlay.report",
-            json!({"open": open, "token": token}),
+            json!({"open": open, "token": token, "client": client}),
         );
     };
     report(true);
@@ -85,7 +87,7 @@ pub fn run(
     ));
     let outbox = outbox.then(watch_outbox);
     let watch = client.as_deref().zip(token);
-    let r = show(&mut terminal, &keys, outbox.as_ref(), watch);
+    let r = show(&mut terminal, &keys, outbox.as_ref(), watch, size);
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
         DisableBracketedPaste,
@@ -99,17 +101,21 @@ pub fn run(
 /// Show the active overlord until the overlay is closed; when the user
 /// switches, the newly active one, in the same overlay. `watch`: its
 /// terminal (client) and its token, to be opened again at the terminal's
-/// new size.
+/// new size; `opened_at`: the size the popup was opened for.
 fn show(
     terminal: &mut ratatui::DefaultTerminal,
     keys: &OverlayKeys,
     outbox: Option<&mpsc::Receiver<Option<Notice>>>,
     watch: Option<(&str, u64)>,
+    opened_at: Option<(u16, u16)>,
 ) -> Result<()> {
     // Why the last switch didn't happen (shown in the switcher).
     let mut notice: Option<String> = None;
     // (Across switches: the size the popup opened at stays the measure.)
-    let mut resize = ResizeWatch::default();
+    let mut resize = ResizeWatch {
+        opened_at,
+        ..Default::default()
+    };
     loop {
         let view = View::load(keys, notice.take());
         // Its pane, window and options: one tmux call.
@@ -505,7 +511,8 @@ fn hits_close(width: u16, column: u16) -> bool {
 /// The overlay's terminal's size, watched for a change that settles.
 #[derive(Debug, Default)]
 struct ResizeWatch {
-    /// The size the popup was sized for (the first one seen).
+    /// The size the popup was sized for: as the daemon read it when it
+    /// opened the popup (`--size`), else the first one seen.
     opened_at: Option<(u16, u16)>,
     /// A different size, and since when it has held.
     changed: Option<((u16, u16), Instant)>,
@@ -1544,6 +1551,14 @@ mod tests {
         assert!(!w.see((90, 30), ms(40)));
         assert!(!w.see((100, 30), ms(80)));
         assert!(!w.see((100, 30), ms(1000)));
+        // Sized for 120x40 (the daemon said), first seen at 100x30: the
+        // terminal changed between the popup's open and the first frame.
+        let mut w = ResizeWatch {
+            opened_at: Some((120, 40)),
+            ..Default::default()
+        };
+        assert!(!w.see((100, 30), t0));
+        assert!(w.see((100, 30), t0 + RESIZE_QUIET));
         // The reopen couldn't be asked for: the new size is the measure.
         let mut w = ResizeWatch::default();
         w.see((100, 30), t0);

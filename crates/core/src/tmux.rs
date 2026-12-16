@@ -940,6 +940,26 @@ pub fn open_popup(
     Ok(())
 }
 
+/// `client`'s terminal size, width and height (None: no such client, or
+/// no server).
+pub fn client_size(client: &str) -> Option<(u16, u16)> {
+    let out = run(&[
+        "display-message",
+        "-p",
+        "-c",
+        client,
+        "#{client_width}x#{client_height}",
+    ])
+    .ok()?;
+    parse_size(&out).filter(|&(w, h)| w > 0 && h > 0)
+}
+
+/// `WxH` (as `client_size` reads it and `rlord overlay --size` takes it).
+pub fn parse_size(s: &str) -> Option<(u16, u16)> {
+    let (w, h) = s.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 /// Close the popup on `client`, if any.
 pub fn close_popup(client: &str) -> Result<()> {
     run(&["display-popup", "-C", "-c", client])?;
@@ -3088,6 +3108,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sizes_read_as_width_by_height() {
+        assert_eq!(parse_size("120x40\n"), Some((120, 40)));
+        assert_eq!(parse_size("120"), None);
+        assert_eq!(parse_size("x40"), None);
+        assert_eq!(parse_size(""), None);
+    }
 
     fn cmd(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

@@ -1381,7 +1381,7 @@ impl Daemon {
             "ui.overlay.report" => {
                 // The overlay closed itself (Option-O inside it, or exit).
                 if params.get("open").and_then(Value::as_bool) == Some(false) {
-                    ui::overlay_closed(self, params.get("token").and_then(Value::as_u64));
+                    ui::overlay_closed(self, params);
                 }
                 Ok(json!({"ok": true}))
             }

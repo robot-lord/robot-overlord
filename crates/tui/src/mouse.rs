@@ -1735,6 +1735,22 @@ mod tests {
         assert!(has_row(&mut bound));
     }
 
+    /// The help says Enter on the overlord's row opens its overlay, and
+    /// where full screen is, only inside rlord's tmux: outside, Enter
+    /// opens it full screen.
+    #[test]
+    fn the_help_tells_the_overlay_from_the_row_only_inside_tmux() {
+        let mut app = fleet();
+        app.mode = Mode::Help;
+        let has =
+            |app: &mut App, text: &str| drawn_at(app, 150, 80).iter().any(|r| r.contains(text));
+        assert!(!has(&mut app, "on ◆ overlord: its overlay"));
+        assert!(!has(&mut app, "overlord's right-click menu"));
+        app.in_rlord_tmux = true;
+        assert!(has(&mut app, "on ◆ overlord: its overlay"));
+        assert!(has(&mut app, "overlord's right-click menu"));
+    }
+
     /// The toolbar narrows in steps: the Usage measure's name goes before
     /// any keycap does; then keycaps go and its Σ stays. What's drawn is
     /// still what's clicked.

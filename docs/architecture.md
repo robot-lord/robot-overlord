@@ -2053,8 +2053,9 @@ including when the active one hits a usage limit.
   then), and can't resize an open one. So the overlay follows its terminal
   by being opened again, and it watches the size itself: the daemon passes
   its client (`--client`), and each frame's capture reads that client's
-  size in the same tmux call (`tmux::capture_frame`). Once a new size has
-  held still for 200ms (`overlay::ResizeWatch`: a drag is one reopen), the
+  size in the same tmux call (`tmux::capture_frame`). The measure is the
+  size the daemon read when it opened the popup (`--size`; else the first
+  frame's). Once a new size has held still for 200ms (`overlay::ResizeWatch`: a drag is one reopen), the
   overlay leaves copy mode as it does on closing, then asks
   `ui.overlay.reopen` with its token and client. The daemon opens it again
   the way it was opened (`ui::open_overlay`: same command, `--outbox`

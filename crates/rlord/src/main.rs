@@ -523,6 +523,10 @@ enum Command {
         /// size, the overlay asks to be opened again at it
         #[arg(long)]
         client: Option<String>,
+        /// That terminal's size when the popup opened (`WxH`), which tmux
+        /// sized it from (default: the first size seen)
+        #[arg(long)]
+        size: Option<String>,
     },
 }
 
@@ -803,12 +807,14 @@ fn main() -> Result<()> {
             option_chars,
             appearance,
             client,
+            size,
         } => rlord_tui::run_overlay(
             token,
             outbox,
             option_chars,
             appearance.map(|a| a == "dark"),
             client,
+            size.as_deref().and_then(tmux::parse_size),
         ),
         Command::Overlord(OverlordCmd::Open) => {
             if tmux::inside_rlord() {
