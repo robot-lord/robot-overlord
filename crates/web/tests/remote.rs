@@ -1008,11 +1008,18 @@ async fn a_device_keying_mailboxes_without_end_loses_its_link() {
     let mut cf = flood.connect().await.unwrap();
     let mut lf = flood.live(&mut cf).await.unwrap();
     let host = flood.host.as_ref().unwrap().static_key;
+    // (Made first, then sent at once: made one by one in a debug build on
+    // a slow runner, the bucket's 20 a second keeps up with them.)
+    let evs: Vec<_> = (0..80)
+        .map(|_| {
+            let (_, m1) =
+                rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay).unwrap();
+            json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)})
+        })
+        .collect();
     let mut sent = 0;
-    for _ in 0..80 {
-        let (_, m1) = rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay).unwrap();
-        let ev = json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)});
-        if lf.send_json(&mut cf, &ev).await.is_err() {
+    for ev in &evs {
+        if lf.send_json(&mut cf, ev).await.is_err() {
             break;
         }
         sent += 1;
