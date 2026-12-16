@@ -222,6 +222,9 @@ export interface SessionBase {
   /** A failed start (stored stopped, shown as error): what its pane
    * showed when it died. Only on such rows. */
   start_error?: { at: number; exit: number | null; text: string };
+  /** true while rlord holds its messages for a compaction it asked for
+   * (`compact_session`), else null. */
+  compacting: true | null;
 }
 
 /** Messages from the overlord waiting for a session (`send::annotate`). */
@@ -288,6 +291,25 @@ export interface Row extends SessionBase {
   usage_loading?: boolean;
 }
 
+/** One folder a session lived in (`session.get`'s `folders`). */
+export interface SessionFolder {
+  path: string;
+  repo_path: string | null;
+  workspace_path: string | null;
+  branch: string | null;
+  head: string | null;
+  /** The first commit seen there (`head` differs: its checkout moved). */
+  first_head: string | null;
+  /** When it came (ms; null: before rlord kept history). */
+  from: number | null;
+  /** When it left (ms; null: it is still there). */
+  to: number | null;
+  /** Why it left: `moved`, `recreated` or `relocated`. */
+  why: string | null;
+  /** Who moved it away: hook, restart, user, overlord or session. */
+  by: string | null;
+}
+
 /**
  * Op `session.details` (crates/daemon/src/web.rs `session_details`;
  * test/fixtures/session_details.json): what the desktop page's details
@@ -302,6 +324,8 @@ export interface SessionDetails {
     usage: Usage | null;
     /** Its forks, oldest first (left out when none). */
     forks?: { id: string; name: string; archived: boolean }[];
+    /** Where it has lived, the current folder first (at most 20). */
+    folders: SessionFolder[];
   };
   /** The card's rows in rlord's words (`status`, `shells`, `remote`, `codex`, `forked`, `forks`, `agents`). */
   card: { key: string; text: string }[];

@@ -3,6 +3,7 @@ pub mod code_dir;
 pub mod config;
 pub mod db;
 pub mod device_expiry;
+pub mod dividers;
 pub mod forked;
 pub mod git;
 pub mod groups;

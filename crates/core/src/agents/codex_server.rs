@@ -15,7 +15,7 @@
 //!   carry no `"jsonrpc"` field.
 //!
 //! The client is deliberately small and only reads, except
-//! `turn/interrupt`: one connection per call, every wait bounded, nothing
+//! `turn/interrupt` and `thread/compact/start`: one connection per call, every wait bounded, nothing
 //! subscribed (no `thread/resume`), so no notification or approval request
 //! for a thread is ever addressed to it.
 
@@ -239,6 +239,36 @@ pub fn interrupt(socket: &Path, thread: &str) -> Result<Interrupted> {
     Ok(Interrupted::Asked)
 }
 
+/// Compact the thread's context (`thread/compact/start {threadId}`, in
+/// 0.169.0's protocol): the daemon runs the compaction as the thread's
+/// next task, as the TUI's `/compact` asks it to. Returns once the daemon
+/// has the request; the compaction's end is read elsewhere (hooks, the
+/// rollout). Ok(Some(why)): sent, but its answer didn't come (a timeout,
+/// a lost connection): it may have taken it. Err: not asked (no
+/// connection, or the daemon refused it).
+pub fn compact(socket: &Path, thread: &str) -> Result<Option<String>> {
+    let method = "thread/compact/start";
+    let mut c = Client::connect(socket, LIMIT)?;
+    let id = c.ask(method, json!({"threadId": thread}))?;
+    match c.answer(id, method, LIMIT) {
+        Ok(_) => Ok(None),
+        Err(e) if e.downcast_ref::<Refused>().is_some() => Err(e),
+        Err(e) => Ok(Some(format!("{e:#}"))),
+    }
+}
+
+/// The daemon answered a request with an error.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// Each step of a call (connect, one request) waits at most this.
 const LIMIT: Duration = Duration::from_secs(3);
 
@@ -325,9 +355,20 @@ impl Client {
     /// Send a request and wait for its answer (notifications and requests
     /// from the server in between are passed over).
     pub fn request(&mut self, method: &str, params: Value, limit: Duration) -> Result<Value> {
+        let id = self.ask(method, params)?;
+        self.answer(id, method, limit)
+    }
+
+    /// Send request `method`: its id.
+    fn ask(&mut self, method: &str, params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({"id": id, "method": method, "params": params}))?;
+        Ok(id)
+    }
+
+    /// Wait for the answer to request `id` (an error answer: `Refused`).
+    fn answer(&mut self, id: u64, method: &str, limit: Duration) -> Result<Value> {
         let start = Instant::now();
         loop {
             if start.elapsed() > limit {
@@ -341,10 +382,11 @@ impl Client {
                 continue;
             }
             if let Some(e) = v.get("error") {
-                bail!(
+                return Err(Refused(format!(
                     "{method}: {}",
                     e["message"].as_str().unwrap_or("error from Codex's server")
-                );
+                ))
+                .into());
             }
             return Ok(v["result"].clone());
         }
@@ -593,7 +635,8 @@ mod tests {
         let l = UnixListener::bind(&sock).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
-            for conn in l.incoming().take(2) {
+            let mut compacts = 0;
+            for conn in l.incoming().take(5) {
                 let mut s = conn.unwrap();
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -635,6 +678,18 @@ mod tests {
                     if v.get("id").is_none() {
                         continue;
                     }
+                    // Compactions: taken, refused, then no answer at all.
+                    if method == "thread/compact/start" {
+                        compacts += 1;
+                        if compacts == 2 {
+                            let e = json!({"id": v["id"], "error": {"message": "busy"}});
+                            s.write_all(&server(e)).unwrap();
+                            continue;
+                        }
+                        if compacts == 3 {
+                            break;
+                        }
+                    }
                     let result = match method.as_str() {
                         "initialize" => json!({"userAgent": "x"}),
                         "thread/read" => {
@@ -657,6 +712,7 @@ mod tests {
             Some(ThreadState::Active { waiting: false })
         );
         assert_eq!(interrupt(&sock, "t-1").unwrap(), Interrupted::Asked);
+        assert_eq!(compact(&sock, "t-1").unwrap(), None);
         let seen: Vec<String> = rx.try_iter().collect();
         assert_eq!(
             seen,
@@ -667,10 +723,19 @@ mod tests {
                 "initialize",
                 "initialized",
                 "thread/turns/list",
-                "turn/interrupt"
+                "turn/interrupt",
+                "initialize",
+                "initialized",
+                "thread/compact/start"
             ]
         );
-        // No daemon there: nothing to say.
+        // Refused: not asked. Sent, but the connection went without an
+        // answer: it may have been taken.
+        let e = compact(&sock, "t-1").unwrap_err();
+        assert!(e.downcast_ref::<Refused>().is_some(), "{e:#}");
+        assert!(compact(&sock, "t-1").unwrap().is_some());
+        // No daemon there: nothing to say, nothing compacted.
         assert_eq!(thread_state(&dir.path().join("none.sock"), "t-1"), None);
+        assert!(compact(&dir.path().join("none.sock"), "t-1").is_err());
     }
 }

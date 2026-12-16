@@ -86,6 +86,10 @@ the deterministic part and hands it only what needs judgment.
 - Example: `repo_latest` (`crates/daemon/src/repo_latest.rs`). Rather than
   have the overlord reason about which checkout is current, rlord fetches
   the branch and hands back one read-only tree at its newest commit.
+- Example: `folder_recovery` (`crates/daemon/src/recover.rs`). When a
+  session's worktree is gone, rlord works out from git which ways back
+  apply and which is the default; the overlord passes one to
+  `move_session`.
 - Signals come from data rlord already has: DB timestamps, hook events, kv
   watermarks, transcript files read directly. Don't add an AI call inside
   rlord to produce them.
@@ -147,7 +151,9 @@ A form never saves by itself and never comes back pre-filled. A new
 form follows this loop: a describe field, hint fields with defaults, a
 `[rlord … request]` message (`ask.rs`), a plain-code tool for the
 overlord to act with, and `overlord.md` rules for when to ask and when
-to act. Reference: `n` in the list (`tui/src/newform.rs`,
+to act. Anything that sends the overlord the user's words lands them in
+it (`App::land_in_overlord`) and sends through `ask::deliver`. Reference:
+`n` in the list (`tui/src/newform.rs`,
 `ask::format_request`, `create_session`) and the code-folder form
 (`tui/src/setupform.rs`, `ask::format_setup_request`,
 `set_code_folder`; `rlord setup` sends the same request).
@@ -156,7 +162,11 @@ The exception is a direct action on one session the user selected, with
 a few options that each have a safe default: the fork form (`f`,
 `tui/src/forkform.rs`) forks by plain code (`session.fork`), as stop
 and archive do (the user's decision). The overlord forks too
-(`fork_session`) when asked in words, and so does `rlord fork`.
+(`fork_session`) when asked in words, and so does `rlord fork`. The
+list dividers' dialog (`-`, `tui/src/dividers.rs`) is exempt too: it is
+rlord's own display config, saved by plain code (`list.dividers`) with
+no overlord turn (the user's decision, 2026-12-15); the overlord sets
+dividers too (`set_list_dividers`) when asked in words.
 
 ## Review every PR before it merges
 
@@ -286,7 +296,9 @@ get handled without the user looking. For each one:
 ## Other rules
 
 - Don't touch the user's default tmux server in tests or scripts. rlord runs
-  on its own socket (`tmux -L rlord`); tests use scratch sockets.
+  on its own socket (`tmux -L rlord`); tests use scratch sockets. In any
+  test binary `tmux::socket_name` never resolves to `rlord` (it falls
+  back to `rlord-test-<pid>`): keep every tmux spawn going through it.
 - The `rlord` binary has no network code: HTTP servers, websockets, TLS
   and network-client crates belong in the opt-in web plugin
   (`crates/web`), and `cargo xtask check-deps` fails otherwise. A new

@@ -438,6 +438,7 @@ pub fn state(d: &Daemon) -> Result<Value> {
         "overlord_overlay_open": d.overlay.lock().expect("ui mutex").is_some(),
         "current_view": current_view(d, &target)?,
         "default_view": default_view(d)?,
+        "list_dividers": dividers_view(&dividers_now(d, &rlord_core::paths::config_path())),
     }))
 }
 
@@ -453,6 +454,124 @@ fn current_view(d: &Daemon, target: &Target) -> Result<Value> {
         Some(v) => Ok(normalize_view(&v)),
         None => default_view(d),
     }
+}
+
+/// `list.dividers {sort?, thresholds?, enabled?}`: change the list's
+/// dividers in config.toml (`thresholds` replaces `sort`'s list; `enabled`
+/// switches them all), keeping the rest of the file as the user wrote it,
+/// and tell every TUI that is up. Without a change, what is set. Answers
+/// `[list.dividers]` as it loads now.
+pub fn dividers(d: &Daemon, params: &Value) -> Result<Value> {
+    dividers_at(d, params, &rlord_core::paths::config_path())
+}
+
+/// `dividers` on the config file at `path`.
+fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Value> {
+    use rlord_core::config::{Config, DividerEdit};
+    use rlord_core::dividers::Breakpoint;
+    let sort = match params.get("sort") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            Some(SortMode::parse(s.trim()).with_context(|| format!("unknown sort '{s}'"))?)
+        }
+        Some(v) => bail!("sort must be a string, not {v}"),
+    };
+    // A list of breakpoints (`thresholds`: the whole list; `add`,
+    // `remove`: changes against what the file has), read by the sort they
+    // are for: times, or percentages for usage.
+    let list = |k: &str| -> Result<Option<Vec<Breakpoint>>> {
+        let a = match params.get(k) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(a)) => a,
+            Some(v) => bail!("{k} must be a list like [\"24h\", \"1w\"], not {v}"),
+        };
+        let m = match sort {
+            None => bail!("which sort's dividers? (sort: updated, user, state, created or usage)"),
+            Some(m) if rlord_core::dividers::key(m).is_none() => bail!(
+                "the {} sort has no dividers: the sorts by time do (updated, user, state, created), and usage (context %)",
+                m.title()
+            ),
+            Some(m) => m,
+        };
+        a.iter()
+            .map(|v| match v {
+                Value::String(s) => Breakpoint::parse_for(m, s).map_err(anyhow::Error::msg),
+                other => bail!("a threshold is a string like \"24h\" or \"70%\", not {other}"),
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+    };
+    let edit = DividerEdit {
+        sort,
+        thresholds: list("thresholds")?,
+        add: list("add")?.unwrap_or_default(),
+        remove: list("remove")?.unwrap_or_default(),
+        enabled: None,
+    };
+    let enabled = match params.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(v) => bail!("enabled must be true or false, not {v}"),
+    };
+    let edit = DividerEdit { enabled, ..edit };
+    if !edit.sets_points() && enabled.is_none() {
+        // (A sort alone changes nothing: say so rather than just read.
+        // With `enabled` it is ignored: the switch is for every sort.)
+        if sort.is_some() {
+            bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
+        }
+        return Ok(serde_json::to_value(dividers_now(d, path))?);
+    }
+    // Read, edit, write, swap and push in one go: another writer waits.
+    let _write = d.config_lock();
+    let now = Config::set_dividers_at(path, &edit)?;
+    d.update_config(|c| c.list.dividers = now.clone());
+    // (The TUI that asked gets it too: the same values it applied.)
+    d.ui_push(json!({"cmd": "list_dividers", "dividers": now, "by": params["by"]}));
+    Ok(serde_json::to_value(&now)?)
+}
+
+/// The dividers as config.toml has them now (another process may have
+/// written it since the daemon last read it): read under the writers' lock
+/// when the file changed (its mtime and size) since the last read, taken
+/// into the daemon's config and pushed to the lists that are up. A file
+/// that doesn't load leaves the daemon's copy as it is (said in the log).
+fn dividers_now(d: &Daemon, path: &std::path::Path) -> rlord_core::dividers::DividerConfig {
+    let _write = d.config_lock();
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let mut seen = d.config_seen.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (path.to_path_buf(), stamp);
+    if stamp.is_some() && seen.as_ref() == Some(&key) {
+        return d.config().list.dividers.clone();
+    }
+    match rlord_core::config::Config::load_at(path) {
+        Ok(c) => {
+            *seen = Some(key);
+            let now = c.list.dividers;
+            if d.config().list.dividers != now {
+                d.update_config(|c| c.list.dividers = now.clone());
+                d.ui_push(json!({"cmd": "list_dividers", "dividers": now}));
+            }
+            now
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "config.toml doesn't load: the dividers as last read");
+            d.config().list.dividers.clone()
+        }
+    }
+}
+
+/// The list's dividers as the overlord reads them: by the sort names its
+/// tools use (`updated` is the last-message sort).
+pub fn dividers_view(c: &rlord_core::dividers::DividerConfig) -> Value {
+    let mut v = json!({"enabled": c.enabled});
+    for m in rlord_core::dividers::ROWS {
+        let list: Vec<String> = c.points(m).iter().map(ToString::to_string).collect();
+        v[m.label()] = json!(list);
+    }
+    v
 }
 
 /// Switch the user's terminal to `tmux_session`. Returns whether the user
@@ -569,9 +688,16 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
     // `--option-chars`: the overlay honours the Option-character fallback
     // as the tmux bindings do (worked out here, once per daemon, so the
     // overlay never asks the keyboard layout itself).
+    // `--appearance`: the system's light or dark, as the daemon knows it
+    // (the overlay would otherwise spawn a process to ask, every open).
     let cmd = format!(
-        "exec {} overlay --token {token}{}{}",
+        "exec {} overlay --token {token} --appearance {}{}{}",
         tmux::shell_quote(&methods::rlord_bin()),
+        if rlord_core::themes::system_is_dark_cached() {
+            "dark"
+        } else {
+            "light"
+        },
         if params["landing"] == true {
             " --outbox"
         } else {
@@ -625,6 +751,9 @@ pub fn overlord(d: &Daemon, params: &Value) -> Result<Value> {
 /// commands, resync session state with tmux, re-apply rlord's tmux config and
 /// key bindings, and restart the list (if it's open) so it starts fresh.
 pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
+    // On a daemon just started (`rlord reset` restarts it first): after
+    // its own tmux pass, not beside it.
+    d.wait_started(std::time::Duration::from_secs(120));
     hide_overlord(d);
     // `--rescan`: forget every transcript read position and recount
     // sub-agent totals from the transcripts (after parsing changes, or if
@@ -635,7 +764,7 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
     }
     *d.pending_ui.lock().expect("ui mutex") = None;
     *d.pending_web.lock().expect("ui mutex") = None;
-    methods::reconcile(&d.db())?;
+    methods::reconcile(&|| d.db())?;
     let _ = tmux::source_conf();
     d.bind_nav_keys();
     crate::profile::sync_all(d, true);
@@ -643,14 +772,19 @@ pub fn reset(d: &Daemon, params: &Value) -> Result<Value> {
         let cmd = format!("exec {} tui", tmux::shell_quote(&methods::rlord_bin()));
         let _ = tmux::respawn_plain(&home, &cmd);
     }
-    // (Bind first: a guard held in an `if let` scrutinee would still be
-    // locked inside the block, and std's Mutex isn't reentrant.)
-    let overlord_running = d
-        .db()
-        .overlord()?
-        .is_some_and(|o| o.tmux_session.as_deref().is_some_and(tmux::has_session));
-    if overlord_running {
-        let _ = overlord::ensure(&d.db(), &d.config(), &json!({})); // restyle
+    // Every overlord that is up: fresh folder and launch flags, as before
+    // (`ensure`), but not its bar and keys again: `sync_all` just did
+    // them, the appearance asked fresh once for the whole pass. (One that
+    // isn't running stays so, as it always has here.)
+    let up = tmux::session_names_checked().unwrap_or_default();
+    let overlords = overlord::all(&d.db()).unwrap_or_default();
+    let cfg = d.config();
+    for o in overlords {
+        if o.tmux_session.as_deref().is_some_and(|t| up.contains(t)) {
+            if let Err(e) = overlord::ensure_without_sync(&d.db(), &cfg, &o.id) {
+                tracing::debug!(error = %e, id = %o.id, "refreshing the overlord on reset");
+            }
+        }
     }
     d.changed();
     let all = d.db().sessions(&SessionQuery {
@@ -1031,6 +1165,143 @@ mod target_tests {
             Device("ab12")
         );
         assert_eq!(pick(Some(1), no, &phone, UiTarget::Terminal), Terminal);
+    }
+}
+
+#[cfg(test)]
+mod divider_tests {
+    use super::*;
+    use rlord_core::db::Db;
+
+    /// The overlord's tool and the TUI's dialog change the same section:
+    /// written to config.toml (the rest kept), the daemon's config swapped,
+    /// and every TUI told. A read changes nothing and pushes nothing.
+    #[test]
+    fn dividers_are_saved_and_pushed() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
+        let mut rx = d.notify.subscribe();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["activity"], json!(["24h", "1w"]));
+        assert!(rx.try_recv().is_err(), "an unchanged read pushes nothing");
+        // A read is from the file: another process's write shows, is
+        // taken into the daemon's config and pushed to the lists.
+        std::fs::write(
+            &path,
+            "theme = \"nord\" # mine\n[list.dividers]\nstate = [\"2h\"]\n",
+        )
+        .unwrap();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["state"], json!(["2h"]));
+        assert_eq!(d.config().list.dividers.state.len(), 1);
+        let push: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(push["cmd"]["dividers"]["state"], json!(["2h"]));
+        // Unchanged since: not read again, nothing pushed.
+        dividers_at(&d, &json!({}), &path).unwrap();
+        assert!(rx.try_recv().is_err());
+        // A file that doesn't load: the copy as it was, no error.
+        std::fs::write(&path, "[list.dividers]\nstate = [\"soon\"]\n").unwrap();
+        let read = dividers_at(&d, &json!({}), &path).unwrap();
+        assert_eq!(read["state"], json!(["2h"]));
+        // Back as it was (pushed too).
+        std::fs::write(&path, "theme = \"nord\" # mine\n").unwrap();
+        dividers_at(&d, &json!({}), &path).unwrap();
+        assert!(rx.try_recv().is_ok());
+        let v = dividers_at(
+            &d,
+            &json!({"sort": "updated", "thresholds": ["3d", "24h"]}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(v["activity"], json!(["24h", "3d"]));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("theme = \"nord\" # mine\n"), "{text}");
+        assert_eq!(d.config().list.dividers.activity.len(), 2);
+        let push: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(push["notify"], "ui");
+        assert_eq!(push["cmd"]["cmd"], "list_dividers");
+        assert_eq!(push["cmd"]["dividers"]["activity"], json!(["24h", "3d"]));
+        // Off, then another sort by any of its names.
+        dividers_at(&d, &json!({"enabled": false}), &path).unwrap();
+        assert!(!d.config().list.dividers.enabled);
+        dividers_at(
+            &d,
+            &json!({"sort": "last-prompt", "thresholds": ["4h"]}),
+            &path,
+        )
+        .unwrap();
+        // Usage: percentages.
+        dividers_at(&d, &json!({"sort": "usage", "thresholds": ["70%"]}), &path).unwrap();
+        let view = dividers_view(&d.config().list.dividers);
+        assert_eq!(
+            view,
+            json!({"enabled": false, "updated": ["24h", "3d"], "user": ["4h"],
+                   "state": [], "created": [], "usage": ["70%"]})
+        );
+        // The switch with a sort: the sort is ignored (it is for all).
+        dividers_at(&d, &json!({"sort": "user", "enabled": true}), &path).unwrap();
+        assert!(d.config().list.dividers.enabled);
+        dividers_at(&d, &json!({"enabled": false}), &path).unwrap();
+        // Added and removed against the file (the TUI's dialog).
+        let v = dividers_at(
+            &d,
+            &json!({"sort": "updated", "add": ["1h"], "remove": ["1d"]}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(v["activity"], json!(["1h", "3d"]));
+        // Refused, nothing written: a sort without dividers, a bad time, no sort.
+        let before = std::fs::read_to_string(&path).unwrap();
+        for bad in [
+            json!({"sort": "name", "thresholds": ["1h"]}),
+            json!({"sort": "updated", "thresholds": ["soon"]}),
+            json!({"sort": "usage", "thresholds": ["24h"]}),
+            json!({"sort": "updated", "thresholds": ["70%"]}),
+            json!({"thresholds": ["1h"]}),
+            json!({"sort": "nope", "thresholds": ["1h"]}),
+            json!({"enabled": "yes"}),
+            json!({"sort": "updated"}),
+            json!({"add": ["1h"]}),
+        ] {
+            assert!(dividers_at(&d, &bad, &path).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod divider_race_tests {
+    use super::*;
+    use rlord_core::db::Db;
+
+    /// Writers at once each add their own line: none is lost.
+    #[test]
+    fn concurrent_changes_all_land() {
+        let d = Daemon::new(Db::open_in_memory().unwrap(), Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let adds = ["1h", "2h", "3h", "4h", "5h", "6h", "7h", "8h"];
+        std::thread::scope(|s| {
+            for a in adds {
+                let (d, path) = (&d, &path);
+                s.spawn(move || {
+                    dividers_at(d, &json!({"sort": "state", "add": [a]}), path).unwrap()
+                });
+            }
+        });
+        let c = rlord_core::config::Config::load_at(&path).unwrap();
+        assert_eq!(c.list.dividers.state.len(), adds.len(), "{c:?}");
+        assert_eq!(d.config().list.dividers, c.list.dividers);
+        // No tmp file left behind (the writers' lock file stays).
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["config.toml"]);
     }
 }
 

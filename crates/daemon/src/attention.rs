@@ -437,7 +437,29 @@ pub fn list(d: &Daemon, params: &Value) -> Result<Value> {
             .unwrap_or_default();
         inputs_seen(d, &rows, &st, &viewing)
     };
-    Ok(shape(&inputs, now, limit))
+    let mut v = shape(&inputs, now, limit);
+    v["folder_gone"] = json!(folder_gone(&rows));
+    Ok(v)
+}
+
+/// Live sessions (running or waiting: not stopped or error; not the overlord) whose folder is
+/// gone (`moves::annotate_folders`): what needs the user besides the
+/// queue. Listed only: rlord stops, moves or sends nothing by itself.
+fn folder_gone(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .filter(|r| r["folder_gone"] == true && r["status"] != "stopped" && r["status"] != "error")
+        .filter(|r| {
+            !r["role"]
+                .as_str()
+                .is_some_and(crate::overlord::is_overlord_role)
+        })
+        .map(|r| {
+            json!({
+                "session": r["id"], "name": r["name"], "folder": r["project_path"],
+                "reason": "folder gone",
+            })
+        })
+        .collect()
 }
 
 /// `list`'s answer, from the inputs.
@@ -1767,6 +1789,24 @@ mod tests {
         r.last_prompt_at = Some(NOW - 700_000);
         let e = &entries(&[r], NOW)[0];
         assert_eq!(e.since, NOW - 600_000);
+    }
+
+    #[test]
+    fn live_sessions_whose_folder_is_gone_are_listed() {
+        let rows = [
+            json!({"id": "a", "name": "a", "status": "idle", "folder_gone": true,
+                   "project_path": "/w/a", "role": ""}),
+            json!({"id": "b", "name": "b", "status": "stopped", "folder_gone": true,
+                   "project_path": "/w/b", "role": ""}),
+            json!({"id": "c", "name": "c", "status": "working", "project_path": "/w/c",
+                   "role": ""}),
+        ];
+        let v = folder_gone(&rows);
+        assert_eq!(v.len(), 1);
+        assert_eq!(
+            (v[0]["session"].as_str(), v[0]["reason"].as_str()),
+            (Some("a"), Some("folder gone"))
+        );
     }
 
     #[test]

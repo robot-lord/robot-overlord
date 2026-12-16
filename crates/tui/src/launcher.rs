@@ -143,6 +143,11 @@ const COMMANDS: &[(&str, &str, Cmd)] = &[
     ),
     ("reverse", "reverse the sort", Cmd::Act(Action::ReverseSort)),
     (
+        "dividers",
+        "lines in the list where rows get older than a time (24 h, …)",
+        Cmd::Act(Action::Dividers),
+    ),
+    (
         "archived",
         "show / hide archived sessions",
         Cmd::Act(Action::ToggleArchived),
@@ -273,14 +278,23 @@ impl App {
             Cmd::Relay => self.open_devices(),
             Cmd::Summarize => {
                 if let Some(id) = self.selected_id() {
-                    if let Some(v) = self.call(
+                    let tried = "write its summary";
+                    if let Some(v) = self.call_for(
+                        tried,
+                        Some(&id),
                         "session.summarize",
                         json!({"sessions": [id], "force": true}),
                     ) {
-                        self.status_line = match v["skipped"][0]["why"].as_str() {
-                            Some(w) => format!("no summary: {w}"),
-                            None => "writing its summary in the background…".into(),
-                        };
+                        match v["skipped"][0]["why"].as_str() {
+                            Some(w) => self.notify(crate::notice::plain(
+                                tried,
+                                &format!("no summary: {w}"),
+                                Some(&id),
+                            )),
+                            None => {
+                                self.status_line = "writing its summary in the background…".into()
+                            }
+                        }
                         self.dirty = true;
                     }
                 }
@@ -432,6 +446,9 @@ impl App {
         // (Unbound: its default `U` gave way to a key of the user's.)
         if self.keys.event(Action::Usage).is_some() {
             left.push(row(k(Action::Usage), "Usage: turns/tokens/context"));
+        }
+        if self.keys.event(Action::Dividers).is_some() {
+            left.push(row(k(Action::Dividers), "dividers: lines at 24 h ago…"));
         }
         left.extend([
             row(

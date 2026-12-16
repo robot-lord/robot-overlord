@@ -180,11 +180,16 @@ pub fn suggest(t: &Tool, m: Machine) -> Suggestion {
 
 /// Where a command is on PATH (a file that can be executed).
 pub fn on_path(bin: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| {
-        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    std::env::split_paths(&path)
+        .map(|d| d.join(bin))
+        .find(|p| is_exe(p))
+}
+
+/// Whether `p` is a file that can be executed.
+pub fn is_exe(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// What the user's login shell last said about each command.

@@ -179,6 +179,16 @@ runs a command.
   else, or binds `chat:stash` to any other key, rlord leaves the stash
   alone and a draft holds messages as before. Codex and OpenCode have no
   stash: a draft holds.
+- **A session whose context is nearly full** (70% or more) still gets
+  the next piece of its work stream. When it is at "your turn", the
+  overlord has rlord compact it first (`compact_session`), the agent's
+  own way: `/compact` typed at a Claude Code or Codex session's prompt,
+  or asked of Codex's or OpenCode's background server. The work waits
+  and goes once the compaction is over. Only with nothing typed in its
+  input and nobody typing in it; mid-turn, the work is just sent (the
+  agent compacts by itself when it must). Messages to a session wait
+  while it compacts. `rlord compact <session> [--then "…"]` does the
+  same from your shell.
 - `rlord overlord ask` (and the list's `n` form) won't type into the
   overlord while it waits on you, or while its screen shows a dialog: its
   Enter would answer it. Answer it first.
@@ -190,10 +200,11 @@ runs a command.
   not arbitrary content. Prompt injection would take a setup very
   different from the one rlord is built for. Codex's read-only sandbox
   stops the overlord's shell commands reaching rlord's tmux socket, but not
-  this tool. `[overlord] confirm_sends = true` makes each send (and `resume_after_limit`) ask, for
-  anyone who wants that (Claude then lists rlord's tools one by one without
-  `send_to_session` and `resume_after_limit`; Codex sets both tools'
-  `approval_mode = "prompt"`; OpenCode adds an ask rule for each).
+  this tool. `[overlord] confirm_sends = true` makes each send (and
+  `compact_session`, `resume_after_limit`, `set_auto_resume`) ask, for
+  anyone who wants that (Claude then lists rlord's tools one by one
+  without them; Codex sets their `approval_mode = "prompt"`; OpenCode
+  adds an ask rule for each).
 - The agent of the first overlord is chosen when it is set up
   (`[overlord] agent` applies only while there is none yet). An overlord
   never changes agent; you switch to another agent's overlord instead.
@@ -258,6 +269,44 @@ Sorts (`o` cycles them, `O` reverses; the time column follows the sort):
 | **usage** | most used first, by what the Usage column shows |
 
 The details card breaks the times down.
+
+**Dividers.** Sorted by time, the list draws a soft dashed line where its
+rows get older than a time you choose: by default
+`╌╌ older than 24 hours ╌╌` and `╌╌ older than 1 week ╌╌` in the
+last-message and last-prompt sorts, so today's work and this week's stand
+apart from the rest. Each sort by time (last message, last prompt, status
+change, created) has its own times, and several make several lines. A
+line shows only with rows on both sides of it; the overlord's row and
+pinned sessions sit above the sort and never take one. Reversed (oldest
+first), the same lines read `newer than …`. Sorted by usage while the
+Usage column shows context %, a line can split the sessions by how full
+their context window is: `70% full or less` (most used first) or
+`over 70% full` (reversed); none by default, and none while the column
+shows turns or tokens. Name has none. A line isn't a row: `j`/`k`, the row
+numbers and the counts pass over it.
+
+The toolbar shows the current sort's times beside it (`┄ 24h 1w`; `┄ off`
+without any). `-`, a click on `┄`, a click on a line, or `:dividers`
+opens their settings: a row per sort with its times as chips, and a
+`Context %` row for usage. `+` adds one from the presets (1h, 4h, 24h,
+3d, 1w; for context 50%, 70%, 80%, 90%) or one you type (`30m`,
+`90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, and the
+`Dividers` switch turns them all off (each sort keeps its times). Each
+change is saved to `config.toml` at once, the rest of the file as you
+wrote it:
+
+```toml
+[list.dividers]
+enabled = true
+activity = ["24h", "1w"]  # last message (the default sort)
+user = ["24h", "1w"]      # last prompt
+state = []                # status change
+created = []
+usage = []                # usage sort, context % only, e.g. ["70%"]
+```
+
+The overlord can set them too ("split the list at yesterday", "a line at
+a week ago"); the list shows its change at once.
 
 **The Usage column** shows how much each session has used, in one of three
 measures, and its header names the one shown (**Turns**, **Tokens** or
@@ -446,8 +495,50 @@ folder that is gone.
 To point a session somewhere by hand: `rlord move <session> [path]`, or
 ask the overlord. Without a path rlord finds the conversation on disk and
 uses its folder. It changes rlord's record only, never any files, and
-works for Claude Code sessions (Codex and OpenCode sessions don't change
-folder; a restart of one whose folder is gone is refused).
+works for Claude Code sessions.
+
+### When a session's folder is gone
+
+Removing a worktree doesn't lose the session: the session, its
+conversation and the folders it has lived in stay with rlord. The list
+marks its folder `(gone)` (search `folder:gone` lists them), the details
+say `gone · enter to recover`, and `rlord attention` names a running one.
+rlord does nothing about it by itself.
+
+Press `enter` on it (stopped): if its Claude conversation is filed under
+another folder that is there, rlord follows it as always; otherwise a
+dialog opens at once and lists the ways back, the usual one first:
+
+- `r` **Recreate**: the worktree back at the same path on its branch (a
+  new branch of the same name, from its last commit or the main branch,
+  when the branch is gone too). Nothing in the agent's own files changes.
+- `b` **Its branch**: the branch is checked out somewhere else; continue
+  there.
+- `h` **Main checkout**: continue in the repo's main checkout.
+- `m` **Move…**: continue in a folder you name.
+- `x` **Archive**: keep it, out of the list. The dialog says when its
+  branch is merged, but never archives by itself.
+
+Continuing in another folder works for Claude Code and Codex. A Claude
+conversation is copied into the new folder (the original stays where it
+was); a Codex thread resumes by id. An OpenCode session can only be
+recreated in place (OpenCode keeps its folder) or archived. After the
+fix rlord restarts it and opens it.
+
+Without the list: `rlord move <session> --recreate`, `rlord move
+<session> --main`, or `rlord move <session> <path>` (each with
+`--restart` to start it after); `rlord restart` on a gone folder prints
+these. Or ask the overlord.
+
+### When something fails
+
+When something you asked for doesn't happen (a restart, stop, archive, a
+rename, opening a session), rlord says so in an error dialog rather than
+only on the bottom line. `esc`, `q` or a click outside closes it; `o`
+sends the error to the overlord and takes you there (it knows what you
+tried and the session's facts); `c` copies the text; a dialog that can
+fix it (a gone folder) lists the fixes, `enter` runs the first. Errors
+that come while a form is open wait until you're back in the list.
 
 ## Codex sessions
 
@@ -619,7 +710,10 @@ the column (three fifths, or `details_height` rows if more). The card has
 agent/model/status, repo and branch,
 working dir, the four timestamps, tags and group (all of them, wrapped
 over as many lines as they need) — plus two fields you write:
-a one-line **description** (`D`, or `rlord describe <ref> <text>`) and
+a **description**, a short paragraph the overlord keeps current (what the
+session is doing, where it stands, what's next; shown in blue, wrapped over
+as many lines as it needs; `D` edits it on one row, line breaks shown as
+spaces and kept unless you change it, or `rlord describe <ref> <text>`) and
 free-form **notes** (`E` opens `$EDITOR`; `rlord notes <ref> [--set|--file]`).
 Its **status** line spells out the status in words, with background
 tasks (what they are and how long ago they started) or a usage limit;
@@ -1142,7 +1236,8 @@ config: no prefix key, mouse on. The only keys it binds are Option-D (to
 the list) and Option-O (the overlord), and on macOS the characters Option
 types for them (see "Option keys on macOS" below). Agent sessions get a slim status bar:
 the agent's marker, the session's name and its status (`○ your turn`, as in
-the list) on the left, `⌥d list` and `⌥o overlord` on the right. It sits on
+the list) on the left, `⌥d list` and `⌥o overlord` on the right (after
+`↑ X.Y.Z` when a newer rlord is out: "Updating"). It sits on
 a band that matches your system's light or dark appearance when rlord's
 tmux starts, then follows your terminal's background when it reports one
 (tmux 3.6 and later; with two terminals attached, the last to report sets
@@ -1196,7 +1291,8 @@ and one session's profile never affects another.
 - rlord tracks the agent's pane, so splits never confuse the preview or
   status.
 
-**When it gets stuck:** `rlord reset` restarts the daemon, closes overlays,
+**When it gets stuck:** `rlord reset` restarts the daemon (stopping one that
+is stuck, even mid-start), closes overlays,
 resyncs session state, reloads the tmux config and keys, and restarts the
 list. Agent sessions keep running. `rlord reset --hard` also kills rlord's
 whole tmux server. Every session stops, but no conversation is lost: `enter`
@@ -1311,11 +1407,16 @@ twice: you already told it to.)
 
 Jumping is search-driven, not cycling: `/` filters as you type and `Enter`
 attaches to the top match (`Tab` keeps the filter, ↑/↓ move within matches);
-digits `1`–`9` attach to the Nth listed session. The search box and
+digits `1`–`9` attach to the Nth listed session. Entering a session from
+the list, any way, clears what you searched (`Tab` keeps a search only
+until then), so coming back shows the list as it was before you searched,
+with that session still selected: a view you made your default, or one
+the overlord set, stays (`esc` clears it); so do the tab, sort and
+live/archived view. The search box and
 `rlord ls <query>` share one syntax — free words match name/project/tag,
 and `status:needs` `tag:wip` `proj:wait2` `agent:claude`
 `sort:user` set typed filters. `o` cycles sorts, `O` reverses, `U` cycles
-what the Usage column shows. Option-D and
+what the Usage column shows, `-` opens the dividers' settings. Option-D and
 Option-O are bindings in rlord's own tmux server (`rlord tmux bind|unbind`).
 
 **The back key always works, or rlord doesn't start.** Without it nothing
@@ -1342,7 +1443,7 @@ those characters are letters you type (ø, ß), so rlord leaves them alone
 
 The footer shows only the everyday keys. `?` opens a cheat sheet of every
 key; `:` opens a command launcher for the rest (`:keys`, `:setup`, `:sort created`,
-`:archived`, `:log`, `:usage tokens`, …).
+`:archived`, `:log`, `:usage tokens`, `:dividers`, …).
 In the launcher, menus and form pickers, `ctrl-n`/`ctrl-p` and
 `ctrl-j`/`ctrl-k` move up and down as the arrows do (as in fzf); plain
 `j`/`k` still type into the launcher's filter.
@@ -1389,33 +1490,72 @@ sometimes come out between stable releases; to get them, set in `~/.config/robot
 channel = "dev"
 ```
 
-Once a day (and when the daemon starts, if the last look is older than
-that) the daemon asks GitHub for the newest release on your channel: `gh
-release list` when the GitHub CLI works, else GitHub's public
+Every four hours (and when the daemon starts, if the last look is older
+than that) the daemon asks GitHub for the newest release on your channel:
+`gh release list` when the GitHub CLI works, else GitHub's public
 releases API (`api.github.com`) through `curl`. Nothing else is sent and
 nothing is installed. When that release is newer than the `rlord` you are
-running, the list's header says so in its top-right corner, with the
-command that updates your copy (by how you installed it):
+running, you see it where you work:
+
+- every agent session's status bar and the overlord's show `↑ 1.21.0`
+  on the right (with the update command too in a wide window);
+- the list's header says so in its top-right corner, with the command
+  that updates your copy (by how you installed it), shortened to
+  `↑ 1.21.0` in a narrow window:
 
 ```
 ↑ 1.21.0 available · brew upgrade rlord
 ```
 
-On the `dev` channel the notice includes development builds only for a
-copy installed by `get.sh` or `rlord update`. A failed look stays quiet
-and is tried again an hour later. To turn the
-check off (no network call, no notice):
+The notice goes away once you run the new version. On the `dev` channel
+it includes development builds only for a copy installed by `get.sh` or
+`rlord update`. To turn the check off (no network call, no notice):
 
 ```toml
 [update]
 check = false
 ```
 
+**When the notice never shows.** A failed look is tried again an hour
+later; its error is logged as a warning at most once a day (in the
+daemon's log, below) and kept. To check now and see what happened:
+
+```sh
+rlord update --check
+```
+
+It asks the daemon to check at once (in the daemon's own environment,
+which is what the scheduled checks use) and prints your version, the
+newest release found, when and how (`gh` or `curl`) it was checked, or
+why it failed (`gh`'s and `curl`'s errors). It exits non-zero when the
+check failed. With no daemon running it checks itself, in your shell.
+
+A daemon started by launchd (`scripts/install-launchd.sh`) or systemd
+doesn't see your shell's environment: its `PATH` is the one written into
+its unit when it was installed, and it has no proxy settings. rlord also
+asks your login shell where `gh` and `curl` are, and looks in
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. Behind a proxy, give the daemon the variables `curl` and `gh`
+read (`HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`):
+
+- launchd: add them to the plist's `EnvironmentVariables`
+  (`~/Library/LaunchAgents/robot-overlord.daemon.plist`) and load it
+  again (`launchctl bootout gui/$(id -u)/robot-overlord.daemon`, then
+  `launchctl bootstrap gui/$(id -u) <plist>`), or set them for every
+  launchd job with `launchctl setenv HTTPS_PROXY http://proxy:8080` and
+  restart the daemon (`rlord reset`);
+- systemd: an `Environment="HTTPS_PROXY=…"` line in the unit (`systemctl
+  --user edit rlord`), then `systemctl --user restart rlord`.
+
+A daemon the first `rlord` command started gets that shell's environment.
+
 ## The daemon
 
 You never start it by hand: like tmux, the first `rlord` command that finds
 no daemon starts one in the background (logging to
 `~/Library/Logs/rlordd.log` on macOS, `~/.local/state/robot-overlord/rlordd.log`
-on Linux), and a daemon from an older build is restarted on the current
+on Linux; with `XDG_DATA_HOME` set to anything but `~/.local/share`, beside
+that data instead: `$XDG_STATE_HOME/robot-overlord/rlordd.log` if that is set
+too, else `$XDG_DATA_HOME/robot-overlord/rlordd.log`), and a daemon from an
+older build is restarted on the current
 binary. To have the system own it instead (started at login):
 `scripts/install-launchd.sh` (macOS) or `scripts/install-systemd.sh` (Linux).

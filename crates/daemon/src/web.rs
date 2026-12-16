@@ -1431,11 +1431,17 @@ impl Web {
         }
         let out = rlord_core::private::append(&log)?;
         let err = out.try_clone()?;
-        let mut child = std::process::Command::new(&p.path)
-            .arg("serve")
+        let mut cmd = std::process::Command::new(&p.path);
+        cmd.arg("serve")
             .stdin(std::process::Stdio::null())
             .stdout(out)
-            .stderr(err)
+            .stderr(err);
+        if rlord_core::tmux::in_test_binary() {
+            // The plugin isn't a test binary: point it at this test's
+            // scratch root, where its daemon's socket and config are.
+            test_paths(&mut cmd);
+        }
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", p.path.display()))?;
         sup.generation += 1;
@@ -1674,6 +1680,22 @@ pub fn start_if_enabled(d: &Arc<Daemon>) {
             tracing::warn!(error = %e, "[web] or [remote] enabled, but rlord-web didn't start");
         }
     });
+}
+
+/// In a test binary, the paths resolve under its scratch root
+/// (`paths::test_root`), whatever the environment says; the plugin it
+/// starts resolves them from the environment. So the plugin gets that
+/// root as its environment: the same data, config and runtime folders.
+fn test_paths(cmd: &mut std::process::Command) {
+    use rlord_core::paths;
+    if let Some(data) = paths::data_dir().parent() {
+        cmd.env("XDG_DATA_HOME", data);
+    }
+    if let Some(config) = paths::config_path().parent().and_then(|d| d.parent()) {
+        cmd.env("XDG_CONFIG_HOME", config);
+    }
+    // (Its runtime folder is then the data folder's `run`, as here.)
+    cmd.env_remove("XDG_RUNTIME_DIR");
 }
 
 #[cfg(test)]

@@ -43,6 +43,8 @@ pub struct Keys {
     pub reverse_sort: String,
     /// Cycle what the Usage column shows: turns, tokens, context.
     pub usage: String,
+    /// The list dividers' settings (`[list.dividers]`).
+    pub dividers: String,
     pub filter: String,
     pub toggle_log: String,
     pub describe: String,
@@ -87,6 +89,7 @@ impl Default for Keys {
             sort: "o".into(),
             reverse_sort: "O".into(),
             usage: "U".into(),
+            dividers: "-".into(),
             filter: "/".into(),
             toggle_log: "l".into(),
             describe: "D".into(),
@@ -472,18 +475,15 @@ const MASTERMIND_KEYS: &[(&str, &str)] = &[
 /// written; writes only when something moved, and only if what loads is
 /// unchanged. Returns the keys moved (none: nothing to do, or no file).
 pub fn fold_mastermind_keys_in(path: &std::path::Path) -> Result<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    match fold_mastermind_keys(&text)? {
-        Some((out, moved)) => {
-            write_config(path, &out)?;
-            Ok(moved)
-        }
-        None => Ok(Vec::new()),
+    if !path.exists() {
+        return Ok(Vec::new());
     }
+    edit_config_at(path, |text| {
+        Ok(match fold_mastermind_keys(text)? {
+            Some((out, moved)) => (out, moved),
+            None => (text.to_string(), Vec::new()),
+        })
+    })
 }
 
 /// `text` with the `mastermind_*` keys moved (see `fold_mastermind_keys_in`);
@@ -825,6 +825,8 @@ pub struct Config {
     pub web: WebConfig,
     pub remote: RemoteConfig,
     pub mac: MacConfig,
+    /// The session list: its dividers (`[list.dividers]`).
+    pub list: crate::dividers::ListConfig,
 }
 
 /// The Mac app (`apps/macos`). Read by `rlord web url --json`, which the
@@ -981,7 +983,7 @@ impl Default for LimitsConfig {
     }
 }
 
-/// `rlord update`: which releases it installs; the daily check for a new
+/// `rlord update`: which releases it installs; the check (every four hours) for a new
 /// one (the list's "available" notice).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -989,7 +991,7 @@ pub struct UpdateConfig {
     /// `stable` (X.Y.Z, every platform) or `dev`: the newest release of
     /// either kind, development builds (X.Y.Z-dev.N, macOS only) included.
     pub channel: String,
-    /// Look for a new release on GitHub once a day (the daemon). False:
+    /// Look for a new release on GitHub every four hours (the daemon). False:
     /// never, no notice.
     pub check: bool,
 }
@@ -1055,6 +1057,7 @@ impl Default for Config {
             web: WebConfig::default(),
             remote: RemoteConfig::default(),
             mac: MacConfig::default(),
+            list: Default::default(),
         }
     }
 }
@@ -1079,28 +1082,18 @@ impl Config {
     /// file, keeping everything else in it as written: comments, order,
     /// other values. The result must still load, or nothing is written.
     pub fn set_value(section: &str, field: &str, value: &str) -> Result<()> {
-        let path = paths::config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(&path, &set_in(&text, section, field, value)?)
+        edit_config_at(&paths::config_path(), |text| {
+            Ok((set_in(text, section, field, value)?, ()))
+        })
     }
 
     /// Set `[section] field` to a boolean, keeping the rest of the file as
     /// written.
     pub fn set_bool(section: &str, field: &str, value: bool) -> Result<()> {
-        let path = paths::config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(
-            &path,
-            &set_item_in(&text, section, field, toml_edit::Value::from(value))?,
-        )
+        edit_config_at(&paths::config_path(), |text| {
+            let v = toml_edit::Value::from(value);
+            Ok((set_item_in(text, &[section], field, v)?, ()))
+        })
     }
 
     /// Save the overlord's agent, model and effort (the setup dialog's
@@ -1108,13 +1101,9 @@ impl Config {
     /// Keys from the two-session overlord (`mastermind_model`,
     /// `mastermind_effort`) are dropped: the values chosen here replace them.
     pub fn set_overlord(agent: &str, model: &str, effort: &str) -> Result<()> {
-        let path = paths::config_path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(&path, &set_overlord_in(&text, agent, model, effort)?)
+        edit_config_at(&paths::config_path(), |text| {
+            Ok((set_overlord_in(text, agent, model, effort)?, ()))
+        })
     }
 
     /// Save the code folder (`[session] code_dir`, as given: write it with
@@ -1142,16 +1131,13 @@ impl Config {
         roots: RootsEdit,
         auto_resume: Option<bool>,
     ) -> Result<std::path::PathBuf> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        let mut out = set_code_dir_in(&text, code_dir, &roots)?;
-        if let Some(on) = auto_resume {
-            out = auto_resume_in(&out, on)?;
-        }
-        write_config(path, &out)?;
+        edit_config_at(path, |text| {
+            let mut out = set_code_dir_in(text, code_dir, &roots)?;
+            if let Some(on) = auto_resume {
+                out = auto_resume_in(&out, on)?;
+            }
+            Ok((out, ()))
+        })?;
         Ok(path.to_path_buf())
     }
 
@@ -1160,12 +1146,29 @@ impl Config {
     /// written. The result must load with exactly that, or nothing is
     /// written.
     pub fn set_auto_resume_at(path: &std::path::Path, on: bool) -> Result<()> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        write_config(path, &auto_resume_in(&text, on)?)
+        edit_config_at(path, |text| Ok((auto_resume_in(text, on)?, ())))
+    }
+
+    /// Change the list's dividers (`[list.dividers]`) in the config file at
+    /// `path` as `edit` says, keeping the rest of it as written. The
+    /// result must load with exactly that, or nothing is written. Returns
+    /// the dividers as they load now.
+    pub fn set_dividers_at(
+        path: &std::path::Path,
+        edit: &DividerEdit,
+    ) -> Result<crate::dividers::DividerConfig> {
+        edit_config_at(path, |text| dividers_in(text, edit))
+    }
+
+    /// `rlord config init`: write the commented template to `path`, under
+    /// the writers' lock (`edit_config_at`); refused when a file is there.
+    pub fn init_at(path: &std::path::Path) -> Result<()> {
+        edit_config_at(path, |_| {
+            if path.exists() {
+                anyhow::bail!("{} already exists", path.display());
+            }
+            Ok((DEFAULT_TOML.to_string(), ()))
+        })
     }
 
     /// Commented template written by `rlord config init`; equals the defaults.
@@ -1174,14 +1177,140 @@ impl Config {
     }
 }
 
+/// A change to `[list.dividers]`: a sort's breakpoints (all of them
+/// replaced, or some added and removed against what the file has now), the
+/// on/off switch, or both.
+#[derive(Debug, Clone, Default)]
+pub struct DividerEdit {
+    pub sort: Option<crate::db::SortMode>,
+    pub thresholds: Option<Vec<crate::dividers::Breakpoint>>,
+    pub add: Vec<crate::dividers::Breakpoint>,
+    pub remove: Vec<crate::dividers::Breakpoint>,
+    pub enabled: Option<bool>,
+}
+
+impl DividerEdit {
+    /// It changes a sort's list.
+    pub fn sets_points(&self) -> bool {
+        self.thresholds.is_some() || !self.add.is_empty() || !self.remove.is_empty()
+    }
+}
+
+/// `text` with `edit` made in `[list.dividers]` (see
+/// `Config::set_dividers_at`), and the dividers it loads with.
+fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::dividers::DividerConfig)> {
+    let before = toml::from_str::<Config>(text).context("config.toml doesn't load")?;
+    let mut want = before.list.dividers.clone();
+    let mut doc: toml_edit::DocumentMut = text.parse().context("parsing config.toml")?;
+    let table = table_at(&mut doc, &["list", "dividers"])?;
+    if let Some(on) = edit.enabled {
+        set_value_in(table, "enabled", toml_edit::Value::from(on));
+        want.enabled = on;
+    }
+    if edit.sets_points() {
+        let sort = edit.sort.context("which sort's dividers?")?;
+        let key = crate::dividers::key(sort)
+            .with_context(|| format!("the {} sort has no dividers", sort.title()))?;
+        // Added and removed against the file as it is now (another writer
+        // may have changed it since the caller looked).
+        let mut list = edit.thresholds.clone().unwrap_or_else(|| want.points(sort));
+        list.extend(edit.add.iter().cloned());
+        list.retain(|b| !edit.remove.iter().any(|r| r.same(b)));
+        want.set_points(sort, list).map_err(anyhow::Error::msg)?;
+        let mut arr = toml_edit::Array::new();
+        for t in want.points(sort) {
+            arr.push(t.to_string());
+        }
+        set_value_in(table, key, toml_edit::Value::Array(arr));
+    }
+    let out = doc.to_string();
+    let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
+    if c.list.dividers != want {
+        anyhow::bail!("the dividers didn't take in config.toml");
+    }
+    Ok((out, c.list.dividers))
+}
+
 /// `text` with `[limits] auto_resume = on`, checked to load with it.
 fn auto_resume_in(text: &str, on: bool) -> Result<String> {
-    let out = set_item_in(text, "limits", "auto_resume", toml_edit::Value::from(on))?;
+    let out = set_item_in(text, &["limits"], "auto_resume", toml_edit::Value::from(on))?;
     let c = toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
     if c.limits.auto_resume != Some(on) {
         anyhow::bail!("auto_resume didn't take in config.toml");
     }
     Ok(out)
+}
+
+/// Read, edit and write the config file at `path` (a missing one reads
+/// as empty) under an exclusive lock on `config.toml.lock` beside it
+/// (`flock`): every writer of config.toml, in the daemon or the list, goes
+/// through here, so two never lose each other's change. `edit` returns the
+/// new text (checked to load) and what to hand back; the file is written
+/// only when the text changed.
+pub fn edit_config_at<T>(
+    path: &std::path::Path,
+    edit: impl FnOnce(&str) -> Result<(String, T)>,
+) -> Result<T> {
+    let _lock = lock_config(path)?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let (out, r) = edit(&text)?;
+    if out != text {
+        write_config(path, &out)?;
+    }
+    Ok(r)
+}
+
+/// Where the writers' lock for the config file at `path` lives: rlord's
+/// runtime folder, named by a hash of the path with its folder resolved
+/// (the same before and after the file exists, so the first write and the
+/// next share it), so every writer of that file shares it and nothing is
+/// added beside the file (a dotfiles repo's, through a symlink).
+pub fn config_lock_path(path: &std::path::Path) -> std::path::PathBuf {
+    let real = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
+            .map(|d| d.join(name))
+            .unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    };
+    // FNV-1a, 64 bits: the same in every build (the list and the daemon
+    // must agree).
+    let h = real
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    paths::runtime_dir().join(format!("config-{h:016x}.lock"))
+}
+
+/// The writers' lock (`config_lock_path`), held (`flock`, exclusive)
+/// until dropped.
+fn lock_config(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let lock = config_lock_path(path);
+    if let Some(dir) = lock.parent() {
+        crate::private::dir(dir)?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock)
+        .with_context(|| format!("opening {}", lock.display()))?;
+    // SAFETY: `flock` on a descriptor this function owns (`f`, open until
+    // it is dropped, which releases the lock).
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("locking {}", lock.display()));
+    }
+    Ok(f)
 }
 
 /// Write the config file's new text (already checked to load).
@@ -1191,14 +1320,22 @@ fn write_config(path: &std::path::Path, out: &str) -> Result<()> {
     }
     // A symlinked config (a dotfiles repo) is written where it points.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, out)?;
-    // Keep the file's own permissions (a 0600 config stays 0600).
-    if let Ok(m) = std::fs::metadata(&path) {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    // (A tmp name of its own: two writers never share one.)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("toml.{}.{n}.tmp", std::process::id()));
+    let written = std::fs::write(&tmp, out).and_then(|()| {
+        // Keep the file's own permissions (a 0600 config stays 0600).
+        if let Ok(m) = std::fs::metadata(&path) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        std::fs::rename(&tmp, &path)
+    });
+    if written.is_err() {
+        // (No tmp file left behind by a write that failed.)
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    written.with_context(|| format!("writing {}", path.display()))
 }
 
 /// `text` with the overlord's agent, model and effort set, and the old
@@ -1264,28 +1401,46 @@ fn set_code_dir_in(text: &str, code_dir: &str, roots: &RootsEdit) -> Result<Stri
 
 /// `text` with `[section] field = value` set (see `Config::set_value`).
 fn set_in(text: &str, section: &str, field: &str, value: &str) -> Result<String> {
-    set_item_in(text, section, field, toml_edit::Value::from(value))
+    set_item_in(text, &[section], field, toml_edit::Value::from(value))
 }
 
 /// `text` with `[section] field = value` set, any TOML value.
-fn set_item_in(text: &str, section: &str, field: &str, value: toml_edit::Value) -> Result<String> {
+fn set_item_in(text: &str, path: &[&str], field: &str, value: toml_edit::Value) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .with_context(|| format!("parsing {}", paths::config_path().display()))?;
-    // `keys = { … }` becomes a `[keys]` table with the same values.
-    if let Some(t) = doc.get(section).and_then(|i| i.as_inline_table()).cloned() {
-        doc[section] = toml_edit::Item::Table(t.into_table());
-    }
-    if !doc.contains_table(section) {
-        doc[section] = toml_edit::table();
-    }
-    let table = doc[section]
-        .as_table_mut()
-        .with_context(|| format!("[{section}] isn't a table"))?;
-    set_value_in(table, field, value);
+    set_value_in(table_at(&mut doc, path)?, field, value);
     let out = doc.to_string();
     toml::from_str::<Config>(&out).context("the edited config doesn't load")?;
     Ok(out)
+}
+
+/// The table at `path` (`["list", "dividers"]` is `[list.dividers]`),
+/// made as needed. An inline table on the way (`keys = { … }`) becomes a
+/// table with the same values; a table made only to hold the next one is
+/// implicit, so no empty `[list]` line is written.
+fn table_at<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    path: &[&str],
+) -> Result<&'a mut toml_edit::Table> {
+    let mut table = doc.as_table_mut();
+    for (i, key) in path.iter().enumerate() {
+        if let Some(t) = table.get(key).and_then(|i| i.as_inline_table()).cloned() {
+            let mut t = t.into_table();
+            // (Only holding the next table: no header line of its own.)
+            t.set_implicit(i + 1 < path.len());
+            table[key] = toml_edit::Item::Table(t);
+        }
+        if !table.contains_table(key) {
+            let mut t = toml_edit::Table::new();
+            t.set_implicit(i + 1 < path.len());
+            table[key] = toml_edit::Item::Table(t);
+        }
+        table = table[key]
+            .as_table_mut()
+            .with_context(|| format!("[{}] isn't a table", path[..=i].join(".")))?;
+    }
+    Ok(table)
 }
 
 /// `table[field] = value`, keeping the line's own comment when the key is
@@ -1395,9 +1550,10 @@ toggle_archived = "a"
 sort = "o"
 reverse_sort = "O"
 usage = "U"             # Usage column: turns -> tokens -> context (remembered)
+dividers = "-"          # the list's dividers: where the lines go ([list.dividers])
 filter = "/"
 toggle_log = "l"
-describe = "D"          # edit the one-line description
+describe = "D"          # edit the description
 notes = "E"             # edit notes in $EDITOR
 overlord = "M-o"        # show/hide the overlord (same as Alt-O everywhere)
 switch_tab = "tab"      # sessions tab (flat list) <-> groups tab (sessions by tag)
@@ -1446,9 +1602,9 @@ opencode_summary_model = ""     # for OpenCode sessions too big to summarize
 summary_max_tokens = 150000   # bigger conversations: summarized from excerpts
 
 # `rlord update`: "stable" releases, or "dev" for the newest of any kind
-# (development builds, macOS only, included). Once a day the daemon asks
-# GitHub for the newest release on that channel and the list's header
-# says when one is out; check = false turns that off.
+# (development builds, macOS only, included). Every four hours the daemon asks
+# GitHub for the newest release on that channel; the list's header and
+# every session bar say when one is out. check = false turns that off.
 [update]
 channel = "stable"
 check = true
@@ -1496,6 +1652,19 @@ device_expiry_days = 90   # a device unused this long is unpaired (0 = never)
 # it off. While another app is in front the key is the app's, not that
 # app's (ctrl+opt+o is Emacs's C-M-o there).
 hotkey = "ctrl+opt+o"
+# The session list's dividers: a dashed line where its rows get older than
+# a time, for the sorts by time ("older than 24 hours"). Times like "30m",
+# "4h", "24h", "3d", "1w"; several per sort make several lines, each shown
+# only with rows on both sides of it. In the list, `-` (or a click on a
+# line) opens their settings; the overlord can set them too.
+[list.dividers]
+enabled = true
+activity = ["24h", "1w"]  # sorted by last message (the default sort)
+user = ["24h", "1w"]      # by last prompt
+state = []                # by status change
+created = []              # by when it was created
+usage = []                # by usage, while the Usage column shows context %:
+                          # how full, e.g. ["70%"] ("70% full or less")
 "##;
 
 #[cfg(test)]
@@ -1505,7 +1674,7 @@ mod tests {
     #[test]
     fn a_bool_is_written_as_one() {
         let t = "[web]\nenabled = true   # mine\nport = 47900\n";
-        let out = set_item_in(t, "web", "enabled", toml_edit::Value::from(false)).unwrap();
+        let out = set_item_in(t, &["web"], "enabled", toml_edit::Value::from(false)).unwrap();
         assert_eq!(out, "[web]\nenabled = false   # mine\nport = 47900\n");
         let c: Config = toml::from_str(&out).unwrap();
         assert!(!c.web.enabled);
@@ -1631,6 +1800,8 @@ mod tests {
         assert_eq!(c.remote, RemoteConfig::default());
         assert_eq!(c.mac.hotkey, "ctrl+opt+o");
         assert_eq!(c.mac, MacConfig::default());
+        assert_eq!(c.keys.dividers, "-");
+        assert_eq!(c.list, crate::dividers::ListConfig::default());
     }
 
     #[test]
@@ -1654,6 +1825,167 @@ mod tests {
         let c: Config = toml::from_str("[web]\nui_target = \"web\"\n").unwrap();
         assert_eq!(c.web.ui_target, UiTarget::Web);
         assert!(toml::from_str::<Config>("[web]\nui_target = \"both\"\n").is_err());
+    }
+
+    /// Writers at once, through the lock, each keep the other's change; no
+    /// tmp file is left; the lock file sits beside the config.
+    #[test]
+    fn concurrent_writers_never_lose_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    edit_config_at(path, |text| {
+                        // (Slow between read and write: a race would show.)
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        Ok((set_in(text, "session", &format!("k{i}"), "v")?, ()))
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        for i in 0..8 {
+            assert!(text.contains(&format!("k{i} = \"v\"")), "{text}");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["config.toml"], "nothing beside the file");
+        // The lock is in rlord's runtime folder, one per file, the same
+        // before the file exists and through a symlinked folder.
+        let lock = config_lock_path(&path);
+        assert!(lock.starts_with(paths::runtime_dir()), "{}", lock.display());
+        let fresh = dir.path().join("fresh.toml");
+        let before = config_lock_path(&fresh);
+        std::fs::write(&fresh, "").unwrap();
+        assert_eq!(config_lock_path(&fresh), before);
+        let linked = tempfile::tempdir().unwrap();
+        let link = linked.path().join("cfg");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert_eq!(config_lock_path(&link.join("config.toml")), lock);
+        assert_ne!(config_lock_path(&dir.path().join("other.toml")), lock);
+        // A write that fails leaves no tmp file.
+        let ro = dir.path().join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        let target = ro.join("config.toml");
+        std::fs::create_dir(&target).unwrap(); // (a folder: rename fails)
+        assert!(write_config(&target, "x = 1").is_err());
+        let left: Vec<_> = std::fs::read_dir(&ro).unwrap().collect();
+        assert_eq!(left.len(), 1, "only the folder");
+    }
+
+    /// `rlord config init` writes the template under the same lock, and
+    /// never over a file that is there.
+    #[test]
+    fn init_writes_the_template_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::init_at(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            Config::default_toml()
+        );
+        std::fs::write(&path, "").unwrap();
+        assert!(Config::init_at(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn dividers_are_saved_keeping_the_file() {
+        use crate::db::SortMode;
+        use crate::dividers::{Breakpoint, Threshold};
+        let t = |s: &str| Threshold::parse(s).unwrap();
+        let edit = |sort: Option<SortMode>, list: &[&str], enabled| DividerEdit {
+            sort,
+            thresholds: sort.map(|m| {
+                list.iter()
+                    .map(|s| {
+                        Breakpoint::parse_for(m, s).unwrap_or_else(|_| Breakpoint::Age(t("1h")))
+                    })
+                    .collect()
+            }),
+            enabled,
+            ..Default::default()
+        };
+        // A file without the section: it is added, nothing else moves, and
+        // no empty `[list]` line is written.
+        let text = "# mine\ntheme = \"nord\"   # dark\n\n[keys]\nquit = \"Q\"\n";
+        let (out, c) =
+            dividers_in(text, &edit(Some(SortMode::Activity), &["1w", "24h"], None)).unwrap();
+        assert!(out.starts_with(text), "{out}");
+        assert!(
+            out.contains("[list.dividers]\nactivity = [\"24h\", \"1w\"]"),
+            "{out}"
+        );
+        assert!(!out.contains("[list]\n"), "{out}");
+        assert_eq!(c.activity, [t("24h"), t("1w")]);
+        // Then another sort and the switch: the first edit stays, with the
+        // comment on its line.
+        let mine = out.replace(
+            "activity = [\"24h\", \"1w\"]",
+            "activity = [\"24h\", \"1w\"] # two",
+        );
+        let (out, c) =
+            dividers_in(&mine, &edit(Some(SortMode::User), &["4h"], Some(false))).unwrap();
+        assert!(out.contains("activity = [\"24h\", \"1w\"] # two"), "{out}");
+        assert!(
+            out.contains("user = [\"4h\"]") && out.contains("enabled = false"),
+            "{out}"
+        );
+        assert!(!c.enabled && c.user == [t("4h")]);
+        // An inline table is made a table with the same values.
+        let (out, c) = dividers_in(
+            "list = { dividers = { created = [\"3d\"] } }\n",
+            &edit(None, &[], Some(true)),
+        )
+        .unwrap();
+        assert!(out.contains("[list.dividers]"), "{out}");
+        assert!(!out.contains("[list]"), "no empty [list] header: {out}");
+        assert_eq!(c.created, [t("3d")]);
+        // A sort with no dividers, or thresholds without a sort: refused.
+        assert!(dividers_in("", &edit(Some(SortMode::Name), &["1h"], None)).is_err());
+        let no_sort = DividerEdit {
+            thresholds: Some(vec![Breakpoint::Age(t("1h"))]),
+            ..Default::default()
+        };
+        assert!(dividers_in("", &no_sort).is_err());
+        // Clearing a sort's list writes `[]`.
+        let (out, c) = dividers_in("", &edit(Some(SortMode::Activity), &[], None)).unwrap();
+        assert!(out.contains("activity = []"), "{out}");
+        assert!(c.activity.is_empty());
+        // Written to a file (a missing one is made), and read back the same.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let got =
+            Config::set_dividers_at(&path, &edit(Some(SortMode::State), &["30m"], None)).unwrap();
+        assert_eq!(Config::load_at(&path).unwrap().list.dividers, got);
+        assert_eq!(got.state, [t("30m")]);
+        // Usage takes percentages; a time there is refused.
+        let (out, c) =
+            dividers_in("", &edit(Some(SortMode::Usage), &["80%", "70%"], None)).unwrap();
+        assert!(out.contains("usage = [\"70%\", \"80%\"]"), "{out}");
+        assert_eq!(c.usage.len(), 2);
+        let bad = DividerEdit {
+            sort: Some(SortMode::Usage),
+            thresholds: Some(vec![Breakpoint::Age(t("1h"))]),
+            ..Default::default()
+        };
+        assert!(dividers_in("", &bad).is_err());
+        // Added and removed against the file as it is: 1d removes 24h.
+        let file = "[list.dividers]\nactivity = [\"24h\", \"3d\"]\n";
+        let delta = DividerEdit {
+            sort: Some(SortMode::Activity),
+            add: vec![Breakpoint::Age(t("1h")), Breakpoint::Age(t("3d"))],
+            remove: vec![Breakpoint::Age(t("1d"))],
+            ..Default::default()
+        };
+        let (_, c) = dividers_in(file, &delta).unwrap();
+        assert_eq!(c.activity, [t("1h"), t("3d")]);
     }
 
     #[test]

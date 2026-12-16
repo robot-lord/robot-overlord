@@ -10,10 +10,15 @@
 //!   where Claude filed it, or the restart refused when that folder is gone.
 //!
 //! `rlord move` and the overlord's `move_session` repoint by hand
-//! (`session_move`). Every repoint changes rlord's record only: nothing in
-//! an agent's own storage is moved, copied or written. Overlords are never
-//! repointed (their folder is rlord's), and only Claude sessions follow a
-//! move. (Rules: "Sessions that change folder" in `docs/architecture.md`.)
+//! (`session_move`). Following a move changes rlord's record only: nothing
+//! in an agent's own storage is moved, copied or written. The one place
+//! rlord writes there is a recovery to another folder (`recover.rs`),
+//! which copies a Claude transcript and never deletes or edits the
+//! original. Overlords are never repointed (their folder is rlord's), and
+//! only Claude sessions follow a move. Every repoint is kept in the
+//! session's folder history (`session_folders`, `apply_as`). A folder that
+//! is gone is marked on the list (`annotate_folders`), never stored.
+//! (Rules: "Sessions that change folder" in `docs/architecture.md`.)
 
 use std::path::{Path, PathBuf};
 
@@ -59,7 +64,7 @@ pub fn place_of(folder: &str) -> Place {
 
 /// `p` resolved (symlinks, `..`), as Claude's own working directory is;
 /// as given when it can't be (gone).
-fn resolved(p: &str) -> String {
+pub(crate) fn resolved(p: &str) -> String {
     std::fs::canonicalize(p)
         .map(|r| r.to_string_lossy().into_owned())
         .unwrap_or_else(|_| p.to_string())
@@ -108,6 +113,24 @@ pub fn from_hook(s: &Session, payload: &Value) -> Option<String> {
     Path::new(&folder).is_dir().then_some(folder)
 }
 
+/// `folder_gone: true` on each listed row whose folder isn't a directory
+/// (a removed worktree, a deleted folder). Computed, never stored: it
+/// clears by itself when the folder comes back. Not a status. Archived
+/// rows and overlords are skipped. One stat per row; no git, and never
+/// under the DB lock (`annotate_status`).
+pub fn annotate_folders(rows: &mut [Value]) {
+    for r in rows {
+        let skip = !r["archived_at"].is_null() || r["role"].as_str().is_some_and(is_overlord_role);
+        let gone = !skip
+            && r["project_path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty() && !Path::new(p).is_dir());
+        if gone {
+            r["folder_gone"] = json!(true);
+        }
+    }
+}
+
 /// What a restart does about the session's folder (`restart_place`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Restart {
@@ -121,6 +144,24 @@ pub enum Restart {
     Moved(Place),
     /// Don't start: the message says why and what to do.
     Refuse(String),
+    /// Don't start: the folder it needs (`folder`: the row's, or the one
+    /// its conversation is filed under) is gone. A `folder_gone` error
+    /// (`gone_error`), which clients answer with the recovery options.
+    Gone { folder: String, why: String },
+}
+
+/// A refusal because session `s`'s `folder` is gone, as a typed error
+/// (`rpc::Coded`, code `folder_gone`): clients offer the recovery
+/// (`session.get`'s `folder_recovery`, `session.move {how}`).
+pub fn gone_error(s: &Session, folder: &str, why: String) -> anyhow::Error {
+    crate::rpc::Coded::new(
+        why,
+        json!({
+            "code": "folder_gone", "session": s.id, "name": s.name,
+            "agent": s.agent, "folder": folder,
+        }),
+    )
+    .into()
 }
 
 /// Conversation `id`'s transcripts on disk, the likeliest current one
@@ -148,7 +189,7 @@ fn transcripts(projects: &Path, id: &str, stored: Option<&str>) -> Vec<PathBuf> 
 /// (`import::claude_folder_of`), else an ancestor of one of its `cwd`s
 /// that does (`claude::folder_for`). Never an older copy: its folder
 /// would be a stale one. A transcript is read only to find its folder.
-fn find_conversation(
+pub(crate) fn find_conversation(
     projects: &Path,
     id: &str,
     stored: Option<&str>,
@@ -235,13 +276,19 @@ pub fn restart_place(projects: &Path, s: &Session, stored: Option<&str>) -> Rest
                 Restart::Moved(place_of(&folder))
             }
         }
-        Some((t, folder)) => Restart::Refuse(filed_under_gone(s, &t, &folder)),
+        Some((t, folder)) => Restart::Gone {
+            why: filed_under_gone(s, &t, &folder),
+            folder,
+        },
         None if here => Restart::NoConversation,
-        None => Restart::Refuse(format!(
-            "{}'s folder {} is gone and it has no conversation on disk: \
-             rlord move {} <path>, or archive it.",
-            s.name, s.project_path, s.name
-        )),
+        None => Restart::Gone {
+            folder: s.project_path.clone(),
+            why: format!(
+                "{}'s folder {} is gone and it has no conversation on disk: \
+                 rlord move {} --recreate, rlord move {} <path>, or archive it.",
+                s.name, s.project_path, s.name, s.name
+            ),
+        },
     }
 }
 
@@ -252,15 +299,47 @@ pub struct Prepared {
     pub id: String,
     pub from: String,
     pub outcome: Restart,
+    /// A Codex session whose thread was indexed in another folder than
+    /// the row's (it was recovered elsewhere): its resume answers Codex's
+    /// working-directory question with this folder (`codex::FORK_CWD`).
+    pub codex_elsewhere: bool,
 }
 
 /// `restart_place` for session `s` as read (outside the DB lock).
 pub fn prepare(projects: &Path, s: &Session, stored: Option<&str>) -> Prepared {
+    prepare_with(projects, None, s, stored)
+}
+
+/// `prepare`, with Codex's home to look up a Codex session's thread folder
+/// in (None: not looked up).
+pub fn prepare_with(
+    projects: &Path,
+    codex_home: Option<&Path>,
+    s: &Session,
+    stored: Option<&str>,
+) -> Prepared {
     Prepared {
         id: s.id.clone(),
         from: s.project_path.clone(),
         outcome: restart_place(projects, s, stored),
+        codex_elsewhere: codex_home.is_some_and(|h| codex_elsewhere(h, s)),
     }
+}
+
+/// Whether Codex session `s`'s thread was started in another folder than
+/// the row's (its rollout's `cwd`): `codex resume` would ask which one to
+/// use. False when that can't be told. Reads the rollout's first bytes.
+pub fn codex_elsewhere(home: &Path, s: &Session) -> bool {
+    use rlord_core::agents::codex;
+    if s.agent != Agent::Codex.name() || s.agent_session_trust == "scavenged" {
+        return false;
+    }
+    let Some(id) = s.agent_session.as_deref() else {
+        return false;
+    };
+    codex::rollout_of(home, id)
+        .and_then(|p| codex::rollout_cwd(&p))
+        .is_some_and(|cwd| resolved(&cwd) != resolved(&s.project_path))
 }
 
 /// Session `s` as a restart starts it: repointed in memory only, and the
@@ -315,10 +394,11 @@ pub(crate) fn settle_restart(
                 out.moved = Some((from, place));
             }
             Restart::Refuse(why) => bail!(why),
+            Restart::Gone { folder, why } => return Err(gone_error(&out.s, &folder, why)),
         }
     }
     if let Some(why) = missing_folder(&out.s) {
-        bail!(why);
+        return Err(gone_error(&out.s, &out.s.project_path, why));
     }
     Ok(out)
 }
@@ -326,7 +406,7 @@ pub(crate) fn settle_restart(
 /// The branch conversation `transcript` was last on in `folder` (Claude
 /// records `gitBranch` with each line): the newest line from that folder
 /// naming one, in the head and tail read. None when none does.
-fn branch_in(transcript: &Path, folder: &str) -> Option<String> {
+pub(crate) fn branch_in(transcript: &Path, folder: &str) -> Option<String> {
     let (head, tail) = rlord_core::agents::transcript::read_head_tail(transcript);
     tail.iter()
         .rev()
@@ -348,47 +428,80 @@ fn filed_under_gone(s: &Session, transcript: &Path, folder: &str) -> String {
     };
     format!(
         "{}'s conversation is filed under {folder}, which is gone. Put the folder \
-         back (a removed worktree: {how}) and restart.",
-        s.name
+         back (rlord move {} --recreate; by hand: {how}) and restart.",
+        s.name, s.name
     )
 }
 
 /// Any agent: a restart in a folder that isn't a directory is refused
-/// (tmux would start the pane somewhere else). The message says what to do.
+/// (tmux would start the pane somewhere else). The message says what to
+/// do: put it back, continue elsewhere (not OpenCode: its server keeps
+/// the folder), or archive it (`recover.rs`).
 pub fn missing_folder(s: &Session) -> Option<String> {
     if Path::new(&s.project_path).is_dir() {
         return None;
     }
-    Some(if s.agent == Agent::Claude.name() {
+    Some(if s.agent == Agent::OpenCode.name() {
         format!(
-            "{}'s folder {} is gone: rlord move {} <path>, or archive it.",
+            "{}'s folder {} is gone: put it back (rlord move {} --recreate) and restart, \
+             or archive it.",
             s.name, s.project_path, s.name
         )
     } else {
         format!(
-            "{}'s folder {} is gone: put it back and restart, or archive it.",
-            s.name, s.project_path
+            "{}'s folder {} is gone: rlord move {} --recreate, rlord move {} <path>, \
+             or archive it.",
+            s.name, s.project_path, s.name, s.name
         )
     })
 }
 
-/// Repoint session `id` (at `from` until now) at `place` and log it
-/// (`moved`: from, to, and `by`: hook, restart, user or overlord).
+/// Repoint session `id` (at `from` until now) at `place`, where its agent
+/// moved it, and log it (`moved`: from, to, `by`: hook, restart, user or
+/// overlord, and `why`: moved).
 pub fn apply(db: &Db, id: &str, from: &str, place: &Place, by: &str) -> Result<()> {
-    db.set_place(
-        id,
-        &place.project_path,
-        place.repo_path.as_deref(),
-        place.workspace_path.as_deref(),
-        place.branch.as_deref(),
-    )?;
-    db.insert_event(
-        id,
-        now_ms(),
-        "moved",
-        &json!({"from": from, "to": place.project_path, "by": by}).to_string(),
-    )?;
-    tracing::info!(session = %id, from, to = %place.project_path, by, "session moved");
+    apply_as(db, id, from, place, None, "moved", by)
+}
+
+/// `apply` with why it moved (`moved`, `recreated`: its worktree put back,
+/// `relocated`: its conversation copied to another folder) and the commit
+/// it starts at, when known. The folder history and the event in one
+/// transaction.
+pub fn apply_as(
+    db: &Db,
+    id: &str,
+    from: &str,
+    place: &Place,
+    head: Option<&str>,
+    why: &str,
+    by: &str,
+) -> Result<()> {
+    let ts = now_ms();
+    db.atomically(|| {
+        db.set_place(
+            id,
+            &rlord_core::db::NewPlace {
+                project_path: &place.project_path,
+                repo_path: place.repo_path.as_deref(),
+                workspace_path: place.workspace_path.as_deref(),
+                branch: place.branch.as_deref(),
+                head,
+            },
+            why,
+            by,
+            ts,
+        )?;
+        // (A gone folder noted by the checker belongs to the old place:
+        // no `folder_back` for the new one.)
+        db.kv_delete(&crate::recheck::folder_gone_key(id))?;
+        db.insert_event(
+            id,
+            ts,
+            "moved",
+            &json!({"from": from, "to": place.project_path, "by": by, "why": why}).to_string(),
+        )
+    })?;
+    tracing::info!(session = %id, from, to = %place.project_path, by, why, "session moved");
     Ok(())
 }
 
@@ -421,11 +534,7 @@ pub fn plan_move(
     projects: &Path,
 ) -> Result<MovePlan> {
     refuse_overlord(s, "moved")?;
-    let by = match params["by"].as_str() {
-        None => "user",
-        Some(b @ ("user" | "overlord" | "session")) => b,
-        Some(other) => bail!("by: user, overlord or session, not {other}"),
-    };
+    let by = by_of(params)?;
     if s.agent != Agent::Claude.name() {
         bail!(
             "{} is a {} session: rlord follows only Claude sessions' folders \
@@ -456,7 +565,7 @@ pub fn plan_move(
         }
         None => match &found {
             Some((_, Some(f))) if Path::new(f).is_dir() => resolved(f),
-            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, Some(f))) => return Err(gone_error(s, f, filed_under_gone(s, t, f))),
             Some((t, None)) => bail!(unknown_folder(s, t)),
             None => bail!(
                 "{}'s conversation isn't on disk: give its folder (rlord move {} <path>)",
@@ -480,7 +589,7 @@ pub fn plan_move(
                 s.name,
                 s.name
             ),
-            Some((t, Some(f))) => bail!(filed_under_gone(s, t, f)),
+            Some((t, Some(f))) => return Err(gone_error(s, f, filed_under_gone(s, t, f))),
             Some((t, None)) => bail!(unknown_folder(s, t)),
             None => {}
         }
@@ -515,6 +624,16 @@ pub fn plan_move(
         here,
         already: false,
         by: by.to_string(),
+    })
+}
+
+/// Who a `session.move` is by (`by`: user, the default, overlord or
+/// session).
+pub(crate) fn by_of(params: &Value) -> Result<&str> {
+    Ok(match params["by"].as_str() {
+        None => "user",
+        Some(b @ ("user" | "overlord" | "session")) => b,
+        Some(other) => bail!("by: user, overlord or session, not {other}"),
     })
 }
 
@@ -635,6 +754,53 @@ mod tests {
         })
     }
 
+    /// A Codex thread started in another folder than the row's (a
+    /// recovery moved it): its resume gets told to use the row's folder.
+    #[test]
+    fn a_codex_thread_from_another_folder_is_noticed() {
+        let d = dirs();
+        let db = Db::open_in_memory().unwrap();
+        let home = d.projects.join("codex");
+        let day = home.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = json!({"type": "session_meta", "payload": {"id": "t-1", "cwd": d.a}});
+        std::fs::write(
+            day.join("rollout-2026-12-14T10-00-00-t-1.jsonl"),
+            format!("{meta}\n"),
+        )
+        .unwrap();
+        let here = mk(&db, "h", "codex", Some("t-1"), &d.a, "");
+        let moved = mk(&db, "m", "codex", Some("t-1"), &d.b, "");
+        assert!(!codex_elsewhere(&home, &here));
+        assert!(codex_elsewhere(&home, &moved));
+        assert!(prepare_with(&d.projects, Some(&home), &moved, None).codex_elsewhere);
+        assert!(!prepare(&d.projects, &moved, None).codex_elsewhere);
+        // Not Codex, or no thread found: no.
+        let cl = mk(&db, "c", "claude", Some("t-1"), &d.b, "");
+        assert!(!codex_elsewhere(&home, &cl));
+        let other = mk(&db, "o", "codex", Some("t-9"), &d.b, "");
+        assert!(!codex_elsewhere(&home, &other));
+    }
+
+    #[test]
+    fn a_row_whose_folder_is_gone_is_marked() {
+        let d = dirs();
+        let gone = format!("{}/gone", d.a);
+        let mut rows = vec![
+            json!({"id": "here", "project_path": d.b, "role": ""}),
+            json!({"id": "gone", "project_path": gone, "role": ""}),
+            json!({"id": "arch", "project_path": gone, "role": "", "archived_at": 5}),
+            json!({"id": "o", "project_path": gone, "role": crate::overlord::ROLE}),
+        ];
+        annotate_folders(&mut rows);
+        let marked: Vec<&str> = rows
+            .iter()
+            .filter(|r| r["folder_gone"] == true)
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, ["gone"]);
+    }
+
     #[test]
     fn a_cd_into_a_subfolder_is_not_a_move() {
         let d = dirs();
@@ -748,8 +914,14 @@ mod tests {
         stale.outcome = Restart::AsIs;
         let again = settle_restart(&db, s.clone(), false, Some(&stale), &d.projects).unwrap();
         assert_eq!(again.s.project_path, d.b);
-        // A fork still to be made: not looked up, only its folder checked.
-        assert!(settle_restart(&db, s, true, None, &d.projects).is_err());
+        // A fork still to be made: not looked up, only its folder checked,
+        // refused with a `folder_gone` error.
+        let e = settle_restart(&db, s, true, None, &d.projects).unwrap_err();
+        let c = crate::rpc::Coded::of(&e).expect("a typed error");
+        assert_eq!(
+            (c.code(), c.data["folder"].as_str()),
+            (Some("folder_gone"), Some(deleted.as_str()))
+        );
     }
 
     #[test]
@@ -760,7 +932,10 @@ mod tests {
         let s = mk(&db, "s", "claude", Some("c-1"), &d.a, "");
         let t = transcript(&d.projects, &gone, "c-1");
         let refusal = || match restart_place(&d.projects, &s, None) {
-            Restart::Refuse(m) => m,
+            Restart::Gone { folder, why } => {
+                assert_eq!(folder, gone);
+                why
+            }
             other => panic!("expected a refusal, got {other:?}"),
         };
         // The transcript doesn't say its branch: left out, and said so
@@ -788,7 +963,7 @@ mod tests {
         let gone = format!("{}/gone", d.a);
         let s = mk(&db, "s", "claude", Some("c-1"), &gone, "");
         match restart_place(&d.projects, &s, None) {
-            Restart::Refuse(m) => assert!(m.contains("rlord move s <path>"), "{m}"),
+            Restart::Gone { why, .. } => assert!(why.contains("rlord move s <path>"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
         // Every agent: a folder that is gone refuses the restart.
@@ -945,7 +1120,7 @@ mod tests {
         assert_eq!(ev.kind, "moved");
         assert_eq!(
             ev.payload,
-            json!({"from": d.a, "to": d.b, "by": "overlord"})
+            json!({"from": d.a, "to": d.b, "by": "overlord", "why": "moved"})
         );
         // Nothing on disk and no path: refused.
         mk(&db, "n", "claude", Some("c-9"), &d.a, "");
@@ -975,7 +1150,9 @@ mod tests {
                 e.contains(&format!("git worktree add {gone} <its branch>")),
                 "{e}"
             );
-            assert!(!e.contains("rlord move"), "{e}");
+            // (Put back, not moved elsewhere.)
+            assert!(e.contains("rlord move s --recreate"), "{e}");
+            assert!(!e.contains(&format!("rlord move s {}", d.b)), "{e}");
         }
     }
 
