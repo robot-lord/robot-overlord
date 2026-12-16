@@ -678,9 +678,12 @@ pub(crate) fn who(d: &Daemon, surface: Surface) -> Who {
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| "a paired device".into()),
                 // Only the user makes a device view-only, and the plugin
-                // reports it: one it doesn't list (no report yet) may type,
-                // as new devices may.
-                input: me.is_none_or(|p| p.input),
+                // reports it. One it doesn't list may not type: fail
+                // closed. A live device is always listed: the plugin
+                // reports as it starts (and exits with the daemon), and
+                // after a pairing before the device's first op can
+                // arrive through the relay.
+                input: me.is_some_and(|p| p.input),
                 surface,
             }
         }

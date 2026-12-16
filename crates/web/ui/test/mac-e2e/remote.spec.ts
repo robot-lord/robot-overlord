@@ -242,6 +242,22 @@ test("made view-only on the host: what it can't send is greyed out, not hidden",
     await expect(page.locator(".toast")).toContainText("View only");
     await expect(page.getByRole("dialog", { name: "New session" })).toHaveCount(0);
     await shot(page, "mac-view-only");
+    // A session's actions menu: what changes the session is greyed out,
+    // with the same words; what only reads still works.
+    await row(page, "fixture session 7").click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /^Archive/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await expect(menu.getByRole("menuitem", { name: /^Details/ })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+    await expect(menu.locator(".view-only")).toHaveText("View only");
+    await shot(page, "mac-view-only-menu");
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
   } finally {
     await input(true);
   }

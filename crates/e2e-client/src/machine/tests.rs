@@ -270,8 +270,7 @@ impl World {
     fn host_live(&mut self, link: u64, p: &[u8]) -> Option<(u64, Vec<Vec<u8>>)> {
         if p.len() > 2 && p[0] == 1 && p[1] == 1 && self.host.session.is_none() {
             let qr = self.host.qr.as_ref()?;
-            let (est, m2) =
-                Responder::pair(&self.host.key, qr, &FakeHost::relay(), p, None).unwrap();
+            let (est, m2) = Responder::pair(&self.host.key, qr, &FakeHost::relay(), p).unwrap();
             self.host.code = Some(est.short_code());
             self.host.device = est.remote_static;
             self.host.session = Some(est.into_session().unwrap());
@@ -282,14 +281,9 @@ impl World {
             if !self.host.answer {
                 return None;
             }
-            let (est, m2) = Responder::reconnect(
-                &self.host.key,
-                &self.host.device,
-                &FakeHost::relay(),
-                p,
-                None,
-            )
-            .unwrap();
+            let (est, m2) =
+                Responder::reconnect(&self.host.key, &self.host.device, &FakeHost::relay(), p)
+                    .unwrap();
             self.host.session = Some(est.into_session().unwrap());
             return Some((link, vec![m2]));
         }
@@ -322,14 +316,9 @@ impl World {
             }
             Some("mailbox_key") => {
                 let m1 = unb64(v["msg"].as_str().unwrap()).unwrap();
-                let (est, m2) = Responder::mailbox(
-                    &self.host.key,
-                    &self.host.device,
-                    &FakeHost::relay(),
-                    &m1,
-                    None,
-                )
-                .unwrap();
+                let (est, m2) =
+                    Responder::mailbox(&self.host.key, &self.host.device, &FakeHost::relay(), &m1)
+                        .unwrap();
                 self.host.mailbox = Some(est.into_mailbox().unwrap());
                 self.host.keyings += 1;
                 let ans = json!({"event": "mailbox_key", "msg": b64(&m2)});
@@ -1211,10 +1200,9 @@ fn a_replayed_message_2_poisons_and_redials() {
     w.link_up(HostState::Online);
     // A message 2 from another handshake.
     let other = StaticKey::from_private([5; 32]);
-    let (_, m1) =
-        Initiator::reconnect(&other, w.host.key.public(), &FakeHost::relay(), None).unwrap();
+    let (_, m1) = Initiator::reconnect(&other, w.host.key.public(), &FakeHost::relay()).unwrap();
     let (_, m2) =
-        Responder::reconnect(&w.host.key, other.public(), &FakeHost::relay(), &m1, None).unwrap();
+        Responder::reconnect(&w.host.key, other.public(), &FakeHost::relay(), &m1).unwrap();
     let n = w.closes.len();
     w.input(Input::Binary {
         link: w.link,

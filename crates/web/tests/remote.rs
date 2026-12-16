@@ -495,6 +495,24 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     let mut other = Device::new("second").unwrap();
     assert!(other.start_pairing(&qr).await.is_err());
 
+    // A try that fails before the device that waits: the waiting device
+    // says so (`failed`), for the prompts.
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let good = p["qr"].as_str().unwrap().to_string();
+    status_until("pairing open", |s| s["pairing"].is_object()).await;
+    let mut qr = rlord_e2e::QrPayload::decode(&good).unwrap();
+    qr.pairing_secret[0] ^= 1;
+    let mut d = Device::new("guess").unwrap();
+    assert!(d.start_pairing(&qr.encode()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut dev = Device::new("pocket").unwrap();
+    let run = dev.start_pairing(&good).await.unwrap();
+    let s = status_until("pending", |s| s["pending"].is_object()).await;
+    assert_eq!(s["pending"]["name"], "pocket", "{s}");
+    assert_eq!(s["pending"]["failed"], 1, "{s}");
+    rpc("relay.reject", json!({})).await.unwrap();
+    assert!(run.outcome(&mut dev, WAIT).await.is_err());
+
     // A wrong secret three times closes the rendezvous.
     let p = rpc("relay.pair", json!({})).await.unwrap();
     let good = p["qr"].as_str().unwrap().to_string();
@@ -558,7 +576,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     c.send_live(m1.clone()).await.unwrap();
@@ -586,7 +603,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     m1[40] ^= 1;
@@ -976,6 +992,39 @@ async fn a_device_flooding_its_link_never_breaks_anothers() {
     .await
     .unwrap();
     lc.event(&mut cc, "changed", WAIT).await.unwrap();
+    drop(w);
+}
+
+/// Keying a mailbox costs the host ML-KEM and X25519 work: it counts
+/// against the device's rate limit (burst 40), and a device past it loses
+/// its link (before, every one was answered and the link stayed). Another
+/// device is unaffected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_keying_mailboxes_without_end_loses_its_link() {
+    let _g = LOCK.lock().await;
+    let w = world(1).await;
+    let flood = pair("keys").await;
+    let calm = pair("calm").await;
+    let mut cf = flood.connect().await.unwrap();
+    let mut lf = flood.live(&mut cf).await.unwrap();
+    let host = flood.host.as_ref().unwrap().static_key;
+    let mut sent = 0;
+    for _ in 0..80 {
+        let (_, m1) = rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay).unwrap();
+        let ev = json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)});
+        if lf.send_json(&mut cf, &ev).await.is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    assert!(sent > 41, "{sent}");
+    let code = cf.wait_closed(Duration::from_secs(30)).await.unwrap();
+    assert!(code == close::RESET || code == 1006, "{code}");
+    // The other device keys and asks as before.
+    let mut cc = calm.connect().await.unwrap();
+    let mut lc = calm.live(&mut cc).await.unwrap();
+    let snap = lc.request(&mut cc, "snapshot", json!({})).await.unwrap();
+    assert!(snap["ok"]["rows"].is_array(), "{snap}");
     drop(w);
 }
 

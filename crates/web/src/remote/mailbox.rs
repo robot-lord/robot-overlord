@@ -220,7 +220,10 @@ impl Mailboxes {
         };
         let bytes = serde_json::to_vec(&e.saved)?;
         private::dir(&dir)?;
-        private::write(&path, &bytes)?;
+        // Synced: a request recorded as running before it runs, and the
+        // mailbox cipher's state, must survive a power cut (else a request
+        // could run twice, or a counter be used again).
+        private::write_synced(&path, &bytes)?;
         Ok(())
     }
 

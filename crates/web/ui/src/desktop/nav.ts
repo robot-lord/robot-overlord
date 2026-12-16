@@ -27,7 +27,7 @@ import type { TermCtx, TermExt } from "../term";
 import { href, parse, type Route, route } from "../route";
 import { query, SORTS, type Store } from "../store";
 import { type Caps, LOCAL_CAPS } from "../transport";
-import type { FormKind } from "../ui";
+import { type FormKind, VIEW_ONLY } from "../ui";
 import { open as openForm } from "../views/List";
 import { openFork } from "../views/Session";
 import {
@@ -788,9 +788,14 @@ export class Nav {
     else requestAnimationFrame(() => this.restore());
   }
 
-  /** Open a session from the switcher or a key (a stopped one resumes first). */
+  /**
+   * Open a session from the switcher or a key (a stopped one resumes first,
+   * except on a view-only device: it only opens).
+   */
   openSession(s: SessionBase): void {
-    if (s.status === "stopped" && !s.archived_at) this.run("resuming…", "session.resume", s);
+    if (s.status === "stopped" && !s.archived_at && this.store.input.peek()) {
+      this.run("resuming…", "session.resume", s);
+    }
     this.go({ kind: "session", id: s.id });
   }
 
@@ -1002,6 +1007,7 @@ export class Nav {
       return;
     }
     if (id.startsWith("switch:")) {
+      if (this.refused()) return;
       const agent = id.slice("switch:".length);
       store.request("overlord.switch", { agent }).catch((err: unknown) => {
         store.toast.value = err instanceof Error ? err.message : String(err);
@@ -1117,6 +1123,9 @@ export class Nav {
    * `row`: the list row it was pressed on (focus moves on after archive).
    */
   rowAction(a: RowAction, s: SessionBase, row?: HTMLAnchorElement): boolean {
+    // A view-only device changes nothing: it opens, forks (the form says
+    // so) and reads, and is told so for the rest.
+    if (a !== "resume" && a !== "fork" && this.refused()) return true;
     switch (a) {
       case "resume":
         if (s.archived_at || isRunning(s)) return false;
@@ -1244,12 +1253,23 @@ export class Nav {
     return r.order;
   }
 
+  /**
+   * A view-only device can't change anything (the host refuses it): true,
+   * after saying so, on one.
+   */
+  refused(): boolean {
+    if (this.store.input.peek()) return false;
+    this.store.toast.value = VIEW_ONLY;
+    return true;
+  }
+
   /** A group's edit (the TUI's rules: untagged is no favourite and can't be renamed). */
   groupAction(a: GroupAction, g: Group): Promise<void> {
     const store = this.store;
     const say = (t: string) => {
       store.toast.value = t;
     };
+    if (this.refused()) return Promise.resolve();
     if (!this.caps.groups) {
       say("group edits need a newer rlord on the computer");
       return Promise.resolve();

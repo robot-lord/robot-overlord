@@ -173,7 +173,7 @@ impl Actor {
                 if Kind::of_message(payload).ok() != Some(Kind::Pair) {
                     return self.drop_link(id, "expected a pairing");
                 }
-                match Responder::pair(&keys.host, &p.qr, &keys.relay_id(), payload, None).and_then(
+                match Responder::pair(&keys.host, &p.qr, &keys.relay_id(), payload).and_then(
                     |(est, msg2)| {
                         let code = est.short_code();
                         let device_static = est.remote_static;

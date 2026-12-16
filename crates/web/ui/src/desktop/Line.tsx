@@ -8,6 +8,7 @@ import type { ComponentChildren } from "preact";
 import { type Runner, RunnerNote } from "../components/Actions";
 import { Icon, ICON } from "../components/icons";
 import { Status } from "../components/Status";
+import { ViewOnly } from "../components/ViewOnly";
 import type { Overlord, SessionBase } from "../proto";
 import type { Store } from "../store";
 import { Back } from "../views/Session";
@@ -159,7 +160,7 @@ export function OverlordLine({
                   <button
                     type="button"
                     class="agent-chip"
-                    disabled={busy}
+                    disabled={busy || r.viewOnly}
                     title={`switch the overlord to ${a.label}`}
                     onClick={() =>
                       void r.run(`switching to ${a.label}…`, [
@@ -171,6 +172,7 @@ export function OverlordLine({
                   </button>
                 ),
               )}
+              {r.viewOnly && <ViewOnly />}
             </span>
           ) : (
             <span class="dim">{active?.label ?? store.agentLabel(o.agent)}</span>

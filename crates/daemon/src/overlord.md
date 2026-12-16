@@ -604,3 +604,7 @@ work; other Option shortcuts need the terminal to send Option as Meta.
   ambiguous.
 - Sessions are referenced by id, id prefix, or name.
 - Never archive, stop, restart or move a session the user didn't ask about.
+- Pairing a device, confirming one, a device's typing and the relay
+  set-up are the user's alone. Never run `rlord relay pair`, `confirm`,
+  `input` or `setup`. If asked, say where: `rlord relay pair` in a
+  terminal, or the Devices screen.

@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use serde_json::{json, Value};
 
+use rlord_core::pair_words;
 use rlord_core::plugin;
 use rlord_core::qr::{Qr, ANSI_OFF, ANSI_ON};
 use rlord_core::timefmt::{fmt_ts, rel_age};
@@ -47,7 +48,8 @@ pub enum RelayCmd {
         #[arg(long, value_name = "DUR", value_parser = parse_expires)]
         expires: Option<Expires>,
     },
-    /// Confirm the device waiting to pair (check its code first)
+    /// Confirm the device waiting to pair (check its code first). Asks
+    /// on a terminal; without one it refuses
     Confirm,
     /// Turn away the device waiting to pair
     Reject,
@@ -55,8 +57,8 @@ pub enum RelayCmd {
     Devices,
     /// Unpair a device (by its id, or its name)
     Revoke { device: String },
-    /// Whether a device may type into sessions (`on`, as new devices do)
-    /// or only watch them (`off`: view-only)
+    /// Whether a device may type and change sessions (`on`, as new
+    /// devices do) or is read-only (`off`: view-only, it only watches)
     Input {
         /// Its id, or its name
         device: String,
@@ -129,9 +131,9 @@ pub fn run(cmd: RelayCmd, call: fn(&str, Value) -> Result<Value>) -> Result<()> 
             let on = state == "on";
             call("relay.input", json!({"device": id, "input": on}))?;
             if on {
-                println!("{id} may type into sessions");
+                println!("{id} may type into sessions and change them");
             } else {
-                println!("{id} is view-only: it watches sessions and can't type or take one over");
+                println!("{id} is view-only: it can watch sessions and change nothing");
             }
             Ok(())
         }
@@ -232,12 +234,34 @@ fn pair(text: bool, lifetime: Option<u64>, call: fn(&str, Value) -> Result<Value
     }
 }
 
+/// What `pair` says when no terminal can answer: the device is left
+/// waiting for a person to confirm it elsewhere.
+const ANSWER_ELSEWHERE: &str = "confirm it in a terminal (`rlord relay confirm`), on the Devices \
+     screen in `rlord`, or on the local page; `rlord relay reject` turns it away";
+
+/// Why `confirm` refuses without a terminal.
+const CONFIRM_NEEDS_TERMINAL: &str = "confirming a pairing needs a terminal: run `rlord relay \
+     confirm` in one, or use the Devices screen in `rlord` or the local page";
+
+/// Only a person confirms a pairing: `rlord relay confirm` asks yes or no
+/// on a terminal and refuses without one, so a script or an agent running
+/// the command can't pair a device. This stops the easy path only: a
+/// process running as the user can still fake a terminal or call the
+/// daemon's socket itself. The notice every surface shows for a new
+/// pairing (`relay::remote_state` in the daemon) makes that visible.
+fn may_confirm(terminal: bool) -> Result<()> {
+    if !terminal {
+        bail!("{CONFIRM_NEEDS_TERMINAL}");
+    }
+    Ok(())
+}
+
 /// The device waiting: show it, ask, and confirm or reject it. Without a
-/// terminal it is left waiting, with the commands that answer it.
+/// terminal it is left waiting, with where to answer it.
 fn answer(pending: &Value, call: fn(&str, Value) -> Result<Value>) -> Result<()> {
     println!("{}", pending_text(pending));
     if !std::io::stdin().is_terminal() {
-        println!("answer with `rlord relay confirm` or `rlord relay reject`");
+        println!("{ANSWER_ELSEWHERE}");
         return Ok(());
     }
     if ask_yes("Pair it? [y/N] ", "")? {
@@ -250,20 +274,15 @@ fn answer(pending: &Value, call: fn(&str, Value) -> Result<Value>) -> Result<()>
     Ok(())
 }
 
-/// `rlord relay confirm`: the waiting device, shown, then (on a terminal,
-/// after a yes) paired.
+/// `rlord relay confirm`: the waiting device, shown, then paired after a
+/// yes typed on a terminal (`may_confirm`).
 fn confirm(call: fn(&str, Value) -> Result<Value>) -> Result<()> {
+    may_confirm(std::io::stdin().is_terminal())?;
     let st = call("relay.status", json!({}))?;
     if !st["pending"].is_object() {
         bail!("no device is waiting to pair (`rlord relay pair` starts a pairing)");
     }
-    if std::io::stdin().is_terminal() {
-        return answer(&st["pending"], call);
-    }
-    println!("{}", pending_text(&st["pending"]));
-    let r = call("relay.confirm", json!({}))?;
-    println!("{}", paired_text(&r["device"]));
-    Ok(())
+    answer(&st["pending"], call)
 }
 
 /// "paired: phone (ab12…)", and when its lifetime ends.
@@ -279,22 +298,25 @@ fn paired_text(d: &Value) -> String {
     t
 }
 
-/// "device "phone" wants to pair, code 123 456".
-fn pending_text(p: &Value) -> String {
-    format!(
-        "device \"{}\" wants to pair. Its code: {} (the device shows the same one: check it)",
-        p["name"].as_str().unwrap_or("?"),
-        spaced_code(p["code"].as_str().unwrap_or("?"))
-    )
+/// The waiting device, one line each: its name and code, that the
+/// device in hand must show the same, what to do if not, and any earlier
+/// tries on this code that failed.
+fn pending_lines(p: &Value) -> Vec<String> {
+    let mut out = vec![
+        format!(
+            "\"{}\" wants to pair. Code: {}",
+            p["name"].as_str().unwrap_or("?"),
+            pair_words::spaced(p["code"].as_str().unwrap_or("?"))
+        ),
+        pair_words::MUST_MATCH.to_string(),
+        pair_words::OR_NO.to_string(),
+    ];
+    out.extend(pair_words::failed(p["failed"].as_u64().unwrap_or(0)));
+    out
 }
 
-/// A six-digit code as two groups of three.
-fn spaced_code(c: &str) -> String {
-    if c.len() == 6 && c.is_ascii() {
-        format!("{} {}", &c[..3], &c[3..])
-    } else {
-        c.to_string()
-    }
+fn pending_text(p: &Value) -> String {
+    pending_lines(p).join("\n")
 }
 
 /// A key fingerprint, shortened for people.
@@ -439,10 +461,11 @@ fn status_text(st: &Value) -> String {
         out.push_str(&format!("pairing: open until {}\n", fmt_ts(e)));
     }
     if st["pending"].is_object() {
-        out.push_str(&format!(
-            "waiting: {}\n         `rlord relay confirm` or `rlord relay reject`\n",
-            pending_text(&st["pending"])
-        ));
+        for (i, l) in pending_lines(&st["pending"]).iter().enumerate() {
+            let head = if i == 0 { "waiting: " } else { "         " };
+            out.push_str(&format!("{head}{l}\n"));
+        }
+        out.push_str("         `rlord relay confirm` or `rlord relay reject`\n");
     }
     out
 }
@@ -462,6 +485,42 @@ mod tests {
              "last_seen": 1_700_000_100, "linked": false,
              "expires_at": 1_700_604_800, "expired": true},
         ])
+    }
+
+    /// The prompt: the code, that the device in hand must show it, what
+    /// to do if not; and earlier failed tries on this code when there
+    /// were some.
+    #[test]
+    fn the_pairing_prompt_says_the_codes_must_match() {
+        let p = json!({"name": "laptop", "code": "123456", "expires": 9});
+        assert_eq!(
+            pending_text(&p),
+            "\"laptop\" wants to pair. Code: 123 456\n\
+             Your device must show the same code.\n\
+             If it shows another code or none, answer no: a different device scanned this."
+        );
+        let mut p = p;
+        p["failed"] = json!(2);
+        assert!(
+            pending_text(&p).ends_with("\n2 earlier tries with this code failed."),
+            "{}",
+            pending_text(&p)
+        );
+    }
+
+    /// Confirming needs a terminal; without one it is refused, naming the
+    /// places a person can confirm. `pair` without one leaves the device
+    /// waiting and names the same places.
+    #[test]
+    fn confirming_needs_a_terminal() {
+        assert!(may_confirm(true).is_ok());
+        let e = may_confirm(false).unwrap_err().to_string();
+        assert!(e.contains("needs a terminal"), "{e}");
+        for place in ["Devices screen", "local page", "rlord relay confirm"] {
+            assert!(e.contains(place), "{e}");
+            assert!(ANSWER_ELSEWHERE.contains(place), "{ANSWER_ELSEWHERE}");
+        }
+        assert!(ANSWER_ELSEWHERE.contains("in a terminal"));
     }
 
     #[test]
@@ -540,7 +599,14 @@ mod tests {
             t.contains("3 paired (1 expired: `rlord relay revoke` removes one), 1 linked now"),
             "{t}"
         );
-        assert!(t.contains("\"laptop\"") && t.contains("123 456"), "{t}");
+        assert!(
+            t.contains("waiting: \"laptop\" wants to pair. Code: 123 456\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("         Your device must show the same code.\n"),
+            "{t}"
+        );
         let off = status_text(&json!({
             "enabled": false, "relay": "", "relay_key": "",
             "plugin": {"installed": false, "state": "stopped",

@@ -20,7 +20,7 @@
 //!   (`normalize` has the shape) on every change. The daemon keeps it,
 //!   answers `relay.status` and `relay.devices` from it, moves `rev`, and
 //!   puts a notice on every surface when a device starts waiting for the
-//!   user's confirmation.
+//!   user's confirmation, and when a device is paired.
 //!
 //! The local page's `device.*` ops (`web.rs`) call the same functions.
 //! See docs/working/e2e-protocol.md, "Host and daemon".
@@ -35,6 +35,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use rlord_core::config::Config;
+use rlord_core::pair_words;
 use rlord_core::plugin;
 use rlord_core::qr::Qr;
 
@@ -389,7 +390,8 @@ pub fn remote_reply(d: &Daemon, p: &Value) -> Result<Value> {
 
 /// `web.remote_state {relay, connected, error, devices, pairing,
 /// pending}`: the plugin's state, the whole of it each time. A device
-/// that starts waiting for confirmation puts a notice on every surface.
+/// that starts waiting for confirmation puts a notice on every surface,
+/// and so does a device newly paired.
 pub fn remote_state(d: &Daemon, p: &Value) -> Result<Value> {
     if !p.is_object() {
         bail!("remote_state must be an object");
@@ -427,19 +429,69 @@ pub fn remote_state(d: &Daemon, p: &Value) -> Result<Value> {
     };
     let was = old.as_ref().and_then(key);
     if let Some((name, code)) = key(&new).filter(|k| Some(k) != was.as_ref()) {
+        let code = pair_words::spaced(&code);
+        let words = |place: &str| {
+            format!(
+                "\"{name}\" wants to pair. Code: {code}. {} Answer in {place}.",
+                pair_words::MUST_MATCH
+            )
+        };
+        d.notice_all(&words(":relay"), &words("Devices"));
+    }
+    // A device paired since the last report, by any path (the CLI, the
+    // TUI, a page): every surface says so, the other paired devices too,
+    // so a pairing the user didn't make is seen.
+    for (id, name) in newly_paired(old.as_ref(), &new) {
         d.notice_all(
-            &format!(
-                "a device wants to pair: \"{name}\", code {code}: check the code, then :relay"
-            ),
-            &format!(
-                "a device wants to pair: \"{name}\", code {code}: check the code, then Devices"
-            ),
+            &format!("paired a device: \"{name}\". Not yours? Unpair it in :relay"),
+            &format!("paired a device: \"{name}\". Not yours? Unpair it in Devices"),
+        );
+        let others: Vec<String> = self::paired(d)
+            .into_iter()
+            .filter(|p| p.linked && p.id != id)
+            .map(|p| p.id)
+            .collect();
+        d.notice_devices(
+            &others,
+            &format!("this computer paired a device: \"{name}\""),
         );
     }
     if old.as_ref() != Some(&new) {
         d.changed_relay();
     }
     Ok(json!({"ok": true}))
+}
+
+/// The devices (id, name) in `new` that `old` didn't list. None for the
+/// first report after the daemon or the plugin starts (`old` is None):
+/// the devices it lists are not news.
+fn newly_paired(old: Option<&Value>, new: &Value) -> Vec<(String, String)> {
+    let Some(old) = old else {
+        return Vec::new();
+    };
+    let ids = |m: &Value| -> Vec<String> {
+        m["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["id"].as_str().map(str::to_string))
+            .collect()
+    };
+    let before = ids(old);
+    new["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let id = v["id"].as_str()?;
+            (!before.iter().any(|b| b == id)).then(|| {
+                (
+                    id.to_string(),
+                    v["name"].as_str().unwrap_or("?").to_string(),
+                )
+            })
+        })
+        .collect()
 }
 
 /// The plugin's report, with only the fields rlord shows, each clipped:
@@ -484,6 +536,8 @@ fn normalize(p: &Value) -> Value {
                 "name": s(&pending["name"], 40),
                 "code": s(&pending["code"], 12),
                 "expires": num(&pending["expires"]),
+                // Earlier tries on this code that failed (the plugin's count).
+                "failed": pending["failed"].as_u64().unwrap_or(0).min(99),
             })
         } else {
             Value::Null
@@ -500,6 +554,28 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device the last report didn't list is news; the first report's
+    /// devices are not.
+    #[test]
+    fn a_newly_paired_device_is_one_not_listed_before() {
+        let state = |ids: &[(&str, &str)]| {
+            json!({"devices": ids.iter().map(|(i, n)| json!({"id": i, "name": n}))
+                .collect::<Vec<_>>()})
+        };
+        let one = state(&[("ab12", "phone")]);
+        let two = state(&[("ab12", "phone"), ("cd34", "tablet")]);
+        assert!(newly_paired(None, &two).is_empty());
+        assert!(newly_paired(Some(&two), &two).is_empty());
+        assert!(newly_paired(Some(&two), &one).is_empty());
+        assert_eq!(
+            newly_paired(Some(&one), &two),
+            [("cd34".to_string(), "tablet".to_string())]
+        );
+        // Paired again under the same name: a new id, so news.
+        let again = state(&[("ab12", "phone"), ("ef56", "phone")]);
+        assert_eq!(newly_paired(Some(&one), &again).len(), 1);
+    }
 
     #[test]
     fn a_report_keeps_only_what_rlord_shows() {
@@ -525,7 +601,7 @@ mod tests {
                             {"id": "cd34", "name": "tab", "paired_at": 5, "last_seen": 6,
                              "linked": false, "input": true, "expires_at": 9, "expired": true}],
                 "pairing": {"expires": 9},
-                "pending": {"name": "tab", "code": "123456", "expires": 9},
+                "pending": {"name": "tab", "code": "123456", "expires": 9, "failed": 0},
             })
         );
         let empty = normalize(&json!({}));

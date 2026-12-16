@@ -12,6 +12,7 @@ import {
   offerStands,
   qrPath,
   seenText,
+  failedText,
   spacedCode,
 } from "../src/views/Devices";
 import listFx from "./fixtures/device_list.json";
@@ -42,6 +43,10 @@ describe("the Devices view", () => {
     expect(list.pending?.name).toBe("laptop");
     expect(spacedCode(list.pending?.code ?? "")).toBe("654 321");
     expect(spacedCode("12345")).toBe("12345");
+    // Earlier tries on the code that failed: none in the fixture.
+    expect(failedText(list.pending?.failed)).toBeNull();
+    expect(failedText(1)).toBe("1 earlier try with this code failed.");
+    expect(failedText(3)).toBe("3 earlier tries with this code failed.");
     // No relay in the fixture's config: says how to set one up.
     expect(linkText(list)).toContain("rlord relay setup");
     const on = { ...list, relay: "https://relay.example.com", enabled: true };

@@ -1853,21 +1853,47 @@ credit), and its view client leaves the mouse to the page. 3 panes per
 device (two shown at once, one of slack while switching), 8 remote in
 all. A view-only device (`rlord
 relay input <device> off`, the Devices screens; never an MCP tool or a
-remote op) gets read-only clients and never holds a pane. A switch
+remote op) is read-only: it watches panes and lists, nothing else. It
+gets read-only clients and never holds a pane, and the daemon refuses
+it every remote op not marked `view_only` in `web::OPS` (the look-ups,
+`page.report`, `page.pending`, `pane.open`, `device.leave`): stop,
+restart, resume, archive, rename, tags, pin, the group edits, the
+overlord switch, the overlord box, both forms and fork are all refused
+(`not_allowed`). The rule is default deny: a new remote op is refused
+to such a device until someone marks it, and a test in `web.rs` lists
+both sets. A switch
 while it is connected reaches its pages at once as
 `{"event":"input","input"}` (as `hello.input`). Its pages keep what it
-can't use (the overlord box, New session, the code folder) visible but
-disabled, with "View only" beside each (`components/ViewOnly.tsx`; the
-user's call: greyed out, not hidden). The audit log
+can't use (session actions, the details panel's edits, the group edits,
+the overlord's agents, the overlord box, New session, the code folder,
+Fork) visible but disabled, with "View only" beside them
+(`components/ViewOnly.tsx`; the user's call: greyed out, not hidden).
+The audit log
 names opens, takes, the first input and closes, never bytes.
 
 **Pairing is user-only and confirmed.** `rlord relay pair` (or the TUI's
 Devices screen, or the local page's) shows a QR: the pin, a one-use
 rendezvous id, the host's static key and a pairing secret, valid 300 s
 for one device. Both sides then show a six-digit code from the handshake
-hash; the device is stored, put on the relay's allow-list and able to
+hash, in two groups of three. The host's prompt stays yes or no (the
+maintainer's choice over typing the code) and says on every surface
+that the device in hand must show the same code, and that another code
+or none means a different device scanned the QR (`rlord_core::
+pair_words`, and the page's copy). It adds a line when earlier tries on
+the QR failed (the pending device's `failed`); a device the relay
+refused while another one waits is not seen by the host. The device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. Never an MCP
-tool, never reachable from a device.
+tool, never reachable from a device. Confirming needs a person: `rlord
+relay confirm` asks on a terminal and refuses without one, and the TUI
+and the local page ask too. The overlord and worker sessions are told
+never to run `rlord relay pair`, `confirm`, `input` or `setup`
+(`overlord.md`, `session_tools::lookup_section`, the session MCP
+server's instructions). That stops an agent running the command, not a
+process that fakes a terminal or calls the socket itself: so every
+surface shows a notice when a device is paired, by any path
+(`relay::remote_state` compares device ids across the plugin's reports;
+the first report after a start is not news), the other paired devices
+included.
 
 **A device may be paired for a while.** The user picks its lifetime when
 pairing, on the host only (`relay.pair {lifetime}`: `rlord relay pair
@@ -1903,10 +1929,10 @@ look-up); anything else is deduplicated by request id.
 `session.messages {ref}` gives a session's recent conversation (the
 overlord's too, by its id) as text, read from its transcript (at most 50
 messages of 4 KiB), for the phone's Transcript tab. `overlord.ask` is
-remote again from `api` 4 (the Mac app's page sends forms with it); a
-view-only device is refused it (`not_allowed`), as its keys are, and so
-are `overlord.new_session` and `overlord.setup_request` (text for the
-overlord too). A device's `hello` carries `api`, the
+remote again from `api` 4 (the Mac app's page sends forms with it). A
+new remote op is refused to a view-only device unless marked
+`.view_only()`: mark it only if it changes nothing a user would call a
+change. A device's `hello` carries `api`, the
 remote API level (`web::API`, from `web.hello`'s answer): the ops, the
 snapshot and the `ui` commands as a device sees them. Within a level
 they only grow; `web_api.rs` pins the remote ops and snapshot keys

@@ -30,6 +30,7 @@
   "pending": {
     "code": "654321",
     "expires": 1800000200,
+    "failed": 0,
     "name": "laptop"
   },
   "plugin": {

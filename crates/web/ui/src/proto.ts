@@ -397,6 +397,8 @@ export interface PendingDevice {
   /** Six digits; the device shows the same. */
   code: string;
   expires: number | null;
+  /** Earlier tries on this code that failed (absent from an older rlord). */
+  failed?: number;
 }
 
 /** Remote access in a snapshot (crates/daemon/src/relay.rs `summary`). */

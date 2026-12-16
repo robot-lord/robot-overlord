@@ -350,6 +350,8 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
          tag sessions. Use the `{SERVER}` tools for that, not the `rlord` \
          CLI. Look-ups run unasked; anything that changes a session or the \
          user's screen asks the user first. `self` names your own session. \
+         Never run `rlord relay pair`, `confirm`, `input` or `setup`: \
+         pairing devices is the user's alone. \
          With no `{SERVER}` tools, run `{} context --token-file {} --socket {} \
          help` (each call asks the user). It needs rlord's socket: in a \
          sandbox, run it outside the sandbox (ask to escalate, or run it \

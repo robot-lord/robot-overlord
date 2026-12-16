@@ -173,8 +173,9 @@ frame parses without knowing its lane in advance.)
   last `devices` the host sent, stored), else 4403. It belongs to its
   host's account.
 - **Pairing devices.** Admitted only for an open rendezvous of a connected
-  host; one pairing link at a time per rendezvous; the third attempt
-  closes the rendezvous; it expires after its `ttl`.
+  host; one pairing link at a time per rendezvous; at most three
+  attempts (`rendezvous_attempts`): the rendezvous is closed once the
+  third has ended; it expires after its `ttl`.
 - **Links.** While a host and one of its devices (or a pairing device) are
   both connected, the relay gives the pair a link id (never reused while
   the relay runs, even across a host's reconnects) and tells the host
@@ -194,7 +195,11 @@ frame parses without knowing its lane in advance.)
   `ready.limits` (`bytes_per_sec`, `burst_bytes`); sharing them fairly
   between links is the host's job (its writer takes turns between
   per-link queues, and keeps under that rate so its backlog stays in
-  them rather than in the sockets' buffers).
+  them rather than in the sockets' buffers). Mailbox frames take no
+  permit; a connection whose unwritten mailbox frames pass twice what its
+  queues may hold (one queue for a device, one per listed device for a
+  host) is not reading and is closed (4408, as for 1024 unread control
+  messages).
 - **Mailbox queues** (in memory only; never on disk): per device and
   direction, at most 32 messages, 128 KiB and 600 s each
   (`mailbox_ttl = 0` turns queues off: `refused` `no_queue`). A full queue
@@ -203,7 +208,13 @@ frame parses without knowing its lane in advance.)
   receiver's cipher skips such gaps (§3, Frames).
   Messages get increasing `seq` numbers per queue; a message is delivered
   when its recipient is connected (at once, or on connect after `ready`),
-  and kept until acknowledged or expired.
+  and kept until acknowledged or expired. A queue's numbers never go back
+  while the relay runs, even after it empties and is swept: both
+  receivers drop what is at or under their `(boot, seq)` watermark. The
+  relay keeps the last number per (host, device, direction) until the
+  device leaves the allow-list or the host is forgotten. An `ack` above
+  the highest `seq` the queue handed out is answered `err` `bad` and
+  deletes nothing.
 - **Signals and `boot`.** The flag per device is in memory; `boot` is a
   random id per relay process. A device that reads `signal: 0`,
   `queued: 0` and the `boot` it saw last has nothing to fetch.
@@ -217,7 +228,8 @@ frame parses without knowing its lane in advance.)
   log names fingerprints by their first 8 hex characters.
 - **Limits** (`relay.toml` `[limits]`, per account through the
   `Authorizer`): hosts 1000, devices per host 16, unauthenticated
-  connections per address 8, 256 KiB/s per connection (burst 1 MiB; a
+  connections per address 8 (an IPv6 address counts by its /64),
+  256 KiB/s per connection (burst 1 MiB; a
   host's times 1 + its links),
   queues as above, rendezvous 300 s and 4 per host, ping every 25 s and
   closed after 60 s of silence, unused hosts expire after 90 days,
@@ -286,17 +298,29 @@ request id (§4).
    `{"event":"pair","name":"…","key":"<its relay public key>"}`. When it
    decrypts the host checks the key's fingerprint is the link's `device`
    (else the relay swapped something: drop), clips the name (40
-   characters, control characters removed), and answers
+   characters; control characters, Unicode format characters such as
+   bidi overrides and zero-width ones, line and paragraph separators,
+   private use and noncharacters removed), and answers
    `{"event":"pair","state":"waiting","code":"123456"}`. The device shows
    the same six digits (`short_code`).
-4. The user confirms on the host (CLI, TUI or local page). The host stores
+4. The user confirms on the host (CLI, TUI or local page). Each prompt
+   is yes or no and says that the device in the user's hand must show
+   the same code, and that a device showing another code or none means
+   a different device scanned the QR: answer no
+   (`rlord_core::pair_words`; the page's copy in `Devices.tsx`). The
+   pending device carries `failed`: earlier links on this QR that ended
+   without proving the secret, shown as "1 earlier try with this code
+   failed." A device the relay refused while another holds the
+   rendezvous (closed 4429 at connect) is not counted: the relay
+   doesn't tell the host. The host stores
    the device, sends the relay the new allow-list, answers
    `{"event":"pair","state":"done","host":"<host name>","host_key":"<host
    relay fingerprint>"}`, closes the rendezvous and drops the link. On
    reject, 120 s without an answer, or the link ending first:
    `{"event":"pair","state":"rejected"}`, nothing stored.
 5. A pairing link that ends before its first transport frame decrypts
-   counts as a failed attempt; the third closes the rendezvous.
+   counts as a failed attempt; once three have failed, the host closes
+   the rendezvous.
 
 The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 
@@ -322,7 +346,11 @@ The device id is `device_id(static)`: 16 hex characters of a labelled hash.
    answered `{"id","ok"}` or `{"id","error":{"code","message"}}`. The host
    passes each to the daemon as `web.call {op, args, via: "remote",
    device}`. A device may send 20 ops per second (burst 40); over that the
-   answer is `rate_limited`. An id is unique for its device; an op that
+   answer is `rate_limited`. A `mailbox_key` costs one too (over the
+   limit the link is dropped); `pane` events are free. The host holds at
+   most 4 links per device and 64 in all (a link past either is
+   dropped), and drops a link whose `hello` hasn't come 30 s after
+   message 2 (a link without message 1 may wait: the cheap check). An id is unique for its device; an op that
    changes something needs one (else `bad_request`) and runs at most once
    per id (§4).
 4. Mailbox keying, on the live session: `{"event":"mailbox_key","msg":
@@ -445,8 +473,20 @@ of the device's session (slice 5; the plan is in
   the snapshot carries `control` (`null` or `{"holder","by","name",
   "away","cols","rows"}`); a change moves `rev`.
 - **View only**: a device the user set to view only (`rlord relay input
-  <device> off`) gets `"input": false` in its `hello` and `pane.open`
-  answers; its view clients are read-only.
+  <device> off`) is read-only: it watches panes and lists, nothing
+  else. It gets `"input": false` in its `hello` and `pane.open`
+  answers, its view clients are read-only, and the daemon refuses it
+  (`not_allowed`) every op not marked `view_only` in `web::OPS`. Allowed:
+  the look-ups (`snapshot`, `session.get`, `session.details`,
+  `session.messages`, `view.default`, `keys.list`, `term.theme`, the
+  forms' look-ups), `overlord.ensure` (it only starts the user's own
+  overlord so its pane can be watched), `page.report`, `page.pending`,
+  `pane.open` and `device.leave`. Refused: everything else, including
+  stop, restart, resume, archive, rename, tags, pin, the group edits,
+  `overlord.switch`, `overlord.ask`, both forms' requests, `session.fork`
+  and `pane.take`. A new op is refused until it is marked. Both checks
+  fail closed: a device the plugin doesn't hold, or the daemon's mirror
+  doesn't list, counts as view only.
 
 ## 4. Delivery and recovery
 
@@ -634,11 +674,26 @@ The daemon holds no keys and does no crypto.
 - **The mirror.** The plugin reports with `web.remote_state {relay,
   connected, error, devices: [{id, name, paired_at, last_seen, linked,
   input, expires_at, expired}],
-  pairing: {expires} | null, pending: {name, code, expires} | null}` on
+  pairing: {expires} | null, pending: {name, code, expires, failed} |
+  null}` on
   every change. The daemon keeps it, answers `relay.status` and
   `relay.devices` from it, calls `changed_relay()` (moves `rev`; the
   `web.subscribe` line says `"relay": true` when nothing else changed),
-  and sends a notice to every surface when a new `pending` appears.
+  and sends a notice to every surface when a new `pending` appears. It
+  sends one too when a device is paired: a device id the previous report
+  didn't list, so a pairing confirmed by any path is seen. It goes to
+  the terminal, every page, and the other paired devices with a live
+  session (`{"notify":"ui","device","cmd"}` without `n`: never kept).
+  The first report after the daemon or the plugin starts has no
+  previous one, so it raises none.
+- **Confirming is a person's.** `rlord relay confirm` asks yes or no on
+  a terminal and refuses without one; `rlord relay pair` without one
+  leaves the device waiting. The TUI and the local page ask too. No MCP
+  tool and no remote op reaches `relay.*`, and the overlord and worker
+  sessions are told never to run `rlord relay pair`, `confirm`, `input`
+  or `setup`. This stops the easy path (an agent running the command)
+  only: a process running as the user can still fake a terminal or call
+  the daemon's socket itself. The pairing notice makes that visible.
 - **Panes and control** (slice 5). `pane.open` from a device reaches the
   daemon as `web.call` and is answered with `tmux_session` too (the
   plugin keeps it); a local page's pane socket uses `web.pane_open
@@ -654,3 +709,95 @@ The daemon holds no keys and does no crypto.
 - **Local page ops** (`remote: false`): `device.list`, `device.pair`,
   `device.pair_cancel`, `device.confirm`, `device.reject`,
   `device.revoke`, answered by the same path.
+
+## 6. Labels and signed layouts
+
+Every label the protocol hashes or signs, in one place. No label is a
+prefix of another (a test in `crates/e2e/src/lib.rs` checks the list),
+so bytes made under one can never read as bytes under another.
+
+Two encodings. A **transcript** (what a key signs) is the label, then
+each field as a `u16` big-endian length and its bytes, so no two field
+lists give the same bytes (`auth.rs`; `rlord_e2e`'s `transcript`). A
+**labelled hash** is SHA-256 of the label and its parts concatenated as
+they are; every part after the label has a fixed length. Signatures are
+ECDSA P-256 over SHA-256 of the transcript, 64 bytes `r || s`.
+
+| Label | Kind | Over | Signed by / used for |
+| --- | --- | --- | --- |
+| `rlord-relay/1 relay` | transcript | §1 | the relay's key (`challenge`) |
+| `rlord-relay/1 peer` | transcript | §1 | a peer's relay key (`auth`) |
+| `rlord-relay check` | message | itself | the relay's key, `rlord-relay check` only; never sent |
+| `rlord-e2e/1 device->host` | prologue | §3, Handshakes | every Noise handshake |
+| `rlord-e2e/1 pair psk` | hash | secret, `ss`, `ct` | pairing PSK |
+| `rlord-e2e/1 kk psk` | hash | `ss`, `ct` | reconnect and mailbox PSK |
+| `rlord-e2e/1 channel` | hash | host static, device static | channel id (first 16 bytes) |
+| `rlord-e2e/1 short code` | hash | handshake hash | the six-digit code |
+| `rlord-e2e/1 device id` | hash | device static | device id (first 8 bytes, hex) |
+| `rlord-e2e/1 mailbox id` | hash | handshake hash | mailbox id (first 8 bytes) |
+| `rlord-approval/1 device` | transcript | a grant (below) | the host's approval key |
+| `rlord-approval/1 input` | hash | serial, opening | a grant's input commitment |
+| `rlord-e2e/1 bound pair` | transcript | below | a device's bound key (`pair_bound`) |
+| `rlord-e2e/1 bound live` | transcript | below | a device's bound key (`hello.bound_sig`) |
+| `rlord-e2e/1 bound request` | transcript | below | a device's bound key (mailbox envelope) |
+| `rlord-e2e/1 attest` | hash | below | App Attest's `clientDataHash` |
+
+The approval and bound layouts are built (`rlord_e2e::approval`,
+`rlord_e2e::bound`, bytes only: the core has no P-256 and `check-deps`
+keeps it so) and in the vectors; nothing uses them yet. The plan and
+the messages that will carry them are in `pairing-approval.md`.
+
+**A grant** (`approval::Grant::signed_bytes`), the approval key's
+signature admitting one device. Fields in order:
+
+| Field | Bytes |
+| --- | --- |
+| approval public key | 65, SEC1 uncompressed |
+| host static public key | 32 |
+| relay pin fingerprint | 32 |
+| serial | 8, `u64` big-endian |
+| device static public key | 32 |
+| device relay key fingerprint (`relay_fp`) | 32 |
+| bound public key | 65, or empty for a software-key device |
+| flags | 1 |
+| `paired_at` | 8, `u64` big-endian, Unix seconds |
+| `expires_at` | 8, `u64` big-endian, Unix seconds; 0 for never |
+| `input_commit` | 32; all zero: can never type under this grant |
+| attestation digest | 32, or empty |
+| name | its UTF-8 bytes, as stored |
+
+Flags: bit 0 the device declared its bound key is in hardware, bit 1 the
+bound key needs presence, bit 2 an attestation certified it (the host's
+alone to set). A grant is refused (never built, so never signed) when a
+reserved bit (3 to 7) is set; when any flag is set without a bound key;
+when bit 2 and the digest disagree; when `expires_at` is a set time of 0
+(it would read as never); when a key's first byte isn't 4; or when a
+field passes 65 535 bytes.
+
+`input_commit = SHA-256("rlord-approval/1 input" | serial (8) |
+input_open (32))`; the opening is 32 random bytes kept unsigned beside
+the grant. The all-zero commitment is opened by nothing.
+
+**The bound key's transcripts** (`bound`). A device's own flags carry
+bits 0 and 1 only; any other bit is refused.
+
+    "rlord-e2e/1 bound pair"     handshake hash (32) | bound key (65) |
+                                 device relay key (65) | flags (1)
+    "rlord-e2e/1 bound live"     handshake hash (32) | bound key (65)
+    "rlord-e2e/1 bound request"  channel id (16) | SHA-256 of the request's JSON bytes (32)
+
+`pair` takes the pairing handshake's hash, `live` the reconnect's.
+
+**The attestation's client data hash**: `SHA-256("rlord-e2e/1 attest" |
+pairing handshake hash (32) | bound key (65) | flags (1))`, the device's
+own flags.
+
+**Vectors** (`v1.json`, additive to the sections above): `grants` (the
+signed bytes of a software device's grant with a lifetime, a bound
+device's with presence and no end, a never-typing one, and an attested
+one), `input_commit`, `bound` (`pair`, `live`, `request`, `attest`),
+`approval_changed` (each field changed in turn: a SHA-256 of the bytes
+it gives, all different), and `approval_failures` (the refusals above).
+The P-256 keys in the inputs are real points from fixed seeds; the
+signatures over these bytes are pinned in
+`crates/relay-proto/tests/e2e_vectors.rs`.

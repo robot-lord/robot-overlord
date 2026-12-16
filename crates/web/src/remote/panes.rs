@@ -619,7 +619,7 @@ impl Actor {
         if self.panes.count(Some(&device)) >= PER_DEVICE || self.panes.count(None) >= MAX_REMOTE {
             return self.pane_error(link, &id, "too_many", "too many panes are open");
         }
-        let may_type = self.devices.by_id(&device).is_none_or(|d| d.input);
+        let may_type = self.devices.may_type(&device);
         self.panes.opening.insert(
             (link, stream),
             Opening {

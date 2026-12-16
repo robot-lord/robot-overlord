@@ -92,7 +92,9 @@ impl Devices {
         if let Some(dir) = self.path.parent() {
             private::dir(dir)?;
         }
-        private::write(&self.path, &serde_json::to_vec_pretty(&self.list)?)?;
+        // Synced: a device confirmed, revoked or switched to view only
+        // must stay so after a power cut.
+        private::write_synced(&self.path, &serde_json::to_vec_pretty(&self.list)?)?;
         Ok(())
     }
 
@@ -113,6 +115,12 @@ impl Devices {
 
     pub fn by_id(&self, id: &str) -> Option<&Device> {
         self.list.iter().find(|d| d.id == id)
+    }
+
+    /// Whether this device may type into panes. One we don't hold (revoked
+    /// since it linked) may not: view-only fails closed.
+    pub fn may_type(&self, id: &str) -> bool {
+        self.by_id(id).is_some_and(|d| d.input)
     }
 
     /// Set a device's view-only switch and save. False: no such device.
@@ -169,16 +177,70 @@ impl Devices {
     }
 }
 
-/// Clips a device's name: at most 40 characters, control characters
-/// removed, trimmed. Empty becomes "device".
+/// Clips a device's name: at most 40 characters, control and invisible
+/// characters removed (`hidden`), trimmed. Empty becomes "device".
 pub fn clean_name(name: &str) -> String {
-    let s: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    let s: String = name
+        .chars()
+        .filter(|&c| !c.is_control() && !hidden(c))
+        .take(40)
+        .collect();
     let s = s.trim();
     if s.is_empty() {
         "device".into()
     } else {
         s.to_string()
     }
+}
+
+/// Characters a name may not carry because they reorder, hide or fake
+/// text where the name is shown (the confirm prompt, the Devices screens,
+/// the audit log): Unicode format characters (general category Cf: the
+/// bidi embeddings, overrides, isolates and marks, zero-width characters,
+/// the soft hyphen, the BOM, tag characters, …), the line and paragraph
+/// separators, private use, and noncharacters. An explicit table, so no
+/// dependency; it is the Cf list of Unicode 16.
+///
+/// Dropping U+200D (zero-width joiner) splits an emoji ZWJ sequence into
+/// its parts (a family emoji becomes its people), and dropping U+200C
+/// (zero-width non-joiner) joins letters some Persian and Indic spellings
+/// keep apart: both still readable, acceptable for a name.
+fn hidden(c: char) -> bool {
+    const RANGES: &[(u32, u32)] = &[
+        // Cf.
+        (0x00AD, 0x00AD),
+        (0x0600, 0x0605),
+        (0x061C, 0x061C),
+        (0x06DD, 0x06DD),
+        (0x070F, 0x070F),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0001, 0xE0001),
+        (0xE0020, 0xE007F),
+        // Line and paragraph separators (Zl, Zp).
+        (0x2028, 0x2029),
+        // Private use (Co).
+        (0xE000, 0xF8FF),
+        (0xF0000, 0xFFFFD),
+        (0x100000, 0x10FFFD),
+        // Noncharacters in the BMP's Arabic block.
+        (0xFDD0, 0xFDEF),
+    ];
+    let n = u32::from(c);
+    // The last two code points of every plane are noncharacters.
+    n & 0xFFFE == 0xFFFE || RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&n))
 }
 
 #[cfg(test)]
@@ -208,6 +270,22 @@ mod tests {
         assert!(d.set_input("a", false).unwrap());
         assert!(!d.set_input("zz", false).unwrap());
         assert!(!Devices::load(tmp.path()).unwrap().list[0].input);
+    }
+
+    /// A device may type only if we hold it and its switch is on: one we
+    /// don't hold is view-only.
+    #[test]
+    fn an_unknown_device_may_not_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Devices::load(tmp.path()).unwrap();
+        assert!(!d.may_type("a"));
+        d.add(dev("a", 1)).unwrap();
+        assert!(d.may_type("a"));
+        d.set_input("a", false).unwrap();
+        assert!(!d.may_type("a"));
+        d.set_input("a", true).unwrap();
+        d.remove("a").unwrap();
+        assert!(!d.may_type("a"));
     }
 
     #[test]
@@ -284,5 +362,43 @@ mod tests {
         assert_eq!(clean_name("  my\u{7}phone\n "), "myphone");
         assert_eq!(clean_name(&"x".repeat(60)).len(), 40);
         assert_eq!(clean_name("\n"), "device");
+    }
+
+    /// Bidi controls, zero-width and other format characters, separators,
+    /// private use and noncharacters are dropped; ordinary names in any
+    /// script, with punctuation and emoji, are kept as they are.
+    #[test]
+    fn names_lose_invisible_characters() {
+        for (raw, want) in [
+            ("Brandon\u{202E}s iPhone", "Brandons iPhone"),
+            ("a\u{2066}b\u{2069}c\u{200B}d\u{200F}e\u{061C}f", "abcdef"),
+            ("\u{FEFF}pad\u{00AD}\u{2028}\u{2029}", "pad"),
+            ("tag\u{E0041}\u{E007F}s", "tags"),
+            ("pua\u{E000}\u{F8FF}\u{F0000}\u{10FFFD}", "pua"),
+            ("non\u{FDD0}\u{FFFE}\u{1FFFF}char", "nonchar"),
+            ("\u{202E}\u{200B}", "device"),
+        ] {
+            assert_eq!(clean_name(raw), want, "{raw:?}");
+        }
+        for kept in [
+            "Brandon's iPhone 15 (work)",
+            "Ünïcødé — naïve café",
+            "東京のiPad",
+            "Телефон Анны",
+            "هاتف أحمد",
+            "फ़ोन",
+            "📱 phone 🚀",
+            "a-b_c.d,e!f?g@h#i&j",
+        ] {
+            assert_eq!(clean_name(kept), kept);
+        }
+        // A ZWJ sequence keeps its parts.
+        assert_eq!(
+            clean_name("\u{1F468}\u{200D}\u{1F469}"),
+            "\u{1F468}\u{1F469}"
+        );
+        // Clipping counts what is kept.
+        let long = format!("{}{}", "\u{200B}".repeat(50), "x".repeat(50));
+        assert_eq!(clean_name(&long), "x".repeat(40));
     }
 }

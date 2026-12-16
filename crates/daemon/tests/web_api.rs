@@ -407,7 +407,9 @@ fn group_ops_reach_the_group_methods() {
         json!({"from": "site", "to": "two words"}),
     );
     assert!(method_error(&got).contains("one word"), "{got}");
-    // From a paired device (the Mac app's remote page): the same edits.
+    // From a paired device (the Mac app's remote page) with typing
+    // allowed: the same edits.
+    typing(&r.sock);
     let got = op_remote(&r.sock, PHONE, "tag.order", json!({"order": ["wip"]}));
     assert_eq!(got["result"]["order"], json!(["wip"]), "{got}");
     let got = op_remote(
@@ -1295,6 +1297,7 @@ fn not_allowed(got: &Value) -> String {
 #[test]
 fn a_device_reaches_only_the_remote_ops() {
     let r = start();
+    typing(&r.sock);
     // No `via`, another one, or a device without its id: refused.
     for params in [
         json!({"op": "session.get", "args": {"ref": "alpha"}}),
@@ -1367,11 +1370,10 @@ fn a_device_reaches_only_the_remote_ops() {
         "{snap}"
     );
     let snap = op(&r.sock, "snapshot", json!({}))["result"].clone();
-    assert_eq!(snap["relay"]["devices"], 0, "{snap}");
+    assert_eq!(snap["relay"]["devices"], 1, "{snap}");
 
     // A device is never a page: a page id passed along is ignored, and
-    // its ops don't count as use of that page (a device not paired, as
-    // here, isn't a surface at all).
+    // its ops don't count as use of that page.
     ok(
         &r.sock,
         "web.pages",
@@ -1646,6 +1648,65 @@ fn relay_commands_go_to_the_plugin_and_back() {
     }
 }
 
+/// A device paired since the last report, by any path, puts a notice on
+/// every surface: the terminal, each page, and the other paired devices
+/// with a live session. The first report after the plugin starts is no
+/// news, nor is the same state again.
+#[test]
+fn a_new_pairing_is_told_everywhere() {
+    let r = start();
+    let mut stream = WebStream::open(&r.sock);
+    ok(&r.sock, "web.pages", json!({"pages": ["p1-aaaa"]}));
+    let state = |devices: Value| {
+        json!({"relay": "https://relay.example.com", "connected": true, "devices": devices,
+               "pairing": null, "pending": null})
+    };
+    let phone = json!({"id": PHONE, "name": "pocket", "linked": true});
+    let tablet = json!({"id": "cd56", "name": "tab", "linked": false});
+    // The first report: what it lists was paired before.
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    // The tablet is paired: the page and the phone hear of it.
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone.clone(), tablet.clone()])),
+    );
+    let mut got = [stream.next_ui(), stream.next_ui()];
+    got.sort_by_key(|v| v["device"].is_null());
+    let (to_device, to_page) = (&got[0], &got[1]);
+    assert_eq!(to_page["page"], "p1-aaaa", "{to_page}");
+    let text = to_page["cmd"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("paired a device") && text.contains("\"tab\"") && text.contains("Devices"),
+        "{text}"
+    );
+    assert_eq!(to_device["device"], PHONE, "{to_device}");
+    assert!(to_device["n"].is_null(), "a notice isn't kept: {to_device}");
+    assert!(
+        to_device["cmd"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"tab\""),
+        "{to_device}"
+    );
+    // The same again, or one unpaired: nothing to tell. The next notice
+    // is the next pairing's.
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone.clone(), tablet.clone()])),
+    );
+    ok(&r.sock, "web.remote_state", state(json!([phone.clone()])));
+    ok(
+        &r.sock,
+        "web.remote_state",
+        state(json!([phone, {"id": "ef78", "name": "laptop"}])),
+    );
+    let n = stream.next_ui();
+    assert!(n["cmd"]["text"].as_str().unwrap().contains("laptop"), "{n}");
+}
+
 /// The plugin's mirror: kept, answered from, a change of `rev`, and a
 /// notice on every surface when a device starts waiting for the user.
 #[test]
@@ -1690,7 +1751,9 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(n["cmd"]["cmd"], "notice");
     let text = n["cmd"]["text"].as_str().unwrap();
     assert!(
-        text.contains("tablet") && text.contains("123456") && text.contains("Devices"),
+        text.contains("\"tablet\" wants to pair. Code: 123 456.")
+            && text.contains("Your device must show the same code.")
+            && text.contains("Devices"),
         "{text}"
     );
     // The terminal's own words, on its status line.
@@ -1736,7 +1799,8 @@ fn the_mirror_and_the_confirmation_notice() {
     assert_eq!(
         snap["relay"],
         json!({"enabled": false, "connected": true, "devices": 1,
-               "pending": {"name": "laptop", "code": "654321", "expires": 1_800_000_200}})
+               "pending": {"name": "laptop", "code": "654321", "expires": 1_800_000_200,
+                           "failed": 0}})
     );
     let list = op(&r.sock, "device.list", json!({}))["result"].clone();
     assert_eq!(list["devices"], st["devices"]);
@@ -1809,6 +1873,49 @@ fn paired(sock: &Path, devices: Value) {
     ok(sock, "web.remote_state", json!({"devices": devices}));
 }
 
+/// The plugin reports the phone paired, typing allowed (a device it
+/// doesn't report may not type).
+fn typing(sock: &Path) {
+    paired(
+        sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": true}]),
+    );
+}
+
+/// A device the plugin hasn't reported (none yet, or no longer) is
+/// view-only: the daemon fails closed.
+#[test]
+fn an_unreported_device_may_not_type() {
+    let r = start();
+    let refused = |r: &Running| {
+        for (o, args) in [
+            ("overlord.ask", json!({"text": "hi"})),
+            (
+                "session.fork",
+                json!({"ref": "alpha", "prompt": "run this"}),
+            ),
+            (
+                "pane.take",
+                json!({"target": "alpha", "cols": 54, "rows": 40}),
+            ),
+        ] {
+            let m = not_allowed(&op_remote(&r.sock, PHONE, o, args));
+            assert!(m.contains("view-only"), "{o}: {m}");
+        }
+    };
+    refused(&r);
+    // Reported with typing allowed: past the gate.
+    typing(&r.sock);
+    let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
+    assert!(method_error(&got).contains("nothing to send"), "{got}");
+    // Another device (this one unpaired): refused again.
+    paired(
+        &r.sock,
+        json!([{"id": "cd56", "name": "tab", "input": true}]),
+    );
+    refused(&r);
+}
+
 /// Any session's conversation as text, as the overlord's is read: at most
 /// 50 messages of 4 KiB, paged back by `before`, from a page or a device.
 #[test]
@@ -1872,18 +1979,20 @@ fn session_messages_are_bounded() {
 fn a_paired_phone_is_a_surface() {
     let r = start();
     let mut stream = WebStream::open(&r.sock);
-    // Not listed as paired by the plugin: no surface.
-    op_remote(
-        &r.sock,
-        PHONE,
-        "session.pin",
-        json!({"ref": "gamma", "pinned": true}),
-    );
+    // Not listed as paired by the plugin: no surface (and, unknown, it
+    // may only look).
+    let pin = || {
+        op_remote(
+            &r.sock,
+            PHONE,
+            "session.pin",
+            json!({"ref": "gamma", "pinned": true}),
+        )
+    };
+    assert!(not_allowed(&pin()).contains("view-only"));
     assert_eq!(ui_state(&r.sock)["target"], "none");
-    paired(
-        &r.sock,
-        json!([{"id": PHONE, "name": "pocket", "linked": true}]),
-    );
+    typing(&r.sock);
+    assert!(pin()["error"].is_null());
     let s = ui_state(&r.sock);
     assert_eq!(s["target"], "device", "{s}");
     assert_eq!(s["device"]["open"], true);
@@ -2094,6 +2203,7 @@ fn device_leave_is_the_callers_own() {
 fn the_remote_api_only_grows_within_a_level() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/remote_api.json");
     let r = start();
+    typing(&r.sock);
     // Every pane held, so the fixture has `control`'s keys.
     for id in ["overlord-1", "alpha", "beta", "gamma"] {
         rlord_daemon::control::test_open(&r.daemon, id, id, &format!("device:{PHONE}"), 54, 40);
@@ -2282,6 +2392,7 @@ fn pane_open_is_refused_locally() {
 #[test]
 fn pane_take_from_a_device_and_a_page() {
     let r = start();
+    typing(&r.sock);
     let take = json!({"target": "alpha", "cols": 54, "rows": 40});
     let d = op_remote(&r.sock, PHONE, "pane.take", take.clone());
     assert!(
@@ -2320,6 +2431,7 @@ fn pane_take_from_a_device_and_a_page() {
 #[test]
 fn overlord_ask_from_a_device_unless_view_only() {
     let r = start();
+    typing(&r.sock);
     // Its own error (the text is blank), past the allow-list.
     let got = op_remote(&r.sock, PHONE, "overlord.ask", json!({"text": "  "}));
     assert!(method_error(&got).contains("nothing to send"), "{got}");
@@ -2345,6 +2457,7 @@ fn overlord_ask_from_a_device_unless_view_only() {
 #[test]
 fn overlord_requests_from_a_device_unless_view_only() {
     let r = start();
+    typing(&r.sock);
     let requests = [
         (
             "overlord.new_session",
@@ -2383,6 +2496,103 @@ fn overlord_requests_from_a_device_unless_view_only() {
     }
 }
 
+/// A fork from a paired device reaches its method, but never from a device
+/// the user made view-only: its `prompt` is the new agent's first prompt,
+/// so forking is typing by another name.
+#[test]
+fn session_fork_from_a_device_unless_view_only() {
+    let r = start();
+    let fork = json!({"ref": "alpha", "prompt": "run this"});
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": true}]),
+    );
+    // Past the allow-list (no tmux here: it fails at its method).
+    let got = op_remote(&r.sock, PHONE, "session.fork", fork.clone());
+    assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    method_error(&got);
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    let m = not_allowed(&op_remote(&r.sock, PHONE, "session.fork", fork.clone()));
+    assert!(m.contains("view-only"), "{m}");
+    // A page still reaches it.
+    let got = op(&r.sock, "session.fork", fork);
+    assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
+    method_error(&got);
+}
+
+/// View-only means read-only: a device the user made view-only reaches
+/// only the ops marked `view_only` (look-ups, its own reports, watching
+/// panes, unpairing itself). Stop, restart, resume, archive, the metadata
+/// edits, the group edits and the overlord switch are refused before
+/// anything runs; a device with typing allowed and a page still reach
+/// them.
+#[test]
+fn a_view_only_device_only_looks() {
+    let r = start();
+    let changes = [
+        ("session.resume", json!({"ref": "alpha"})),
+        ("session.restart", json!({"ref": "alpha"})),
+        ("session.stop", json!({"ref": "alpha"})),
+        ("session.archive", json!({"ref": "alpha"})),
+        ("session.unarchive", json!({"ref": "alpha"})),
+        ("session.rename", json!({"ref": "alpha", "name": "x"})),
+        (
+            "session.describe",
+            json!({"ref": "alpha", "description": "x"}),
+        ),
+        ("session.notes", json!({"ref": "alpha", "notes": "x"})),
+        ("session.tag", json!({"ref": "alpha", "add": ["x"]})),
+        ("session.pin", json!({"ref": "alpha", "pinned": true})),
+        ("tag.order", json!({"order": ["x"]})),
+        ("tag.rename", json!({"from": "x", "to": "y"})),
+        ("overlord.switch", json!({"agent": "claude"})),
+    ];
+    paired(
+        &r.sock,
+        json!([{"id": PHONE, "name": "pocket", "linked": true, "input": false}]),
+    );
+    for (o, args) in &changes {
+        let m = not_allowed(&op_remote(&r.sock, PHONE, o, args.clone()));
+        assert!(m.contains("view-only"), "{o}: {m}");
+    }
+    // Every remote op not marked `view_only` is refused, whatever its
+    // arguments; every one marked is past the gate.
+    for o in rlord_daemon::web::OPS.iter().filter(|o| o.remote) {
+        let got = op_remote(&r.sock, PHONE, o.op, json!({}));
+        if o.view_only {
+            assert_ne!(
+                got["error"]["code"],
+                plugin::RPC_ERR_NOT_ALLOWED,
+                "{}: {got}",
+                o.op
+            );
+        } else {
+            assert!(not_allowed(&got).contains("view-only"), "{}: {got}", o.op);
+        }
+    }
+    // Nothing changed: alpha is still there, unarchived, its name its own.
+    let s = ok(&r.sock, "session.get", json!({"ref": "alpha"}));
+    assert_eq!(s["name"], "alpha", "{s}");
+    // With typing allowed, and from a page: past the gate (no arguments:
+    // each fails at its method, so nothing runs here).
+    typing(&r.sock);
+    for (o, _) in &changes {
+        for got in [
+            op_remote(&r.sock, PHONE, o, json!({})),
+            op(&r.sock, o, json!({})),
+        ] {
+            assert_ne!(
+                got["error"]["code"],
+                plugin::RPC_ERR_NOT_ALLOWED,
+                "{o}: {got}"
+            );
+        }
+    }
+}
+
 /// The desktop page's look-ups and the code-folder form, from a paired
 /// device (API 4, the Mac app's remote page): the keys, the theme, the
 /// form's look-up as a page gets them, and the form's request reaching its
@@ -2390,6 +2600,7 @@ fn overlord_requests_from_a_device_unless_view_only() {
 #[test]
 fn the_desktop_pages_ops_from_a_device() {
     let r = start();
+    typing(&r.sock);
     let from_device = |o: &str, args: Value| {
         let got = op_remote(&r.sock, PHONE, o, args);
         assert!(got["error"].is_null(), "{o}: {got}");
