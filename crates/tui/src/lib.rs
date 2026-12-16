@@ -392,6 +392,13 @@ struct App {
     /// The overlay asked for (`show_overlord`, `land_in_overlord`): only
     /// its error is said.
     landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
+    /// That overlay was asked for from the overlord's row
+    /// (`enter_overlord`): once it opens, the search goes as entering a
+    /// session clears it (`entered`, with this id).
+    landing_entered: Option<Option<String>>,
+    /// This list runs inside rlord's tmux, where the overlord's row opens
+    /// the overlay (a popup) rather than going full screen. (Tests set it.)
+    in_rlord_tmux: bool,
     /// Tests: the daemon calls made, and canned answers (no socket).
     #[cfg(test)]
     rpc: TestRpc,
@@ -483,6 +490,8 @@ impl App {
             request_send: None,
             request_retry: Default::default(),
             landing: None,
+            landing_entered: None,
+            in_rlord_tmux: !cfg!(test) && tmux::inside_rlord(),
             #[cfg(test)]
             rpc: TestRpc::default(),
             setup_put_off: false,
@@ -1729,11 +1738,27 @@ impl App {
 
     /// Leave the TUI, hand the terminal to tmux, come back when it detaches.
     fn attach(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        self.attach_as(terminal, false)
+    }
+
+    /// Open the selected session. The overlord's row opens the overlay
+    /// inside rlord's tmux (`enter_overlord`), unless `full_screen` (its
+    /// menu's "Open full screen"); outside tmux there is no popup, so it
+    /// goes full screen as any session does.
+    pub(crate) fn attach_as(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        full_screen: bool,
+    ) -> Result<()> {
         let Some(mut s) = self.selected().cloned() else {
             return Ok(());
         };
         if !s["archived_at"].is_null() {
             self.archived_hint();
+            return Ok(());
+        }
+        if is_overlord_role(&s) && self.in_rlord_tmux && !full_screen {
+            self.enter_overlord(s["id"].as_str());
             return Ok(());
         }
         if is_overlord_role(&s) {
@@ -4066,7 +4091,17 @@ fn context_legend(
         .is_some_and(|a| rlord_core::agents::Agent::parse(a).is_some());
     let resumable = known && !s["agent_session"].is_null();
     let mut v = Vec::new();
-    if !stopped {
+    if overlord {
+        // Its overlay (inside rlord's tmux; full screen outside), started
+        // if needed: whether or not it has a conversation to resume.
+        v.push((Action::Attach, "open"));
+        if !stopped {
+            if resumable {
+                v.push((Action::Restart, "restart"));
+            }
+            v.push((Action::Stop, "stop"));
+        }
+    } else if !stopped {
         v.push((Action::Attach, "attach"));
         if resumable {
             v.push((Action::Restart, "restart"));
@@ -4202,7 +4237,14 @@ mod tests {
                               "archived_at": null, "pinned": false, "role": "overlord"});
         assert_eq!(
             labels(&context_legend(false, None, Some(&overlord))),
-            ["attach", "restart", "stop"]
+            ["open", "restart", "stop"]
+        );
+        // Stopped, even without a conversation: Enter starts and opens it.
+        let stopped = json!({"status": "stopped", "agent": "claude", "archived_at": null,
+                             "pinned": false, "role": "overlord"});
+        assert_eq!(
+            labels(&context_legend(false, None, Some(&stopped))),
+            ["open"]
         );
         // No conversation to resume: Enter and restart would only error.
         let fresh = json!({"status": "stopped", "agent": "codex", "archived_at": null,

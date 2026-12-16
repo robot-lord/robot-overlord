@@ -2048,7 +2048,36 @@ including when the active one hits a usage limit.
   (`paste-buffer -p`). It doesn't use a nested `tmux attach`, which fails
   inside popups. Inside a popup, keys reach the program rather than tmux's key
   table, so the program itself treats Option-O (Alt-O) as "close". Navigation tools
-  close popups (`display-popup -C`) before moving the user.
+  close popups (`display-popup -C`) before moving the user. tmux sizes a
+  popup once, when it opens (`[overlord] width`/`height` of the terminal
+  then), and can't resize an open one. So the overlay follows its terminal
+  by being opened again, and it watches the size itself: the daemon passes
+  its client (`--client`), and each frame's capture reads that client's
+  size in the same tmux call (`tmux::capture_frame`). The measure is the
+  size the daemon read when it opened the popup (`--size`; else the first
+  frame's). Once a new size has held still for 200ms (`overlay::ResizeWatch`: a drag is one reopen), the
+  overlay leaves copy mode as it does on closing, then asks
+  `ui.overlay.reopen` with its token and client. The daemon opens it again
+  the way it was opened (`ui::open_overlay`: same command, `--outbox`
+  kept, new token) only while that token and client are still the
+  recorded overlay (tokens start again with each daemon, so the client
+  matters after a restart), so a close under way (Option-O through tmux,
+  a navigation: `hide_overlord` drops the record first) wins. Refused, or
+  with no daemon to ask, the overlay stays at the new size and doesn't
+  ask again for it. The record changes before the popup call, never with
+  tmux under the lock, so the old overlay's "closed" report finds another
+  token. A reopened overlay leaves the overlord's window sized as it was
+  (no `auto_size_window`): the new one sizes it to its popup. The new
+  overlay starts afresh: the active overlord and a form's request come
+  from the daemon; a switcher notice is gone.
+- **The overlord's row** opens the overlay too: inside rlord's tmux, Enter
+  (or a double-click) on it calls `ui.overlord` forced open (`show: true`, as
+  `land_in_overlord` without `landing`: `App::enter_overlord`), so it
+  never toggles one already up shut, and the search clears only once the
+  daemon says it is shown (no overlord yet: the setup dialog, as the
+  overlay key gives). Full screen (`overlord.ensure`, then a client
+  switch) is the row's right-click "Open full screen", and Enter outside
+  tmux, where no popup can open (`App::attach_as`).
 - **tmux locale**: every tmux invocation forces a UTF-8 `LC_CTYPE` when the
   environment has none (`en_US.UTF-8` on macOS, `C.UTF-8` on Linux). Under
   launchd there is no `LANG`, and tmux then rewrites tabs and non-ASCII characters in command output to `_`.

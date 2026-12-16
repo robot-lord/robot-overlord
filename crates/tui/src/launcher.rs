@@ -387,6 +387,12 @@ impl App {
             row(k(Action::Filter), "search"),
             sub("Sessions"),
             row(k(Action::Attach), "attach (resumes a stopped one)"),
+        ]);
+        // (Inside rlord's tmux only: outside, it opens full screen.)
+        if self.in_rlord_tmux {
+            left.push(row(k(Action::Attach), "on ◆ overlord: its overlay"));
+        }
+        left.extend([
             row(k(Action::New), "new session (ask the overlord)"),
             row(k(Action::NewManual), "new session (form)"),
             row(k(Action::Fork), "fork (a copy of its conversation)"),
@@ -445,6 +451,14 @@ impl App {
                 "    your tmux copy-mode keys work there too",
                 theme::muted(),
             ),
+        ];
+        if self.in_rlord_tmux {
+            right.push(Line::styled(
+                "    full screen: ◆ overlord's right-click menu",
+                theme::muted(),
+            ));
+        }
+        right.extend([
             Line::from(""),
             head("Commands"),
             row(k(Action::Command), "launcher: keys, sort, log, archived…"),
@@ -478,7 +492,7 @@ impl App {
                 "  hover a row (or see Details) for its status in words",
                 theme::muted(),
             ),
-        ];
+        ]);
         right.extend(crate::statustext::legend().into_iter().map(|(k, what)| {
             Line::from(vec![
                 Span::styled(

@@ -608,7 +608,7 @@ pub(crate) fn type_checked(
         .lock()
         .expect("ui mutex")
         .as_ref()
-        .map(|(client, _)| client.clone());
+        .map(|o| o.client.clone());
     let checks = Checks {
         agent: Agent::named(&s.agent)?,
         settle: true,

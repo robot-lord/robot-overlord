@@ -780,6 +780,7 @@ impl App {
     pub(crate) fn show_overlord(&mut self) {
         let rx = self.spawn_call("ui.overlord", overlay_params(None));
         self.landing = Some(rx);
+        self.landing_entered = None;
     }
 
     /// A form just sent the overlord a request: land the user in it, to
@@ -792,10 +793,23 @@ impl App {
         params["landing"] = json!(true);
         let rx = self.spawn_call("ui.overlord", params);
         self.landing = Some(rx);
+        self.landing_entered = None;
     }
 
-    /// The overlay `land_in_overlord` asked for: said only if it
-    /// couldn't open. True when the screen changed.
+    /// Enter (or a double-click) on the overlord's row, inside rlord's tmux: the
+    /// overlay, forced open as `land_in_overlord` does (a second Enter
+    /// never closes it), without a request to show. No overlord yet: the
+    /// setup dialog, as the overlay key gives. Once it opened, the search
+    /// goes, as entering a session clears it (`id`: the row).
+    pub(crate) fn enter_overlord(&mut self, id: Option<&str>) {
+        let rx = self.spawn_call("ui.overlord", overlay_params(Some(true)));
+        self.landing = Some(rx);
+        self.landing_entered = Some(id.map(str::to_string));
+    }
+
+    /// The overlay asked for (`show_overlord`, `land_in_overlord`,
+    /// `enter_overlord`): said only if it couldn't open. True when the
+    /// screen changed.
     pub(crate) fn poll_landing(&mut self) -> bool {
         let Some(rx) = &self.landing else {
             return false;
@@ -804,6 +818,7 @@ impl App {
             return false;
         };
         self.landing = None;
+        let entered = self.landing_entered.take();
         match r {
             Err(e) => {
                 // (The overlord is what failed: no "ask the overlord".)
@@ -812,6 +827,14 @@ impl App {
                 self.notify(n);
                 true
             }
+            // (Not the setup dialog instead: nothing was entered.)
+            Ok(v) if v["overlord"] == "shown" => match entered {
+                Some(id) => {
+                    self.entered(id.as_deref());
+                    true
+                }
+                None => false,
+            },
             Ok(_) => false,
         }
     }
@@ -1264,6 +1287,63 @@ mod tests {
             .unwrap();
         assert!(app.poll_landing());
         assert!(app.status_line.contains("no terminal"));
+    }
+
+    /// A list with the overlord's row selected and a search typed.
+    fn overlord_selected(in_tmux: bool) -> App {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.sessions = vec![json!({"id": "o", "name": "overlord", "role": "overlord",
+                                   "status": "idle", "agent": "claude", "tags": [],
+                                   "archived_at": null})];
+        app.overlord_rows = 1;
+        app.all = app.sessions.clone();
+        app.table.select(Some(0));
+        app.filter = "over".into();
+        app.in_rlord_tmux = in_tmux;
+        app
+    }
+
+    /// Inside rlord's tmux, Enter on the overlord's row opens its overlay,
+    /// forced open (never the toggle) and with no request to show, off the
+    /// UI thread; the search goes once it opened.
+    #[test]
+    fn enter_on_the_overlords_row_opens_its_overlay() {
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let mut app = overlord_selected(true);
+        app.handle_key(enter, &mut handler_term()).unwrap();
+        assert_eq!(app.rpc.spawned_methods(), ["ui.overlord"]);
+        let p = &app.rpc.spawned[0].1;
+        assert_eq!(p["show"], json!(true), "{p}");
+        assert!(p.get("landing").is_none(), "{p}");
+        assert!(
+            app.rpc.calls.is_empty(),
+            "not full screen: {:?}",
+            app.rpc.calls
+        );
+        assert_eq!(app.filter, "over", "kept until it opened");
+        app.rpc.spawned[0]
+            .2
+            .send(Ok(json!({"overlord": "shown"})))
+            .unwrap();
+        assert!(app.poll_landing());
+        assert_eq!(app.filter, "");
+        // No overlord yet: the daemon gives the setup dialog instead, and
+        // the search stays.
+        let mut app = overlord_selected(true);
+        app.handle_key(enter, &mut handler_term()).unwrap();
+        app.rpc.spawned[0]
+            .2
+            .send(Ok(json!({"setup": true})))
+            .unwrap();
+        app.poll_landing();
+        assert_eq!(app.filter, "over");
+        // Outside tmux there is no popup: full screen, as before.
+        let mut app = overlord_selected(false);
+        app.handle_key(enter, &mut handler_term()).unwrap();
+        assert!(app.rpc.spawned.is_empty());
+        assert_eq!(app.rpc.calls[0].0, "overlord.ensure");
     }
 
     /// The limit offer opens only when the daemon says to ask, and lists
