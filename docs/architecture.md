@@ -2062,6 +2062,14 @@ including when the active one hits a usage limit.
   it has since closed or been replaced. The new overlay starts afresh:
   the active overlord and a form's request come from the daemon, but its
   own view state (copy mode, a switcher notice) is gone.
+- **The overlord's row** opens the overlay too: inside rlord's tmux, Enter
+  (or a click) on it calls `ui.overlord` forced open (`show: true`, as
+  `land_in_overlord` without `landing`: `App::enter_overlord`), so it
+  never toggles one already up shut, and the search clears only once the
+  daemon says it is shown (no overlord yet: the setup dialog, as the
+  overlay key gives). Full screen (`overlord.ensure`, then a client
+  switch) is the row's right-click "Open full screen", and Enter outside
+  tmux, where no popup can open (`App::attach_as`).
 - **tmux locale**: every tmux invocation forces a UTF-8 `LC_CTYPE` when the
   environment has none (`en_US.UTF-8` on macOS, `C.UTF-8` on Linux). Under
   launchd there is no `LANG`, and tmux then rewrites tabs and non-ASCII characters in command output to `_`.
