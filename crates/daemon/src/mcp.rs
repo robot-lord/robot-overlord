@@ -437,7 +437,7 @@ pub fn tools() -> Value {
                 "show": b("Take the user to the list (default true)"),
             }), &[]),
         tool("set_list_dividers",
-            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
+            "The session list's dividers: a dashed line where the rows get older than a time (\"older than 24 hours\") when the list is sorted by time (updated, user, state, created), or, sorted by usage while its Usage column shows context %, where they get less full than a percentage (\"70% full or less\"). Each sort has its own thresholds; several make several lines, each shown only with rows on both sides. Separately, a plain line (no label) under the pinned sessions, in every sort (`pinned`, on by default). Saved to the user's config.toml and shown at once on their list. Without arguments: what is set (also in get_ui_state as `list_dividers`).",
             json!({
                 "sort": {"type": "string", "enum": ["updated", "user", "state", "created", "usage"],
                          "description": "Which sort's dividers `add`, `remove` or `thresholds` change; only with one of them (updated = last message, the default sort; usage = context %, drawn only while the Usage column shows context)"},
@@ -447,7 +447,8 @@ pub fn tools() -> Value {
                         "description": "Thresholds to add to that sort's list as it is now (\"24h\", or \"70%\" for usage)"},
                 "remove": {"type": "array", "items": {"type": "string"},
                            "description": "Thresholds to take out of that sort's list (\"1d\" removes \"24h\": the same time)"},
-                "enabled": b("Turn every divider on or off (each sort keeps its thresholds)"),
+                "enabled": b("Turn every divider on or off, the pinned line too (each sort keeps its thresholds)"),
+                "pinned": b("Turn the plain line between pinned and unpinned sessions on or off (every sort)"),
             }), &[]),
         tool("find_repos",
             "Find git repos to launch sessions in: known repos (most recent first, default marked) plus repos discovered on disk. `scanning: true` means the first disk scan of the roots is still running, so only known repos are listed: ask again shortly if the repo isn't there. `skipped`: folders the scan stayed out of (a macOS privacy prompt, another disk): a repo in one is found by its path, not by scanning.",
@@ -1144,7 +1145,7 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
         }
         "set_list_dividers" => {
             let mut p = Map::new();
-            for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+            for k in ["sort", "thresholds", "add", "remove", "enabled", "pinned"] {
                 if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                     p.insert(k.into(), v.clone());
                 }
@@ -2022,8 +2023,8 @@ mod tests {
     fn list_dividers_read_by_sort_name() {
         let db = rlord_core::db::Db::open_in_memory().unwrap();
         let d = crate::Daemon::new(db, Default::default());
-        let want = json!({"enabled": true, "updated": ["24h", "1w"], "user": ["24h", "1w"],
-                          "state": [], "created": [], "usage": []});
+        let want = json!({"enabled": true, "pinned": true, "updated": ["24h", "1w"],
+                          "user": ["24h", "1w"], "state": [], "created": [], "usage": []});
         let v = call(&d, "set_list_dividers", &json!({})).unwrap();
         assert_eq!(v["list_dividers"], want);
         assert_eq!(crate::ui::dividers_view(&d.config().list.dividers), want);
@@ -2042,7 +2043,7 @@ mod tests {
             .find(|t| t["name"] == "set_list_dividers")
             .cloned()
             .unwrap();
-        for k in ["sort", "thresholds", "add", "remove", "enabled"] {
+        for k in ["sort", "thresholds", "add", "remove", "enabled", "pinned"] {
             assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
         }
         // A sort with nothing to set is refused, not read.

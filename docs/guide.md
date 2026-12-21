@@ -283,19 +283,28 @@ their context window is: `70% full or less` (most used first) or
 shows turns or tokens. Name has none. A line isn't a row: `j`/`k`, the row
 numbers and the counts pass over it.
 
+Pinned sessions sit on top in every sort, and a plain dashed line (no
+label) sets them apart from the rest, in every sort, name and usage too.
+It shows only with pinned and unpinned sessions both in the list (a search
+or a group that leaves one kind has none).
+
 The toolbar shows the current sort's times beside it (`┄ 24h 1w`; `┄ off`
-without any). `-`, a click on `┄`, a click on a line, or `:dividers`
-opens their settings: a row per sort with its times as chips, and a
+without any, or a plain `┄` when the pinned line is the only one drawn).
+`-`, a click on `┄`, a click on a line, or `:dividers` opens their
+settings: a row per sort with its times as chips, and a
 `Context %` row for usage. `+` adds one from the presets (1h, 4h, 24h,
 3d, 1w; for context 50%, 70%, 80%, 90%) or one you type (`30m`,
-`90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, and the
-`Dividers` switch turns them all off (each sort keeps its times). Each
+`90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, the
+`Pinned line` row turns the pinned sessions' line on or off, and the
+`Dividers` switch turns them all off, the pinned line too (each sort
+keeps its times). Each
 change is saved to `config.toml` at once, the rest of the file as you
 wrote it:
 
 ```toml
 [list.dividers]
 enabled = true
+pinned = true             # the plain line under the pinned sessions
 activity = ["24h", "1w"]  # last message (the default sort)
 user = ["24h", "1w"]      # last prompt
 state = []                # status change
@@ -304,7 +313,8 @@ usage = []                # usage sort, context % only, e.g. ["70%"]
 ```
 
 The overlord can set them too ("split the list at yesterday", "a line at
-a week ago"); the list shows its change at once.
+a week ago", "no line under the pinned ones"); the list shows its change
+at once.
 
 **The Usage column** shows how much each session has used, in one of three
 measures, and its header names the one shown (**Turns**, **Tokens** or

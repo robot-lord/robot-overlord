@@ -138,9 +138,10 @@ pub fn state(d: &Daemon) -> Result<Value> {
     }))
 }
 
-/// `list.dividers {sort?, thresholds?, enabled?}`: change the list's
-/// dividers in config.toml (`thresholds` replaces `sort`'s list; `enabled`
-/// switches them all), keeping the rest of the file as the user wrote it,
+/// `list.dividers {sort?, thresholds?, add?, remove?, enabled?, pinned?}`:
+/// change the list's dividers in config.toml (`thresholds` replaces
+/// `sort`'s list; `enabled` switches them all; `pinned` the line under the
+/// pinned sessions), keeping the rest of the file as the user wrote it,
 /// and tell every TUI that is up. Without a change, what is set. Answers
 /// `[list.dividers]` as it loads now.
 pub fn dividers(d: &Daemon, params: &Value) -> Result<Value> {
@@ -189,16 +190,25 @@ fn dividers_at(d: &Daemon, params: &Value, path: &std::path::Path) -> Result<Val
         add: list("add")?.unwrap_or_default(),
         remove: list("remove")?.unwrap_or_default(),
         enabled: None,
+        pinned: None,
     };
-    let enabled = match params.get("enabled") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(b)) => Some(*b),
-        Some(v) => bail!("enabled must be true or false, not {v}"),
+    let switch = |k: &str| -> Result<Option<bool>> {
+        match params.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(v) => bail!("{k} must be true or false, not {v}"),
+        }
     };
-    let edit = DividerEdit { enabled, ..edit };
-    if !edit.sets_points() && enabled.is_none() {
+    let (enabled, pinned) = (switch("enabled")?, switch("pinned")?);
+    let edit = DividerEdit {
+        enabled,
+        pinned,
+        ..edit
+    };
+    if !edit.sets_points() && enabled.is_none() && pinned.is_none() {
         // (A sort alone changes nothing: say so rather than just read.
-        // With `enabled` it is ignored: the switch is for every sort.)
+        // With `enabled` or `pinned` it is ignored: those are for every
+        // sort.)
         if sort.is_some() {
             bail!("sort alone changes nothing: pass thresholds (the whole list), add or remove");
         }
@@ -248,7 +258,7 @@ fn dividers_now(d: &Daemon, path: &std::path::Path) -> rlord_core::dividers::Div
 /// The list's dividers as the overlord reads them: by the sort names its
 /// tools use (`updated` is the last-message sort).
 pub fn dividers_view(c: &rlord_core::dividers::DividerConfig) -> Value {
-    let mut v = json!({"enabled": c.enabled});
+    let mut v = json!({"enabled": c.enabled, "pinned": c.pinned});
     for m in rlord_core::dividers::ROWS {
         let list: Vec<String> = c.points(m).iter().map(ToString::to_string).collect();
         v[m.label()] = json!(list);
@@ -1263,9 +1273,19 @@ mod divider_tests {
         let view = dividers_view(&d.config().list.dividers);
         assert_eq!(
             view,
-            json!({"enabled": false, "updated": ["24h", "3d"], "user": ["4h"],
-                   "state": [], "created": [], "usage": ["70%"]})
+            json!({"enabled": false, "pinned": true, "updated": ["24h", "3d"],
+                   "user": ["4h"], "state": [], "created": [], "usage": ["70%"]})
         );
+        // The pinned line, on its own (a sort with it is ignored).
+        let v = dividers_at(&d, &json!({"pinned": false, "sort": "user"}), &path).unwrap();
+        assert_eq!(v["pinned"], json!(false));
+        assert!(!d.config().list.dividers.pinned);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("pinned = false"));
+        assert_eq!(d.config().list.dividers.user.len(), 1, "the rest kept");
+        dividers_at(&d, &json!({"pinned": true}), &path).unwrap();
+        assert!(d.config().list.dividers.pinned);
         // The switch with a sort: the sort is ignored (it is for all).
         dividers_at(&d, &json!({"sort": "user", "enabled": true}), &path).unwrap();
         assert!(d.config().list.dividers.enabled);
@@ -1288,6 +1308,7 @@ mod divider_tests {
             json!({"thresholds": ["1h"]}),
             json!({"sort": "nope", "thresholds": ["1h"]}),
             json!({"enabled": "yes"}),
+            json!({"pinned": "no"}),
             json!({"sort": "updated"}),
             json!({"add": ["1h"]}),
         ] {

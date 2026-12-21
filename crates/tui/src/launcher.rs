@@ -417,7 +417,10 @@ impl App {
             left.push(row(k(Action::Usage), "Usage: turns/tokens/context"));
         }
         if self.keys.event(Action::Dividers).is_some() {
-            left.push(row(k(Action::Dividers), "dividers: lines at 24 h ago…"));
+            left.push(row(
+                k(Action::Dividers),
+                "dividers: lines at 24 h ago…, under pinned",
+            ));
         }
         left.extend([
             row(

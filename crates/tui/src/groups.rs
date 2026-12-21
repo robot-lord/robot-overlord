@@ -398,11 +398,15 @@ impl App {
                 bar.push((Span::raw(" "), None));
                 bar.push(k);
             }
-            // The sort's dividers, when it is a sort by time: `┄ 24h`
-            // (`┄ off` without any); a click opens their settings.
-            // (The sort the list is in: a `sort:` search token's too.)
+            // The sort's dividers, when it has any: `┄ 24h` (`┄ off`
+            // without any); a plain `┄` when only the pinned line is on
+            // (in any sort). A click opens their settings. (The sort the
+            // list is in: a `sort:` search token's too.)
             let sort = list_sort;
-            if rlord_core::dividers::shown_for(sort, self.usage) {
+            // (The pinned line as drawn: on, with a gap for it.)
+            let pinned = self.pinned_gap().is_some();
+            let shown = rlord_core::dividers::shown_for(sort, self.usage);
+            if shown || pinned {
                 let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));
                 let set = self.config.list.dividers.active(sort, self.usage);
                 bar.push((Span::raw("  "), None));
@@ -410,7 +414,7 @@ impl App {
                     Span::styled("┄ ", Style::default().fg(theme::divider())),
                     open.clone(),
                 ));
-                if tier < 2 {
+                if tier < 2 && !(set.is_empty() && pinned) {
                     let (text, style) = if set.is_empty() {
                         ("off".to_string(), theme::faint())
                     } else {
