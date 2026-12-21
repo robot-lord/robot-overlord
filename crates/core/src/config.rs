@@ -1045,7 +1045,7 @@ impl Config {
 
 /// A change to `[list.dividers]`: a sort's breakpoints (all of them
 /// replaced, or some added and removed against what the file has now), the
-/// on/off switch, or both.
+/// on/off switch, the pinned line, or any of them together.
 #[derive(Debug, Clone, Default)]
 pub struct DividerEdit {
     pub sort: Option<crate::db::SortMode>,
@@ -1053,6 +1053,7 @@ pub struct DividerEdit {
     pub add: Vec<crate::dividers::Breakpoint>,
     pub remove: Vec<crate::dividers::Breakpoint>,
     pub enabled: Option<bool>,
+    pub pinned: Option<bool>,
 }
 
 impl DividerEdit {
@@ -1072,6 +1073,10 @@ fn dividers_in(text: &str, edit: &DividerEdit) -> Result<(String, crate::divider
     if let Some(on) = edit.enabled {
         set_value_in(table, "enabled", toml_edit::Value::from(on));
         want.enabled = on;
+    }
+    if let Some(on) = edit.pinned {
+        set_value_in(table, "pinned", toml_edit::Value::from(on));
+        want.pinned = on;
     }
     if edit.sets_points() {
         let sort = edit.sort.context("which sort's dividers?")?;
@@ -1490,7 +1495,8 @@ resume_message = "continue"
 # only with rows on both sides of it. In the list, `-` (or a click on a
 # line) opens their settings; the overlord can set them too.
 [list.dividers]
-enabled = true
+enabled = true            # false: no lines at all, the pinned one too
+pinned = true             # a plain line under the pinned sessions, every sort
 activity = ["24h", "1w"]  # sorted by last message (the default sort)
 user = ["24h", "1w"]      # by last prompt
 state = []                # by status change
@@ -1732,6 +1738,17 @@ mod tests {
             "{out}"
         );
         assert!(!c.enabled && c.user == [t("4h")]);
+        // The pinned line, alone: written as asked, the rest kept.
+        let pin = |on| DividerEdit {
+            pinned: Some(on),
+            ..Default::default()
+        };
+        let (out, c) = dividers_in(&out, &pin(false)).unwrap();
+        assert!(out.contains("pinned = false"), "{out}");
+        assert!(out.contains("activity = [\"24h\", \"1w\"] # two"), "{out}");
+        assert!(!c.pinned && !c.enabled && c.user == [t("4h")]);
+        let (out, c) = dividers_in(&out, &pin(true)).unwrap();
+        assert!(out.contains("pinned = true") && c.pinned, "{out}");
         // An inline table is made a table with the same values.
         let (out, c) = dividers_in(
             "list = { dividers = { created = [\"3d\"] } }\n",

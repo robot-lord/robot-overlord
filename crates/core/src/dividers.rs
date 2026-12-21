@@ -1,6 +1,7 @@
 //! List dividers: a dashed line in the session list where its rows get
 //! older than a time, or (sorted by usage, context %) less full than a
-//! percentage (`[list.dividers]` in config.toml).
+//! percentage, and a plain one under the pinned sessions
+//! (`[list.dividers]` in config.toml).
 //!
 //! The sorts by time have them (last message, last prompt, status change,
 //! created): their rows run newest first (or oldest first, reversed), so
@@ -8,8 +9,8 @@
 //! Usage column shows context %: its rows run fullest first. Name has none.
 //! This module is the plain logic: the breakpoints (`Threshold`,
 //! `Percent`), the config section (`DividerConfig`), and where the lines go
-//! in a sorted list (`place`). The TUI draws them; the daemon's
-//! `list.dividers` saves them.
+//! in a sorted list (`place`, `place_pinned`, `with_pinned`). The TUI
+//! draws them; the daemon's `list.dividers` saves them.
 
 use serde::{Deserialize, Serialize};
 
@@ -238,8 +239,8 @@ pub struct ListConfig {
     pub dividers: DividerConfig,
 }
 
-/// `[list.dividers]`: the breakpoints of each sort that has them, and a
-/// switch for all of them.
+/// `[list.dividers]`: the breakpoints of each sort that has them, the
+/// pinned line, and a switch for all of them.
 ///
 /// Each list is normalized as it loads (smallest first, one per value:
 /// `24h` and `1d` are one line), as every save writes it.
@@ -247,6 +248,8 @@ pub struct ListConfig {
 #[serde(default)]
 pub struct DividerConfig {
     pub enabled: bool,
+    /// A plain line under the pinned sessions, in every sort.
+    pub pinned: bool,
     /// Last message (the default sort).
     #[serde(deserialize_with = "normalized_ages")]
     pub activity: Vec<Threshold>,
@@ -298,6 +301,7 @@ impl Default for DividerConfig {
         let t = |s: &str| Threshold::parse(s).expect("valid");
         DividerConfig {
             enabled: true,
+            pinned: true,
             activity: vec![t("24h"), t("1w")],
             user: vec![t("24h"), t("1w")],
             state: Vec::new(),
@@ -406,22 +410,30 @@ impl DividerConfig {
         }
         self.points(sort)
     }
+
+    /// Whether the list draws the pinned line: on, and dividers on.
+    pub fn pinned_active(&self) -> bool {
+        self.enabled && self.pinned
+    }
 }
 
 /// One divider in a sorted list: drawn in the gap above row `before`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub before: usize,
-    pub point: Breakpoint,
+    /// The breakpoint its rows cross; None for the pinned line (dashes,
+    /// no label).
+    pub point: Option<Breakpoint>,
     /// The list runs the other way (oldest or least used first): the rows
     /// below are the newer or the fuller ones.
     pub reverse: bool,
 }
 
 impl Placed {
-    /// What the line says about the rows below it.
-    pub fn label(&self) -> String {
-        match &self.point {
+    /// What the line says about the rows below it; None for the pinned
+    /// line, which says nothing.
+    pub fn label(&self) -> Option<String> {
+        Some(match self.point.as_ref()? {
             Breakpoint::Age(t) => format!(
                 "{} than {}",
                 if self.reverse { "newer" } else { "older" },
@@ -429,7 +441,7 @@ impl Placed {
             ),
             Breakpoint::Full(p) if self.reverse => format!("over {p} full"),
             Breakpoint::Full(p) => format!("{p} full or less"),
-        }
+        })
     }
 }
 
@@ -477,7 +489,7 @@ pub fn place(
         let placed = (
             Placed {
                 before,
-                point: b.clone(),
+                point: Some(b.clone()),
                 reverse,
             },
             rank,
@@ -494,6 +506,47 @@ pub fn place(
     let mut out: Vec<Placed> = out.into_iter().map(|(p, _)| p).collect();
     out.sort_by_key(|p| p.before);
     out
+}
+
+/// Where the pinned line goes in a list: above its first unpinned row.
+/// `pinned[i]` is whether row i is pinned; None for a row that is neither
+/// (the overlord's). Only when the rows shown run pinned first, with at
+/// least one row on each side: the daemon sorts them so in every sort,
+/// and a subset of that order (a filter, a group) keeps it, but a list
+/// where a pinned row comes after an unpinned one gets no line rather
+/// than one that splits nothing.
+pub fn place_pinned(pinned: &[Option<bool>]) -> Option<usize> {
+    let mut first_unpinned = None;
+    let mut any_pinned = false;
+    for (i, p) in pinned.iter().enumerate() {
+        match (p, first_unpinned) {
+            (None, _) => {}
+            (Some(true), None) => any_pinned = true,
+            // A pinned row below an unpinned one: not pinned first.
+            (Some(true), Some(_)) => return None,
+            (Some(false), None) => first_unpinned = Some(i),
+            (Some(false), Some(_)) => {}
+        }
+    }
+    first_unpinned.filter(|_| any_pinned)
+}
+
+/// `placed` with the pinned line above row `pinned` (`place_pinned`), in
+/// list order. A gap that already has a line keeps that one: it has a
+/// label, and one line is enough to set the rows apart.
+pub fn with_pinned(mut placed: Vec<Placed>, pinned: Option<usize>) -> Vec<Placed> {
+    let Some(before) = pinned else {
+        return placed;
+    };
+    if placed.iter().all(|p| p.before != before) {
+        placed.push(Placed {
+            before,
+            point: None,
+            reverse: false,
+        });
+        placed.sort_by_key(|p| p.before);
+    }
+    placed
 }
 
 #[cfg(test)]
@@ -521,7 +574,9 @@ mod tests {
     }
 
     fn at(p: &[Placed]) -> Vec<(usize, String)> {
-        p.iter().map(|p| (p.before, p.label())).collect()
+        p.iter()
+            .map(|p| (p.before, p.label().unwrap_or_else(|| "pinned".into())))
+            .collect()
     }
 
     #[test]
@@ -675,6 +730,59 @@ mod tests {
         assert!(place(&[Some(10), Some(20)], NOW, &[f("70%")], false).is_empty());
     }
 
+    /// The pinned line: above the first unpinned row, only with pinned
+    /// rows above it; the overlord's row (None) counts as neither.
+    #[test]
+    fn the_pinned_line_goes_under_the_pinned_rows() {
+        let (o, p, u) = (None, Some(true), Some(false));
+        assert_eq!(place_pinned(&[o, p, p, u, u]), Some(3));
+        assert_eq!(place_pinned(&[p, u]), Some(1));
+        // No pinned rows (the overlord's isn't one), or nothing else.
+        assert_eq!(place_pinned(&[o, u, u]), None);
+        assert_eq!(place_pinned(&[o, p, p]), None);
+        assert_eq!(place_pinned(&[p]), None);
+        assert_eq!(place_pinned(&[o]), None);
+        assert_eq!(place_pinned(&[]), None);
+        // Filtered (or a group's rows): what is left keeps the order, so
+        // the line goes where the shown rows change.
+        let all = [o, p, p, p, u, u, u];
+        let shown: Vec<Option<bool>> = [1, 3, 5].iter().map(|&i| all[i]).collect();
+        assert_eq!(place_pinned(&shown), Some(2));
+        let unpinned_only: Vec<Option<bool>> = [4, 6].iter().map(|&i| all[i]).collect();
+        assert_eq!(place_pinned(&unpinned_only), None);
+        // Not pinned first: no line rather than a misleading one.
+        assert_eq!(place_pinned(&[p, u, p, u]), None);
+        assert_eq!(place_pinned(&[u, p]), None);
+    }
+
+    /// With the age lines: in list order; in a gap that has one already,
+    /// that one stays (it has a label) and no second line is drawn.
+    #[test]
+    fn the_pinned_line_gives_way_in_a_shared_gap() {
+        let rows = ago(&[None, None, Some(1), Some(30)]);
+        let placed = place(&rows, NOW, &[a("24h")], false);
+        assert_eq!(
+            at(&with_pinned(placed.clone(), Some(2))),
+            [
+                (2, "pinned".to_string()),
+                (3, "older than 24 hours".to_string())
+            ]
+        );
+        assert_eq!(with_pinned(placed.clone(), None), placed);
+        // The same gap: the age line only.
+        let shared = with_pinned(placed.clone(), Some(3));
+        assert_eq!(at(&shared), [(3, "older than 24 hours".to_string())]);
+        assert!(shared[0].point.is_some());
+        // Alone: no label.
+        let only = with_pinned(Vec::new(), Some(1));
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].label(), None);
+        // `place` itself never puts an age line in the pinned gap: the
+        // rows above it (pinned, the overlord's) are outside the sort.
+        let rows = ago(&[None, None, Some(30), Some(40)]);
+        assert!(place(&rows, NOW, &[a("24h")], false).is_empty());
+    }
+
     #[test]
     fn the_config_section_round_trips_as_written() {
         let c: DividerConfig =
@@ -716,6 +824,16 @@ mod tests {
             .active(SortMode::Activity, UsageMetric::Context)
             .is_empty());
         assert_eq!(c.points(SortMode::Activity).len(), 2);
+        // The pinned line: on by default, off with the switch too.
+        assert!(c.pinned);
+        let off: DividerConfig = toml::from_str("pinned = false\n").unwrap();
+        assert!(!off.pinned && !off.pinned_active());
+        assert_eq!(off.points(SortMode::Activity), [a("24h"), a("1w")]);
+        let back = toml::to_string(&off).unwrap();
+        assert!(back.contains("pinned = false"), "{back}");
+        assert_eq!(toml::from_str::<DividerConfig>(&back).unwrap(), off);
+        assert!(DividerConfig::default().pinned_active());
+        assert!(!c.pinned_active(), "dividers off: no pinned line either");
         // A list of the wrong kind is refused.
         assert!(c.set_points(SortMode::Usage, vec![a("1h")]).is_err());
         assert!(c.set_points(SortMode::State, vec![f("50%")]).is_err());

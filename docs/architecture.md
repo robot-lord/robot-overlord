@@ -2183,7 +2183,8 @@ effective config). Missing keys take defaults; a malformed file is an error,
 never silently ignored. Sections: `layout` (`side` = list left / preview
 right, `stack`), `list_width_pct`, `preview_refresh_ms`, `usage` (what the
 Usage column shows), `[keys]` (every TUI action), `[tmux]` (the three
-navigation bindings), `[list.dividers]` (the list's lines at a time back).
+navigation bindings), `[list.dividers]` (the list's lines at a time back, and under the pinned
+sessions).
 
 ### List dividers (`core/src/dividers.rs`, `tui/src/dividers.rs`)
 
@@ -2203,17 +2204,31 @@ list takes only its own kind. A label says what the rows below the line
 are: `older than 24 hours` (`newer than …` reversed), `70% full or less`
 (`over 70% full` reversed).
 
+The pinned line (`pinned`, on by default; off with `enabled` too,
+`DividerConfig::pinned_active`) is placed by `dividers::place_pinned` over
+whether each shown row is pinned (the overlord's row is neither): above
+the first unpinned row, only when the rows shown run pinned first with
+both kinds present. The daemon sorts pinned first in every sort (`ORDER BY
+pinned DESC`; the usage sort in `daemon/src/usage.rs`), and a filter or a
+group's rows are a subset in the same order, so that holds in practice; a
+list where it doesn't gets no line rather than one that splits nothing. It
+has no label (`Placed::point` is None) and shows in every sort, name
+included. `dividers::with_pinned` merges it with the breakpoint lines: a
+gap that already has one keeps that one (labelled), so two never stack.
+`place` can't put one there anyway, since the rows above the first
+unpinned one are outside the sort.
+
 A line is not a row: the row above it gets a one-line bottom margin and
 the line is painted into that gap after the table (as the overlord row's
 rule is), so selection, row numbers, digits and counts never see it; the
 mouse rows step over the gap.
 
 Saving is one daemon method, `list.dividers {sort?, thresholds?, add?,
-remove?, enabled?}`, for both the TUI's dialog (which sends one `add` or
+remove?, enabled?, pinned?}`, for both the TUI's dialog (which sends one `add` or
 `remove` per change, made against the file as it is then, never a list
 from its own possibly stale copy) and the overlord's `set_list_dividers`
 (`add`/`remove` too, or `thresholds`: the whole list). A `sort` with nothing to change is
-refused (with `enabled` alone it is ignored: the switch is for every sort). It edits `[list.dividers]` with `toml_edit` (the rest of the
+refused (with `enabled` or `pinned` it is ignored: those are for every sort). It edits `[list.dividers]` with `toml_edit` (the rest of the
 file as written), checks the result loads with exactly that, swaps the
 daemon's config, and pushes `{cmd: "list_dividers"}` to every TUI that is
 up (`Daemon::ui_push`: never parked, unlike `ui_cmd`, since a TUI that
