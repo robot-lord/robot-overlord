@@ -1403,6 +1403,26 @@ pub fn open_popup(
     Ok(())
 }
 
+/// `client`'s terminal size, width and height (None: no such client, or
+/// no server).
+pub fn client_size(client: &str) -> Option<(u16, u16)> {
+    let out = run(&[
+        "display-message",
+        "-p",
+        "-c",
+        client,
+        "#{client_width}x#{client_height}",
+    ])
+    .ok()?;
+    parse_size(&out).filter(|&(w, h)| w > 0 && h > 0)
+}
+
+/// `WxH` (as `client_size` reads it and `rlord overlay --size` takes it).
+pub fn parse_size(s: &str) -> Option<(u16, u16)> {
+    let (w, h) = s.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 /// Close the popup on `client`, if any.
 pub fn close_popup(client: &str) -> Result<()> {
     run(&["display-popup", "-C", "-c", client])?;
@@ -1511,6 +1531,10 @@ pub struct PaneFrame {
     pub scroll: i64,
     pub history: i64,
     pub height: i64,
+    /// The size of the terminal (client) asked about, width and height:
+    /// the overlay's, which tmux sized its popup from once, when it
+    /// opened. None when no client was asked about.
+    pub client_size: Option<(u16, u16)>,
 }
 
 /// The pane's history size now (copy mode works on a snapshot of it taken
@@ -1551,32 +1575,26 @@ pub fn screen_selection(
     Some(((u(c0), u(r0)), (u(c1), u(r1))))
 }
 
-pub fn capture_frame(pane: &str) -> Result<PaneFrame> {
+/// `pane`'s screen and cursor, and (`client`: the overlay's terminal) that
+/// client's size, all in one tmux call: the overlay runs it every frame.
+pub fn capture_frame(pane: &str, client: Option<&str>) -> Result<PaneFrame> {
+    // In copy mode: its cursor, and (-M) its screen with the selection.
+    let mut head = "#{?pane_in_mode,#{copy_cursor_x},#{cursor_x}} \
+                    #{?pane_in_mode,#{copy_cursor_y},#{cursor_y}} \
+                    #{?pane_in_mode,1,#{cursor_flag}} #{pane_in_mode} \
+                    #{?selection_present,#{selection_start_x}#,#{selection_start_y}#,\
+                    #{selection_end_x}#,#{selection_end_y},-} \
+                    #{?pane_in_mode,#{scroll_position},0} #{history_size} #{pane_height}"
+        .to_string();
+    let mut args = vec!["display-message", "-p"];
+    if let Some(c) = client {
+        head.push_str(" #{client_width} #{client_height}");
+        args.extend(["-c", c]);
+    }
+    args.extend(["-t", pane, &head]);
     // One tmux invocation for both: the cursor line, then the screen.
-    let out = tmux_cmd()
-        .args([
-            "display-message",
-            "-p",
-            "-t",
-            pane,
-            // In copy mode: its cursor, and (-M) its screen with the
-            // selection.
-            "#{?pane_in_mode,#{copy_cursor_x},#{cursor_x}} \
-             #{?pane_in_mode,#{copy_cursor_y},#{cursor_y}} \
-             #{?pane_in_mode,1,#{cursor_flag}} #{pane_in_mode} \
-             #{?selection_present,#{selection_start_x}#,#{selection_start_y}#,\
-             #{selection_end_x}#,#{selection_end_y},-} \
-             #{?pane_in_mode,#{scroll_position},0} #{history_size} #{pane_height}",
-            ";",
-            "capture-pane",
-            "-p",
-            "-e",
-            "-M",
-            "-t",
-            pane,
-        ])
-        .output()
-        .context("running tmux")?;
+    args.extend([";", "capture-pane", "-p", "-e", "-M", "-t", pane]);
+    let out = tmux_cmd().args(&args).output().context("running tmux")?;
     if !out.status.success() {
         bail!(
             "tmux capture failed: {}",
@@ -1603,6 +1621,10 @@ pub fn capture_frame(pane: &str) -> Result<PaneFrame> {
         scroll: num(5),
         history: num(6),
         height: num(7),
+        client_size: client.and_then(|_| {
+            let n = |i: usize| fields.get(i)?.parse::<u16>().ok();
+            Some((n(8)?, n(9)?))
+        }),
         ansi: ansi.to_string(),
     })
 }
@@ -3566,6 +3588,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sizes_read_as_width_by_height() {
+        assert_eq!(parse_size("120x40\n"), Some((120, 40)));
+        assert_eq!(parse_size("120"), None);
+        assert_eq!(parse_size("x40"), None);
+        assert_eq!(parse_size(""), None);
+    }
 
     fn cmd(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

@@ -126,10 +126,9 @@ pub struct Daemon {
     /// and how `admin.reset` waits for it (`wait_started`).
     starting: (Mutex<bool>, std::sync::Condvar),
     tui_subscribers: AtomicUsize,
-    /// The terminal (tmux client) the overlord overlay is open on, and that
-    /// overlay's token (so a replaced overlay's late "closed" report can't
-    /// clear its successor).
-    pub(crate) overlay: Mutex<Option<(String, u64)>>,
+    /// The overlord overlay, while open: its terminal (tmux client), its
+    /// token and how it was opened (`ui::Overlay`).
+    pub(crate) overlay: Mutex<Option<ui::Overlay>>,
     pub(crate) overlay_seq: std::sync::atomic::AtomicU64,
     /// A form's request on its way to the overlord, for the overlay
     /// (`ask::deliver`).
@@ -1687,14 +1686,12 @@ impl Daemon {
             "tmux.profile_mode" => profile::profile_mode(self, params),
             "tmux.reload" => profile::reload(self).and_then(refuse_blocked),
             "ui.overlay.close_on" => ui::close_overlay_on(self, params),
+            // The overlay's terminal changed size: opened again at it.
+            "ui.overlay.reopen" => ui::reopen_overlay(self, params),
             "ui.overlay.report" => {
                 // The overlay closed itself (Option-O inside it, or exit).
                 if params.get("open").and_then(Value::as_bool) == Some(false) {
-                    let token = params.get("token").and_then(Value::as_u64);
-                    let mut o = self.overlay.lock().expect("ui mutex");
-                    if o.as_ref().map(|(_, t)| Some(*t)) == Some(token) {
-                        *o = None;
-                    }
+                    ui::overlay_closed(self, params);
                 }
                 // The terminal shows the overlord, or stopped showing it.
                 control::tick(self);

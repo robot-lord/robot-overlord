@@ -66,8 +66,10 @@ and switch between them: see "An overlord per agent" below.
 Inside the overlay, Option-O (or Option-D) closes it, as does a click on
 the ✕ at the right end of its top row. (tmux ignores clicks outside a
 popup, so the status bar's hints can't be clicked while it is up.) The overlord sits at
-the top of the list (◆ overlord); `enter` opens it full screen with its own
-lavender bar. When it moves you somewhere (a session, the list, a form) it
+the top of the list (◆ overlord); `enter` (or a double-click) on its row opens the
+same overlay. Right-click the row for "Open full screen" to go into its
+session instead, with its own lavender bar (outside tmux, where there is
+no overlay, `enter` does that). When it moves you somewhere (a session, the list, a form) it
 closes itself first. `rlord` always runs its TUI inside tmux (it starts a
 `rlord` tmux session if you're outside one).
 

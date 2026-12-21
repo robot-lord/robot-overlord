@@ -137,7 +137,7 @@ Then:
 |---|---|
 | **Option-O** (Alt-O) | open the overlord, and say what you want |
 | `n` | start a new session: describe it, the overlord sets it up |
-| `enter` | attach to the selected session |
+| `enter` | attach to the selected session (on the overlord's row: its overlay) |
 | **Option-D** (Alt-D) | back to the list, from anywhere |
 | `?` | every key; `:` for commands |
 

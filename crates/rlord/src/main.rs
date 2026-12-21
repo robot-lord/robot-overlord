@@ -531,6 +531,14 @@ enum Command {
         /// sparing the overlay asking on every open)
         #[arg(long, value_parser = ["light", "dark"])]
         appearance: Option<String>,
+        /// The terminal (tmux client) it is open on: when that changes
+        /// size, the overlay asks to be opened again at it
+        #[arg(long)]
+        client: Option<String>,
+        /// That terminal's size when the popup opened (`WxH`), which tmux
+        /// sized it from (default: the first size seen)
+        #[arg(long)]
+        size: Option<String>,
     },
 }
 
@@ -860,7 +868,16 @@ fn main() -> Result<()> {
             outbox,
             option_chars,
             appearance,
-        } => rlord_tui::run_overlay(token, outbox, option_chars, appearance.map(|a| a == "dark")),
+            client,
+            size,
+        } => rlord_tui::run_overlay(
+            token,
+            outbox,
+            option_chars,
+            appearance.map(|a| a == "dark"),
+            client,
+            size.as_deref().and_then(tmux::parse_size),
+        ),
         Command::Web { cmd } => web_cmd(cmd),
         Command::Relay { cmd } => relay_cmd::run(cmd, call),
         Command::Control {
