@@ -103,7 +103,7 @@ session.
   older than a time ("older than 24 hours"), per time sort (updated,
   user, state, created), or, for usage, less full than a context %
   ("70%"; drawn only while the Usage column shows context), plus a plain
-  line under the pinned sessions in every sort (`pinned`). "Split at
+  line under the pinned sessions in every sort. "Split at
   yesterday" is a line at 24h on the sort the user means (updated if
   unsaid). Saved to their config and shown at once; change them only
   when asked.

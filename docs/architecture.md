@@ -2213,9 +2213,11 @@ pinned DESC`; the usage sort in `daemon/src/usage.rs`), and a filter or a
 group's rows are a subset in the same order, so that holds in practice; a
 list where it doesn't gets no line rather than one that splits nothing. It
 has no label (`Placed::point` is None) and shows in every sort, name
-included. `dividers::with_pinned` merges it with the breakpoint lines;
-they never share its gap, since `place` never puts one above the first
-unpinned row (the rows above it are outside the sort).
+included. `dividers::with_pinned` merges it with the breakpoint lines: a
+gap that already has one keeps that one (labelled). `place` never puts one
+above the first unpinned row anyway (the rows above it are outside the
+sort). The toolbar's `┄` follows what is drawn: a plain `┄` only while
+the pinned line is drawn and the sort has no breakpoints.
 
 A line is not a row: the row above it gets a one-line bottom margin and
 the line is painted into that gap after the table (as the overlord row's

@@ -289,8 +289,9 @@ It shows only with pinned and unpinned sessions both in the list (a search
 or a group that leaves one kind has none).
 
 The toolbar shows the current sort's times beside it (`┄ 24h 1w`; `┄ off`
-without any, or a plain `┄` when only the pinned line is on). `-`, a click on `┄`, a click on a line, or `:dividers`
-opens their settings: a row per sort with its times as chips, and a
+without any, or a plain `┄` when the pinned line is the only one drawn).
+`-`, a click on `┄`, a click on a line, or `:dividers` opens their
+settings: a row per sort with its times as chips, and a
 `Context %` row for usage. `+` adds one from the presets (1h, 4h, 24h,
 3d, 1w; for context 50%, 70%, 80%, 90%) or one you type (`30m`,
 `90 min`, `2d`, `1w`, `75%`), `x` removes the one picked, the

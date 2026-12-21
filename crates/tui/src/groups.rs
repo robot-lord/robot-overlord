@@ -403,7 +403,8 @@ impl App {
             // (in any sort). A click opens their settings. (The sort the
             // list is in: a `sort:` search token's too.)
             let sort = list_sort;
-            let pinned = self.config.list.dividers.pinned_active();
+            // (The pinned line as drawn: on, with a gap for it.)
+            let pinned = self.pinned_gap().is_some();
             let shown = rlord_core::dividers::shown_for(sort, self.usage);
             if shown || pinned {
                 let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));

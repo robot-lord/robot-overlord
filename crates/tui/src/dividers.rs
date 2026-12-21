@@ -84,10 +84,14 @@ pub(crate) enum Change {
 pub(crate) const PINNED_ROW: usize = ROWS.len() + 1;
 
 impl DividerDialog {
-    pub(crate) fn new(cfg: DividerConfig, current: SortMode) -> Self {
-        // On the list's sort when it has dividers, else the first.
-        let row = ROWS.iter().position(|m| *m == current).unwrap_or(0) + 1;
-        let col = cfg.points(ROWS[row - 1]).len();
+    /// On the list's sort (`current`) when it draws lines (`shown`: usage
+    /// only with context %), else on the pinned line's row.
+    pub(crate) fn new(cfg: DividerConfig, current: SortMode, shown: bool) -> Self {
+        let row = match ROWS.iter().position(|m| *m == current) {
+            Some(i) if shown => i + 1,
+            _ => PINNED_ROW,
+        };
+        let col = ROWS.get(row - 1).map_or(0, |m| cfg.points(*m).len());
         DividerDialog {
             cfg,
             row,
@@ -197,8 +201,8 @@ impl DividerDialog {
         self.with(t)
     }
 
-    /// What a key does. The caller saves a `Set` or `Enabled` and hands
-    /// back the saved config (`saved`).
+    /// What a key does. The caller saves the change it returns (an add,
+    /// a removal, a switch) and hands back the saved config (`saved`).
     pub(crate) fn key(&mut self, k: KeyEvent) -> Change {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         self.error = None;
@@ -438,18 +442,21 @@ impl App {
     /// the pinned line under the pinned rows, in any sort. Usage has its
     /// lines only while its column shows context %.
     pub(crate) fn placed_dividers(&self) -> Vec<Placed> {
-        let cfg = &self.config.list.dividers;
-        let pinned = if cfg.pinned_active() {
-            let rows: Vec<Option<bool>> = self
-                .sessions
-                .iter()
-                .map(|s| (!is_overlord_role(s)).then(|| s["pinned"].as_bool().unwrap_or(false)))
-                .collect();
-            dividers::place_pinned(&rows)
-        } else {
-            None
-        };
-        dividers::with_pinned(self.placed_breakpoints(), pinned)
+        dividers::with_pinned(self.placed_breakpoints(), self.pinned_gap())
+    }
+
+    /// Where the pinned line goes in the rows shown (`place_pinned`);
+    /// None while it is off or there is no gap for it.
+    pub(crate) fn pinned_gap(&self) -> Option<usize> {
+        if !self.config.list.dividers.pinned_active() {
+            return None;
+        }
+        let rows: Vec<Option<bool>> = self
+            .sessions
+            .iter()
+            .map(|s| (!is_overlord_role(s)).then(|| s["pinned"].as_bool().unwrap_or(false)))
+            .collect();
+        dividers::place_pinned(&rows)
     }
 
     /// The sort's breakpoints placed over the rows shown.
@@ -498,9 +505,11 @@ impl App {
 
     /// `-`, a click on a divider, the toolbar's `┄`, `:dividers`.
     pub(crate) fn open_dividers(&mut self) {
+        let sort = self.list_sort();
         self.mode = Mode::Dividers(Box::new(DividerDialog::new(
             self.config.list.dividers.clone(),
-            self.list_sort(),
+            sort,
+            dividers::shown_for(sort, self.usage),
         )));
     }
 
@@ -1351,11 +1360,25 @@ mod tests {
         app.sort = SortMode::State;
         assert!(find(&drawn(&mut app), "┄ off").is_some());
         app.config.list.dividers.pinned = true;
+        // On, but no pinned line drawn (no pinned row shown): as without
+        // it, `┄ off` on a time sort, nothing by name.
+        app.sessions.retain(|s| s["id"] != "p");
+        assert!(find(&drawn(&mut app), "┄ off").is_some());
         app.sort = SortMode::Name;
-        // On the name sort the dialog opens on the first time sort.
+        assert!(find(&drawn(&mut app), "┄").is_none());
+        // On a sort without lines (name; usage without context %) the
+        // dialog opens on the pinned line's row.
         app.open_dividers();
-        assert_eq!(dialog(&app).sort(), Some(SortMode::Activity));
+        assert_eq!(dialog(&app).row, PINNED_ROW);
         assert!(find(&drawn(&mut app), "sorted by name: only the pinned line").is_some());
+        app.mode = Mode::Normal;
+        app.sort = SortMode::Usage;
+        app.open_dividers();
+        assert_eq!(dialog(&app).row, PINNED_ROW);
+        app.mode = Mode::Normal;
+        app.usage = UsageMetric::Context;
+        app.open_dividers();
+        assert_eq!(dialog(&app).sort(), Some(SortMode::Usage));
     }
 
     fn calls(app: &App) -> Vec<Value> {

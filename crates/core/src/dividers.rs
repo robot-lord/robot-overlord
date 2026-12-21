@@ -523,16 +523,16 @@ pub fn place_pinned(pinned: &[Option<bool>]) -> Option<usize> {
 }
 
 /// `placed` with the pinned line above row `pinned` (`place_pinned`), in
-/// list order. `place` never puts a line in that gap: the rows above it
-/// (pinned, the overlord's) are outside the sort.
+/// list order. A gap that already has a line keeps that one (it has a
+/// label): `place` never puts one there, since the rows above the pinned
+/// gap are outside the sort, but two lines never stack.
 pub fn with_pinned(mut placed: Vec<Placed>, pinned: Option<usize>) -> Vec<Placed> {
     let Some(before) = pinned else {
         return placed;
     };
-    debug_assert!(
-        placed.iter().all(|p| p.before != before),
-        "a breakpoint line in the pinned gap"
-    );
+    if placed.iter().any(|p| p.before == before) {
+        return placed;
+    }
     placed.push(Placed {
         before,
         point: None,
@@ -748,8 +748,9 @@ mod tests {
         assert_eq!(place_pinned(&[u, p]), None);
     }
 
-    /// With the age lines: in list order. `place` never puts one in the
-    /// pinned gap: the rows above it are outside the sort.
+    /// With the age lines: in list order; a gap that has one already
+    /// keeps it. (`place` never puts one in the pinned gap: the rows above
+    /// it are outside the sort.)
     #[test]
     fn the_pinned_line_joins_the_age_lines() {
         let rows = ago(&[None, None, Some(1), Some(30)]);
@@ -761,7 +762,11 @@ mod tests {
                 (3, "older than 24 hours".to_string())
             ]
         );
-        assert_eq!(with_pinned(placed, None).len(), 1);
+        assert_eq!(with_pinned(placed.clone(), None), placed);
+        // A gap that has a line already: that one stays, no second line.
+        let shared = with_pinned(placed.clone(), Some(3));
+        assert_eq!(shared, placed);
+        assert_eq!(at(&shared), [(3, "older than 24 hours".to_string())]);
         // Alone: no label.
         let only = with_pinned(Vec::new(), Some(1));
         assert_eq!(only.len(), 1);
