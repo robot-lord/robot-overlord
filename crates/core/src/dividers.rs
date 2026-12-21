@@ -516,36 +516,29 @@ pub fn place(
 /// where a pinned row comes after an unpinned one gets no line rather
 /// than one that splits nothing.
 pub fn place_pinned(pinned: &[Option<bool>]) -> Option<usize> {
-    let mut first_unpinned = None;
-    let mut any_pinned = false;
-    for (i, p) in pinned.iter().enumerate() {
-        match (p, first_unpinned) {
-            (None, _) => {}
-            (Some(true), None) => any_pinned = true,
-            // A pinned row below an unpinned one: not pinned first.
-            (Some(true), Some(_)) => return None,
-            (Some(false), None) => first_unpinned = Some(i),
-            (Some(false), Some(_)) => {}
-        }
-    }
-    first_unpinned.filter(|_| any_pinned)
+    let first = pinned.iter().position(|p| *p == Some(false))?;
+    let above = pinned[..first].contains(&Some(true));
+    let below = pinned[first..].contains(&Some(true));
+    (above && !below).then_some(first)
 }
 
 /// `placed` with the pinned line above row `pinned` (`place_pinned`), in
-/// list order. A gap that already has a line keeps that one: it has a
-/// label, and one line is enough to set the rows apart.
+/// list order. `place` never puts a line in that gap: the rows above it
+/// (pinned, the overlord's) are outside the sort.
 pub fn with_pinned(mut placed: Vec<Placed>, pinned: Option<usize>) -> Vec<Placed> {
     let Some(before) = pinned else {
         return placed;
     };
-    if placed.iter().all(|p| p.before != before) {
-        placed.push(Placed {
-            before,
-            point: None,
-            reverse: false,
-        });
-        placed.sort_by_key(|p| p.before);
-    }
+    debug_assert!(
+        placed.iter().all(|p| p.before != before),
+        "a breakpoint line in the pinned gap"
+    );
+    placed.push(Placed {
+        before,
+        point: None,
+        reverse: false,
+    });
+    placed.sort_by_key(|p| p.before);
     placed
 }
 
@@ -755,10 +748,10 @@ mod tests {
         assert_eq!(place_pinned(&[u, p]), None);
     }
 
-    /// With the age lines: in list order; in a gap that has one already,
-    /// that one stays (it has a label) and no second line is drawn.
+    /// With the age lines: in list order. `place` never puts one in the
+    /// pinned gap: the rows above it are outside the sort.
     #[test]
-    fn the_pinned_line_gives_way_in_a_shared_gap() {
+    fn the_pinned_line_joins_the_age_lines() {
         let rows = ago(&[None, None, Some(1), Some(30)]);
         let placed = place(&rows, NOW, &[a("24h")], false);
         assert_eq!(
@@ -768,17 +761,11 @@ mod tests {
                 (3, "older than 24 hours".to_string())
             ]
         );
-        assert_eq!(with_pinned(placed.clone(), None), placed);
-        // The same gap: the age line only.
-        let shared = with_pinned(placed.clone(), Some(3));
-        assert_eq!(at(&shared), [(3, "older than 24 hours".to_string())]);
-        assert!(shared[0].point.is_some());
+        assert_eq!(with_pinned(placed, None).len(), 1);
         // Alone: no label.
         let only = with_pinned(Vec::new(), Some(1));
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].label(), None);
-        // `place` itself never puts an age line in the pinned gap: the
-        // rows above it (pinned, the overlord's) are outside the sort.
         let rows = ago(&[None, None, Some(30), Some(40)]);
         assert!(place(&rows, NOW, &[a("24h")], false).is_empty());
     }

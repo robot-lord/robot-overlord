@@ -2329,8 +2329,12 @@ impl App {
                         Paragraph::new(Self::divider_line(p, r.width, lead)).style(gap_bg),
                         r,
                     );
-                    self.hits
-                        .add(r, mouse::Hit::Dividers(dividers::Click::Line));
+                    let c = if p.point.is_none() {
+                        dividers::Click::PinnedLine
+                    } else {
+                        dividers::Click::Line
+                    };
+                    self.hits.add(r, mouse::Hit::Dividers(c));
                 }
             }
             y += 1;

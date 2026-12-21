@@ -23,12 +23,14 @@ pub(crate) enum Click {
     /// Open the dialog (the toolbar's `┄ 24h 1w`).
     Open,
     /// A divider line in the list: a click (either button) opens the
-    /// dialog.
+    /// dialog (on the pinned line's row for that line).
     Line,
-    /// The on/off switch.
-    Switch,
-    /// The pinned line's on/off.
-    Pinned,
+    PinnedLine,
+    /// The on/off switch: its "on" or "off" sets it; its label (None)
+    /// flips it.
+    Switch(Option<bool>),
+    /// The pinned line's on/off, the same way.
+    Pinned(Option<bool>),
     /// A sort's row (its label): focus it. Row 1 is the first sort.
     Row(usize),
     /// A threshold chip on a sort's row: (row, chip) focus it.
@@ -112,7 +114,7 @@ impl DividerDialog {
         Breakpoint::parse_for(sort, s)
     }
 
-    fn focus(&mut self, row: usize) {
+    pub(crate) fn focus(&mut self, row: usize) {
         self.row = row.min(PINNED_ROW);
         self.col = self.list().len();
         self.adding = None;
@@ -288,13 +290,21 @@ impl DividerDialog {
     pub(crate) fn click(&mut self, c: Click) -> Change {
         self.error = None;
         match c {
-            Click::Switch => {
+            Click::Switch(to) => {
                 self.focus(0);
-                Change::Enabled(!self.cfg.enabled)
+                let now = self.cfg.enabled;
+                match to.unwrap_or(!now) {
+                    v if v == now => Change::None,
+                    v => Change::Enabled(v),
+                }
             }
-            Click::Pinned => {
+            Click::Pinned(to) => {
                 self.focus(PINNED_ROW);
-                Change::Pinned(!self.cfg.pinned)
+                let now = self.cfg.pinned;
+                match to.unwrap_or(!now) {
+                    v if v == now => Change::None,
+                    v => Change::Pinned(v),
+                }
             }
             Click::Row(r) => {
                 self.focus(r);
@@ -329,7 +339,7 @@ impl DividerDialog {
                 }
                 None => Change::None,
             },
-            Click::Open | Click::Line => Change::None,
+            Click::Open | Click::Line | Click::PinnedLine => Change::None,
         }
     }
 
@@ -508,6 +518,12 @@ impl App {
         match c {
             Click::Open if !right => self.open_dividers(),
             Click::Line => self.open_dividers(),
+            Click::PinnedLine => {
+                self.open_dividers();
+                if let Mode::Dividers(d) = &mut self.mode {
+                    d.focus(PINNED_ROW);
+                }
+            }
             Click::Open => {}
             // (A right-click in the dialog changes nothing.)
             _ if right => {}
@@ -561,7 +577,7 @@ impl App {
         let mut b = Built::default();
         b.text(Line::from(""));
         for p in [
-            "A dashed line where the list's rows get older than a time.",
+            "A dashed line where the list's rows get older than a time, and a plain one under the pinned sessions.",
             "⇅ marks the list's sort. Changes save at once.",
         ] {
             for l in wrap(p, room.saturating_sub(1)) {
@@ -603,10 +619,10 @@ impl App {
         };
         b.line(vec![
             (bar(focused), None),
-            (label(focused, "Dividers", false), Some(Click::Switch)),
-            (choice(on, "on"), Some(Click::Switch)),
+            (label(focused, "Dividers", false), Some(Click::Switch(None))),
+            (choice(on, "on"), Some(Click::Switch(Some(true)))),
             (Span::raw(" "), None),
-            (choice(!on, "off"), Some(Click::Switch)),
+            (choice(!on, "off"), Some(Click::Switch(Some(false)))),
         ]);
         b.text(Line::from(""));
         // One row per sort: its breakpoints as chips, then "+ add". Usage
@@ -758,17 +774,21 @@ impl App {
         };
         let mut spans = vec![
             (bar(focused), None),
-            (label(focused, "Pinned line", !on), Some(Click::Pinned)),
-            (pick(pin, "on"), Some(Click::Pinned)),
+            (
+                label(focused, "Pinned line", !on),
+                Some(Click::Pinned(None)),
+            ),
+            (pick(pin, "on"), Some(Click::Pinned(Some(true)))),
             (Span::raw(" "), None),
-            (pick(!pin, "off"), Some(Click::Pinned)),
+            (pick(!pin, "off"), Some(Click::Pinned(Some(false)))),
         ];
+        // (Shorter when narrow; none when even that doesn't fit.)
         let used: usize = spans.iter().map(|(s, _)| s.width()).sum();
-        if used + 28 <= room {
-            spans.push((
-                Span::styled("  under pinned ones, any sort", theme::faint()),
-                None,
-            ));
+        if let Some(t) = ["  under pinned ones, any sort", "  any sort"]
+            .into_iter()
+            .find(|t| used + t.chars().count() <= room)
+        {
+            spans.push((Span::styled(t, theme::faint()), None));
         }
         b.line(spans);
         if !on {
@@ -798,13 +818,15 @@ impl App {
                 ("esc", "back", Cap::Global),
             ]
         } else if d.row == 0 || d.row == PINNED_ROW {
-            let now = if d.row == 0 { on } else { d.cfg.pinned };
+            // (The pinned line while every divider is off: it stays off
+            // whatever its own switch says.)
+            let what = match (d.row == 0, on, d.cfg.pinned) {
+                (false, false, _) => "switch (all dividers off)",
+                (true, true, _) | (false, true, true) => "turn off",
+                _ => "turn on",
+            };
             vec![
-                (
-                    "space",
-                    if now { "turn off" } else { "turn on" },
-                    Cap::Context,
-                ),
+                ("space", what, Cap::Context),
                 ("↑↓", "row", Cap::Global),
                 ("esc", "close", Cap::Global),
             ]
@@ -1064,11 +1086,15 @@ mod tests {
         app.sessions[2..].reverse();
         app.reverse = true;
         assert_eq!(lines(&drawn(&mut app)), ["over 70% full"]);
-        // Turns or tokens in the column: no line, nothing in the toolbar.
+        // Turns or tokens in the column: no line, no times in the
+        // toolbar (a plain `┄` for the pinned line; none with that off).
         app.usage = UsageMetric::Turns;
         let rows = drawn(&mut app);
         assert!(lines(&rows).is_empty());
-        assert!(find(&rows, "┄").is_none());
+        assert!(find(&rows, "┄ 70%").is_none() && find(&rows, "┄ off").is_none());
+        assert!(find(&rows, "┄").is_some());
+        app.config.list.dividers.pinned = false;
+        assert!(find(&drawn(&mut app), "┄").is_none());
     }
 
     #[test]
@@ -1174,12 +1200,16 @@ mod tests {
         let rows = drawn(&mut app);
         assert_eq!(lines(&rows), ["older than 24 hours"]);
         assert!(plain_under(&rows, "pinned-old"));
-        // A click on it opens the settings; j steps over it.
+        // A click on it opens the settings on its own row; j steps over
+        // it.
         let (x, y) = at(&rows, "pinned-old");
         assert_eq!(
             app.hits.at(x, y + 1),
-            Some(mouse::Hit::Dividers(Click::Line))
+            Some(mouse::Hit::Dividers(Click::PinnedLine))
         );
+        click(&mut app, (x, y + 1), false);
+        assert_eq!(dialog(&app).row, PINNED_ROW);
+        app.mode = Mode::Normal;
         app.table.select(Some(1));
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.table.selected(), Some(2));
@@ -1257,9 +1287,32 @@ mod tests {
         let (_, y) = at(&rows, "Pinned line");
         click(&mut app, (x_in(&rows, y, " on "), y), false);
         assert_eq!(calls(&app).last().unwrap(), &json!({"pinned": true}));
-        // Down from it wraps to the switch.
+        // A click sets what it says: "off" while off sends nothing; the
+        // label flips it.
+        let n = calls(&app).len();
+        click(&mut app, (x_in(&rows, y, " off "), y), false);
+        assert_eq!(calls(&app).len(), n, "off already");
+        click(&mut app, (x_in(&rows, y, "Pinned line"), y), false);
+        assert_eq!(calls(&app).last().unwrap(), &json!({"pinned": true}));
+        // The switch the same way: its "on" while on sends nothing.
+        let (_, sy) = at(&rows, "Dividers ");
+        let n = calls(&app).len();
+        click(&mut app, (x_in(&rows, sy, " on "), sy), false);
+        assert_eq!(calls(&app).len(), n);
+        assert_eq!(dialog(&app).row, 0);
+        // Down from the switch to the first sort; up wraps to the pinned
+        // row.
+        press(&mut app, KeyCode::Up);
+        assert_eq!(dialog(&app).row, PINNED_ROW);
         press(&mut app, KeyCode::Down);
         assert_eq!(dialog(&app).row, 0);
+        // Every divider off: the pinned row's hint says so.
+        press(&mut app, KeyCode::Up);
+        let Mode::Dividers(d) = &mut app.mode else {
+            panic!("the dialog isn't open")
+        };
+        d.cfg.enabled = false;
+        assert!(find(&drawn(&mut app), "all dividers off").is_some());
     }
 
     /// Its key, the toolbar's `┄ 24h` and `:dividers` open the dialog on
@@ -1282,11 +1335,23 @@ mod tests {
         assert!(matches!(app.mode, Mode::Dividers(_)));
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
-        // On a sort with none, it says so; by name, nothing to show.
+        // On a sort with none: a plain `┄` while the pinned line is on
+        // (by name too, and a click opens it); `┄ off` without it, and
+        // by name nothing.
+        app.sort = SortMode::State;
+        let rows = drawn(&mut app);
+        assert!(find(&rows, "┄").is_some() && find(&rows, "┄ off").is_none());
+        app.sort = SortMode::Name;
+        let rows = drawn(&mut app);
+        click(&mut app, at(&rows, "┄"), false);
+        assert!(matches!(app.mode, Mode::Dividers(_)));
+        app.mode = Mode::Normal;
+        app.config.list.dividers.pinned = false;
+        assert!(find(&drawn(&mut app), "┄").is_none());
         app.sort = SortMode::State;
         assert!(find(&drawn(&mut app), "┄ off").is_some());
+        app.config.list.dividers.pinned = true;
         app.sort = SortMode::Name;
-        assert!(find(&drawn(&mut app), "┄").is_none());
         // On the name sort the dialog opens on the first time sort.
         app.open_dividers();
         assert_eq!(dialog(&app).sort(), Some(SortMode::Activity));
