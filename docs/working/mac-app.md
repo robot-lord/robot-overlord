@@ -1547,3 +1547,62 @@ RUSTSEC-2026-0620 (curve25519-dalek 4.1.3). Fixed by updating, not by
 exceptions: snow 0.10.3 and the e2e pins it resolves (curve25519-dalek
 5.1, chacha20poly1305 0.11, sha2 0.11, getrandom 0.4); the mailbox moved
 to aead 0.6's `AeadInOut`. The vectors are unchanged.
+
+### PR #110 second review fixes (branch `feat/mac-app`)
+
+- Hotkey: the default (`ctrl+opt+o`) is registered at launch whatever
+  server is shown (`main.swift`); local mode's look-up still sets `[mac]
+  hotkey`. A Mac with only remotes, or no rlord, now has one. A user's
+  `hotkey = ""` takes effect only once this Mac's page has been shown
+  that run.
+- `servers.json` that can't be read or decoded (`ServerList.read`:
+  `.missing`, `.ok`, `.bad`) is kept aside as `servers.json.bad` (then
+  `.bad.1`, …) and logged; while any `servers.json.bad*` is in the app's
+  folder, `Servers.prune` removes no remote folder and sweeps no keys
+  (`mayPrune`). The user deals with the file; nothing deletes it.
+- `RemoteMode.forget` shows the looking screen (the window drops the web
+  view), then removes the data store after the turn, retried with
+  backoff while WebKit says it is in use, the last error logged.
+- The desktop page's switcher lists only the screens `menu(caps)`
+  allows, and `List.open` refuses a form the caps lack (`hasForm`, a
+  "Not on this page" toast): the Mac remote page can't open Devices.
+- A New session sent while the computer is away (the Mac remote page
+  and the phone): `sendForm` (`outbox.ts`) resolves "queued" once the
+  engine's outbox holds it (new item, not sent or sent with no live
+  session); the form closes and lands in the overlord. `store.outbox`
+  carries the engine's outbox; `components/Waiting.tsx` (moved from
+  `app.tsx`) draws it with Cancel under the overlord's row on both pages.
+- Pairing (security): `relay.confirm {code}` / `device.confirm {code}`
+  name the device the user checked by its six digits; the daemon refuses
+  a confirm without them, the plugin one whose code isn't the waiting
+  device's (kept waiting). The CLI, the TUI (`Act::Confirm(code)`), the
+  page (`confirmArgs`) and the test stacks pass the code they showed. A
+  pairing link the relay connection takes with it counts toward the
+  three attempts. `e2e-protocol.md` and `architecture.md` updated; no
+  wire change, vectors unchanged.
+- Relay: a forgotten pair's queue numbers (`swept_to_*`, and a dropped
+  queue's `next_seq`) stay until the relay restarts, so a device or host
+  that comes back under the same boot numbers on.
+- Plugin: `lapsed` is seeded from the loaded devices at start, so an
+  already-expired device isn't logged and forgotten again on every start.
+- check-deps 10: a loopback URL in `LocalPage.swift` must name the whole
+  host (`is_loopback_authority`: a port at most, no user info, no longer
+  name).
+- `app test-mac --only` is prefixed with its target as `test-ios` does
+  (`rlordTests/` for a unit test class, else `rlordUITests/`); a
+  target-qualified form stays; `--unit` honours it.
+- `remote_stack` (and `test-term`'s control folder) write `<name>.done`
+  to a temp file and rename it into place.
+- `ui-shots --base`: a base demo without `[update] check = false` skips
+  only its update shot, with a warning.
+
+Tests: `ServersTests.testABadServerListRemovesNothing`, `caps.test.ts`,
+`outbox.test.ts`, mac-e2e "a new session sent while the computer is
+away waits, with Cancel" (`mac-waiting.png`), `remote.rs`
+(`a_confirm_pairs_only_the_device_whose_code_was_checked`, the expired
+device across a plugin restart), `web_api.rs` (confirm codes), the TUI,
+the CLI, `hub.rs` (`a_pair_added_again_numbers_on`), check-deps and
+test-mac `--only` unit tests.
+
+Owed: a `.cmd` file the tests write in place could still be read half
+written by the stacks (the reverse of the `.done` race; not seen fail).
