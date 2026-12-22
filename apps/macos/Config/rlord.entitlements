@@ -4,8 +4,10 @@
      Enclave keys there (rlord/MacKeys.swift). It needs the team's
      provisioning profile, which Xcode's automatic signing makes.
      Never com.apple.security.network.server: the app listens on nothing
-     (`cargo xtask check-deps` checks it). Round E adds the hardened
-     runtime's. -->
+     (`cargo xtask check-deps` checks it). The shipped build
+     (xtask/src/app_dist.rs) signs with this group resolved, plus the app
+     id and team its Developer ID profile names; the hardened runtime
+     needs no exception. -->
 <plist version="1.0">
 <dict>
 	<key>keychain-access-groups</key>

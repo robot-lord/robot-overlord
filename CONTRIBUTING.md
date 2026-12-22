@@ -133,10 +133,9 @@ the desktop page in a window of its own, for this Mac's rlord (local
 mode: `rlord web url --json` and the plugin on 127.0.0.1) or a paired
 computer's (remote mode: the device engine and the bundled page, as on
 the phone), chosen in the Server menu. Local builds are signed by the
-project's team with Xcode's automatic signing (no hardened runtime or
-notarization yet): remote mode keeps its Secure Enclave keys in the
-app's keychain access group, which needs the team's Mac development
-profile. Sign in to Xcode once (Settings, Accounts, an Apple ID in the
+project's team with Xcode's automatic signing: remote mode keeps its
+Secure Enclave keys in the app's keychain access group, which needs the
+team's Mac development profile. Sign in to Xcode once (Settings, Accounts, an Apple ID in the
 team `apps/macos/Config/Base.xcconfig` names); the first `app mac` or `app test-mac` then registers the
 app id and this Mac and makes the profile (`-allowProvisioningUpdates`).
 Without that team, set your own `DEVELOPMENT_TEAM` and bundle id in
@@ -153,7 +152,29 @@ cargo xtask app mac --demo          # build it and run it against a throwaway de
 cargo xtask app mac                 # build it and open it for this Mac's own rlord
 cargo xtask app test-mac            # XCTest (unit and live) and XCUITest against a demo rlord and a loopback host
 cargo xtask app test-mac --unit     # the unit tests alone (no demo)
+cargo xtask app dmg                 # the app as it ships: Developer ID, hardened runtime, a signed .dmg in target/app-dist
+cargo xtask app dmg --notarize      # also notarized by Apple and stapled (uploads it: RLORD_NOTARY_PROFILE)
+rlord app install --from target/app-dist --dir ~/Applications   # install that .dmg as users do
 ```
+
+The shipped app (`cargo xtask app dmg`, `xtask/src/app_dist.rs`) is a
+Release build signed with the Developer ID (`RLORD_SIGN_IDENTITY` as for
+`rlord`), the hardened runtime and a secure timestamp. Its keychain
+access group needs a **Developer ID** provisioning profile for
+`PL2X8AJK8A.com.robot-lord.rlord.mac` with that group and the Developer
+ID Application certificate: `RLORD_MAC_PROFILE` names it, else the first
+fitting one among Xcode's profiles. Without one, a local build signs
+without the group (remote mode can't keep keys) and warns; `--notarize`
+and a release refuse. Notarizing needs a keychain profile made once:
+
+```sh
+xcrun notarytool store-credentials rlord-notary --apple-id <apple id> --team-id PL2X8AJK8A   # asks for an app-specific password
+export RLORD_NOTARY_PROFILE=rlord-notary
+```
+
+`cargo xtask notarize FILE.dmg` sends a signed image, waits, staples and
+checks it (`spctl`); run again, it waits on the same submission rather
+than uploading again.
 
 XCUITest on macOS needs Automation Mode, which asks for your password
 unless `sudo automationmodetool enable-automationmode-without-authentication`
@@ -346,15 +367,26 @@ after the checks, so rehearse that with a manual dry run of the workflow
   packages `.deb`/`.rpm`; both
   architectures are smoke-tested in Docker on Ubuntu, Debian, Fedora and
   Amazon Linux (`cargo xtask smoke-linux`); the release job writes `SHA256SUMS`,
-  attests build provenance and creates the release as a **draft**. Then
+  attests build provenance and creates the release as a **draft**.
+  The Mac app is its own job (`build-mac-app`, on a `macos-26` runner
+  with its newest released Xcode, at least `XCODE_MIN` in
+  `xtask/src/tools.rs`): `cargo xtask build-release mac-app` builds the
+  `.dmg` (`rlord-app-v<ver>-aarch64-apple-darwin.dmg`) with the signing
+  identity, the Developer ID profile (`MACOS_APP_PROFILE`, base64) and
+  the App Store Connect API key (`MACOS_NOTARY_KEY_P8`, the `.p8`'s text;
+  `MACOS_NOTARY_KEY_ID`; `MACOS_NOTARY_ISSUER`), all in the `release`
+  environment, and notarizes and staples it; a dry run signs only.
+  Stable releases only: dev builds don't carry the app. Then
   the `relay-image` job builds the relay's container image for
   `linux/amd64` and `linux/arm64` from those relay tarballs (`cargo xtask
   relay-image`, `deploy/relay/Dockerfile`), pushes it to
   `ghcr.io/robot-lord/rlord-relay` as `<version>` and `latest`, and
   attests it; a dry run only builds it.
   `cargo xtask release` waits for the run, checks the assets against `SHA256SUMS`
-  and `gh attestation verify`, publishes the draft, then does what still needs
-  local credentials: the Homebrew tap (`cargo xtask update-tap`) and crates.io
+  and `gh attestation verify` (and the `.dmg`'s staple, with `spctl`),
+  publishes the draft, then does what still needs
+  local credentials: the Homebrew tap's formula and the app's cask
+  (`Casks/rlord-app.rb`, `cargo xtask update-tap`) and crates.io
   (`cargo xtask publish-crates`, once the repo is public).
 
 Before a stable release, run `cargo xtask fresh-install` (Docker; colima
@@ -396,7 +428,9 @@ is checked against `SHA256SUMS` and its provenance attestation
 If Actions is down, build a stable release locally instead: delete the tag
 on origin and locally (`git push origin :refs/tags/vX.Y.Z; git tag -d
 vX.Y.Z`) and any draft release CI left (`gh release delete vX.Y.Z --yes`),
-then `cargo xtask release --local`. Creating that release pushes
+then `cargo xtask release --local` (it also builds the Mac app and
+notarizes it from here: Xcode, the Developer ID profile and
+`RLORD_NOTARY_PROFILE`). Creating that release pushes
 the tag again, which starts the workflow; its preflight sees the release
 is already published and skips the build, so the two never race. That
 skips the relay image too: push it from the published release with

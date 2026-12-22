@@ -1,8 +1,8 @@
 //! `cargo xtask app mac|test-mac`: the Mac app (apps/macos,
 //! docs/working/mac-app.md). Local builds only, signed by the project's
 //! team with Xcode's automatic signing (a Mac development profile, for
-//! the keychain access group remote mode's keys live in); no hardened
-//! runtime, no notarization (round E).
+//! the keychain access group remote mode's keys live in). The shipped
+//! build (Developer ID, hardened runtime, notarized) is `app_dist.rs`.
 //!
 //! Both first make what the Xcode build consumes: the remote page, the
 //! UniFFI bindings and the engine's macOS slice (`app::prepare_mac`).
