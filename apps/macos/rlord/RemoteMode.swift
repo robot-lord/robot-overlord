@@ -15,6 +15,9 @@
 import AppKit
 import Network
 import WebKit
+import os
+
+private let log = Logger(subsystem: "com.robot-lord.rlord.mac", category: "remote")
 
 /// Page messages on the engine's bridge that the Mac shell serves itself;
 /// nil for the engine's.
@@ -226,8 +229,32 @@ final class RemoteMode: TargetMode {
         stop()
         MacKeys.wipe(scope: keyScope)
         try? FileManager.default.removeItem(at: dir)
-        if let uuid = UUID(uuidString: id) {
-            WKWebsiteDataStore.remove(forIdentifier: uuid) { _ in }
+        // A window still showing the page lets go of its web view (the
+        // store can't be removed while one uses it); the caller shows
+        // another server in this same turn anyway.
+        show(.looking)
+        if let uuid = UUID(uuidString: id) { Self.removeStore(uuid) }
+    }
+
+    /// The page's data store goes once nothing uses it: after this turn,
+    /// tried again while WebKit still says it is in use, and the error
+    /// logged if it never goes.
+    static func removeStore(_ uuid: UUID, tries: Int = 6, after: TimeInterval = 0.25) {
+        Task { @MainActor in
+            var wait = after
+            for left in stride(from: tries, to: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(wait))
+                do {
+                    try await WKWebsiteDataStore.remove(forIdentifier: uuid)
+                    return
+                } catch where left > 1 {
+                    wait *= 2
+                } catch {
+                    log.error(
+                        "a forgotten computer's page data (\(uuid.uuidString, privacy: .public)) couldn't be removed: \(String(describing: error), privacy: .public)"
+                    )
+                }
+            }
         }
     }
 
