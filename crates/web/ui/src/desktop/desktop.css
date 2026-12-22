@@ -917,3 +917,28 @@ html.dragging * {
   letter-spacing: 0.1em;
   margin: 0.5rem 0;
 }
+
+/* What waits in the device's outbox (the Mac app's remote page): a
+   described new session sent while the computer is away, under the
+   overlord's row, with Cancel (components/Waiting.tsx). */
+.waiting {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.waiting-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 2px 22px;
+}
+.waiting-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.waiting-line.failed .waiting-text {
+  color: var(--bad);
+}

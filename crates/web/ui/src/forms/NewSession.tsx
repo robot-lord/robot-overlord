@@ -8,6 +8,7 @@ import { Modal } from "../components/Modal";
 import { type Choice, Picker } from "../components/Picker";
 import { ViewOnly } from "../components/ViewOnly";
 import type { FormDefaults, FormRepos } from "../proto";
+import { sendForm } from "../outbox";
 import { href } from "../route";
 import type { Store } from "../store";
 import {
@@ -132,7 +133,9 @@ export function NewSession({ store }: { store: Store }) {
     setBusy(true);
     setError(null);
     try {
-      await store.request(s.op, s.args);
+      // Answered, or waiting in the device's outbox for the computer
+      // (shown under the overlord's row, with Cancel): either way, sent.
+      await sendForm(store, s.op, s.args);
       close();
       location.hash = href({ kind: "overlord" });
     } catch (e) {

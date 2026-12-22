@@ -15,6 +15,7 @@ import { FormHost } from "../components/FormHost";
 import { LocalForms } from "../components/LocalForms";
 import { Toast } from "../components/Toast";
 import { ViewOnly } from "../components/ViewOnly";
+import { Waiting } from "../components/Waiting";
 import { tick } from "../components/time";
 import { runUi } from "../commands";
 import type { LinkFor } from "../paneLink";
@@ -165,6 +166,7 @@ export function DesktopApp({
   links,
   conn,
   hint,
+  cancel,
 }: {
   d: Desktop;
   /** The panes' links (null: none can open; `hint` says why). */
@@ -173,6 +175,11 @@ export function DesktopApp({
   conn: ComponentChildren;
   /** What the main area says when there are no links. */
   hint?: string;
+  /**
+   * Cancel a request waiting in the device's outbox (`caps.pending`: the
+   * Mac app's remote page); the list shows them under the overlord's row.
+   */
+  cancel?: (id: string) => void;
 }) {
   const { store, nav, caps } = d;
   const r = route.value;
@@ -245,7 +252,13 @@ export function DesktopApp({
             )}
             <HideSide nav={nav} />
           </header>
-          <List store={store} route={r} caps={caps} usageSwitch />
+          <List
+            store={store}
+            route={r}
+            caps={caps}
+            usageSwitch
+            waiting={caps.pending && cancel ? <Waiting store={store} cancel={cancel} /> : undefined}
+          />
         </aside>
         <Grip nav={nav} />
         <main

@@ -54,7 +54,11 @@ export function wirePhone(w: Wiring): RemoteTransport {
         // "Got it": the daemon won't hand it to another screen.
         t.request("page.report", {}).catch(() => {});
       },
-      app: (ev) => phone.apply(ev),
+      app: (ev) => {
+        phone.apply(ev);
+        // (The forms and the list read it from the store.)
+        if (ev.event === "outbox") store.outbox.value = ev.items;
+      },
     },
     w.firstId,
     w.caps,

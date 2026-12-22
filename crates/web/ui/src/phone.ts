@@ -171,23 +171,8 @@ export function keyboardUp(inner: number, visible: number): boolean {
   return inner - visible > 120;
 }
 
-/** A request waiting in the outbox, as the list's line says it. */
-export function waitingWords(i: OutboxItem): string {
-  const what = i.op === "overlord.new_session" ? "New session" : i.op;
-  const text = i.text ? `: ${i.text}` : "";
-  switch (i.state) {
-    case "waiting":
-      return `${what}${text} · waiting to be sent`;
-    case "sent":
-      return `${what}${text} · sent, waiting for your computer`;
-    case "running":
-      return `${what}${text} · your computer has it`;
-    case "interrupted":
-      return `${what}${text} · may not have reached your computer`;
-    case "failed":
-      return `${what}${text} · ${i.error?.message ?? "failed"}`;
-  }
-}
+// (The outbox's line words live with the outbox, for the desktop page too.)
+export { waitingWords } from "./outbox";
 
 /** The speech model's state, as the input dock shows it. */
 export interface VoiceStatus {

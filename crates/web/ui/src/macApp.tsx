@@ -78,6 +78,7 @@ function App({ t }: { t: RemoteTransport }) {
     <DesktopApp
       d={d}
       links={links}
+      cancel={(request) => send({ app: "cancel", request })}
       conn={
         <span class={`conn conn-${conn}`} title={phone.hello.value?.version}>
           {connWords(phone.conn.value)}

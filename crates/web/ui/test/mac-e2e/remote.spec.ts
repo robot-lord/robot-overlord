@@ -265,3 +265,39 @@ test("made view-only on the host: what it can't send is greyed out, not hidden",
   await expect(fresh).toBeEnabled();
   await expect(page.locator(".side .view-only")).toHaveCount(0);
 });
+
+test("a new session sent while the computer is away waits, with Cancel", async () => {
+  await page.evaluate(() => {
+    location.hash = "#/";
+  });
+  // Typed while the computer is up (the form asks it for its defaults) ...
+  await page.getByRole("button", { name: "+ New session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  const prompt = dialog.locator("textarea").first();
+  await expect(prompt).toBeVisible({ timeout: 30_000 });
+  await prompt.fill("while you were away");
+  // ... then sent once it is gone: it waits in the outbox, and the form
+  // lands in the overlord as a sent one does.
+  await stack("stop-plugin");
+  try {
+    await expect(page.locator(".side .conn")).toContainText("is offline", { timeout: 30_000 });
+    await dialog.getByRole("button", { name: "Send to the overlord" }).click();
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/overlord");
+    const line = page.locator(".side .waiting-line");
+    await expect(line).toHaveCount(1);
+    await expect(line).toContainText("New session: while you were away");
+    // Under the overlord's row, once its modal is closed.
+    await page.evaluate(() => {
+      location.hash = "#/";
+    });
+    await expect(line.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await shot(page, "mac-waiting");
+    // Cancel: it goes, and never reaches the overlord.
+    await line.getByRole("button", { name: "Cancel" }).click();
+    await expect(line).toHaveCount(0, { timeout: 30_000 });
+  } finally {
+    await stack("start-plugin");
+  }
+  await expect(page.locator(".side .conn")).toContainText(": connected", { timeout: 60_000 });
+});
