@@ -269,6 +269,9 @@ pub fn start(
         eprintln!("rlord-web: remote devices: {e:#}");
         Devices::default()
     });
+    // Expired before this start: already dropped, forgotten and logged by
+    // an earlier one, so not again (`lapse_devices` handles only new ones).
+    let lapsed = lapsed_ids(&devices, now());
     let actor = Actor {
         d: d.clone(),
         mailboxes: mailbox::Mailboxes::new(dir.clone()),
@@ -297,7 +300,7 @@ pub fn start(
         last_mailbox_retry: Instant::now(),
         signals: Signals::default(),
         last_expiry: None,
-        lapsed: Vec::new(),
+        lapsed,
         state_tx,
         panes: panes::Panes::default(),
     };
@@ -314,6 +317,16 @@ pub fn start(
     });
     tokio::spawn(actor.run(rx));
     Handle { tx }
+}
+
+/// The devices whose lifetime has ended at `now`.
+fn lapsed_ids(devices: &Devices, now: u64) -> Vec<String> {
+    devices
+        .list
+        .iter()
+        .filter(|d| d.lapsed(now))
+        .map(|d| d.id.clone())
+        .collect()
 }
 
 /// Sends each new state to the daemon (`web.remote_state`), in order.
@@ -972,14 +985,7 @@ impl Actor {
     /// pairs the device again. Checked every tick, so a connected device
     /// goes within a second of its end.
     fn lapse_devices(&mut self) {
-        let now = now();
-        let lapsed: Vec<String> = self
-            .devices
-            .list
-            .iter()
-            .filter(|d| d.lapsed(now))
-            .map(|d| d.id.clone())
-            .collect();
+        let lapsed = lapsed_ids(&self.devices, now());
         if lapsed == self.lapsed {
             return;
         }

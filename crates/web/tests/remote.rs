@@ -388,7 +388,7 @@ async fn revoking_closes_the_door() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_device_is_refused_as_a_revoked_one() {
     let _g = LOCK.lock().await;
-    let _w = world(1).await;
+    let w = world(1).await;
     let dev = pair_again(Device::new("lent-phone").unwrap(), json!({"lifetime": 3})).await;
     let s = rpc("relay.devices", json!({})).await.unwrap();
     let id = dev.id();
@@ -440,11 +440,26 @@ async fn an_expired_device_is_refused_as_a_revoked_one() {
     // until a pairing wants it.)
     let s = status_until("expired", |s| mine(s)["expired"] == true).await;
     assert_eq!(s["connected"], false, "{s}");
-    assert!(
-        audit().contains(&format!("{} expired", dev.id())),
-        "{}",
-        audit()
-    );
+    let expired = format!("{} expired", dev.id());
+    assert_eq!(audit().matches(&expired).count(), 1, "{}", audit());
+    // A plugin start finds it expired already: not logged (or forgotten)
+    // again, still listed as expired.
+    let d = w.rig.daemon.clone();
+    tokio::task::spawn_blocking(move || d.web().stop())
+        .await
+        .unwrap();
+    let d = w.rig.daemon.clone();
+    tokio::task::spawn_blocking(move || d.web().start(false).map(|_| ()))
+        .await
+        .unwrap()
+        .unwrap();
+    status_until("expired after a restart", |s| {
+        s["reported"] == true && mine(s)["expired"] == true
+    })
+    .await;
+    // (A few ticks.)
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(audit().matches(&expired).count(), 1, "{}", audit());
     // No extending: it pairs again (for good this time) and is let in.
     let dev = pair_again(dev, json!({})).await;
     let s = rpc("relay.devices", json!({})).await.unwrap();
