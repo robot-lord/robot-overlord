@@ -158,6 +158,80 @@ test("describe and notes in place; a change made meanwhile asks first", async ({
   }
 });
 
+/**
+ * The page's answers to `op` held back until `release()`: a save on its
+ * way for as long as the test wants.
+ */
+async function holdAnswers(page: Page, op: string): Promise<{ release: () => void }> {
+  const ids = new Set<number>();
+  const held: string[] = [];
+  let send: ((m: string) => void) | null = null;
+  let holding = true;
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    send = (m) => ws.send(m);
+    ws.onMessage((m) => {
+      if (typeof m === "string") {
+        const r = JSON.parse(m) as { id?: number; op?: string };
+        if (r.op === op && r.id !== undefined) ids.add(r.id);
+      }
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      if (holding && typeof m === "string") {
+        const id = (JSON.parse(m) as { id?: number }).id;
+        if (id !== undefined && ids.has(id)) {
+          held.push(m);
+          return;
+        }
+      }
+      ws.send(m);
+    });
+  });
+  return {
+    release: () => {
+      holding = false;
+      for (const m of held.splice(0)) send?.(m);
+    },
+  };
+}
+
+test("a save on its way keeps the keyboard; an edit opened meanwhile stays open", async ({
+  page,
+}) => {
+  const was = await get();
+  try {
+    const notesSave = await holdAnswers(page, "session.notes");
+    await openPage(page);
+    await openThenList(page);
+    await page.keyboard.press("E");
+    const notes = page.locator(`${PANEL} #edit-notes`);
+    await expect(notes).toBeFocused();
+    await notes.fill("saved slowly");
+    await page.keyboard.press("Control+Enter");
+    await expect.poll(async () => (await get()).notes).toBe("saved slowly");
+    // Saved, not yet answered: the field keeps the keyboard (a key
+    // pressed now doesn't land in the list).
+    await expect(notes).toBeFocused();
+    // Another field opened before the answer comes: the answer closes
+    // only the notes' edit.
+    await page.locator(`${PANEL} .field-description .field-show`).click();
+    const desc = page.locator(`${PANEL} #edit-description`);
+    await expect(desc).toBeFocused();
+    notesSave.release();
+    // (A change pushed after the answer, seen: the answer is in.)
+    await rpc("session.tag", { ref: NAME, add: ["slow-save"] });
+    await expect(page.locator(`${PANEL} .tags-edit`)).toContainText("#slow-save");
+    await expect(page.locator(`${PANEL} .field-notes .field-show`)).toContainText("saved slowly");
+    await expect(desc).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(desc).toHaveCount(0);
+  } finally {
+    await rpc("session.tag", { ref: NAME, remove: ["slow-save"] });
+    await rpc("session.notes", { ref: NAME, notes: was.notes });
+  }
+});
+
 test("the tags editor: suggestions, a new tag asks, each change alone", async ({ page }) => {
   const was = await get();
   try {

@@ -34,7 +34,7 @@ const USAGE: &str =
                 (its terminal) and no LocalTransport; --mac: the Mac app's remote page
   watch         rebuild dist/ on every change; run a debug rlord-web with
                 RLORD_WEB_ASSETS=crates/web/ui/dist to serve it from disk
-  e2e [--shots DIR] [--grep PATTERN] [--headed]
+  e2e [--shots DIR] [--grep PATTERN] [--repeat-each N] [--headed]
                 the desktop page in headless Chromium (Playwright) against a demo rlord
                 with stand-in agents; screenshots into target/web-e2e/shots";
 

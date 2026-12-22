@@ -1223,9 +1223,14 @@ export class Nav {
     else this.openDetails(s, null, tab);
   }
 
-  /** An edit in the panel is over (saved or not): focus goes back to where it was opened from. */
-  editDone(): void {
+  /**
+   * An edit in the panel is over (saved or not): focus goes back to where
+   * it was opened from. `n`: the request it was opened by; once a newer
+   * one is open (a key pressed while a save was on its way), nothing.
+   */
+  editDone(n?: number): void {
     const d = this.details.peek();
+    if (n !== undefined && d?.n !== n) return;
     if (d) this.details.value = { ...d, edit: null };
     const from = this.detailsFrom;
     requestAnimationFrame(() => {

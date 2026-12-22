@@ -125,7 +125,7 @@ function Card({
   const archived = Boolean(s.archived_at);
   const viewOnly = !store.input.value;
   const editing = (f: Field) => (archived || viewOnly || at.edit !== f ? null : at.n);
-  const done = () => nav.editDone();
+  const done = (n?: number) => nav.editDone(n);
   const when = (label: string, v: number | null) => (
     <span title={v ? new Date(v).toLocaleString() : undefined}>
       {label} {v ? ago(v, t) : "–"}
@@ -309,7 +309,8 @@ function Text({
   edit: number | null;
   /** A view-only device: shown, greyed out. */
   locked: boolean;
-  done: () => void;
+  /** The edit opened by request `n` is over. */
+  done: (n: number) => void;
   start: () => void;
 }) {
   const [draft, setDraft] = useState(value);
@@ -348,7 +349,9 @@ function Text({
       </div>
     );
   }
+  const n = edit;
   const save = async (force: boolean) => {
+    if (busy) return;
     const norm = (v: string) => (field === "notes" ? v.replace(/\s+$/, "") : v.trim());
     const text = norm(draft);
     if (field === "name" && !text) {
@@ -357,7 +360,7 @@ function Text({
     }
     const step = saveStep(norm(base.current), norm(value), text, force);
     if (step === "done") {
-      done();
+      done(n);
       return;
     }
     if (step !== "save") {
@@ -368,7 +371,8 @@ function Text({
     try {
       const { op, arg } = SAVE[field];
       await store.request(op, { ref: s.id, [arg]: text });
-      done();
+      // (Only this request's edit: one opened meanwhile stays open.)
+      done(n);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -387,7 +391,7 @@ function Text({
         setDiscard(true);
         return;
       }
-      done();
+      done(n);
       return;
     }
     const submit = multiline ? e.key === "Enter" && (e.metaKey || e.ctrlKey) : e.key === "Enter";
@@ -407,7 +411,7 @@ function Text({
           ref={box}
           rows={6}
           value={draft}
-          disabled={busy}
+          readOnly={busy}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setDiscard(false);
@@ -419,7 +423,7 @@ function Text({
           id={`edit-${field}`}
           ref={box}
           value={draft}
-          disabled={busy}
+          readOnly={busy}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setDiscard(false);
@@ -437,7 +441,7 @@ function Text({
             type="button"
             onClick={() => {
               setConflict(null);
-              done();
+              done(n);
             }}
           >
             Keep that
@@ -478,7 +482,8 @@ function Tags({
   edit: number | null;
   /** A view-only device: shown, greyed out. */
   locked: boolean;
-  done: () => void;
+  /** The edit opened by request `n` (none: clicked into) is over. */
+  done: (n?: number) => void;
 }) {
   const [input, setInput] = useState("");
   const [sel, setSel] = useState(0);
@@ -544,7 +549,7 @@ function Tags({
           setInput("");
           setSel(0);
         } else {
-          done();
+          done(edit ?? undefined);
           box.current?.blur();
         }
         return;
@@ -554,7 +559,7 @@ function Tags({
         if (!typing) {
           if (e.key === "Enter") {
             e.preventDefault();
-            done();
+            done(edit ?? undefined);
           }
           return;
         }

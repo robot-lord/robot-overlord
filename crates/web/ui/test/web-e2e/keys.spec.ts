@@ -144,31 +144,36 @@ test("the overlord key from the list and with nothing open: the modal, and back"
   await expect(page.locator(".main > .view .line h1")).toHaveText("docs-navigation");
 });
 
-/** The pane socket's first answers held back `ms`: every pane opens late. */
-async function slowPanes(page: Page, ms: number): Promise<void> {
+/**
+ * Every pane socket's answers held back until `release()` (each socket
+ * opened since): every pane opens late, as late as the test says.
+ */
+async function latePanes(page: Page): Promise<{ release: () => void }> {
+  const waiting: (() => void)[] = [];
   await page.routeWebSocket(/\/pane$/, (ws) => {
     const server = ws.connectToServer();
     const held: (string | Buffer)[] = [];
     let open = false;
+    waiting.push(() => {
+      open = true;
+      for (const h of held.splice(0)) ws.send(h);
+    });
     server.onMessage((m) => {
-      if (open) {
-        ws.send(m);
-        return;
-      }
-      if (held.push(m) === 1) {
-        setTimeout(() => {
-          open = true;
-          for (const h of held.splice(0)) ws.send(h);
-        }, ms);
-      }
+      if (open) ws.send(m);
+      else held.push(m);
     });
   });
+  return {
+    release: () => {
+      for (const go of waiting.splice(0)) go();
+    },
+  };
 }
 
 test("a pane that opens late: keys typed meanwhile reach it, or stay where they went", async ({
   page,
 }) => {
-  await slowPanes(page, 1_500);
+  const panes = await latePanes(page);
   await openPage(page);
   // A click keeps the row's focus while the pane opens; a key pressed on
   // it meanwhile (the details panel's) means the user is busy there.
@@ -179,6 +184,7 @@ test("a pane that opens late: keys typed meanwhile reach it, or stay where they 
   await page.keyboard.press("i");
   const panel = page.locator(".main > .details-panel");
   await expect(panel).toBeVisible();
+  panes.release();
   await paneOpen(page);
   // The pane opened without taking the keyboard: the panel's next key.
   await page.keyboard.press("l");
@@ -195,6 +201,7 @@ test("a pane that opens late: keys typed meanwhile reach it, or stay where they 
   await paneFocused(page);
   await expect(page.locator(`${VIEW} .pane-note`)).toHaveCount(1);
   await page.keyboard.type("typed ahead");
+  panes.release();
   await paneOpen(page);
   await paneShows("image-pipeline", "typed ahead");
   // Opened by a key, then another key (the switcher's) before it opens:
@@ -208,6 +215,7 @@ test("a pane that opens late: keys typed meanwhile reach it, or stay where they 
   await page.keyboard.press("Alt+k");
   const input = page.locator(".switcher .switch-input");
   await expect(input).toBeFocused();
+  panes.release();
   await paneOpen(page);
   await expect(input).toBeFocused();
 });
