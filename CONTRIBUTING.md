@@ -376,7 +376,8 @@ after the checks, so rehearse that with a manual dry run of the workflow
   the App Store Connect API key (`MACOS_NOTARY_KEY_P8`, the `.p8`'s text;
   `MACOS_NOTARY_KEY_ID`; `MACOS_NOTARY_ISSUER`), all in the `release`
   environment, and notarizes and staples it; a dry run signs only.
-  Stable releases only: dev builds don't carry the app. Then
+  Stable releases only: dev builds don't carry the app (a dry run builds it
+  for any version). Then
   the `relay-image` job builds the relay's container image for
   `linux/amd64` and `linux/arm64` from those relay tarballs (`cargo xtask
   relay-image`, `deploy/relay/Dockerfile`), pushes it to

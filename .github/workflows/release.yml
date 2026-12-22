@@ -199,7 +199,8 @@ jobs:
   # its Developer ID provisioning profile embedded (the keychain access
   # group remote mode's keys live in), in a signed disk image, notarized
   # and stapled (xtask/src/app_dist.rs, notarize.rs). Stable releases only:
-  # dev builds don't carry the app. A dry run signs but never notarizes.
+  # dev builds don't carry the app, though a dry run builds it for any
+  # version (as preflight lists it). A dry run signs but never notarizes.
   # Its own job: it needs a newer Xcode than the CLI's build, and Apple's
   # notary service may be slow or down without holding up the rest.
   build-mac-app:

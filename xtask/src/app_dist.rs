@@ -7,7 +7,8 @@
 //!   maintainer's Mac. Without `--notarize` nothing leaves the Mac.
 //! - `cargo xtask build-release mac-app DIST`: the release workflow's Mac
 //!   app job, and `cargo xtask release --local`. Stable releases only
-//!   (dev builds don't carry the app: the user's call 10).
+//!   (dev builds don't carry the app: the user's call 10); a dry run
+//!   builds it for a dev version too, as the workflow's other jobs do.
 //!
 //! Signing, inside out: anything nested in the bundle (none today: the
 //! engine is a static library), then the app, with `--options runtime`, a
@@ -83,13 +84,7 @@ pub fn dmg_task(root: &Path, args: &[String], invoked_from: &Path) -> Result<()>
     let out = out.unwrap_or_else(|| root.join("target/app-dist"));
     std::fs::create_dir_all(&out)?;
     let ver = version::current()?;
-    let dmg = build(root, &ver, &out.canonicalize()?, purpose)?;
-    // Beside it, a SHA256SUMS naming it alone, so `rlord app install --from
-    // DIR` takes it as it takes a release's.
-    std::fs::write(
-        out.join("SHA256SUMS"),
-        format!("{}  {}\n", build::sha256(&dmg)?, ver.app_dmg()),
-    )?;
+    let dmg = build(root, &ver, &out.canonicalize()?, purpose, Sums::Write)?;
     println!(
         "built {}\n(rlord app install --from {} installs it)",
         dmg.display(),
@@ -103,21 +98,47 @@ pub fn dmg_task(root: &Path, args: &[String], invoked_from: &Path) -> Result<()>
 /// run) or when `cargo xtask release --local` says so.
 pub fn release(dist: &Path, publish: bool) -> Result<()> {
     let ver = version::current()?;
-    if ver.is_dev() {
-        bail!("dev builds don't carry the Mac app (docs/working/mac-app.md, call 10)");
-    }
+    let purpose = release_purpose(&ver, publish)?;
     std::fs::create_dir_all(dist)?;
     let dist = dist.canonicalize()?;
-    let purpose = if publish {
-        Purpose::Publish
-    } else {
-        Purpose::Local
-    };
-    build(&crate::app::workspace_root(), &ver, &dist, purpose).map(|_| ())
+    // The release's SHA256SUMS is written over all of `dist` afterwards.
+    build(
+        &crate::app::workspace_root(),
+        &ver,
+        &dist,
+        purpose,
+        Sums::Leave,
+    )
+    .map(|_| ())
+}
+
+/// A publishing release of a dev version is refused (dev builds don't
+/// carry the app); a dry run builds it whatever the version, so a dry run
+/// of a dev ref makes every file preflight lists (`workflow_assets`).
+fn release_purpose(ver: &Version, publish: bool) -> Result<Purpose> {
+    match (publish, ver.is_dev()) {
+        (true, true) => {
+            bail!("dev builds don't carry the Mac app (docs/working/mac-app.md, call 10)")
+        }
+        (true, false) => Ok(Purpose::Publish),
+        (false, _) => Ok(Purpose::Local),
+    }
+}
+
+/// Whether the build writes a SHA256SUMS beside the `.dmg`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sums {
+    /// One naming the `.dmg` alone, so `rlord app install --from DIR`
+    /// takes it as it takes a release's. Written before notarizing, so a
+    /// build that stops there leaves one for `cargo xtask notarize` to
+    /// bring up to date once it staples.
+    Write,
+    /// None: a release's covers every file.
+    Leave,
 }
 
 /// Build, sign, package, and (for `purpose`) notarize; the `.dmg`'s path.
-fn build(root: &Path, ver: &Version, out: &Path, purpose: Purpose) -> Result<PathBuf> {
+fn build(root: &Path, ver: &Version, out: &Path, purpose: Purpose, sums: Sums) -> Result<PathBuf> {
     if !build::is_apple_silicon_mac() {
         bail!("the Mac app builds on an Apple Silicon Mac only");
     }
@@ -176,6 +197,12 @@ fn build(root: &Path, ver: &Version, out: &Path, purpose: Purpose) -> Result<Pat
         run(Command::new("codesign")
             .args(["--verify", "--strict"])
             .arg(&dmg))?;
+    }
+    if sums == Sums::Write {
+        std::fs::write(
+            out.join("SHA256SUMS"),
+            format!("{}  {}\n", build::sha256(&dmg)?, ver.app_dmg()),
+        )?;
     }
 
     match creds {
@@ -677,5 +704,17 @@ mod tests {
         assert!(Purpose::Publish.needs_profile() && Purpose::Publish.notarizes());
         assert!(Purpose::Notarize.needs_profile() && Purpose::Notarize.notarizes());
         assert!(!Purpose::Local.needs_profile() && !Purpose::Local.notarizes());
+    }
+
+    #[test]
+    fn a_dry_run_builds_the_app_for_any_version() {
+        let stable = Version::parse("1.40.0").unwrap();
+        let dev = Version::parse("1.40.0-dev.2").unwrap();
+        assert_eq!(release_purpose(&stable, true).unwrap(), Purpose::Publish);
+        assert_eq!(release_purpose(&stable, false).unwrap(), Purpose::Local);
+        assert_eq!(release_purpose(&dev, false).unwrap(), Purpose::Local);
+        assert!(release_purpose(&dev, true).is_err());
+        // So a dev ref's dry run makes the .dmg preflight expects.
+        assert!(dev.workflow_assets().contains(&dev.app_dmg()));
     }
 }

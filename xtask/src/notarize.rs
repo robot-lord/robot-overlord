@@ -16,7 +16,8 @@
 //! submission's id is kept in `target/notary/<file>.json` with the file's
 //! SHA-256, so running this again on the same file waits on that
 //! submission instead of uploading again. A file that is already stapled
-//! is only checked.
+//! is only checked. Stapling changes the file, so a SHA256SUMS beside it
+//! (`cargo xtask app dmg`'s) gets the file's new sum; none is created.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -141,6 +142,7 @@ pub fn notarize(file: &Path, creds: &Creds) -> Result<()> {
         .into_owned();
     if stapled(file)? {
         println!("{name} already carries a notarization ticket");
+        update_sums(file, &name)?;
         return assess(file);
     }
     let sum = crate::build::sha256(file)?;
@@ -197,7 +199,49 @@ pub fn notarize(file: &Path, creds: &Creds) -> Result<()> {
         bail!("{name} was stapled but `stapler validate` doesn't accept it");
     }
     let _ = std::fs::remove_file(&record);
+    update_sums(file, &name)?;
     assess(file)
+}
+
+/// Bring the file's line in a SHA256SUMS beside it up to date, if there
+/// is one.
+fn update_sums(file: &Path, name: &str) -> Result<()> {
+    let sums = file.with_file_name("SHA256SUMS");
+    let Ok(text) = std::fs::read_to_string(&sums) else {
+        return Ok(());
+    };
+    let sum = crate::build::sha256(file)?;
+    std::fs::write(&sums, with_sum(&text, name, &sum))
+        .with_context(|| format!("writing {}", sums.display()))?;
+    println!("{} now has {name}'s stapled sum", sums.display());
+    Ok(())
+}
+
+/// `text` (shasum's format) with `name`'s line set to `sum`, added if
+/// missing; every other line kept.
+fn with_sum(text: &str, name: &str, sum: &str) -> String {
+    let line = format!("{sum}  {name}");
+    let mut found = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let listed = l.split_once(char::is_whitespace).map(|(_, n)| {
+                let n = n.trim_start();
+                n.strip_prefix('*').unwrap_or(n)
+            });
+            if listed == Some(name) {
+                found = true;
+                line.clone()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(line);
+    }
+    out.join("\n") + "\n"
 }
 
 /// Whether the file carries a valid stapled ticket.
@@ -280,6 +324,53 @@ fn verdict(said: &str) -> Result<Verdict> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stapling_updates_the_sums_beside_it() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let c = "c".repeat(64);
+        // The image's line replaced, the others kept.
+        assert_eq!(
+            with_sum(&format!("{a}  x.dmg\n{b}  other.tar.gz\n"), "x.dmg", &c),
+            format!("{c}  x.dmg\n{b}  other.tar.gz\n")
+        );
+        // shasum's binary marker.
+        assert_eq!(
+            with_sum(&format!("{a} *x.dmg\n"), "x.dmg", &c),
+            format!("{c}  x.dmg\n")
+        );
+        // Not listed: added.
+        assert_eq!(
+            with_sum(&format!("{b}  other.tar.gz\n"), "x.dmg", &c),
+            format!("{b}  other.tar.gz\n{c}  x.dmg\n")
+        );
+        // A name that only starts the same is another file.
+        assert_eq!(
+            with_sum(&format!("{a}  x.dmg.old\n"), "x.dmg", &c),
+            format!("{a}  x.dmg.old\n{c}  x.dmg\n")
+        );
+    }
+
+    #[test]
+    fn makes_no_sums_where_there_were_none() {
+        let t = cmd::TempDir::new_in(&std::env::temp_dir(), "notarize-sums").unwrap();
+        let f = t.path().join("x.dmg");
+        std::fs::write(&f, "image").unwrap();
+        update_sums(&f, "x.dmg").unwrap();
+        assert!(!t.path().join("SHA256SUMS").exists());
+        std::fs::write(
+            t.path().join("SHA256SUMS"),
+            format!("{}  x.dmg\n", "0".repeat(64)),
+        )
+        .unwrap();
+        update_sums(&f, "x.dmg").unwrap();
+        let sum = crate::build::sha256(&f).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("SHA256SUMS")).unwrap(),
+            format!("{sum}  x.dmg\n")
+        );
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {

@@ -5,11 +5,13 @@
 //! A download runs the compiled-in `app-install.sh` (curl or gh, as
 //! `rlord update` does: this binary links no network client), which also
 //! checks the image's build provenance when `gh` is there. Then, here: the
-//! image against the release's SHA256SUMS, mounted read-only, the app's
-//! code signature against `REQUIREMENT` (an Apple-issued Developer ID
-//! certificate of the project's team, and the app's identifier), its
-//! bundle id and version; then copied next to its final place and
-//! swapped in with a rename. No hash is compiled into rlord for the app
+//! image against the release's SHA256SUMS and its own signature
+//! (`IMAGE_REQUIREMENT`), mounted read-only; the app in it a real folder
+//! (not a link out of the image), its code signature against
+//! `REQUIREMENT` (an Apple-issued Developer ID certificate of the
+//! project's team, and the app's identifier), its bundle id and version;
+//! then copied next to its final place, the copy checked the same way
+//! again (what is checked is what goes in), and swapped in with a rename. No hash is compiled into rlord for the app
 //! (as there is for the web plugin): the app is built and notarized
 //! apart from rlord (docs/working/mac-app.md, open question 8).
 //!
@@ -38,6 +40,11 @@ pub const BUNDLE_ID: &str = "com.robot-lord.rlord.mac";
 /// build checks (`xtask/src/app_dist.rs`, `requirement`; a test there
 /// keeps them equal).
 pub const REQUIREMENT: &str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"PL2X8AJK8A\" and identifier \"com.robot-lord.rlord.mac\"";
+
+/// The disk image's own signature: the team's Developer ID (the image
+/// has no identifier of its own worth pinning). `REQUIREMENT` begins with
+/// it.
+pub const IMAGE_REQUIREMENT: &str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"PL2X8AJK8A\"";
 
 const APP: &str = "rlord.app";
 
@@ -167,21 +174,17 @@ pub fn install(opts: &Install) -> Result<()> {
         }
     }
     crate::web_install::check_sums(&work.0, &dmg)?;
+    let image = work.0.join(&dmg);
+    verify(&image, IMAGE_REQUIREMENT).with_context(|| format!("{dmg}: not installed"))?;
     let mount = work.0.join("image");
     std::fs::create_dir(&mount)?;
-    let attached = Attached::new(&work.0.join(&dmg), &mount)?;
+    let attached = Attached::new(&image, &mount)?;
+    let check = |app: &Path| -> Result<()> {
+        check_app(app, &want).with_context(|| format!("{dmg}'s app: not installed"))
+    };
     let app = attached.0.join(APP);
-    verify_signature(&app).with_context(|| format!("{dmg}'s app: not installed"))?;
-    let info = bundle_info(&app)?;
-    if info.id != BUNDLE_ID || (info.short.as_str(), info.build.as_str()) != (&want.0, &want.1) {
-        bail!(
-            "{dmg} holds {} {} ({}), not rlord {VERSION}'s app: not installed",
-            info.id,
-            info.short,
-            info.build
-        );
-    }
-    copy_into_place(&app, &dir)?;
+    check(&app)?;
+    copy_into_place(&app, &dir, &check)?;
     drop(attached);
     println!("rlord app: installed {}", dest.display());
     if running(&dest) {
@@ -231,12 +234,45 @@ fn confirm(dmg: &str, dest: &Path, from: Option<&Path>) -> Result<bool> {
     ))
 }
 
+/// Everything an app to install must be: a real bundle folder (a link
+/// would let what is checked differ from what is copied), signed as
+/// `REQUIREMENT`, and rlord's app at the `want`ed versions.
+fn check_app(app: &Path, want: &(String, String)) -> Result<()> {
+    bundle_dir(app)?;
+    verify_signature(app)?;
+    let info = bundle_info(app)?;
+    if info.id != BUNDLE_ID || (&info.short, &info.build) != (&want.0, &want.1) {
+        bail!(
+            "it is {} {} ({}), not rlord {VERSION}'s app",
+            info.id,
+            info.short,
+            info.build
+        );
+    }
+    Ok(())
+}
+
+/// The path is a folder itself, not a link to one.
+fn bundle_dir(app: &Path) -> Result<()> {
+    let meta =
+        std::fs::symlink_metadata(app).with_context(|| format!("there is no {}", app.display()))?;
+    if !meta.file_type().is_dir() {
+        bail!("{} isn't an app folder (a link or a file)", app.display());
+    }
+    Ok(())
+}
+
 /// The app's code signature: valid, sealed, and `REQUIREMENT`.
 fn verify_signature(app: &Path) -> Result<()> {
+    verify(app, REQUIREMENT)
+}
+
+/// `codesign --verify --deep --strict` against `requirement`.
+fn verify(path: &Path, requirement: &str) -> Result<()> {
     let out = Command::new("codesign")
         .args(["--verify", "--deep", "--strict"])
-        .arg(format!("-R={REQUIREMENT}"))
-        .arg(app)
+        .arg(format!("-R={requirement}"))
+        .arg(path)
         .output()
         .context("running codesign")?;
     if !out.status.success() {
@@ -276,9 +312,10 @@ fn bundle_info(app: &Path) -> Result<BundleInfo> {
     })
 }
 
-/// Copy `app` into `dir` beside the old one, then swap with renames, so
+/// Copy `app` into `dir` beside the old one, `check` the copy (the bytes
+/// that will run, not the ones read before), then swap with renames, so
 /// `dir/rlord.app` is always a whole app.
-fn copy_into_place(app: &Path, dir: &Path) -> Result<()> {
+fn copy_into_place(app: &Path, dir: &Path, check: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let tag = plugin::random_hex(4)?;
     let new = dir.join(format!(".rlord.app.new-{tag}"));
@@ -295,6 +332,10 @@ fn copy_into_place(app: &Path, dir: &Path) -> Result<()> {
              for you alone)",
             dir.display()
         );
+    }
+    if let Err(e) = check(&new) {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(e);
     }
     let dest = dir.join(APP);
     let had = dest.exists();
@@ -405,6 +446,66 @@ mod tests {
         assert!(REQUIREMENT.starts_with("anchor apple generic and "));
         assert!(REQUIREMENT.contains("leaf[subject.OU] = \"PL2X8AJK8A\""));
         assert!(REQUIREMENT.ends_with(&format!("identifier \"{BUNDLE_ID}\"")));
+        assert!(REQUIREMENT.starts_with(&format!("{IMAGE_REQUIREMENT} and identifier ")));
+    }
+
+    #[test]
+    fn refuses_a_linked_bundle() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("elsewhere/rlord.app");
+        std::fs::create_dir_all(&real).unwrap();
+        let mount = t.path().join("image");
+        std::fs::create_dir(&mount).unwrap();
+        let link = mount.join("rlord.app");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(bundle_dir(&real).is_ok());
+        let err = bundle_dir(&link).unwrap_err().to_string();
+        assert!(err.contains("isn't an app folder"), "{err}");
+        // And so check_app, before any codesign.
+        let want = ("1.0.0".to_string(), "1".to_string());
+        assert!(check_app(&link, &want).is_err());
+        let file = mount.join("file.app");
+        std::fs::write(&file, "").unwrap();
+        assert!(bundle_dir(&file).is_err());
+        assert!(bundle_dir(&mount.join("missing.app")).is_err());
+    }
+
+    #[test]
+    fn checks_the_copy_before_it_goes_in() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src/rlord.app");
+        std::fs::create_dir_all(src.join("Contents")).unwrap();
+        std::fs::write(src.join("Contents/new"), "new").unwrap();
+        let dir = t.path().join("Applications");
+        std::fs::create_dir_all(dir.join("rlord.app/Contents")).unwrap();
+        std::fs::write(dir.join("rlord.app/Contents/old"), "old").unwrap();
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let seen = std::cell::RefCell::new(Vec::new());
+        let refuse = |p: &Path| -> Result<()> {
+            seen.borrow_mut().push(p.to_path_buf());
+            // The copy, whole, beside the old app.
+            assert!(p.join("Contents/new").exists());
+            bail!("not the app")
+        };
+        let err = copy_into_place(&src, &dir, &refuse).unwrap_err();
+        assert_eq!(err.to_string(), "not the app");
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].parent(), Some(dir.as_path()));
+        assert!(seen[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".rlord.app.new-"));
+        // The old app untouched, the copy gone.
+        assert!(dir.join("rlord.app/Contents/old").exists());
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["rlord.app"]);
     }
 
     #[test]
@@ -432,7 +533,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("rlord.app/Contents")).unwrap();
         std::fs::write(dir.join("rlord.app/Contents/old"), "old").unwrap();
         if cfg!(target_os = "macos") {
-            copy_into_place(&src, &dir).unwrap();
+            copy_into_place(&src, &dir, &|_| Ok(())).unwrap();
             assert!(dir.join("rlord.app/Contents/new").exists());
             assert!(!dir.join("rlord.app/Contents/old").exists());
             // Nothing left beside it.

@@ -1638,7 +1638,8 @@ Built:
   --verify --deep --strict` against the team's Developer ID requirement;
   the runtime flag), put in a `.dmg` with an `/Applications` link
   (`hdiutil create -format UDZO`), the image signed. `app dmg` also
-  writes a `SHA256SUMS` beside it, so `rlord app install --from` takes it.
+  writes a `SHA256SUMS` beside it (before notarizing, so a stopped build
+  leaves one), so `rlord app install --from` takes it.
 - `xtask/src/notarize.rs` and `cargo xtask notarize FILE.dmg`:
   `notarytool submit` (upload only), the submission id kept in
   `target/notary/<file>.json` with the file's SHA-256, `notarytool wait
@@ -1646,12 +1647,17 @@ Built:
   staple`, `stapler validate`, `spctl --assess --type open --context
   context:primary-signature` accepting only "Notarized Developer ID". A
   rerun on the same bytes waits on the same submission; a stapled file
-  is only checked. Credentials: `RLORD_NOTARY_PROFILE` (keychain
+  is only checked. After stapling it updates the file's line in a
+  `SHA256SUMS` beside it, if there is one (never creates one: a
+  release's `dist` gets its sums afterwards). Credentials: `RLORD_NOTARY_PROFILE` (keychain
   profile) or `RLORD_NOTARY_KEY`/`_KEY_ID`/`_ISSUER` (an API key; CI).
 - What may go without what (`Purpose`): a publishing release and `app
   dmg --notarize` need the profile and notary credentials (checked before
   the long build) and refuse ad-hoc; a dry run or a plain `app dmg`
-  signs without the group with a warning, and never uploads.
+  signs without the group with a warning, and never uploads. A
+  publishing release of a dev version is refused; a dry run builds the
+  app for any version, so a dev ref's dry run makes every file preflight
+  lists.
 - `version.rs`: `app_dmg()` = `rlord-app-v<ver>-aarch64-apple-darwin.dmg`
   in `workflow_assets` (so preflight's asset list, the release job's
   check and `SHA256SUMS` and the attestation carry it); not in
@@ -1678,11 +1684,14 @@ Built:
   (`crates/rlord/src/app_install.rs`, `app-install.sh` compiled in): `gh`
   or `curl` download of the `.dmg` and `SHA256SUMS` (`gh attestation
   verify` when `gh` is logged in), the sum checked (`web_install`'s
-  `check_sums`), the image mounted read-only and hidden, the app's
-  signature checked against the same requirement as xtask's (a test in
-  xtask keeps the two strings and the image name equal), its bundle id
-  and versions (`apple_versions`), then `ditto` beside the destination
-  and swapped in by renames. Installs where it already is, else
+  `check_sums`), the image's own signature checked against the team's
+  Developer ID (`IMAGE_REQUIREMENT`) before mounting, the image mounted
+  read-only and hidden, `rlord.app` in it a real folder (not a link out
+  of the image), the app's signature checked against the same
+  requirement as xtask's (a test in xtask keeps the two strings and the
+  image name equal), its bundle id and versions (`apple_versions`), then
+  `ditto` beside the destination, the copy checked again the same way
+  (what was checked is what goes in), and swapped in by renames. Installs where it already is, else
   `/Applications`; `--dir ~/Applications` for one user. An app Homebrew
   installed (a `Caskroom/rlord-app`) is left to `brew upgrade --cask`. A
   dev rlord installs only `--from` a folder. `update.sh` runs `app
@@ -1705,7 +1714,9 @@ timestamp, `flags=0x10000(runtime)`, the icon; Gatekeeper says
 notarizing. `rlord app install --from target/app-dist --dir <scratch>`
 installs it, a second run says it is already there, an ad-hoc re-signed
 app in an image is refused ("code failed to satisfy specified code
-requirement(s)"), a wrong sum is refused, nothing is left mounted or in
+requirement(s)"), as is an ad-hoc signed image and a Developer ID
+signed image whose `rlord.app` is a link to an app outside it ("isn't
+an app folder"); a wrong sum is refused, nothing is left mounted or in
 the temp folder. The Release app wasn't launched (its local mode would
 start this Mac's own rlord's plugin).
 
