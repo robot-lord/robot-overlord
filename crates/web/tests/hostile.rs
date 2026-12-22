@@ -649,9 +649,11 @@ async fn a_replayed_message_2_and_garbage_frames() {
     // Garbage: a frame that doesn't parse, and one that doesn't decrypt.
     for junk in [vec![9u8, 9, 9], ToDevice::Live(vec![7; 64]).encode()] {
         let n = w.tamper.connections(Role::Device).len();
+        // Marked before the frame goes in: the new hello can come before
+        // `device_conns` sees the new link.
+        phone.mark();
         w.tamper.inject(Role::Device, Message::Binary(junk.into()));
         device_conns(&w, n + 1).await;
-        phone.mark();
         phone
             .wait("live again", WAIT, |v| v["event"] == "hello")
             .await
