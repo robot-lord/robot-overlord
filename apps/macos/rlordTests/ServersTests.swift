@@ -294,6 +294,57 @@ final class ServersTests: XCTestCase {
         XCTAssertEqual(s.pairing, p)
     }
 
+    /// A `servers.json` that can't be decoded loses no pairing: it is kept
+    /// aside as `servers.json.bad`, and no remote's folder or keys are
+    /// removed, at this launch or the next, while it is there. A good
+    /// list prunes an orphan folder and sweeps keys.
+    func testABadServerListRemovesNothing() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let listFile = dir.appendingPathComponent("servers.json")
+        let paired = dir.appendingPathComponent("remotes/\(a)", isDirectory: true)
+        try fm.createDirectory(at: paired, withIntermediateDirectories: true)
+        try Data("{ not json".utf8).write(to: listFile)
+        var sweeps = 0
+        func make() -> Servers {
+            Servers(window: MainWindow(), data: dir, makeRemote: { id, folder in FakeRemote(id: id, dir: folder) }) {
+                sweeps += 1
+            }
+        }
+        if case .bad = ServerList.read(listFile) {} else { XCTFail("a bad file reads as bad") }
+        XCTAssertEqual(ServerList.read(dir.appendingPathComponent("none.json")), .missing)
+
+        let s = make()
+        XCTAssertFalse(s.mayPrune)
+        XCTAssertEqual(s.list, ServerList())
+        s.prune()
+        XCTAssertEqual(sweeps, 0)
+        XCTAssertTrue(fm.fileExists(atPath: paired.path))
+        XCTAssertFalse(fm.fileExists(atPath: listFile.path))
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("servers.json.bad")), Data("{ not json".utf8))
+
+        // The next launch, with a fresh list written meanwhile: still nothing.
+        ServerList().save(listFile)
+        let again = make()
+        again.prune()
+        XCTAssertEqual(sweeps, 0)
+        XCTAssertTrue(fm.fileExists(atPath: paired.path))
+
+        // A second bad file doesn't overwrite the first.
+        try Data("also bad".utf8).write(to: listFile)
+        _ = make()
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("servers.json.bad.1")), Data("also bad".utf8))
+
+        // Once the bad files are dealt with, a good list prunes.
+        for n in ["servers.json.bad", "servers.json.bad.1"] { try fm.removeItem(at: dir.appendingPathComponent(n)) }
+        ServerList().save(listFile)
+        let good = make()
+        XCTAssertTrue(good.mayPrune)
+        good.prune()
+        XCTAssertEqual(sweeps, 1)
+        XCTAssertFalse(fm.fileExists(atPath: paired.path))
+    }
+
     /// A route waits for a page that isn't listening, the latest click's,
     /// and goes once.
     func testARouteWaitsForThePage() {

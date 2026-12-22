@@ -9,6 +9,9 @@
 // unpaired this Mac or the pairing expired).
 
 import AppKit
+import os
+
+private let log = Logger(subsystem: "com.robot-lord.rlord.mac", category: "servers")
 
 /// The app's own folder: Application Support's `com.robot-lord.rlord.mac`,
 /// or (debug builds) `RLORD_MAC_DATA`, which the tests and `app mac --demo`
@@ -59,16 +62,55 @@ struct ServerList: Codable, Equatable {
     var chosen: String = Target.local.key
     var remotes: [RemoteInfo] = []
 
+    /// What reading `servers.json` found.
+    enum Read: Equatable {
+        /// No file: a first launch.
+        case missing
+        case ok(ServerList)
+        /// A file that can't be read or decoded (why).
+        case bad(String)
+    }
+
+    /// The list, or an empty one when there is none or it can't be read.
     static func load(_ url: URL) -> ServerList {
-        guard let data = try? Data(contentsOf: url),
-              var l = try? JSONDecoder().decode(ServerList.self, from: data)
-        else { return ServerList() }
+        if case .ok(let l) = read(url) { return l }
+        return ServerList()
+    }
+
+    static func read(_ url: URL) -> Read {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            return .bad("\(error)")
+        }
+        var l: ServerList
+        do {
+            l = try JSONDecoder().decode(ServerList.self, from: data)
+        } catch {
+            return .bad("\(error)")
+        }
         // Only ids the app makes (UUIDs: a folder's name, a data store's id).
         l.remotes = l.remotes.filter { UUID(uuidString: $0.id) != nil }
         if l.chosen != Target.local.key && !l.remotes.contains(where: { $0.id == l.chosen }) {
             l.chosen = Target.local.key
         }
-        return l
+        return .ok(l)
+    }
+
+    /// A bad `servers.json` is kept aside, beside it: `servers.json.bad`,
+    /// or with a number when that is taken. Nil when it couldn't be moved.
+    static func setAside(_ url: URL) -> URL? {
+        let fm = FileManager.default
+        var n = 0
+        while true {
+            let to = URL(fileURLWithPath: url.path + ".bad" + (n == 0 ? "" : ".\(n)"))
+            if !fm.fileExists(atPath: to.path) {
+                return (try? fm.moveItem(at: url, to: to)) != nil ? to : nil
+            }
+            n += 1
+        }
     }
 
     func save(_ url: URL) {
@@ -142,25 +184,60 @@ final class Servers: NSObject, NSMenuDelegate {
     private let remotesDir: URL
     /// A remote's mode, by its id and folder (RemoteMode; tests give their own).
     private let makeRemote: @MainActor (String, URL) -> RemoteTarget
+    /// Removes keys whose remote's folder is gone (`MacKeys.sweep`; tests
+    /// give their own).
+    private let sweepKeys: () -> Void
+    /// The list as read is trusted to say which remotes exist: false when
+    /// `servers.json` couldn't be read, now or at an earlier launch (a
+    /// `servers.json.bad*` beside it), so no remote's folder or keys are
+    /// removed: a pairing is never lost to a bad file.
+    private(set) var mayPrune = true
 
     init(
         window: MainWindow, localEnv: [String: String]? = nil, data: URL = AppData.dir,
-        makeRemote: (@MainActor (String, URL) -> RemoteTarget)? = nil
+        makeRemote: (@MainActor (String, URL) -> RemoteTarget)? = nil,
+        sweepKeys: @escaping () -> Void = MacKeys.sweep
     ) {
         self.window = window
         self.localEnv = localEnv
         listFile = data.appendingPathComponent("servers.json")
         remotesDir = data.appendingPathComponent("remotes", isDirectory: true)
         self.makeRemote = makeRemote ?? { id, dir in RemoteMode(id: id, dir: dir, deviceName: thisMacName()) }
-        list = ServerList.load(listFile)
+        self.sweepKeys = sweepKeys
+        switch ServerList.read(listFile) {
+        case .missing:
+            list = ServerList()
+        case .ok(let l):
+            list = l
+        case .bad(let why):
+            list = ServerList()
+            let aside = ServerList.setAside(listFile)
+            log.error(
+                "servers.json can't be read (\(why, privacy: .public)); kept as \(aside?.lastPathComponent ?? "it was", privacy: .public), and no paired computer's files or keys are removed"
+            )
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: data.path)) ?? []
+        if names.contains(where: { $0.hasPrefix("servers.json.bad") }) { mayPrune = false }
         shown = Target(key: list.chosen)
         super.init()
     }
 
     /// At launch: every paired computer's engine and page, then the chosen
-    /// server in the window. A folder no listed remote owns (a pairing
-    /// never finished) is removed, with its keys.
+    /// server in the window.
     func launch() {
+        prune()
+        for r in list.remotes { _ = remote(r.id) }
+        show(shown)
+    }
+
+    /// A folder no listed remote owns (a pairing never finished) is
+    /// removed, with its keys; nothing is when the list can't be trusted
+    /// (`mayPrune`).
+    func prune() {
+        guard mayPrune else {
+            log.error("a servers.json.bad is in the app's folder: no remote's folder or keys are removed until it is dealt with")
+            return
+        }
         let known = Set(list.remotes.map(\.id))
         for name in (try? FileManager.default.contentsOfDirectory(atPath: remotesDir.path)) ?? []
         where !known.contains(name) {
@@ -168,9 +245,7 @@ final class Servers: NSObject, NSMenuDelegate {
         }
         // Keys whose remote's folder is gone (this one's, or a scratch
         // folder's: a demo's, a test's).
-        MacKeys.sweep()
-        for r in list.remotes { _ = remote(r.id) }
-        show(shown)
+        sweepKeys()
     }
 
     func stopAll() {
