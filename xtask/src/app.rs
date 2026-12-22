@@ -50,9 +50,10 @@ usage: cargo xtask app <task>
                         and plugin port) and the loopback host to pair with, until it quits
   test-mac [--unit | --ui] [--only CLASS/TEST]
                         the Mac app's XCTest and XCUITest against a demo rlord and the
-                        loopback host (--unit: the unit tests alone, no demo); XCUITest is
-                        skipped while macOS would ask for a password first
-                        (automationmodetool), unless --ui";
+                        loopback host (--unit: the unit tests alone, no demo; --only: one
+                        class or test, prefixed with its target as test-ios does, or a
+                        target-qualified form as is); XCUITest is skipped while macOS
+                        would ask for a password first (automationmodetool), unless --ui";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";

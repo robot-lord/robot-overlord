@@ -158,6 +158,51 @@ fn app_env(demo: &Demo) -> Result<BTreeMap<String, String>> {
     Ok(env)
 }
 
+const UNIT_TARGET: &str = "rlordTests";
+const UI_TARGET: &str = "rlordUITests";
+
+/// The unit tests' classes: `class NAME: XCTestCase` in `apps/macos/rlordTests`.
+fn unit_classes(root: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(root.join("apps/macos").join(UNIT_TARGET))? {
+        let path = e?.path();
+        if path.extension().is_some_and(|x| x == "swift") {
+            out.extend(test_classes(&std::fs::read_to_string(&path)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The names of the `XCTestCase` classes a Swift file declares.
+fn test_classes(swift: &str) -> Vec<String> {
+    swift
+        .lines()
+        .filter(|l| l.contains("XCTestCase"))
+        .filter_map(|l| {
+            let rest = &l[l.find("class ")? + "class ".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
+/// `--only` as xcodebuild's `-only-testing` takes it: prefixed with its
+/// target as test-ios does (`CLASS/TEST` is a UI test, unless CLASS is a
+/// unit test class); a form that names its target already stays.
+fn only_testing(only: &str, unit_classes: &[String]) -> String {
+    let first = only.split('/').next().unwrap_or_default();
+    if first == UNIT_TARGET || first == UI_TARGET {
+        only.to_string()
+    } else if unit_classes.iter().any(|c| c == first) {
+        format!("{UNIT_TARGET}/{only}")
+    } else {
+        format!("{UI_TARGET}/{only}")
+    }
+}
+
 /// `app test-mac [--unit] [--only CLASS/TEST]`.
 pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
     ensure_macos()?;
@@ -183,12 +228,19 @@ pub fn test_mac(root: &Path, args: &[String]) -> Result<()> {
             }
         }
     }
+    let only = match only {
+        Some(o) => Some(only_testing(&o, &unit_classes(root)?)),
+        None => None,
+    };
     crate::app::prepare_mac(root)?;
     if unit {
         // The Swift unit tests alone; the live page test skips (no demo).
         signed_build(root, &["build-for-testing"])?;
         let mut c = xcodebuild(root, &["test-without-building"])?;
-        c.arg("-only-testing:rlordTests");
+        c.arg(format!(
+            "-only-testing:{}",
+            only.as_deref().unwrap_or(UNIT_TARGET)
+        ));
         return run(&mut c);
     }
     // Built first, then run: the UI tests' runner is re-signed in between
@@ -405,6 +457,33 @@ fn screens(socket: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_is_prefixed_with_its_target() {
+        let unit = test_classes(
+            "final class ServersTests: XCTestCase {\n@MainActor\nfinal class HeldRouteTests: XCTestCase {\nclass Fake: Remote {",
+        );
+        assert_eq!(unit, ["ServersTests", "HeldRouteTests"]);
+        assert_eq!(
+            only_testing("ServersTests/testX", &unit),
+            "rlordTests/ServersTests/testX"
+        );
+        assert_eq!(
+            only_testing("HeldRouteTests", &unit),
+            "rlordTests/HeldRouteTests"
+        );
+        assert_eq!(
+            only_testing("RemoteModeUITests/testPair", &unit),
+            "rlordUITests/RemoteModeUITests/testPair"
+        );
+        for whole in [
+            "rlordTests",
+            "rlordTests/ServersTests/testX",
+            "rlordUITests/A/testB",
+        ] {
+            assert_eq!(only_testing(whole, &unit), whole);
+        }
+    }
 
     #[test]
     fn controls_are_known_by_name() {
