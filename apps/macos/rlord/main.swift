@@ -34,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.servers?.open(route: route, server: server)
             }
             AppNative.shared.install()
+            // The default hotkey from launch, whichever server is shown
+            // (this Mac may have no rlord to ask); local mode's look-up
+            // then says what `[mac] hotkey` is.
+            hotkey.configure(nil)
             installHotkey(w)
             s.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
             w.onPair = { [weak s] in s?.pairNew() }
