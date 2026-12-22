@@ -620,7 +620,12 @@ fn main() -> Result<()> {
             };
             if let Some(done) = done {
                 let text = said.as_ref().map(Value::to_string).unwrap_or_default();
-                let _ = std::fs::write(done, text);
+                // Whole or not at all: a reader polls for the name, so it
+                // is renamed into place once written.
+                let tmp = done.with_extension("done.tmp");
+                if std::fs::write(&tmp, text).is_ok() {
+                    let _ = std::fs::rename(&tmp, &done);
+                }
             }
             if said.is_none() {
                 break;

@@ -131,10 +131,10 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         }
         for (name, line) in pending_commands(&control)? {
             let r = bridge.send(&line);
-            std::fs::write(
-                control.join(format!("{name}.done")),
-                if r.is_ok() { "ok" } else { "error" },
-            )?;
+            // Renamed into place: a reader polls for the name.
+            let tmp = control.join(format!("{name}.done.tmp"));
+            std::fs::write(&tmp, if r.is_ok() { "ok" } else { "error" })?;
+            std::fs::rename(&tmp, control.join(format!("{name}.done")))?;
         }
         if let Some(s) = child.try_wait()? {
             break s;
