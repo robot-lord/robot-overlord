@@ -55,8 +55,9 @@
 //!     folders, `*Tests`, and SwiftPM's `Package.swift` manifests aside)
 //!     names `http://`, `https://`, `ws://`, `wss://`, `127.0.0.1`,
 //!     `localhost` or `::1`, except `apps/macos/rlord/LocalPage.swift`. In
-//!     that file every `http://` and `ws://` is followed by `127.0.0.1` or
-//!     `[::1]`, and `https://`, `wss://` and `localhost` don't appear.
+//!     that file every `http://` and `ws://` names `127.0.0.1` or `[::1]`
+//!     as its whole host (a port at most; no user info, no longer name),
+//!     and `https://`, `wss://` and `localhost` don't appear.
 //! 11. App Transport Security: the phone app's Info.plist has none; the Mac
 //!     app's has exactly one key under it, `NSAllowsLocalNetworking` (true).
 //! 12. The local page stays out of the phone app: `LocalPage.swift` exists
@@ -656,7 +657,7 @@ fn non_loopback_in(text: &str) -> Vec<(usize, String)> {
                     continue;
                 }
                 let rest = &line[at + scheme.len()..];
-                if !LOOPBACK_HOSTS.iter().any(|h| rest.starts_with(h)) {
+                if !is_loopback_authority(rest) {
                     let shown: String = rest.chars().take(24).collect();
                     v.push((i, format!("{scheme}{shown}")));
                 }
@@ -664,6 +665,31 @@ fn non_loopback_in(text: &str) -> Vec<(usize, String)> {
         }
     }
     v
+}
+
+/// Whether the URL text after `scheme://` names a loopback host and
+/// nothing else: its authority (up to `/`, `?`, `#`, a quote, a space or
+/// the line's end) is a `LOOPBACK_HOSTS` entry, alone or with a port
+/// (`:7400`, `:\(port)`, `:<port>`, or none: a prefix to match against).
+/// A prefix of the host isn't enough:
+/// `127.0.0.1.nip.io` and `127.0.0.1@evil` (user info) name other hosts.
+fn is_loopback_authority(rest: &str) -> bool {
+    let end = rest
+        .find(|c: char| matches!(c, '/' | '?' | '#' | '"' | '\'' | '`') || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.contains('@') {
+        return false;
+    }
+    LOOPBACK_HOSTS.iter().any(|h| {
+        authority.strip_prefix(h).is_some_and(|after| {
+            after.is_empty()
+                || after.strip_prefix(':').is_some_and(|port| {
+                    port.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_<>()\\".contains(c))
+                })
+        })
+    })
 }
 
 /// An Info.plist's text without its comments (they may name keys).
@@ -817,8 +843,42 @@ mod tests {
             "return \"wss://127.0.0.1\"",
             "if h == \"localhost\" {}",
             "return \"http://127.0.0.2:1\"",
+            "return \"http://127.0.0.1@evil.example\"",
+            "return \"http://127.0.0.1:80@evil.example/\"",
+            "return \"ws://127.0.0.1.nip.io\"",
+            "return \"ws://127.0.0.1.nip.io:\\(port)\"",
+            "return \"http://[::1].evil\"",
+            "return \"http://127.0.0.10/\"",
         ] {
             assert!(!non_loopback_in(planted).is_empty(), "{planted}");
+        }
+    }
+
+    #[test]
+    fn a_loopback_authority_is_the_host_and_a_port_only() {
+        for ok in [
+            "127.0.0.1",
+            "127.0.0.1\"",
+            "127.0.0.1/",
+            "127.0.0.1:7400/#t=ab",
+            "127.0.0.1:\\(port)\"",
+            "127.0.0.1:<port>/` and",
+            "[::1]:\\(port)",
+            "[::1]?q",
+            "127.0.0.1:\", .v4)",
+        ] {
+            assert!(is_loopback_authority(ok), "{ok}");
+        }
+        for bad in [
+            "127.0.0.1@evil",
+            "127.0.0.1:1@evil/",
+            "127.0.0.1.nip.io",
+            "127.0.0.10",
+            "127.0.0.1:80.evil",
+            "[::1]x",
+            "localhost:1",
+        ] {
+            assert!(!is_loopback_authority(bad), "{bad}");
         }
     }
 
