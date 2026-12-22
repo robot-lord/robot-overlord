@@ -289,10 +289,13 @@ struct Inner {
     /// pair's next queue goes on from it: both receivers drop what is at or
     /// under their `(boot, seq)` watermark, so a queue's numbers must never
     /// go back while the relay runs. A pair's number lives here or in its
-    /// queue, never both. Kept until the device leaves its host's
-    /// allow-list or the host is forgotten (`forget_device`,
-    /// `forget_host`): at most one entry per (host, allowed device,
-    /// direction) the registry lists, about 100 bytes each.
+    /// queue, never both. Kept until the relay restarts (a new boot), also
+    /// when the device leaves its host's allow-list or the host is
+    /// forgotten (`forget_device`, `forget_host` move a dropped queue's
+    /// number here): a pair that comes back under the same boot numbers
+    /// on, so its receiver doesn't drop its messages as already handled.
+    /// At most one entry per (host, device, direction) seen since the
+    /// relay started, about 100 bytes each.
     swept_to_device: HashMap<Pair, u64>,
     swept_to_host: HashMap<Pair, u64>,
     /// Unauthenticated connections, by network ([`unauth_key`]).
@@ -373,10 +376,8 @@ impl Inner {
     fn forget_device(&mut self, host: &Fp, device: &Fp) {
         let pair = (*host, *device);
         self.flags.remove(&pair);
-        self.to_device.remove(&pair);
-        self.to_host.remove(&pair);
-        self.swept_to_device.remove(&pair);
-        self.swept_to_host.remove(&pair);
+        retire_queue(&mut self.to_device, &mut self.swept_to_device, &pair);
+        retire_queue(&mut self.to_host, &mut self.swept_to_host, &pair);
         if self.devices.get(device).is_some_and(|d| d.host == *host) {
             let d = self.devices.remove(device).unwrap();
             d.out
@@ -389,14 +390,28 @@ impl Inner {
 }
 
 impl Inner {
-    /// Forgets the queues and numbers of a host the registry no longer
-    /// has (removed, or expired unused).
+    /// Forgets the queues of a host the registry no longer has (removed,
+    /// or expired unused). Their numbers stay (`swept_to_*`) until the
+    /// relay restarts.
     fn forget_host(&mut self, host: &Fp) {
         self.flags.retain(|(h, _)| h != host);
-        self.to_device.retain(|(h, _), _| h != host);
-        self.to_host.retain(|(h, _), _| h != host);
-        self.swept_to_device.retain(|(h, _), _| h != host);
-        self.swept_to_host.retain(|(h, _), _| h != host);
+        for (queues, swept) in [
+            (&mut self.to_device, &mut self.swept_to_device),
+            (&mut self.to_host, &mut self.swept_to_host),
+        ] {
+            let pairs: Vec<Pair> = queues.keys().filter(|(h, _)| h == host).copied().collect();
+            for pair in pairs {
+                retire_queue(queues, swept, &pair);
+            }
+        }
+    }
+}
+
+/// Drops `pair`'s queue, messages and all, keeping its last number in
+/// `swept` so a queue made for it later numbers on.
+fn retire_queue(queues: &mut HashMap<Pair, Queue>, swept: &mut HashMap<Pair, u64>, pair: &Pair) {
+    if let Some(q) = queues.remove(pair) {
+        swept.insert(*pair, q.next_seq);
     }
 }
 
@@ -1589,6 +1604,53 @@ mod tests {
         assert!(hub.lock().to_host[&(hfp, dfp)].msgs.is_empty());
     }
 
+    /// A device that leaves its host's allow-list and comes back (or a
+    /// host forgotten and seen again) under the same relay boot numbers
+    /// on from where its queues were, in both directions, even when a
+    /// dropped queue still held messages: its receivers' watermarks would
+    /// drop a queue started at 1 again.
+    #[test]
+    fn a_pair_added_again_numbers_on() {
+        let (hub, _dir) = hub();
+        let (hfp, dfp) = ([1; 32], [2; 32]);
+        hub.registry.add_host(&hfp, "a").unwrap();
+        hub.registry.set_devices(&hfp, &[dfp]).unwrap();
+        let h = conn(&hub, Role::Host, hfp, hfp, None);
+        hub.register(&h.peer).unwrap();
+        let queued = |r: FromRelay| match r {
+            FromRelay::Queued { seq, .. } => seq,
+            r => panic!("{r:?}"),
+        };
+        let from_device =
+            |d: &Conn| match hub.binary(&d.peer, &FromDevice::Mailbox(b"q".to_vec()).encode()) {
+                Route::Reply(r) => queued(r),
+                _ => panic!("unexpected route"),
+            };
+        let allow = |n: u64, allow: Vec<B64>| {
+            assert_eq!(
+                hub.control(&h.peer, ToRelay::Devices { n, allow }),
+                FromRelay::Ok { n }
+            );
+        };
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        // Unacknowledged: the queues still hold them when the device goes.
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 1);
+        assert_eq!(from_device(&d), 1);
+        allow(1, vec![]);
+        assert!(hub.lock().to_device.is_empty() && hub.lock().to_host.is_empty());
+        allow(2, vec![B64(dfp.to_vec())]);
+        let d = conn(&hub, Role::Device, dfp, hfp, None);
+        hub.register(&d.peer).unwrap();
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 2);
+        assert_eq!(from_device(&d), 2);
+        // The host forgotten (its queues with it), then back.
+        hub.lock().forget_host(&hfp);
+        assert!(hub.lock().to_device.is_empty() && hub.lock().to_host.is_empty());
+        assert_eq!(queued(to_device(&hub, &h, dfp, b"m".to_vec())), 3);
+        assert_eq!(from_device(&d), 3);
+    }
+
     /// A queue's numbers never go back while the relay runs: both
     /// receivers keep a `(boot, seq)` watermark and drop what is at or
     /// under it, so a queue numbered from 1 again after a sweep emptied it
@@ -1665,8 +1727,8 @@ mod tests {
             device: None,
         };
         assert_eq!(hub.control(&d.peer, ahead), err(6, code::BAD));
-        // The numbers go when the device leaves the allow-list (and when
-        // the host is forgotten): what is kept is bounded by the lists.
+        // The numbers stay when the device leaves the allow-list and when
+        // the host is forgotten: they go only with the relay (a new boot).
         assert_eq!(hub.lock().swept_to_device.len(), 1);
         hub.control(
             &h.peer,
@@ -1676,11 +1738,12 @@ mod tests {
             },
         );
         let g = hub.lock();
-        assert!(g.swept_to_device.is_empty() && g.swept_to_host.is_empty());
+        assert_eq!(g.swept_to_device.get(&(hfp, dfp)), Some(&2));
+        assert_eq!(g.swept_to_host.get(&(hfp, dfp)), Some(&2));
         drop(g);
         let mut g = hub.lock();
-        g.swept_to_host.insert((hfp, dfp), 9);
         g.forget_host(&hfp);
-        assert!(g.swept_to_host.is_empty());
+        assert_eq!(g.swept_to_device.get(&(hfp, dfp)), Some(&2));
+        assert_eq!(g.swept_to_host.get(&(hfp, dfp)), Some(&2));
     }
 }

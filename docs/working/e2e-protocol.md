@@ -211,8 +211,9 @@ frame parses without knowing its lane in advance.)
   and kept until acknowledged or expired. A queue's numbers never go back
   while the relay runs, even after it empties and is swept: both
   receivers drop what is at or under their `(boot, seq)` watermark. The
-  relay keeps the last number per (host, device, direction) until the
-  device leaves the allow-list or the host is forgotten. An `ack` above
+  relay keeps the last number per (host, device, direction) until it
+  restarts (a new `boot`), also after the device leaves the allow-list
+  or the host is forgotten, so a pair that comes back numbers on. An `ack` above
   the highest `seq` the queue handed out is answered `err` `bad` and
   deletes nothing.
 - **Signals and `boot`.** The flag per device is in memory; `boot` is a
