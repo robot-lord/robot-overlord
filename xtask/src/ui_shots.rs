@@ -154,7 +154,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     if let Some(b) = &before {
         // (Best effort: what the base can't shoot shows as missing.)
         if o.tui {
-            if let Err(e) = shoot_tui(&b.root, &b.dir, false) {
+            if let Err(e) = shoot_tui(&b.root, &b.dir, false, true) {
                 eprintln!("warning: the base's terminal shots: {e:#}");
             }
         }
@@ -165,7 +165,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
         }
     }
     if o.tui {
-        shoot_tui(&root, &after.dir, o.keep)?;
+        shoot_tui(&root, &after.dir, o.keep, false)?;
     }
     if o.web {
         web_e2e::review(&root, &root.join(UI), &after.dir, o.clips)?;
@@ -626,8 +626,9 @@ const SESSIONS: [SessionShot; 3] = [
 ];
 
 /// The terminal UI's shots into `out` (`tui-<view>-<theme>.png`), from a
-/// demo of the checkout at `root`.
-fn shoot_tui(root: &Path, out: &Path, keep: bool) -> Result<()> {
+/// demo of the checkout at `root`. `best_effort` (the `--base` checkout):
+/// a shot this demo can't take is skipped with a warning, not an error.
+fn shoot_tui(root: &Path, out: &Path, keep: bool, best_effort: bool) -> Result<()> {
     let mut demo = Demo::start(root, "rlu", None)?;
     cmd::run(demo.sh(GONE_SESSION).stdin(std::process::Stdio::null()))?;
     cmd::run(demo.sh(DESCRIBE).stdin(std::process::Stdio::null()))?;
@@ -635,8 +636,13 @@ fn shoot_tui(root: &Path, out: &Path, keep: bool) -> Result<()> {
     let base_config = std::fs::read_to_string(&config)?;
     // The demo never asks GitHub; the update shot turns the check on.
     const CHECK_OFF: &str = "[update]\ncheck = false";
-    if !base_config.contains(CHECK_OFF) {
-        bail!("the demo's config.toml lost `{CHECK_OFF}` (scripts/demo/demo.sh)");
+    let update_shot = base_config.contains(CHECK_OFF);
+    if !update_shot {
+        let why = format!("the demo's config.toml lacks `{CHECK_OFF}` (scripts/demo/demo.sh)");
+        if !best_effort {
+            bail!("{why}");
+        }
+        eprintln!("warning: {}: {why}; no update notice shot", root.display());
     }
     for t in &THEMES {
         // The list and the overlord's bar take the new theme; the agent
@@ -674,9 +680,11 @@ fn shoot_tui(root: &Path, out: &Path, keep: bool) -> Result<()> {
         }
         // The update notice, then gone again for the next theme.
         let quiet = std::process::Stdio::null;
-        cmd::run(demo.sh(UPDATE_ON).stdin(quiet()))?;
-        setup(SESSIONS[0].tint, true)?;
-        vhs(&update_tape(&demo.dir, out, t))?;
+        if update_shot {
+            cmd::run(demo.sh(UPDATE_ON).stdin(quiet()))?;
+            setup(SESSIONS[0].tint, true)?;
+            vhs(&update_tape(&demo.dir, out, t))?;
+        }
         cmd::run(demo.sh(UPDATE_OFF).stdin(quiet()))?;
         // The dividers, on an older fleet, then the fleet as it was. (The
         // reset puts the config back: the line the dialog adds is gone.)
