@@ -15,8 +15,9 @@
 //!
 //! Options:
 //!
-//! - `--local`: stable only, the fallback when Actions is down. Build macOS
-//!   and Linux here (the same `build-release` CI runs), smoke-test in
+//! - `--local`: stable only, the fallback when Actions is down. Build macOS,
+//!   Linux and the Mac app here (the same `build-release` CI runs; the app
+//!   is notarized from here, with `RLORD_NOTARY_PROFILE`), smoke-test in
 //!   Docker, and create the release from here. The tag push that creates
 //!   also starts release.yml; its preflight sees the published release and
 //!   skips the build.
@@ -24,6 +25,8 @@
 //! - `--resume`: stable only. The tag is already pushed (an earlier run
 //!   stopped partway). Skip tagging; watch the tag's workflow run, verify,
 //!   publish the draft (if still a draft), then do the tap and crates.io.
+//!   A run that stopped at the Mac app's notarization is one of these: the
+//!   workflow's job failed; re-run it, then `--resume`.
 //! - `--dry-run`: publish nothing. The refusals below become warnings and
 //!   the steps that would tag, upload or publish are printed instead. A dev
 //!   build or `--local` still builds here (and `--local` smoke-tests); a
@@ -34,12 +37,18 @@
 //! rlord-web-v<ver>-<target>.tar.gz (the opt-in web plugin, its licenses),
 //! SHA256SUMS; stable also rlord-relay-v<ver>-<target>.tar.gz (the relay
 //! server, Linux only), rlord_<ver>-1_<arch>.deb and
-//! rlord-<ver>-1.<arch>.rpm. The relay's container image is release.yml's
-//! (`cargo xtask relay-image`): `--local` doesn't build it.
+//! rlord-<ver>-1.<arch>.rpm, and the Mac app's
+//! rlord-app-v<ver>-aarch64-apple-darwin.dmg (signed, notarized, stapled:
+//! `app_dist.rs`; checked for its staple before the draft is published).
+//! The relay's container image is release.yml's (`cargo xtask
+//! relay-image`): `--local` doesn't build it.
 //!
-//! Needs: gh; push access to robot-lord/homebrew-tap and `cargo login` for
-//! a stable release. `--local` also needs what `build-release linux` needs
-//! (`cargo xtask install-tools`) and Docker (colima) for the smoke test.
+//! Needs: gh; push access to robot-lord/homebrew-tap (the formula and the
+//! app's cask) and `cargo login` for a stable release. `--local` also needs
+//! what `build-release linux` needs (`cargo xtask install-tools`), Docker
+//! (colima) for the smoke test, and for the app: Xcode, the Developer ID
+//! profile (`RLORD_MAC_PROFILE` or Xcode's) and a notary keychain profile
+//! (`RLORD_NOTARY_PROFILE`).
 
 use std::path::Path;
 use std::process::Command;
@@ -50,7 +59,7 @@ use anyhow::{bail, Context, Result};
 use crate::build::{self, Platform};
 use crate::cmd::{self, gh, git, TempDir};
 use crate::version::{self, Version, REPO, TAP};
-use crate::{publish, smoke, tap, tools};
+use crate::{app_dist, notarize, publish, smoke, tap, tools};
 
 const USAGE: &str = "usage: cargo xtask release [--local [--skip-smoke] | --resume] [--dry-run]";
 
@@ -153,6 +162,10 @@ pub fn main(args: &[String]) -> Result<()> {
     if matches!(mode, Mode::StableLocal { .. }) {
         // The same pinned packaging tools CI uses, before anything is built.
         tools::ready()?;
+        // The Mac app is notarized from here: credentials before any build.
+        if !opts.dry_run {
+            notarize::from_env()?.context(notarize::NO_CREDENTIALS)?;
+        }
     }
 
     // Refuse anything that would make the release not match a pushed
@@ -232,6 +245,9 @@ pub fn main(args: &[String]) -> Result<()> {
                 }
             } else {
                 build::build(Platform::Linux, &dist)?;
+                // A dry run signs it but doesn't notarize (nothing leaves
+                // this Mac).
+                app_dist::release(&dist, !opts.dry_run)?;
                 // What CI's "Check assets" step checks, for a release made here.
                 for asset in ver.workflow_assets() {
                     if !dist.join(&asset).is_file() {
@@ -498,6 +514,12 @@ fn verify_and_publish(ver: &Version, tag: &str, dist: &Path) -> Result<()> {
         )
         .with_context(|| format!("provenance check failed for {file}"))?;
     }
+    // The Mac app's image: notarized and stapled, as Gatekeeper sees it.
+    let dmg = dist.join(ver.app_dmg());
+    if !notarize::stapled(&dmg)? {
+        bail!("{} carries no valid notarization ticket", ver.app_dmg());
+    }
+    notarize::assess(&dmg)?;
     // A failed lookup stops here: it must not read as "already published"
     // and go on to the tap and crates.io.
     let draft = match release_state(tag)? {

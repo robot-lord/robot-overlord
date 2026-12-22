@@ -53,7 +53,13 @@ usage: cargo xtask app <task>
                         loopback host (--unit: the unit tests alone, no demo; --only: one
                         class or test, prefixed with its target as test-ios does, or a
                         target-qualified form as is); XCUITest is skipped while macOS
-                        would ask for a password first (automationmodetool), unless --ui";
+                        would ask for a password first (automationmodetool), unless --ui
+  dmg [--notarize] [--out DIR]
+                        the Mac app as it ships: a Release build signed with the Developer
+                        ID and the hardened runtime (the Developer ID profile embedded:
+                        RLORD_MAC_PROFILE, else Xcode's), in a signed .dmg in
+                        target/app-dist (or DIR); --notarize also sends it to Apple's
+                        notary service and staples it (RLORD_NOTARY_PROFILE)";
 
 /// The FFI crate and its library name.
 const FFI_PACKAGE: &str = "robot-overlord-e2e-ffi";
@@ -70,7 +76,7 @@ const XCFRAMEWORK: &str = "RlordCore.xcframework";
 const BUNDLE_ID: &str = "com.robot-lord.rlord";
 const XCODE_DEVELOPER: &str = "/Applications/Xcode.app/Contents/Developer";
 
-pub fn main(args: &[String]) -> Result<()> {
+pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let root = workspace_root();
     match args.first().map(String::as_str) {
         Some("bindings") => bindings(&root),
@@ -84,6 +90,7 @@ pub fn main(args: &[String]) -> Result<()> {
         Some("test-term") => crate::app_term::test_term(&root, &args[1..]),
         Some("mac") => crate::app_mac::mac(&root, &args[1..]),
         Some("test-mac") => crate::app_mac::test_mac(&root, &args[1..]),
+        Some("dmg") => crate::app_dist::dmg_task(&root, &args[1..], invoked_from),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())
@@ -340,11 +347,24 @@ fn mac_xcframework_args(root: &Path, headers: &Path, out: &Path) -> Vec<String> 
     ]
 }
 
-/// The Mac app's remote page into apps/macos/Generated/page.
+/// The Mac app's remote page into apps/macos/Generated/page: built here,
+/// or copied from `RLORD_WEB_MAC_DIST` (the release workflow builds it in
+/// its own job, so Node stays off the job that builds the app).
 fn mac_page(root: &Path) -> Result<()> {
-    let me = std::env::current_exe().context("finding xtask")?;
-    run(Command::new(me).args(["web", "build", "--mac"]))?;
-    let from = root.join("crates/web/ui/dist-mac");
+    let from = match std::env::var_os("RLORD_WEB_MAC_DIST").filter(|d| !d.is_empty()) {
+        Some(d) => {
+            let d = PathBuf::from(d);
+            if !d.join("index.html").is_file() {
+                bail!("RLORD_WEB_MAC_DIST={} holds no index.html", d.display());
+            }
+            d
+        }
+        None => {
+            let me = std::env::current_exe().context("finding xtask")?;
+            run(Command::new(me).args(["web", "build", "--mac"]))?;
+            root.join("crates/web/ui/dist-mac")
+        }
+    };
     let to = crate::app_mac::mac_dir(root).join("Generated/page");
     if to.exists() {
         std::fs::remove_dir_all(&to)?;
