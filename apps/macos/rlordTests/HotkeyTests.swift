@@ -89,3 +89,34 @@ final class GlobalHotkeyTests: XCTestCase {
         XCTAssertNil(h.spec)
     }
 }
+
+/// The last `[mac] hotkey` the look-up saw is what a launch uses: off
+/// stays off, never the default; nothing seen is the default.
+@MainActor
+final class HotkeyMemoryTests: XCTestCase {
+    func testTheLastSeenHotkeyIsKept() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rlord-hotkey-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let m = HotkeyMemory(dir: dir)
+        XCTAssertNil(m.load())
+        // What a launch registers, for what was kept.
+        func launch() -> HotkeySpec? {
+            let h = GlobalHotkey()
+            h.configure(HotkeyMemory(dir: dir).load())
+            return h.spec
+        }
+        guard case .key(let def) = HotkeySpec.parse(HotkeySpec.defaultText) else { return XCTFail() }
+        XCTAssertEqual(launch(), def)
+        // Off: kept as off, across launches.
+        m.save("")
+        XCTAssertEqual(m.load(), "")
+        XCTAssertNil(launch())
+        // Another key.
+        m.save("cmd+shift+space")
+        XCTAssertEqual(launch(), HotkeySpec(keyCode: UInt32(kVK_Space), modifiers: UInt32(cmdKey | shiftKey)))
+        // rlord said nothing (an older one): the default again.
+        m.save(nil)
+        XCTAssertNil(m.load())
+        XCTAssertEqual(launch(), def)
+    }
+}

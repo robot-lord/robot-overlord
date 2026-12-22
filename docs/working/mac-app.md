@@ -1550,11 +1550,12 @@ to aead 0.6's `AeadInOut`. The vectors are unchanged.
 
 ### PR #110 second review fixes (branch `feat/mac-app`)
 
-- Hotkey: the default (`ctrl+opt+o`) is registered at launch whatever
-  server is shown (`main.swift`); local mode's look-up still sets `[mac]
-  hotkey`. A Mac with only remotes, or no rlord, now has one. A user's
-  `hotkey = ""` takes effect only once this Mac's page has been shown
-  that run.
+- Hotkey: registered at launch whatever server is shown (`main.swift`):
+  the last `[mac] hotkey` local mode's look-up saw, kept in the app's
+  folder (`HotkeyMemory`, `last-hotkey.json`; "" stays off), else the
+  default `ctrl+opt+o`. Each look-up updates it. A Mac with only
+  remotes, or no rlord, now has one; a user's `hotkey = ""` never gets
+  the default.
 - `servers.json` that can't be read or decoded (`ServerList.read`:
   `.missing`, `.ok`, `.bad`) is kept aside as `servers.json.bad` (then
   `.bad.1`, …) and logged; while any `servers.json.bad*` is in the app's
@@ -1596,7 +1597,8 @@ to aead 0.6's `AeadInOut`. The vectors are unchanged.
 - `ui-shots --base`: a base demo without `[update] check = false` skips
   only its update shot, with a warning.
 
-Tests: `ServersTests.testABadServerListRemovesNothing`, `caps.test.ts`,
+Tests: `ServersTests.testABadServerListRemovesNothing`,
+`HotkeyMemoryTests`, `caps.test.ts`,
 `outbox.test.ts`, mac-e2e "a new session sent while the computer is
 away waits, with Cancel" (`mac-waiting.png`), `remote.rs`
 (`a_confirm_pairs_only_the_device_whose_code_was_checked`, the expired

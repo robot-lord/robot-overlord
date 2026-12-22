@@ -34,12 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.servers?.open(route: route, server: server)
             }
             AppNative.shared.install()
-            // The default hotkey from launch, whichever server is shown
-            // (this Mac may have no rlord to ask); local mode's look-up
-            // then says what `[mac] hotkey` is.
-            hotkey.configure(nil)
+            // The hotkey from launch, whichever server is shown (this Mac
+            // may have no rlord to ask): the last one local mode's look-up
+            // saw ("" stays off), else the default. Each look-up then says
+            // what `[mac] hotkey` is, and is kept.
+            let memory = HotkeyMemory()
+            hotkey.configure(memory.load())
             installHotkey(w)
-            s.onHotkey = { [weak self] text in self?.hotkey.configure(text) }
+            s.onHotkey = { [weak self] text in
+                memory.save(text)
+                self?.hotkey.configure(text)
+            }
             w.onPair = { [weak s] in s?.pairNew() }
             w.onPairAgain = { [weak s] t in if case .remote(let id) = t { s?.pairAgain(id) } }
             w.onRemove = { [weak s] t in if case .remote(let id) = t { s?.remove(id) } }

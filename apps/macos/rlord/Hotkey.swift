@@ -87,6 +87,37 @@ struct HotkeySpec: Equatable {
 
 private let log = Logger(subsystem: "com.robot-lord.rlord.mac", category: "hotkey")
 
+/// The last `[mac] hotkey` local mode's look-up saw, kept in the app's
+/// folder (`last-hotkey.json`), so a launch that shows a remote, or finds
+/// no rlord, still uses it: a user's "" (off) is never replaced by the
+/// default. Nil: none seen yet, or rlord said nothing (the default).
+struct HotkeyMemory {
+    let file: URL
+
+    init(dir: URL = AppData.dir) {
+        file = dir.appendingPathComponent("last-hotkey.json")
+    }
+
+    private struct Kept: Codable { var text: String }
+
+    func load() -> String? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return (try? JSONDecoder().decode(Kept.self, from: data))?.text
+    }
+
+    func save(_ text: String?) {
+        guard let text else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        guard text != load(), let data = try? JSONEncoder().encode(Kept(text: text)) else { return }
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        try? data.write(to: file, options: .atomic)
+    }
+}
+
 /// One registered hot key. `spec` is what the config asks for; `armed`
 /// whether it should be held now. Registered when both say so.
 @MainActor
