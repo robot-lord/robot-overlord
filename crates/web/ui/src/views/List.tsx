@@ -15,8 +15,8 @@ import { usageFigure } from "../components/usage";
 import type { Overlord, Row, Snapshot, Sort } from "../proto";
 import { href, type Route } from "../route";
 import { DEFAULT_VIEW, SORTS, type Store, type View } from "../store";
-import type { Caps } from "../transport";
-import { type FormKind, mayOpen, VIEW_ONLY } from "../ui";
+import { type Caps, LOCAL_CAPS } from "../transport";
+import { type FormKind, hasForm, mayOpen, NOT_HERE, VIEW_ONLY } from "../ui";
 
 /** "Claude Code" for "claude", from the overlord's roster. */
 function agentLabels(s: Snapshot | null): Map<string, string> {
@@ -98,10 +98,16 @@ export function List({
 
 /**
  * Open a form of the user's own (not over one they are typing in). A
- * view-only device's key or command for a form it can't send says so.
+ * view-only device's key or command for a form it can't send says so,
+ * and so does a form this connection doesn't have (`caps`): it would
+ * open undrawn and take every key.
  */
-export function open(store: Store, kind: FormKind): void {
+export function open(store: Store, kind: FormKind, caps: Caps = LOCAL_CAPS): void {
   if (store.form.value?.touched) return;
+  if (!hasForm(kind, caps)) {
+    store.toast.value = NOT_HERE;
+    return;
+  }
   if (!mayOpen(kind, store.input.value)) {
     store.toast.value = VIEW_ONLY;
     return;

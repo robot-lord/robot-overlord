@@ -229,14 +229,14 @@ export function DesktopApp({
                         type="button"
                         class="dim"
                         disabled={!store.input.value}
-                        onClick={() => openForm(store, m)}
+                        onClick={() => openForm(store, m, caps)}
                       >
                         Code folder
                       </button>
                       {!store.input.value && <ViewOnly />}
                     </>
                   ) : (
-                    <button type="button" class="dim" onClick={() => openForm(store, m)}>
+                    <button type="button" class="dim" onClick={() => openForm(store, m, caps)}>
                       Keys
                     </button>
                   ),

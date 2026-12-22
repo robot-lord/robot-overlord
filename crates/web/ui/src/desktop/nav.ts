@@ -26,7 +26,7 @@ import type {
 import type { TermCtx, TermExt } from "../term";
 import { href, parse, type Route, route } from "../route";
 import { query, SORTS, type Store } from "../store";
-import { type Caps, LOCAL_CAPS } from "../transport";
+import { type Caps, LOCAL_CAPS, menu } from "../transport";
 import { type FormKind, VIEW_ONLY } from "../ui";
 import { open as openForm } from "../views/List";
 import { openFork } from "../views/Session";
@@ -72,6 +72,13 @@ export interface Ask {
   question: string;
   yes: () => void;
 }
+
+/** The switcher's commands for the local-only screens (`menu(caps)` picks them). */
+const SCREEN_COMMANDS: Record<"setup" | "keys" | "devices", Command> = {
+  setup: { id: "setup", label: "setup", words: "code folder: where repos live" },
+  keys: { id: "keys", label: "keys", words: "key bindings (read-only here)" },
+  devices: { id: "devices", label: "devices", words: "remote access relay paired phones" },
+};
 
 /** The usage measures, in the TUI's order (`U` steps through them). */
 const USAGE = ["turns", "tokens", "context"];
@@ -895,9 +902,8 @@ export class Nav {
         label: this.side.peek().dense ? "two lines per session" : "one line per session",
         words: "dense list rows compact",
       },
-      { id: "setup", label: "setup", words: "code folder: where repos live" },
-      { id: "keys", label: "keys", words: "key bindings (read-only here)" },
-      { id: "devices", label: "devices", words: "remote access relay paired phones" },
+      // The local-only screens this connection has (`caps`).
+      ...menu(this.caps).map((m) => SCREEN_COMMANDS[m]),
       { id: "help", label: "help", words: "keys and symbols cheat sheet", key: key("help") },
       {
         id: "text:+",
@@ -983,7 +989,7 @@ export class Nav {
   /** Run a switcher command. */
   command(id: string): void {
     const store = this.store;
-    const form = (k: FormKind) => openForm(store, k);
+    const form = (k: FormKind) => openForm(store, k, this.caps);
     if (id.startsWith("sort:")) {
       const s = SORTS.find((x) => `sort:${x.sort}` === id);
       if (s) store.setView({ sort: s.sort, reverse: false });
@@ -1525,7 +1531,7 @@ export class Nav {
         return true;
       }
       case "new":
-        openForm(store, "describe");
+        openForm(store, "describe", this.caps);
         return true;
       case "help":
         this.help.value = true;
