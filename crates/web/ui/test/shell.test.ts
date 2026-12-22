@@ -8,7 +8,9 @@ import {
   placeToRestore,
   Reauth,
   readSettings,
+  SHELL_BRIDGE_MIN,
   type ShellEvent,
+  shellTooOld,
   type ShellMessage,
 } from "../src/desktop/shell";
 
@@ -103,6 +105,7 @@ describe("the shell's bridge", () => {
       platform: "macos",
       keys: "all",
       notify: "denied",
+      bridge: 1,
     });
     // (A post's failure is swallowed.)
     s?.post({ type: "badge", count: 1 });
@@ -117,6 +120,7 @@ describe("the shell's bridge", () => {
       platform: "",
       keys: "all",
       notify: "granted",
+      bridge: 1,
     });
   });
 
@@ -195,5 +199,23 @@ describe("the app's window opens where it was", () => {
     expect(placeToRestore("", "#/overlord")).toBeNull();
     expect(placeToRestore("", "#/")).toBeNull();
     expect(placeToRestore("", null)).toBeNull();
+  });
+});
+
+/** A shell's `settings` answer with this `bridge`, as the page reads it. */
+const withBridge = (bridge: unknown) => readSettings({ notify: "granted", bridge });
+
+describe("the bridge's version", () => {
+  it("asks for a newer app only when its bridge is older than the page needs", () => {
+    expect(withBridge(3)?.bridge).toBe(3);
+    // A shell that doesn't say is the first bridge; a bad value too.
+    expect(withBridge(undefined)?.bridge).toBe(1);
+    expect(withBridge("2")?.bridge).toBe(1);
+    expect(withBridge(1.5)?.bridge).toBe(1);
+    expect(shellTooOld(withBridge(SHELL_BRIDGE_MIN))).toBe(false);
+    expect(shellTooOld(withBridge(1), 2)).toBe(true);
+    expect(shellTooOld(withBridge(2), 2)).toBe(false);
+    // No answer (a browser, a busy shell): nothing to say.
+    expect(shellTooOld(null, 2)).toBe(false);
   });
 });

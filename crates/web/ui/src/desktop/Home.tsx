@@ -118,6 +118,33 @@ function keyLines(km: Keymap): { keys: string; does: string }[] {
     .map(([keys, does]) => ({ keys, does }));
 }
 
+/**
+ * A newer rlord is out (the daemon's check, as the terminal's bars say
+ * it), and in the Mac app, a shell older than this page needs. The app
+ * updates with rlord when `rlord app install` put it there, or with
+ * Homebrew's cask.
+ */
+function Updates({ nav }: { nav: Nav }) {
+  const u = nav.update.value;
+  const old = nav.alerts.appTooOld.value;
+  if (!u && !old) return null;
+  return (
+    <section class="updates">
+      {u && (
+        <p>
+          rlord {u.version} is out: <code>{u.command}</code>
+        </p>
+      )}
+      {old && (
+        <p>
+          This app is older than this page needs: update it with <code>rlord app install</code> (or{" "}
+          <code>brew upgrade --cask rlord-app</code>), then open it again.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function Home({ store, nav }: { store: Store; nav: Nav }) {
   const snap = store.snapshot.value;
   const km = nav.keys.value;
@@ -131,6 +158,7 @@ export function Home({ store, nav }: { store: Store; nav: Nav }) {
       {needs.length + turn.length === 0 && <p class="dim">Nothing is waiting on you.</p>}
       <Waiting title="Needs you" rows={needs} store={store} />
       <Waiting title="Your turn" rows={turn} store={store} />
+      <Updates nav={nav} />
       <Calls nav={nav} />
       {km && (
         <section>

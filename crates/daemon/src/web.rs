@@ -349,6 +349,11 @@ pub const OPS: &[Op] = &[
     op("pane.take", "", &["target", "cols", "rows"]).idempotent(),
     // Whether a paired device may type into panes (false: view-only).
     local("device.input", "", &["device", "input"]),
+    // A newer rlord release, as the bars show it (`update_check::notice`):
+    // `{version, command}`, or null. The local page names the command
+    // (docs/working/mac-app.md, "Updates"); a device learns its host's
+    // version from the hello instead.
+    local("update.notice", "", &[]).idempotent(),
 ];
 
 /// Ops that don't count as the user doing something on the page (look-ups
@@ -371,6 +376,7 @@ const PASSIVE: &[&str] = &[
     "pane.open",
     "device.list",
     "device.leave",
+    "update.notice",
 ];
 
 /// Method families no op may name, whatever `OPS` says: a second check.
@@ -530,6 +536,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "page.pending" => Ok(pending(d)),
         "view.default" => crate::ui::default_view(d),
         "term.theme" => Ok(term_theme(&d.config().theme)),
+        "update.notice" => Ok(notice_json(crate::update_check::notice(d))),
         "form.setup" => Ok(json!({
             "status": crate::setup::status(d)?,
             "suggest": crate::setup::suggest(d, &json!({}))?,
@@ -541,6 +548,14 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
             s
         }),
         _ => d.rpc(found.method, args),
+    }
+}
+
+/// Op `update.notice`: the bars' notice of a newer release, or null.
+fn notice_json(n: Option<crate::update_check::Notice>) -> Value {
+    match n {
+        Some(n) => json!({"version": n.version, "command": n.command}),
+        None => Value::Null,
     }
 }
 
@@ -1741,6 +1756,18 @@ fn test_paths(cmd: &mut std::process::Command) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_update_notice_names_the_version_and_the_command() {
+        assert_eq!(super::notice_json(None), serde_json::Value::Null);
+        assert_eq!(
+            super::notice_json(Some(crate::update_check::Notice {
+                version: "9.9.9".into(),
+                command: "rlord update",
+            })),
+            serde_json::json!({"version": "9.9.9", "command": "rlord update"})
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -1783,6 +1810,7 @@ mod tests {
                 "session.messages",
                 "pane.open",
                 "pane.take",
+                "update.notice",
             ]
         );
         for o in [

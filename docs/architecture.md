@@ -1355,7 +1355,8 @@ file is exempt, by name and with its reason: `core/src/agents/opencode_service.r
 the OpenCode adapter's HTTP client for OpenCode's own background server
 on a local address. tokio's `net` feature compiles its TCP types (it has
 no Unix-sockets-only feature); they stay unused. Downloads (`rlord
-update`, `rlord web install`) run `curl` or `gh` from a compiled-in script.
+update`, `rlord web install`, `rlord app install`) run `curl` or `gh` from
+a compiled-in script.
 
 **Install and verification.** Each release has a plugin tarball per target
 (`rlord-web-v<ver>-<target>.tar.gz`: the binary, both licenses and the
@@ -3096,7 +3097,7 @@ copy was installed (`releases::Install::own`) is worked out once, at
 daemon start, before an update can replace its binary.
 
 A new answer pushes `{"notify":"update"}` and wakes the bar thread. The
-notice is shown in two places:
+notice is shown in three places:
 
 - **Every tmux bar.** Two global options, `@rlord-update` (the version,
   set only while it is newer than the daemon's own) and
@@ -3128,6 +3129,11 @@ notice is shown in two places:
   (`releases::Install`). Short of room it drops the command, then
   "available"; the big name gives way to the spaced one so `↑ X.Y.Z`
   always fits.
+- **The desktop page's home screen.** The local page asks the op
+  `update.notice` (local only: `update_check::notice`'s version and
+  command, or null) on every hello and shows "rlord X.Y.Z is out:
+  `<command>`". A paired device never asks: it learns its host's version
+  from the hello.
 
 ### Setup: the code folder
 

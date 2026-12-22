@@ -92,9 +92,15 @@ enum NotifyState: String, Equatable {
     }
 }
 
+/// The bridge's version, in the `settings` answer. The local page comes
+/// from the plugin and updates with rlord; the app updates apart from it.
+/// Raise this when the bridge gains a message, so a page that relies on
+/// it (its `SHELL_BRIDGE_MIN`, `desktop/shell.ts`) can ask for a newer app.
+let bridgeVersion = 1
+
 /// The answer to `settings` and `notify.ask`.
 func settingsAnswer(_ state: NotifyState) -> [String: Any] {
-    ["platform": "macos", "keys": "all", "notify": state.rawValue]
+    ["platform": "macos", "keys": "all", "notify": state.rawValue, "bridge": bridgeVersion]
 }
 
 /// What the Dock counts: every server's.

@@ -11,7 +11,9 @@
 //   runs `rlord web url` again, which starts the plugin if needed, and
 //   loads the page anew.
 // - `settings` (answered): the platform, that every key reaches the page,
-//   and the OS's notification permission. `notify.ask` asks the OS for it
+//   the OS's notification permission, and the bridge's version (`bridge`:
+//   the app updates apart from the plugin that serves this page, so the
+//   page says "update the app" when it needs a newer shell than it has). `notify.ask` asks the OS for it
 //   (on the user's click) and answers the same.
 // - `badge`: the Dock icon's count, mirroring the title's.
 // - `notify`: a native notification in place of the web one (a web view
@@ -41,6 +43,20 @@ export interface ShellSettings {
   /** Every key but the app menu's reaches the page. */
   keys: "all";
   notify: Permission;
+  /** The bridge's version (1 when the shell doesn't say: the first one). */
+  bridge: number;
+}
+
+/**
+ * The oldest bridge this page works with: raise it when the page starts
+ * relying on a message an older shell lacks (and the Swift side's
+ * `bridgeVersion` with it).
+ */
+export const SHELL_BRIDGE_MIN = 1;
+
+/** The shell is older than this page needs: the page asks for the app to be updated. */
+export function shellTooOld(s: ShellSettings | null, min = SHELL_BRIDGE_MIN): boolean {
+  return s !== null && s.bridge < min;
 }
 
 export interface Shell {
@@ -90,6 +106,7 @@ export function readSettings(x: unknown): ShellSettings | null {
     platform: typeof o.platform === "string" ? o.platform : "",
     keys: "all",
     notify,
+    bridge: typeof o.bridge === "number" && Number.isInteger(o.bridge) ? o.bridge : 1,
   };
 }
 

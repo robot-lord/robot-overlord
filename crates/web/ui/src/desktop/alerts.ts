@@ -23,7 +23,7 @@ import {
   pageTitle,
   type Waiter,
 } from "./calls";
-import { Badge, noticeFor, onShellEvent, readSettings, type Shell } from "./shell";
+import { Badge, noticeFor, onShellEvent, readSettings, type Shell, shellTooOld } from "./shell";
 
 /** Keyboard Lock (Chromium's `navigator.keyboard`), where the browser has it. */
 interface KeyboardLock {
@@ -58,6 +58,8 @@ export class Alerts {
   readonly app = signal(false);
   /** In the Mac app: every key but its menu's already reaches the page. */
   readonly inApp: boolean;
+  /** In the Mac app: its shell is older than this page needs (`shellTooOld`). */
+  readonly appTooOld = signal(false);
   /** The browser has Keyboard Lock (Chromium), and the page needs it (not in the Mac app). */
   readonly lockable: boolean;
   /** Every live session's names, by id (the title's open session, past the list's filter). */
@@ -174,6 +176,7 @@ export class Alerts {
       // An older or busy shell: as it was.
     }
     if (got) this.permission.value = got.notify;
+    this.appTooOld.value = shellTooOld(got);
     return got?.notify ?? null;
   }
 

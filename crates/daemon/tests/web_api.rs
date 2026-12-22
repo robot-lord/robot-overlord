@@ -1327,6 +1327,7 @@ fn a_device_reaches_only_the_remote_ops() {
             "device.reject",
             "device.revoke",
             "device.input",
+            "update.notice",
         ]
     );
     for o in &local {
@@ -2654,6 +2655,18 @@ fn the_desktop_pages_ops_from_a_device() {
     );
     assert_ne!(got["error"]["code"], plugin::RPC_ERR_NOT_ALLOWED, "{got}");
     method_error(&got);
+}
+
+/// The local page's update notice: null until the daemon's check has
+/// found a newer release (none in a test); a device never asks.
+#[test]
+fn the_update_notice_is_local() {
+    let r = start();
+    let got = op(&r.sock, "update.notice", json!({}));
+    assert!(got["error"].is_null(), "{got}");
+    assert_eq!(got["result"], Value::Null);
+    let m = not_allowed(&op_remote(&r.sock, PHONE, "update.notice", json!({})));
+    assert!(m.contains("remote device"), "{m}");
 }
 
 /// Whether a device may type is the user's: a local page's `device.input`
