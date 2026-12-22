@@ -1,5 +1,5 @@
 // The list (`#/`): the overlord on top (with a box to tell it something,
-// on the local page), then the sessions. Sessions and Groups tabs, a filter, the sort, and
+// on a desktop page; disabled on a view-only device), then the sessions. Sessions and Groups tabs, a filter, the sort, and
 // live/archived. The daemon sorts and groups; this draws.
 
 import { useSignal, useSignalEffect } from "@preact/signals";
@@ -10,12 +10,13 @@ import { now, ago, lastUpdate } from "../components/time";
 import { Icon, ICON } from "../components/icons";
 import { Modal } from "../components/Modal";
 import { Status } from "../components/Status";
+import { ViewOnly } from "../components/ViewOnly";
 import { usageFigure } from "../components/usage";
 import type { Overlord, Row, Snapshot, Sort } from "../proto";
 import { href, type Route } from "../route";
 import { DEFAULT_VIEW, SORTS, type Store, type View } from "../store";
-import type { Caps } from "../transport";
-import type { FormKind } from "../ui";
+import { type Caps, LOCAL_CAPS } from "../transport";
+import { type FormKind, hasForm, mayOpen, NOT_HERE, VIEW_ONLY } from "../ui";
 
 /** "Claude Code" for "claude", from the overlord's roster. */
 function agentLabels(s: Snapshot | null): Map<string, string> {
@@ -65,10 +66,12 @@ export function List({
             type="button"
             class={oneNew ? "tinted" : undefined}
             title={oneNew ? undefined : "describe it; the overlord sets it up (n)"}
+            disabled={!store.input.value}
             onClick={() => open(store, "describe")}
           >
             + New session
           </button>
+          {!store.input.value && <ViewOnly />}
         </div>
       )}
       <Controls store={store} view={view} compact={compact} usageSwitch={usageSwitch} />
@@ -93,9 +96,22 @@ export function List({
   );
 }
 
-/** Open a form of the user's own (not over one they are typing in). */
-export function open(store: Store, kind: FormKind): void {
+/**
+ * Open a form of the user's own (not over one they are typing in). A
+ * view-only device's key or command for a form it can't send says so,
+ * and so does a form this connection doesn't have (`caps`): it would
+ * open undrawn and take every key.
+ */
+export function open(store: Store, kind: FormKind, caps: Caps = LOCAL_CAPS): void {
   if (store.form.value?.touched) return;
+  if (!hasForm(kind, caps)) {
+    store.toast.value = NOT_HERE;
+    return;
+  }
+  if (!mayOpen(kind, store.input.value)) {
+    store.toast.value = VIEW_ONLY;
+    return;
+  }
   store.form.value = { kind, cmd: null, touched: false };
 }
 

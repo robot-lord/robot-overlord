@@ -137,7 +137,7 @@ Then:
 |---|---|
 | **Option-O** (Alt-O) | open the overlord, and say what you want |
 | `n` | start a new session: describe it, the overlord sets it up |
-| `enter` | attach to the selected session |
+| `enter` | attach to the selected session (on the overlord's row: its overlay) |
 | **Option-D** (Alt-D) | back to the list, from anywhere |
 | `?` | every key; `:` for commands |
 
@@ -213,8 +213,10 @@ rlord update
 ```
 
 Homebrew updates the usual way; for a `.deb` or `.rpm`, install the newer
-release's package. The list's header says when a new release is out
-(checked once a day; `[update] check = false` turns it off).
+release's package. Every session's status bar and the list's header say
+when a new release is out (checked every four hours; `rlord update
+--check` checks now and says why a check failed; `[update] check = false`
+turns it off).
 
 ## Status
 

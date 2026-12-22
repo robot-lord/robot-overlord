@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { UiCmd } from "../src/proto";
 import { LOCAL_CAPS } from "../src/transport";
-import { decide, formKey, INPUT_EVERY_MS, type OpenForm, Reporter } from "../src/ui";
+import { controlView, controlWords } from "../src/control";
+import {
+  decide,
+  type FormKind,
+  formKey,
+  INPUT_EVERY_MS,
+  mayOpen,
+  type OpenForm,
+  Reporter,
+  VIEW_ONLY,
+} from "../src/ui";
 import cmds from "./fixtures/ui_cmds.json";
 
 const fx = cmds as unknown as Record<string, UiCmd>;
@@ -116,5 +126,26 @@ describe("a form's key", () => {
     // The same kind from a new command (the overlord opening it again): a new form.
     const again: OpenForm = { kind: "keys", cmd: { ...parked }, touched: false };
     expect(formKey(again)).not.toBe(formKey(opened));
+  });
+});
+
+describe("a view-only device", () => {
+  it("can't open the forms that send the overlord text; the rest open", () => {
+    const all: FormKind[] = ["describe", "fork", "setup", "keys", "devices"];
+    expect(all.filter((k) => !mayOpen(k, false))).toEqual(["describe", "setup"]);
+    expect(all.every((k) => mayOpen(k, true))).toBe(true);
+  });
+
+  it("is told so in the pane's words", () => {
+    const v = controlView({
+      control: null,
+      me: null,
+      opened: null,
+      input: false,
+      window: null,
+      took: null,
+    });
+    if (v.kind !== "viewer") throw new Error("a view-only device views");
+    expect(controlWords(v)).toBe(VIEW_ONLY);
   });
 });

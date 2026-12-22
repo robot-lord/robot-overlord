@@ -112,7 +112,7 @@ async fn world_inner(n: usize, panes: bool, f: impl FnOnce(&mut rlord_relay::Con
     let name = env!("CARGO_CRATE_NAME");
     env_once(name, &format!("rlord-test-{name}"));
     if panes {
-        let _ = rlord_core::tmux::command().arg("kill-server").output();
+        kill_tmux_server();
         rlord_core::tmux::new_session(PANE_TMUX, "/tmp", PANE_AGENT).unwrap();
     }
     let rig = tokio::task::spawn_blocking(move || {
@@ -197,7 +197,12 @@ pub async fn pair(name: &str) -> (Phone, tempfile::TempDir) {
 }
 
 pub async fn pair_tuned(name: &str, tuning: Tuning) -> (Phone, tempfile::TempDir) {
-    let p = rpc("relay.pair", json!({})).await.unwrap();
+    pair_with(name, tuning, json!({})).await
+}
+
+/// `pair`, with `relay.pair`'s `params` (a `lifetime`).
+pub async fn pair_with(name: &str, tuning: Tuning, params: Value) -> (Phone, tempfile::TempDir) {
+    let p = rpc("relay.pair", params).await.unwrap();
     let qr = p["qr"].as_str().unwrap().to_string();
     status_until("connected for the pairing", |s| s["connected"] == true).await;
     let dir = tempfile::tempdir().unwrap();
@@ -207,7 +212,7 @@ pub async fn pair_tuned(name: &str, tuning: Tuning) -> (Phone, tempfile::TempDir
     let s = status_until("pending", |s| s["pending"].is_object()).await;
     assert_eq!(s["pending"]["name"], name);
     assert_eq!(s["pending"]["code"], code.as_str());
-    rpc("relay.confirm", json!({})).await.unwrap();
+    rpc("relay.confirm", json!({"code": code})).await.unwrap();
     phone.pairing_outcome(WAIT).await.unwrap();
     phone.conn("live", WAIT).await.unwrap();
     (phone, dir)

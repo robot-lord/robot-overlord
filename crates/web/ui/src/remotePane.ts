@@ -5,7 +5,9 @@
 //
 // - `pane.open {stream, target, cols, rows}` is an ordinary request; its
 //   answer comes before the stream's first byte, so the screen is reset
-//   there (tmux draws the whole screen for a new view client).
+//   there (tmux draws the whole screen for a new view client). The Mac
+//   app's page asks for `history` lines too: the answer carries the pane's
+//   history, written into the fresh screen ahead of the live one.
 // - Bytes come as `{"event":"pane","stream","type":"data","b"}` (one per
 //   host frame), base64. The page acknowledges what xterm.js has parsed
 //   (its write callback), cumulative bytes and frames, every 16 KiB or
@@ -16,7 +18,7 @@
 // - Reconnecting is reopening: a new session's `hello` opens the pane
 //   anew, never resumes it.
 
-import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen } from "./paneLink";
+import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen, TypeAhead } from "./paneLink";
 import type { PageOp, PaneCloseReason, PaneEvent, PaneMessage, PaneOpened } from "./proto";
 import { ApiError } from "./transport";
 
@@ -117,6 +119,7 @@ function afterClose(reason: PaneCloseReason): "wait" | "retry" | "ended" | "gone
 /** One pane over the bridge. */
 export class RemotePaneLink implements PaneLink {
   private current: PaneState = { kind: "connecting" };
+  private readonly ahead = new TypeAhead();
   private stopped = false;
   /** The stream being opened or open, and whether its open was answered. */
   private stream: number | null = null;
@@ -137,17 +140,21 @@ export class RemotePaneLink implements PaneLink {
   private readonly target: string;
   private readonly screen: Screen;
   private readonly onState: (s: PaneState) => void;
+  private readonly history: number;
 
   constructor(opts: {
     bridge: PaneBridge;
     target: string;
     screen: Screen;
     onState: (s: PaneState) => void;
+    /** Ask for this many lines of the pane's history (the Mac app's desktop page). */
+    history?: number;
   }) {
     this.bridge = opts.bridge;
     this.target = opts.target;
     this.screen = opts.screen;
     this.onState = opts.onState;
+    this.history = opts.history ?? 0;
     // A new session: whatever was open lived in the old one. Open anew.
     this.unHello = this.bridge.onHello(() => {
       this.stream = null;
@@ -191,15 +198,18 @@ export class RemotePaneLink implements PaneLink {
         target: this.target,
         cols: this.screen.cols,
         rows: this.screen.rows,
+        ...(this.history > 0 ? { history: this.history } : {}),
       })
       .then((ok) => this.answered(gen, stream, ok))
       .catch((e: unknown) => this.refused(gen, stream, e));
   }
 
+  /** Bytes typed into the terminal (before the first open: kept for it). */
   input(data: string | Uint8Array<ArrayBuffer>): void {
-    if (this.current.kind !== "open" || this.stream === null) return;
     const bytes = typeof data === "string" ? enc.encode(data) : data;
     if (bytes.length === 0) return;
+    if (this.current.kind === "connecting" && this.ahead.hold(bytes)) return;
+    if (this.current.kind !== "open" || this.stream === null) return;
     this.bridge.sendPane({ pane: "input", stream: this.stream, b: toBase64(bytes) });
   }
 
@@ -239,8 +249,12 @@ export class RemotePaneLink implements PaneLink {
     this.parsedBytes = 0;
     this.parsedFrames = 0;
     this.ackedBytes = 0;
-    // A fresh screen for each open: tmux draws it whole.
+    // A fresh screen for each open: tmux draws it whole, below the
+    // history when there is one.
     this.screen.reset();
+    if (this.history > 0 && typeof ok.history === "string" && ok.history) {
+      this.screen.history?.(ok.history);
+    }
     this.set({
       kind: "open",
       id: ok.id ?? null,
@@ -297,7 +311,7 @@ export class RemotePaneLink implements PaneLink {
         this.later("it ended");
         return;
       case "gone":
-        this.set({ kind: "not_found", message: ev.message || "this phone was revoked" });
+        this.set({ kind: "not_found", message: ev.message || "this device was revoked" });
         return;
       case "retry":
         if (ev.reason === "closed") return;
@@ -365,6 +379,8 @@ export class RemotePaneLink implements PaneLink {
 
   private set(s: PaneState): void {
     this.current = s;
+    const ahead = s.kind === "connecting" ? [] : this.ahead.take();
     this.onState(s);
+    if (s.kind === "open") for (const b of ahead) this.input(b);
   }
 }

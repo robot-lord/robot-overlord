@@ -25,10 +25,13 @@ use crate::web;
 
 const CONFIG: &str = "playwright.config.ts";
 
-const USAGE: &str = "usage: cargo xtask web e2e [--shots DIR] [--grep PATTERN] [--headed]
+const USAGE: &str =
+    "usage: cargo xtask web e2e [--shots DIR] [--grep PATTERN] [--repeat-each N] [--headed]
 
   the desktop page in headless Chromium (Playwright) against a demo rlord with stand-in
-  agents; screenshots into --shots (default target/web-e2e/shots).
+  agents; screenshots into --shots (default target/web-e2e/shots). --repeat-each runs
+  each test N times against the one demo (flake hunting, with RLORD_E2E_THROTTLE=4 for
+  a slower page CPU; a spec that leaves the demo changed fails its repeats).
   RLORD_WEB_E2E_KEEP=1 leaves the demo running afterwards.";
 
 /// The task's options.
@@ -36,6 +39,7 @@ const USAGE: &str = "usage: cargo xtask web e2e [--shots DIR] [--grep PATTERN] [
 struct Opts {
     shots: Option<PathBuf>,
     grep: Option<String>,
+    repeat_each: Option<u32>,
     headed: bool,
 }
 
@@ -46,6 +50,10 @@ fn parse(args: &[String]) -> Result<Opts> {
         match a.as_str() {
             "--shots" => o.shots = Some(it.next().context("--shots needs a folder")?.into()),
             "--grep" => o.grep = Some(it.next().context("--grep needs a pattern")?.clone()),
+            "--repeat-each" => {
+                let n = it.next().context("--repeat-each needs a count")?;
+                o.repeat_each = Some(n.parse().context("--repeat-each needs a count")?);
+            }
             "--headed" => o.headed = true,
             _ => return cmd::usage(USAGE),
         }
@@ -67,6 +75,9 @@ pub fn main(root: &Path, ui: &Path, args: &[String], invoked_from: &Path) -> Res
     let mut c = playwright(ui, &demo, &shots)?;
     if let Some(g) = &opts.grep {
         c.args(["--grep", g]);
+    }
+    if let Some(n) = opts.repeat_each {
+        c.args(["--repeat-each", &n.to_string()]);
     }
     if opts.headed {
         c.arg("--headed");
@@ -123,7 +134,7 @@ fn playwright(ui: &Path, demo: &Demo, shots: &Path) -> Result<Command> {
 
 /// Playwright's Chromium, if it isn't cached yet (`--with-deps` on CI,
 /// whose runner may lack the libraries; it uses sudo there).
-fn install_browser(ui: &Path) -> Result<()> {
+pub(crate) fn install_browser(ui: &Path) -> Result<()> {
     let mut c = web::tool(ui, "playwright")?;
     c.arg("install");
     if std::env::var_os("CI").is_some() {
@@ -173,6 +184,11 @@ mod tests {
         assert_eq!(o.shots, Some(PathBuf::from("x")));
         assert_eq!(o.grep.as_deref(), Some("keys"));
         assert!(o.headed);
+        assert_eq!(
+            parse(&a(&["--repeat-each", "5"])).unwrap().repeat_each,
+            Some(5)
+        );
+        assert!(parse(&a(&["--repeat-each", "x"])).is_err());
         assert!(parse(&a(&["--nope"])).is_err());
         assert!(parse(&a(&["--shots"])).is_err());
     }

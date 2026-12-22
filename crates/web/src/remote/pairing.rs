@@ -33,6 +33,9 @@ pub(crate) struct Pairing {
     /// The pairing link now (one at a time).
     pub link: Option<u32>,
     pub pending: Option<Pending>,
+    /// How long the device it pairs stays paired, in seconds (the user's
+    /// choice); None: never expires.
+    pub lifetime: Option<u64>,
 }
 
 /// A device waiting for the user.
@@ -47,8 +50,10 @@ pub(crate) struct Pending {
 }
 
 impl Actor {
-    /// `relay.pair`: a new pairing (replacing any open one).
-    pub(crate) fn pair(&mut self) -> Result<Value, String> {
+    /// `relay.pair`: a new pairing (replacing any open one). The device
+    /// it pairs stays paired for `lifetime` seconds from the user's
+    /// confirmation (None: never expires).
+    pub(crate) fn pair(&mut self, lifetime: Option<u64>) -> Result<Value, String> {
         if !self.cfg.enabled {
             return Err("remote access is off: run `rlord relay setup <relay address>`".into());
         }
@@ -63,14 +68,21 @@ impl Actor {
             attempts: 0,
             link: None,
             pending: None,
+            lifetime,
         });
-        self.audit.log("", "pairing opened");
+        self.audit.log(
+            "",
+            &match lifetime {
+                Some(s) => format!("pairing opened (the device expires {s} s after it is paired)"),
+                None => "pairing opened".into(),
+            },
+        );
         // Connected already: open the rendezvous now; else the connection
         // this pairing wants opens it (`pairing_connected`).
         if self.connected_now() {
             self.open_rendezvous();
         }
-        Ok(json!({"qr": encoded, "expires": expires}))
+        Ok(json!({"qr": encoded, "expires": expires, "lifetime": lifetime}))
     }
 
     fn open_rendezvous(&mut self) {
@@ -90,14 +102,31 @@ impl Actor {
         self.open_rendezvous();
     }
 
-    /// The relay connection went: a pairing link with it.
+    /// The relay connection went: a pairing link with it. A device that
+    /// waited for the user's answer left, so the pairing closes, as when
+    /// its link alone ends (`pair_unlinked`): which of the two the plugin
+    /// hears first on a relay restart is a race, and either way no other
+    /// device may take the waiting one's place. A link still in its
+    /// handshake counts as a failed attempt (as one that ends unproved
+    /// does), and the rendezvous reopens on the next connection.
     pub(crate) fn pairing_link_gone(&mut self) {
-        let failed = self.pairing.as_ref().and_then(|p| p.link).is_some();
-        if let Some(p) = &mut self.pairing {
-            p.link = None;
-            if failed {
-                p.pending = None;
-            }
+        let Some(p) = &mut self.pairing else {
+            return;
+        };
+        if p.link.take().is_none() {
+            return;
+        }
+        if p.pending.take().is_some() {
+            self.audit.log(
+                "",
+                "pairing: the device left before an answer (the relay connection dropped)",
+            );
+            self.cancel_pairing("the device left");
+            return;
+        }
+        p.attempts += 1;
+        if p.attempts >= MAX_ATTEMPTS {
+            self.cancel_pairing("three failed attempts");
         }
     }
 
@@ -161,7 +190,7 @@ impl Actor {
                 if Kind::of_message(payload).ok() != Some(Kind::Pair) {
                     return self.drop_link(id, "expected a pairing");
                 }
-                match Responder::pair(&keys.host, &p.qr, &keys.relay_id(), payload, None).and_then(
+                match Responder::pair(&keys.host, &p.qr, &keys.relay_id(), payload).and_then(
                     |(est, msg2)| {
                         let code = est.short_code();
                         let device_static = est.remote_static;
@@ -274,21 +303,42 @@ impl Actor {
         }
     }
 
-    /// `relay.confirm`: store the waiting device and tell it.
-    pub(crate) fn confirm(&mut self) -> Result<Value, String> {
-        let Some(w) = self.pairing.as_mut().and_then(|p| p.pending.take()) else {
+    /// `relay.confirm {code}`: store the waiting device and tell it.
+    /// `code` is the one the user checked against the device in hand: the
+    /// device waiting now must show it. Another may have taken the first
+    /// one's place since it was shown (the relay connection dropped, and
+    /// a new device reached the reopened rendezvous), and confirming
+    /// "whoever waits" would pair a device the user never saw.
+    pub(crate) fn confirm(&mut self, code: &str) -> Result<Value, String> {
+        let lifetime = self.pairing.as_ref().and_then(|p| p.lifetime);
+        let Some(p) = self.pairing.as_mut() else {
+            return Err("no device is waiting for confirmation".into());
+        };
+        let Some(waiting) = p.pending.as_ref() else {
+            return Err("no device is waiting for confirmation".into());
+        };
+        if format!("{:06}", waiting.code) != code {
+            return Err(format!(
+                "the device waiting now doesn't show code {code}: it isn't the one you checked. \
+                 Look at the waiting device's code again before you confirm it"
+            ));
+        }
+        let Some(w) = p.pending.take() else {
             return Err("no device is waiting for confirmation".into());
         };
         let id = device_id(&w.static_key);
+        let paired_at = now();
+        let expires_at = lifetime.map(|s| paired_at.saturating_add(s));
         let device = Device {
             id: id.clone(),
             name: w.name.clone(),
             static_key: B64(w.static_key.to_vec()),
             relay_fp: B64(w.relay_fp.to_vec()),
-            paired_at: now(),
+            paired_at,
             last_seen: None,
             // New devices may type (slice 5 answer 2).
             input: true,
+            expires_at,
         };
         if let Err(e) = self.devices.add(device) {
             // Not stored: the device still waits, so confirming can be
@@ -317,7 +367,7 @@ impl Actor {
         self.links.remove(&w.link);
         let link = w.link;
         self.send_relay(|n| ToRelay::Drop { n, link });
-        Ok(json!({"device": {"id": id, "name": w.name}}))
+        Ok(json!({"device": {"id": id, "name": w.name, "expires_at": expires_at}}))
     }
 
     /// `relay.reject` (or the timeout): nothing stored; start again.

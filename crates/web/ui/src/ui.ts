@@ -13,6 +13,41 @@ import { type Caps, LOCAL_CAPS } from "./transport";
 /** The forms a page can have open (`page.report`'s `form`). */
 export type FormKind = "describe" | "fork" | "setup" | "keys" | "devices";
 
+/** What a view-only device shows by a control it can't use (and the pane's bar, `controlWords`). */
+export const VIEW_ONLY = "View only";
+
+/**
+ * Whether this screen may open a form of `kind`: the two whose requests
+ * are text for the overlord (a new session, the code folder) need a
+ * screen that may type (`store.input`; the host refuses a view-only
+ * device them too). The rest open anywhere.
+ */
+export function mayOpen(kind: FormKind, input: boolean): boolean {
+  return input || (kind !== "describe" && kind !== "setup");
+}
+
+/**
+ * Whether this connection has a form of `kind` at all: the code-folder,
+ * key and Devices screens only where `caps` says so (the Mac app's remote
+ * page has no Devices: pairing is the host's). The others everywhere.
+ */
+export function hasForm(kind: FormKind, caps: Caps): boolean {
+  switch (kind) {
+    case "setup":
+      return caps.setup;
+    case "keys":
+      return caps.keys;
+    case "devices":
+      return caps.devices;
+    case "describe":
+    case "fork":
+      return true;
+  }
+}
+
+/** What a screen says when asked for a form this connection doesn't have. */
+export const NOT_HERE = "Not on this page: use the computer rlord runs on.";
+
 /** The open form: its kind, the command that opened it, and whether the user typed into it. */
 export interface OpenForm {
   kind: FormKind;

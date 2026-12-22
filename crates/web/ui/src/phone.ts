@@ -49,7 +49,7 @@ export function pairStep(ev: PairingEvent): PairScreen {
     case "done":
       return { kind: "done" };
     case "rejected":
-      return { kind: "start", reason: ev.reason ?? "Your computer turned this phone down." };
+      return { kind: "start", reason: ev.reason ?? "Your computer turned this device down." };
     case "failed":
       return { kind: "start", reason: ev.reason ?? "Pairing failed." };
   }
@@ -103,13 +103,15 @@ export function connWords(c: ConnEvent | null): string {
       case "wrong_relay":
         return `the relay isn't the one ${host} uses: pair again`;
       case "revoked":
-        return `${host} no longer knows this phone`;
+        return c.expired
+          ? `this device's pairing with ${host} expired`
+          : `${host} no longer knows this device`;
       case "update_app":
         return `update this app to talk to ${host}`;
       case "update_host":
         return `update rlord on ${host}`;
       case "suspended":
-        return "the relay suspended this phone";
+        return "the relay suspended this device";
     }
   })();
   return c.detail ? `${base} (${c.detail})` : base;
@@ -169,23 +171,8 @@ export function keyboardUp(inner: number, visible: number): boolean {
   return inner - visible > 120;
 }
 
-/** A request waiting in the outbox, as the list's line says it. */
-export function waitingWords(i: OutboxItem): string {
-  const what = i.op === "overlord.new_session" ? "New session" : i.op;
-  const text = i.text ? `: ${i.text}` : "";
-  switch (i.state) {
-    case "waiting":
-      return `${what}${text} · waiting to be sent`;
-    case "sent":
-      return `${what}${text} · sent, waiting for your computer`;
-    case "running":
-      return `${what}${text} · your computer has it`;
-    case "interrupted":
-      return `${what}${text} · may not have reached your computer`;
-    case "failed":
-      return `${what}${text} · ${i.error?.message ?? "failed"}`;
-  }
-}
+// (The outbox's line words live with the outbox, for the desktop page too.)
+export { waitingWords } from "./outbox";
 
 /** The speech model's state, as the input dock shows it. */
 export interface VoiceStatus {
@@ -271,9 +258,12 @@ export class Phone {
         const was = this.conn.peek();
         this.conn.value = ev;
         if (ev.state === "revoked") {
+          const host = hostName(ev.host ? ev : was);
           this.pairing.value = {
             kind: "start",
-            reason: `This phone is no longer paired with ${hostName(ev.host ? ev : was)}. Pair it again to use it.`,
+            reason: ev.expired
+              ? `This device's pairing with ${host} expired. Pair it again to use it.`
+              : `This device is no longer paired with ${host}. Pair it again to use it.`,
           };
         } else if (ev.state === "unpaired" && this.pairing.peek().kind === "done") {
           this.pairing.value = { kind: "start", reason: null };

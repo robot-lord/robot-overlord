@@ -6,12 +6,14 @@
 // lineage, sub-agents) and keeps the event log; the panel edits the name,
 // the description, the notes and the tags in place, each straight to its
 // op as the TUI's keys do. An edit that someone else (likely the overlord)
-// changed meanwhile asks before writing over it.
+// changed meanwhile asks before writing over it. A view-only device sees
+// the fields greyed out, with "View only" under the name.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ago, now } from "../components/time";
 import { Icon, ICON } from "../components/icons";
 import { Status } from "../components/Status";
+import { ViewOnly } from "../components/ViewOnly";
 import { compact } from "../components/usage";
 import type { SessionBase, SessionDetails } from "../proto";
 import type { Store } from "../store";
@@ -121,8 +123,9 @@ function Card({
 }) {
   const t = now.value;
   const archived = Boolean(s.archived_at);
-  const editing = (f: Field) => (at.edit === f ? at.n : null);
-  const done = () => nav.editDone();
+  const viewOnly = !store.input.value;
+  const editing = (f: Field) => (archived || viewOnly || at.edit !== f ? null : at.n);
+  const done = (n?: number) => nav.editDone(n);
   const when = (label: string, v: number | null) => (
     <span title={v ? new Date(v).toLocaleString() : undefined}>
       {label} {v ? ago(v, t) : "–"}
@@ -137,10 +140,12 @@ function Card({
         field="name"
         label="name"
         value={s.name}
-        edit={archived ? null : editing("name")}
+        edit={editing("name")}
+        locked={viewOnly}
         done={done}
         start={() => nav.openDetails(s, "name")}
       />
+      {viewOnly && <ViewOnly />}
       <div class="details-status">
         <Status s={s} full />
       </div>
@@ -151,7 +156,8 @@ function Card({
         label="description"
         value={s.description}
         empty={`no description: ${nav.keyOf("describe") ?? "D"} to add`}
-        edit={archived ? null : editing("description")}
+        edit={editing("description")}
+        locked={viewOnly}
         done={done}
         start={() => nav.openDetails(s, "description")}
       />
@@ -168,7 +174,8 @@ function Card({
             store={store}
             s={s}
             known={data?.tags ?? []}
-            edit={archived ? null : editing("tags")}
+            edit={editing("tags")}
+            locked={viewOnly}
             done={done}
           />
         </dd>
@@ -236,7 +243,8 @@ function Card({
         value={s.notes}
         empty={`no notes: ${nav.keyOf("notes") ?? "E"} to write some`}
         multiline
-        edit={archived ? null : editing("notes")}
+        edit={editing("notes")}
+        locked={viewOnly}
         done={done}
         start={() => nav.openDetails(s, "notes")}
       />
@@ -287,6 +295,7 @@ function Text({
   empty,
   multiline = false,
   edit,
+  locked,
   done,
   start,
 }: {
@@ -298,7 +307,10 @@ function Text({
   empty?: string;
   multiline?: boolean;
   edit: number | null;
-  done: () => void;
+  /** A view-only device: shown, greyed out. */
+  locked: boolean;
+  /** The edit opened by request `n` is over. */
+  done: (n: number) => void;
   start: () => void;
 }) {
   const [draft, setDraft] = useState(value);
@@ -330,14 +342,16 @@ function Text({
           class={`field-show${value ? "" : " faint"}`}
           title={`edit the ${label}`}
           onClick={start}
-          disabled={Boolean(s.archived_at)}
+          disabled={Boolean(s.archived_at) || locked}
         >
           {value || empty || `no ${label}`}
         </button>
       </div>
     );
   }
+  const n = edit;
   const save = async (force: boolean) => {
+    if (busy) return;
     const norm = (v: string) => (field === "notes" ? v.replace(/\s+$/, "") : v.trim());
     const text = norm(draft);
     if (field === "name" && !text) {
@@ -346,7 +360,7 @@ function Text({
     }
     const step = saveStep(norm(base.current), norm(value), text, force);
     if (step === "done") {
-      done();
+      done(n);
       return;
     }
     if (step !== "save") {
@@ -357,7 +371,8 @@ function Text({
     try {
       const { op, arg } = SAVE[field];
       await store.request(op, { ref: s.id, [arg]: text });
-      done();
+      // (Only this request's edit: one opened meanwhile stays open.)
+      done(n);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -376,7 +391,7 @@ function Text({
         setDiscard(true);
         return;
       }
-      done();
+      done(n);
       return;
     }
     const submit = multiline ? e.key === "Enter" && (e.metaKey || e.ctrlKey) : e.key === "Enter";
@@ -396,7 +411,7 @@ function Text({
           ref={box}
           rows={6}
           value={draft}
-          disabled={busy}
+          readOnly={busy}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setDiscard(false);
@@ -408,7 +423,7 @@ function Text({
           id={`edit-${field}`}
           ref={box}
           value={draft}
-          disabled={busy}
+          readOnly={busy}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setDiscard(false);
@@ -426,7 +441,7 @@ function Text({
             type="button"
             onClick={() => {
               setConflict(null);
-              done();
+              done(n);
             }}
           >
             Keep that
@@ -458,13 +473,17 @@ function Tags({
   s,
   known,
   edit,
+  locked,
   done,
 }: {
   store: Store;
   s: SessionBase;
   known: { tag: string; count: number }[];
   edit: number | null;
-  done: () => void;
+  /** A view-only device: shown, greyed out. */
+  locked: boolean;
+  /** The edit opened by request `n` (none: clicked into) is over. */
+  done: (n?: number) => void;
 }) {
   const [input, setInput] = useState("");
   const [sel, setSel] = useState(0);
@@ -530,7 +549,7 @@ function Tags({
           setInput("");
           setSel(0);
         } else {
-          done();
+          done(edit ?? undefined);
           box.current?.blur();
         }
         return;
@@ -540,7 +559,7 @@ function Tags({
         if (!typing) {
           if (e.key === "Enter") {
             e.preventDefault();
-            done();
+            done(edit ?? undefined);
           }
           return;
         }
@@ -581,6 +600,7 @@ function Tags({
                 class="chip-x"
                 aria-label={`remove #${t}`}
                 title={`remove #${t}`}
+                disabled={locked}
                 onClick={() => void change([], [t])}
               >
                 ×
@@ -596,6 +616,7 @@ function Tags({
             class="tag-input"
             aria-label="add a tag"
             placeholder="add a tag"
+            disabled={locked}
             value={input}
             onInput={(e) => {
               setInput(e.currentTarget.value.replace(/[\s,]/g, ""));

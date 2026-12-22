@@ -6,17 +6,19 @@
 // its pane and its size. The overlord key or the back key (the overlay's
 // two), the close button, or a click on the backdrop close it. The page
 // then holds two panes; each is its own pane socket and its own slot in
-// nav.ts, and Control treats them as the two panes they are.
+// nav.ts, and Control treats them as the two panes they are (on the
+// Mac app's remote page, two streams of the device's link).
 
 import { useRef } from "preact/hooks";
 import { useRunner } from "../components/Actions";
+import type { LinkFor } from "../paneLink";
 import type { Store } from "../store";
 import { OverlordPane } from "../views/panes";
 import { FindBar } from "./Find";
 import { OverlordLine } from "./Line";
 import type { Nav } from "./nav";
 
-export function OverlordModal({ store, nav, token }: { store: Store; nav: Nav; token: string }) {
+export function OverlordModal({ store, nav, links }: { store: Store; nav: Nav; links: LinkFor }) {
   const o = store.snapshot.value?.overlord ?? null;
   const r = useRunner(store);
   // A click on the backdrop closes it, but not the end of a drag that began
@@ -37,7 +39,7 @@ export function OverlordModal({ store, nav, token }: { store: Store; nav: Nav; t
         {o ? (
           <>
             <OverlordLine o={o} r={r} nav={nav} store={store} />
-            <OverlordPane store={store} o={o} token={token} nav={nav} slot="overlord" />
+            <OverlordPane store={store} o={o} links={links} nav={nav} slot="overlord" />
             {nav.find.value === "overlord" && <FindBar nav={nav} slot="overlord" />}
           </>
         ) : (

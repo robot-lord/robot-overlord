@@ -10,6 +10,8 @@ import { render } from "preact";
 import { FormHost } from "./components/FormHost";
 import { Icon, ICON } from "./components/icons";
 import { Toast } from "./components/Toast";
+import { ViewOnly } from "./components/ViewOnly";
+import { Waiting } from "./components/Waiting";
 import { tick } from "./components/time";
 import type { PhoneExtras } from "./components/Pane";
 import {
@@ -21,7 +23,6 @@ import {
   Phone,
   screen,
   viewportVars,
-  waitingWords,
 } from "./phone";
 import { wirePhone } from "./phoneApp";
 import { type BridgeHost, findBridge, type RemoteTransport } from "./remote";
@@ -154,24 +155,6 @@ function ListEmpty({ why }: { why: EmptyWhy }) {
   return <Empty robot title="Waiting for your computer" line={connWords(phone.conn.value)} />;
 }
 
-/** What waits in the outbox (a described new session): one line each, with Cancel. */
-function Waiting({ cancel }: { cancel: (id: string) => void }) {
-  const items = phone.outbox.value;
-  if (items.length === 0) return null;
-  return (
-    <ul class="waiting">
-      {items.map((i) => (
-        <li key={i.id} class={`waiting-line${i.state === "failed" ? " failed" : ""}`}>
-          <span class="waiting-text">{waitingWords(i)}</span>
-          <button type="button" class="dim" onClick={() => cancel(i.id)}>
-            {i.state === "failed" || i.state === "interrupted" ? "Dismiss" : "Cancel"}
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function App({ t }: { t: RemoteTransport }) {
   const send = (m: Parameters<RemoteTransport["send"]>[0]) => t.send(m);
   const extras: PhoneExtras = {
@@ -236,11 +219,13 @@ function App({ t }: { t: RemoteTransport }) {
           <span class="err">{store.error.value}</span>
         )}
         <OverlordLink />
+        {!store.input.value && <ViewOnly />}
         <button
           type="button"
           class="new-button"
           aria-label="New session"
           title="describe it; the overlord sets it up"
+          disabled={!store.input.value}
           onClick={() => openForm(store, "describe")}
         >
           <Icon d={ICON.plus} size={20} />
@@ -261,7 +246,7 @@ function App({ t }: { t: RemoteTransport }) {
             hideNew
             compact
             empty={(why) => <ListEmpty why={why} />}
-            waiting={<Waiting cancel={cancel} />}
+            waiting={<Waiting store={store} cancel={cancel} />}
           />
         </aside>
         <main class="main">

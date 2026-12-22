@@ -4,6 +4,7 @@
 // control.test.ts checks it from snapshots.
 
 import type { Control, Hello } from "./proto";
+import { VIEW_ONLY } from "./ui";
 
 /** This screen's name as a holder: `device:<id>` for a phone, `page:<id>` for a page. */
 export function surfaceOf(h: Pick<Hello, "page" | "device">): string {
@@ -87,7 +88,7 @@ export function takenAway(was: ControlView["kind"], now: ControlView, sameOpen: 
 
 /** The control bar's words for a viewer. */
 export function controlWords(v: Extract<ControlView, { kind: "viewer" }>): string {
-  if (!v.canTake && !v.name) return "View only";
+  if (!v.canTake && !v.name) return VIEW_ONLY;
   const who = v.name ? `Controlled by ${v.name}` : "Controlled by another screen";
   const line = v.away ? `${who} (away)` : who;
   return v.canTake ? line : `${line} · view only`;

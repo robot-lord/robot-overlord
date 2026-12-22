@@ -5,11 +5,15 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceList, PairOffer } from "../src/proto";
 import {
+  confirmArgs,
+  expiryText,
+  LIFETIMES,
   leftText,
   linkText,
   offerStands,
   qrPath,
   seenText,
+  failedText,
   spacedCode,
 } from "../src/views/Devices";
 import listFx from "./fixtures/device_list.json";
@@ -39,7 +43,13 @@ describe("the Devices view", () => {
     expect(listFits.devices[0]?.id).toBe("ab12cd34ef560789");
     expect(list.pending?.name).toBe("laptop");
     expect(spacedCode(list.pending?.code ?? "")).toBe("654 321");
+    // "Pair it" names the device shown, by its code.
+    expect(list.pending && confirmArgs(list.pending)).toEqual({ code: "654321" });
     expect(spacedCode("12345")).toBe("12345");
+    // Earlier tries on the code that failed: none in the fixture.
+    expect(failedText(list.pending?.failed)).toBeNull();
+    expect(failedText(1)).toBe("1 earlier try with this code failed.");
+    expect(failedText(3)).toBe("3 earlier tries with this code failed.");
     // No relay in the fixture's config: says how to set one up.
     expect(linkText(list)).toContain("rlord relay setup");
     const on = { ...list, relay: "https://relay.example.com", enabled: true };
@@ -59,6 +69,27 @@ describe("the Devices view", () => {
     if (!d) throw new Error("a device");
     expect(seenText(d, (d.last_seen ?? 0) * 1000 + 3 * 60_000)).toBe("seen 3m ago");
     expect(seenText({ ...d, last_seen: null }, 0)).toBe("never seen");
+  });
+
+  it("says when each device expires, and offers the lifetimes", () => {
+    const [phone, old] = list.devices;
+    if (!phone || !old) throw new Error("two devices");
+    const at = (phone.expires_at ?? 0) * 1000;
+    expect(expiryText(phone, at - 6 * 86_400_000)).toBe("expires in 6d");
+    expect(expiryText(phone, at - 3 * 3_600_000)).toBe("expires in 3h");
+    expect(expiryText(phone, at - 30_000)).toBe("expires in under a minute");
+    expect(expiryText(phone, at)).toBe("expired");
+    // The plugin's word wins, whatever this clock says.
+    expect(old.expired).toBe(true);
+    expect(expiryText(old, 0)).toBe("expired");
+    expect(expiryText({ ...phone, expires_at: null }, at)).toBe("never expires");
+    expect(LIFETIMES.map((l) => [l.label, l.secs])).toEqual([
+      ["Never", null],
+      ["7 days", 604_800],
+      ["1 month", 2_592_000],
+      ["1 year", 31_536_000],
+    ]);
+    expect(offer.lifetime).toBeNull();
   });
 
   it("draws the offer's code from its modules", () => {

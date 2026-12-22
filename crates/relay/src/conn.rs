@@ -75,6 +75,7 @@ pub async fn run(hub: Arc<Hub>, ws: WebSocket, ip: IpAddr, guard: ConnGuard) {
         sink,
         ends.rx,
         ends.pending,
+        ends.mailbox,
         hub.cfg.timeouts.ping,
         tally.clone(),
         out.clone(),
@@ -523,6 +524,7 @@ async fn write_loop(
     mut sink: SplitSink<WebSocket, Message>,
     mut rx: mpsc::UnboundedReceiver<Out>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
+    mailbox: Arc<std::sync::atomic::AtomicUsize>,
     ping: Duration,
     tally: Arc<OnceLock<Tally>>,
     out: Outbox,
@@ -549,7 +551,14 @@ async fn write_loop(
                     if sink.send(Message::Binary(b.into())).await.is_err() {
                         break;
                     }
-                    drop(permit);
+                    // Written: a live frame's permit is free again, a
+                    // mailbox frame's bytes no longer wait.
+                    match permit {
+                        Some(p) => drop(p),
+                        None => {
+                            mailbox.fetch_sub(n, Ordering::Relaxed);
+                        }
+                    }
                     if let Some(t) = tally.get() {
                         t.sent(n);
                     }

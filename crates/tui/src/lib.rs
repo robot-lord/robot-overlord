@@ -16,6 +16,7 @@ use ratatui::widgets::{Block, Borders, Cell, ListState, Paragraph, Row, Table, T
 use ratatui::{DefaultTerminal, Frame};
 
 mod autoresume;
+mod dividers;
 mod forkform;
 mod groups;
 mod importoffer;
@@ -23,6 +24,7 @@ mod keyscreen;
 mod launcher;
 mod mouse;
 mod newform;
+mod notice;
 mod overlay;
 mod overlord;
 mod record;
@@ -233,6 +235,13 @@ enum Mode {
     Menu(Box<mouse::Menu>),
     /// "Stop web-fix?", before a click does something hard to undo.
     Confirm(Box<mouse::Confirm>),
+    /// The error dialog: something the user asked for didn't happen
+    /// (`notice.rs`).
+    Notice(Box<notice::Notice>),
+    /// The error dialog's `Move…`: which folder to continue in.
+    MovePath(Box<notice::MovePath>),
+    /// The list dividers' settings (`-`, `dividers.rs`).
+    Dividers(Box<dividers::DividerDialog>),
 }
 
 struct App {
@@ -261,6 +270,14 @@ struct App {
     /// What the Usage column shows (and the usage sort sorts by).
     usage: UsageMetric,
     filter: String,
+    /// The view's own query under what the user searches: the default
+    /// view's, or the last one the overlord set (`apply_view`); empty once
+    /// the user clears the filter. Entering a session goes back to it
+    /// (`entered`).
+    base_filter: String,
+    /// The description being edited had line breaks: the one-row editor
+    /// shows them as spaces (this text). Saved only if edited.
+    describe_joined: Option<String>,
     mode: Mode,
     preview: Preview,
     preview_text: String,
@@ -350,6 +367,22 @@ struct App {
     fork_send: Option<forkform::ForkSend>,
     /// That form with its error, to reopen once nothing else is open.
     fork_retry: Option<Box<forkform::ForkForm>>,
+    /// Error dialogs waiting for the list (`notice.rs`), and how many of
+    /// this run of them were shown ("1 of 3").
+    notices: notice::Queue,
+    notices_shown: usize,
+    /// Recoveries on their way (`session.move {how}`), with their
+    /// sessions: each answer is handled.
+    recover_send: Vec<notice::RecoverSend>,
+    /// Errors sent to the overlord, with their notices (back if one fails).
+    report_send: Vec<notice::ReportSend>,
+    /// Folder notices' options on their way (`session.get {recovery}`).
+    options_send: Vec<notice::OptionsSend>,
+    /// Folder notices opened so far (each one's `loading` token).
+    notice_seq: u64,
+    /// Restart and attach these sessions (a recovery done) at the next
+    /// turn of the loop: the last one is attached.
+    attach_after: Vec<String>,
     /// An `n` form's request on its way to the overlord (a stopped one
     /// takes a while to start), and the form it came from
     /// (`poll_request`).
@@ -360,6 +393,13 @@ struct App {
     /// The overlay asked for (`show_overlord`, `land_in_overlord`): only
     /// its error is said.
     landing: Option<mpsc::Receiver<std::result::Result<Value, String>>>,
+    /// That overlay was asked for from the overlord's row
+    /// (`enter_overlord`): once it opens, the search goes as entering a
+    /// session clears it (`entered`, with this id).
+    landing_entered: Option<Option<String>>,
+    /// This list runs inside rlord's tmux, where the overlord's row opens
+    /// the overlay (a popup) rather than going full screen. (Tests set it.)
+    in_rlord_tmux: bool,
     /// Tests: the daemon calls made, and canned answers (no socket).
     #[cfg(test)]
     rpc: TestRpc,
@@ -389,7 +429,7 @@ struct App {
     preview_scroll: usize,
     preview_scroll_max: std::cell::Cell<usize>,
     preview_len: usize,
-    /// The newest rlord release the daemon's daily check found
+    /// The newest rlord release the daemon's check found
     /// (`update.status`), and when it was last asked: the header says
     /// when it's newer than this TUI.
     update_latest: Option<String>,
@@ -418,6 +458,8 @@ impl App {
             sort: SortMode::Activity,
             reverse: false,
             filter: String::new(),
+            base_filter: String::new(),
+            describe_joined: None,
             mode: Mode::Normal,
             preview: Preview::Pane,
             preview_text: String::new(),
@@ -443,6 +485,8 @@ impl App {
             request_send: None,
             request_retry: Default::default(),
             landing: None,
+            landing_entered: None,
+            in_rlord_tmux: !cfg!(test) && tmux::inside_rlord(),
             #[cfg(test)]
             rpc: TestRpc::default(),
             setup_put_off: false,
@@ -463,6 +507,13 @@ impl App {
             setup_retry: None,
             fork_send: None,
             fork_retry: None,
+            notices: Default::default(),
+            notices_shown: 0,
+            recover_send: Vec::new(),
+            report_send: Vec::new(),
+            options_send: Vec::new(),
+            notice_seq: 0,
+            attach_after: Vec::new(),
             saved_sel: None,
             reported_view: Value::Null,
             hits: Default::default(),
@@ -479,14 +530,22 @@ impl App {
         }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Option<Value> {
+    /// `method` on the daemon, its error handed back (`call_for` makes a
+    /// user action's failure a notice).
+    fn call_raw(&mut self, method: &str, params: Value) -> Result<Value> {
         #[cfg(not(test))]
         let r = client_call(&paths::socket_path(), method, params);
         // (Tests never reach a daemon: recorded, and answered from
         // `rpc.answers` or as if no daemon ran.)
         #[cfg(test)]
         let r = self.rpc.call(method, params);
-        match r {
+        r
+    }
+
+    /// `method` on the daemon; a failure on the status line (look-ups and
+    /// background calls; a user action uses `call_for`).
+    fn call(&mut self, method: &str, params: Value) -> Option<Value> {
+        match self.call_raw(method, params) {
             Ok(v) => Some(v),
             Err(e) => {
                 self.status_line = format!("error: {e:#}");
@@ -523,7 +582,10 @@ impl App {
     /// it replaces keeps running with its conversation.
     pub(crate) fn switch_overlord(&mut self, agent: &str) {
         if let Err(e) = self.try_switch_overlord(agent) {
-            self.status_line = format!("error: {e:#}");
+            // (The overlord is what failed: no "ask the overlord".)
+            let mut n = notice::plain("switch the overlord", &notice::error_text(&e), None);
+            n.report.can_ask = false;
+            self.notify(n);
         }
     }
 
@@ -555,18 +617,28 @@ impl App {
         let Some(id) = self.selected_id() else {
             return;
         };
-        if let Some(v) = self.call("limits.resume", json!({"sessions": [id]})) {
-            self.status_line = match (
+        let tried = "schedule a resume after the limit";
+        if let Some(v) = self.call_for(tried, Some(&id), "limits.resume", json!({"sessions": [id]}))
+        {
+            match (
                 v["scheduled"][0]["at"].as_str(),
                 v["skipped"][0]["why"].as_str(),
             ) {
-                (Some(at), _) => format!(
-                    "it will be sent \"{}\" at {at}, unless you use it first",
-                    v["message"].as_str().unwrap_or("continue")
-                ),
-                (None, Some(why)) => format!("not scheduled: {why}"),
-                _ => "not scheduled".into(),
-            };
+                (Some(at), _) => {
+                    self.status_line = format!(
+                        "it will be sent \"{}\" at {at}, unless you use it first",
+                        v["message"].as_str().unwrap_or("continue")
+                    )
+                }
+                (None, why) => self.notify(notice::plain(
+                    tried,
+                    &format!(
+                        "not scheduled: {}",
+                        why.unwrap_or("the daemon didn't say why")
+                    ),
+                    Some(&id),
+                )),
+            }
             self.dirty = true;
         }
     }
@@ -577,11 +649,21 @@ impl App {
         let Some(id) = self.selected_id() else {
             return;
         };
-        if let Some(v) = self.call("limits.resume", json!({"sessions": [id], "cancel": true})) {
-            self.status_line = match v["skipped"][0]["why"].as_str() {
-                Some(why) => format!("not cancelled: {why}"),
-                None => "resume cancelled: it stays stopped".into(),
-            };
+        let tried = "cancel the scheduled resume";
+        if let Some(v) = self.call_for(
+            tried,
+            Some(&id),
+            "limits.resume",
+            json!({"sessions": [id], "cancel": true}),
+        ) {
+            match v["skipped"][0]["why"].as_str() {
+                Some(why) => self.notify(notice::plain(
+                    tried,
+                    &format!("not cancelled: {why}"),
+                    Some(&id),
+                )),
+                None => self.status_line = "resume cancelled: it stays stopped".into(),
+            }
             self.dirty = true;
         }
     }
@@ -592,10 +674,14 @@ impl App {
     /// the daemon can't, nothing changes and the status line says why.
     pub(crate) fn set_usage(&mut self, m: Option<UsageMetric>) {
         if self
-            .call("ui.usage", json!({"usage": m.map(UsageMetric::label)}))
+            .call_for(
+                "change the Usage column",
+                None,
+                "ui.usage",
+                json!({"usage": m.map(UsageMetric::label)}),
+            )
             .is_none()
         {
-            self.status_line = format!("Usage column not changed: {}", self.status_line);
             return;
         }
         self.usage = m.unwrap_or(self.config.usage);
@@ -624,6 +710,7 @@ impl App {
             "project": q.project,
             "group": q.group,
             "search": q.search,
+            "folder_gone": q.folder_gone,
         })
     }
 
@@ -1047,7 +1134,17 @@ impl App {
                 || self.poll_landing()
                 || self.poll_import_offer()
                 || self.poll_auto_resume()
+                || self.poll_notices()
             {
+                self.dirty = true;
+            }
+            // A recovery done: restarted and attached, as Enter would have
+            // (several at once: the last one; the others restarted), once
+            // the list is in front again.
+            if let Some(id) = self.take_attach_after() {
+                if self.select_recovered(&id) {
+                    self.attach(terminal)?;
+                }
                 self.dirty = true;
             }
             self.continue_startup();
@@ -1093,6 +1190,9 @@ impl App {
             Mode::Devices(s) => self.handle_devices(k, s),
             Mode::Menu(m) => return self.handle_menu(k, m, terminal),
             Mode::Confirm(c) => return self.handle_confirm(k, *c, terminal),
+            Mode::Notice(n) => self.handle_notice(k, n),
+            Mode::MovePath(m) => self.handle_move_path(k, m)?,
+            Mode::Dividers(d) => self.handle_dividers(k, d),
             Mode::ConfirmQuit => {
                 if matches!(
                     k.code,
@@ -1223,7 +1323,17 @@ impl App {
                 if let Some(s) = self.selected().cloned() {
                     let pinned = !s["pinned"].as_bool().unwrap_or(false);
                     let id = s["id"].as_str().unwrap_or("").to_string();
-                    self.call("session.pin", json!({"ref": id, "pinned": pinned}));
+                    let tried = format!(
+                        "{} {}",
+                        if pinned { "pin" } else { "unpin" },
+                        s["name"].as_str().unwrap_or("it")
+                    );
+                    self.call_for(
+                        &tried,
+                        Some(&id),
+                        "session.pin",
+                        json!({"ref": id, "pinned": pinned}),
+                    );
                     self.dirty = true;
                 }
             }
@@ -1245,6 +1355,7 @@ impl App {
                 self.dirty = true;
             }
             Action::Usage => self.set_usage(Some(self.usage.next())),
+            Action::Dividers => self.open_dividers(),
             Action::ToggleLog => {
                 self.preview = match self.preview {
                     Preview::Pane => Preview::Log,
@@ -1261,7 +1372,10 @@ impl App {
             }
             Action::Describe => {
                 if let Some(s) = self.selected() {
-                    let cur = s["description"].as_str().unwrap_or("").to_string();
+                    let (cur, joined) =
+                        one_line_description(s["description"].as_str().unwrap_or(""));
+                    // (With line breaks, saved only if edited: `describe_joined`.)
+                    self.describe_joined = joined.then(|| cur.clone());
                     self.mode = Mode::Describe(cur);
                 }
             }
@@ -1279,11 +1393,11 @@ impl App {
             Action::Cancel => match self.esc_target() {
                 groups::EscTarget::Conversation => self.show_conversation(0),
                 groups::EscTarget::Filter => {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.dirty = true;
                 }
                 groups::EscTarget::LeaveArchived => {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.do_action(Action::ToggleArchived, terminal)?;
                 }
                 // GroupList: `handle_groups_key` took it already.
@@ -1310,6 +1424,8 @@ impl App {
         self.refresh_preview();
     }
 
+    /// `session.<what>` (stop, restart, archive, unarchive) on the
+    /// selected session; a failure is a notice (`notice.rs`).
     fn action(&mut self, method: &str, verb: &str) {
         if let Some(id) = self.selected_id() {
             let name = self
@@ -1317,7 +1433,12 @@ impl App {
                 .and_then(|s| s["name"].as_str())
                 .unwrap_or("")
                 .to_string();
-            if self.call(method, json!({"ref": id})).is_some() {
+            let what = method.strip_prefix("session.").unwrap_or(method);
+            let tried = format!("{what} {name}");
+            if self
+                .call_for(&tried, Some(&id), method, json!({"ref": id}))
+                .is_some()
+            {
                 self.status_line = format!("{verb} {name}");
             }
             self.dirty = true;
@@ -1335,7 +1456,7 @@ impl App {
         match code {
             KeyCode::Esc => {
                 if kind == InputKind::Filter {
-                    self.filter.clear();
+                    self.clear_filter();
                     self.dirty = true;
                 }
             }
@@ -1369,7 +1490,12 @@ impl App {
                     if let Some(id) = self.selected_id() {
                         if !buf.trim().is_empty()
                             && self
-                                .call("session.rename", json!({"ref": id, "name": buf.trim()}))
+                                .call_for(
+                                    "rename the session",
+                                    Some(&id),
+                                    "session.rename",
+                                    json!({"ref": id, "name": buf.trim()}),
+                                )
                                 .is_some()
                         {
                             self.status_line = format!("renamed to {}", buf.trim());
@@ -1381,7 +1507,12 @@ impl App {
                     let to = buf.trim().trim_start_matches('#').to_string();
                     if let Some(from) = self.group_sel.clone().filter(|g| *g != to) {
                         if self
-                            .call("tag.rename", json!({"from": from, "to": to}))
+                            .call_for(
+                                &format!("rename #{from}"),
+                                None,
+                                "tag.rename",
+                                json!({"from": from, "to": to}),
+                            )
                             .is_some()
                         {
                             self.status_line = format!("group #{from} renamed to #{to}");
@@ -1390,10 +1521,15 @@ impl App {
                         self.dirty = true;
                     }
                 }
+                // Its line breaks shown as spaces, and not edited: kept
+                // as it was.
+                InputKind::Describe if self.describe_unchanged(&buf) => {}
                 InputKind::Describe => {
                     if let Some(id) = self.selected_id() {
                         if self
-                            .call(
+                            .call_for(
+                                "save the description",
+                                Some(&id),
                                 "session.describe",
                                 json!({"ref": id, "description": buf.trim()}),
                             )
@@ -1487,20 +1623,127 @@ impl App {
         match edit_in_editor(terminal, &format!("notes-{id}.md"), &current) {
             Ok(new) => {
                 if new.trim_end() != current.trim_end() {
-                    self.call("session.notes", json!({"ref": id, "notes": new}));
-                    self.status_line = "notes saved".into();
+                    if self
+                        .call_for(
+                            "save the notes",
+                            Some(&id),
+                            "session.notes",
+                            json!({"ref": id, "notes": new}),
+                        )
+                        .is_some()
+                    {
+                        self.status_line = "notes saved".into();
+                    }
                 } else {
                     self.status_line = "notes unchanged".into();
                 }
             }
-            Err(why) => self.status_line = format!("{why}; notes not saved"),
+            Err(why) => self.notify(notice::plain(
+                "save the notes",
+                &format!("{why}; notes not saved"),
+                Some(&id),
+            )),
         }
         self.dirty = true;
         Ok(())
     }
 
+    /// The recovered session to attach now (the loop attaches it): only
+    /// with the list in front (a form or dialog open: they wait), the
+    /// last one recovered; the ones before it are restarted, not opened.
+    fn take_attach_after(&mut self) -> Option<String> {
+        if !matches!(self.mode, Mode::Normal) || self.attach_after.is_empty() {
+            return None;
+        }
+        let mut ids = std::mem::take(&mut self.attach_after);
+        let last = ids.pop();
+        for id in ids {
+            let row = json!({"id": id, "name": id});
+            self.resume_for_attach(&row);
+        }
+        last
+    }
+
+    /// A recovered session to open: selected in the list (true: the caller
+    /// attaches it). Not in the list as it is filtered (`folder:gone`, a
+    /// search): restarted all the same, and said on the status line.
+    fn select_recovered(&mut self, id: &str) -> bool {
+        self.refresh();
+        if self.reselect(&mouse::Target::Session(id.to_string())) {
+            return true;
+        }
+        let row = json!({"id": id, "name": id});
+        if let Some(v) = self.resume_for_attach(&row) {
+            self.status_line = format!(
+                "started {} (not in the list as it is filtered)",
+                v["name"].as_str().unwrap_or(id)
+            );
+        }
+        false
+    }
+
+    /// Enter on stopped row `s`: restart it (`attach` then opens it). Its
+    /// folder gone is answered by the restart itself: a Claude
+    /// conversation filed under another folder that is there is followed
+    /// as always; else the refusal (`folder_gone`) opens the ways back,
+    /// Recreate first (nothing is recreated unasked). None: not started.
+    fn resume_for_attach(&mut self, s: &Value) -> Option<Value> {
+        let id = s["id"].as_str().unwrap_or("").to_string();
+        let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
+        let v = self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id}))?;
+        self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
+        self.dirty = true;
+        Some(v)
+    }
+
+    /// A session is being entered from the list (Enter, a digit, a click,
+    /// a recovery): the user's search is done with. What they typed with
+    /// `/` (still typing, or kept with Tab) goes; the filter is back to the
+    /// view's own (`base_filter`: the default view's or the overlord's
+    /// query, else none), so coming back shows that list, with the session
+    /// entered still selected (`pending_select`, applied at the refresh).
+    /// Tab, sort, group and the archived view stay.
+    pub(crate) fn entered(&mut self, id: Option<&str>) {
+        // A search still being typed (a recovery attaches from the main
+        // loop) goes too, so its text can't come back at the next key.
+        if matches!(self.mode, Mode::Filter(_)) {
+            self.mode = Mode::Normal;
+        }
+        if self.filter == self.base_filter {
+            return;
+        }
+        self.filter = self.base_filter.clone();
+        self.pending_select = id.map(str::to_string);
+        self.dirty = true;
+    }
+
+    /// Enter in the description editor: whether the text is the one it
+    /// opened with, line breaks shown as spaces (`describe_joined`), so
+    /// the description is kept as it was rather than saved without them.
+    fn describe_unchanged(&mut self, buf: &str) -> bool {
+        self.describe_joined.take().is_some_and(|j| j == buf)
+    }
+
+    /// The user cleared the filter (`esc`): the view's query goes too.
+    fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.base_filter.clear();
+    }
+
     /// Leave the TUI, hand the terminal to tmux, come back when it detaches.
     fn attach(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        self.attach_as(terminal, false)
+    }
+
+    /// Open the selected session. The overlord's row opens the overlay
+    /// inside rlord's tmux (`enter_overlord`), unless `full_screen` (its
+    /// menu's "Open full screen"); outside tmux there is no popup, so it
+    /// goes full screen as any session does.
+    pub(crate) fn attach_as(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        full_screen: bool,
+    ) -> Result<()> {
         let Some(mut s) = self.selected().cloned() else {
             return Ok(());
         };
@@ -1508,12 +1751,22 @@ impl App {
             self.archived_hint();
             return Ok(());
         }
+        if is_overlord_role(&s) && self.in_rlord_tmux && !full_screen {
+            self.enter_overlord(s["id"].as_str());
+            return Ok(());
+        }
         if is_overlord_role(&s) {
             // Like any session, full screen — started/resumed if needed, and
             // its window handed back from whatever size an overlay set.
-            match self.call("overlord.ensure", json!({})) {
-                Some(v) => s = v,
-                None => return Ok(()),
+            match self.call_raw("overlord.ensure", json!({})) {
+                Ok(v) => s = v,
+                Err(e) => {
+                    // (The overlord is what failed: no "ask the overlord".)
+                    let mut n = notice::plain("open the overlord", &notice::error_text(&e), None);
+                    n.report.can_ask = false;
+                    self.notify(n);
+                    return Ok(());
+                }
             }
             if let Some(t) = s["tmux_session"].as_str() {
                 let _ = tmux::auto_size_window(t);
@@ -1522,13 +1775,8 @@ impl App {
             || !s["tmux_session"].as_str().is_some_and(tmux::has_session)
         {
             // Enter on a stopped (or vanished) session resumes it, then attaches.
-            let id = s["id"].as_str().unwrap_or("").to_string();
-            match self.call("session.restart", json!({"ref": id})) {
-                Some(v) => {
-                    self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
-                    s = v;
-                    self.dirty = true;
-                }
+            match self.resume_for_attach(&s) {
+                Some(v) => s = v,
                 None => return Ok(()),
             }
         }
@@ -1542,9 +1790,8 @@ impl App {
             if let Some(home) = tmux::current_session() {
                 let _ = tmux::set_home(&home);
             }
-            if let Err(e) = tmux::switch_client(name) {
-                self.status_line = format!("{e:#}");
-            }
+            let r = tmux::switch_client(name).map_err(|e| format!("{e:#}"));
+            self.opened(&s, r);
             return Ok(());
         }
         // Outside tmux there is no home session: the back key must detach.
@@ -1555,11 +1802,28 @@ impl App {
             .status();
         *terminal = init_terminal();
         terminal.clear()?;
-        if let Err(e) = status {
-            self.status_line = format!("attach failed: {e}");
-        }
+        let r = match status {
+            // A non-zero exit is no failed open: the client also exits 1
+            // when the server goes away while the user is in the session.
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!("attach failed: {e}")),
+        };
+        self.opened(&s, r);
         self.dirty = true;
         Ok(())
+    }
+
+    /// The switch to (or attach of) session `s` is done: the search goes
+    /// (`entered`) only once it worked; a failure is a notice, and the
+    /// search stays for another try.
+    fn opened(&mut self, s: &Value, r: std::result::Result<(), String>) {
+        match r {
+            Ok(()) => self.entered(s["id"].as_str()),
+            Err(e) => {
+                let tried = format!("open {}", s["name"].as_str().unwrap_or("it"));
+                self.notify(notice::plain(&tried, &e, s["id"].as_str()));
+            }
+        }
     }
 
     /// Pick the palette for config `theme` and the system's appearance.
@@ -1695,6 +1959,9 @@ impl App {
             Mode::Devices(s) => self.draw_devices(f, s),
             Mode::Menu(m) => self.draw_menu(f, m),
             Mode::Confirm(c) => self.draw_confirm(f, c),
+            Mode::Notice(n) => self.draw_notice(f, n),
+            Mode::MovePath(m) => self.draw_move_path(f, m),
+            Mode::Dividers(d) => self.draw_dividers(f, d),
             _ => {}
         }
     }
@@ -1763,13 +2030,15 @@ impl App {
         } = ListCols::for_width(area.width);
         let show_tags = tags_w > 0;
         let sel_w = list_cols::sel_w();
+        // The sort the list is in (a `sort:` search token's too).
+        let list_sort = self.list_sort();
 
         // The sort shows on its column: an arrow (▲ ascending, ▼
         // descending; `reverse` flips it), and the time column shows the time
         // being sorted by (the last message when the sort isn't a time).
-        let arrow_on_name = self.sort == SortMode::Name;
-        let arrow_on_usage = self.sort == SortMode::Usage;
-        let time_label = match self.sort {
+        let arrow_on_name = list_sort == SortMode::Name;
+        let arrow_on_usage = list_sort == SortMode::Usage;
+        let time_label = match list_sort {
             SortMode::Activity | SortMode::Name | SortMode::Usage if compact => "Message",
             SortMode::User if compact => "Prompt",
             SortMode::State if compact => "Status",
@@ -1836,7 +2105,11 @@ impl App {
             widths.push(Constraint::Min(10));
         }
         let header = Row::new(header).style(theme::muted()).bottom_margin(1);
-        let sort = self.sort;
+        // The dividers: each in the gap under the row above it.
+        let placed = self.placed_dividers();
+        let divider_under = |i: usize| placed.iter().find(|p| p.before == i + 1);
+        // (The time column shows the time the list is in, as the lines.)
+        let sort = list_sort;
         let metric = self.usage;
         let home = std::env::var("HOME").unwrap_or_default();
         let rows: Vec<Row> = self
@@ -1886,15 +2159,8 @@ impl App {
                     // The time the list is sorted by (activity otherwise).
                     Cell::from(Span::styled(
                         rel_age(match sort {
-                            // (As the sort: created when there's none.)
-                            SortMode::User => {
-                                s["last_user_msg_at"].as_i64().or(s["created_at"].as_i64())
-                            }
-                            SortMode::State => s["last_state_change_at"]
-                                .as_i64()
-                                .or(s["created_at"].as_i64()),
-                            SortMode::Created => s["created_at"].as_i64(),
-                            _ => updated_at(s),
+                            SortMode::Name | SortMode::Usage => updated_at(s),
+                            m => dividers::sort_time(s, m),
                         }),
                         theme::muted(),
                     )),
@@ -1949,6 +2215,14 @@ impl App {
                                 .unwrap_or_default(),
                         ))
                         .fg(theme::faint_c())
+                    } else if s["folder_gone"] == true {
+                        // Its folder is gone (a removed worktree): said, in
+                        // the warning colour; Enter offers the way back.
+                        Cell::from(format!(
+                            "{} (gone)",
+                            get("project_path").replacen(&home, "~", 1)
+                        ))
+                        .fg(theme::yellow())
                     } else {
                         Cell::from(get("project_path").replacen(&home, "~", 1)).fg(theme::faint_c())
                     });
@@ -1958,7 +2232,8 @@ impl App {
                 let last_seat = self.overlord_rows > 0
                     && i + 1 == self.overlord_rows
                     && self.sessions.len() > self.overlord_rows;
-                let row = Row::new(cells).bottom_margin(u16::from(last_seat));
+                let row = Row::new(cells)
+                    .bottom_margin(u16::from(last_seat || divider_under(i).is_some()));
                 if is_overlord {
                     row.style(Style::default().fg(hue).bold())
                 } else {
@@ -1990,6 +2265,28 @@ impl App {
             y: area.y + 3,
             height: area.height.saturating_sub(4),
         };
+        // The headers' columns, placed by the same layout the table uses
+        // (inside the border and padding, after the highlight symbol, as
+        // many cells between columns as it puts).
+        let cols_area = Rect::new(
+            area.x + 2 + sel_w,
+            area.y + 1,
+            area.width.saturating_sub(4 + sel_w),
+            1,
+        );
+        let cols = RLayout::horizontal(widths_for_hits.clone())
+            .flex(ratatui::layout::Flex::Start)
+            .spacing(if narrow { 1 } else { 2 })
+            .split(cols_area);
+        // A divider's label starts under the names.
+        let lead = cols[2].x.saturating_sub(area.x + 3);
+        // (On the list's own background: never the highlight that spills
+        // into the gap.)
+        let gap_bg = Style::default().bg(if self.show_archived {
+            theme::archived_bg()
+        } else {
+            theme::bg().unwrap_or(ratatui::style::Color::Reset)
+        });
         let top = self.table.offset();
         let mut y = inner.y;
         // Rows past the bottom edge (all of them when none fit).
@@ -2015,6 +2312,20 @@ impl App {
                             .style(Style::default().fg(theme::border())),
                         rule,
                     );
+                }
+            }
+            // A divider under it: dashes and its label across the list
+            // (a right-click opens their settings).
+            if let Some(p) = divider_under(i) {
+                y += 1;
+                if y < inner.y + inner.height {
+                    let r = Rect::new(area.x + 2, y, area.width.saturating_sub(4), 1);
+                    f.render_widget(
+                        Paragraph::new(Self::divider_line(p, r.width, lead)).style(gap_bg),
+                        r,
+                    );
+                    self.hits
+                        .add(r, mouse::Hit::Dividers(dividers::Click::Line));
                 }
             }
             y += 1;
@@ -2046,22 +2357,10 @@ impl App {
             let to = (top + 2 * shown - 1).min(n - 1);
             self.hits.add(r, mouse::Hit::More(to));
         }
-        // The headers of the sortable columns: Name and the time column,
-        // placed by the same layout the table uses (inside the border and
-        // padding, after the highlight symbol, as many cells between columns as it puts).
-        let cols_area = Rect::new(
-            area.x + 2 + sel_w,
-            area.y + 1,
-            area.width.saturating_sub(4 + sel_w),
-            1,
-        );
-        let cols = RLayout::horizontal(widths_for_hits.clone())
-            .flex(ratatui::layout::Flex::Start)
-            .spacing(if narrow { 1 } else { 2 })
-            .split(cols_area);
+        // The headers of the sortable columns: Name and the time column.
         let (name_x, name_w) = (cols[2].x, cols[2].width);
         let (time_x, time_hw) = (cols[4].x, cols[4].width);
-        let time_sort = match self.sort {
+        let time_sort = match list_sort {
             SortMode::Name | SortMode::Usage => SortMode::Activity,
             m => m,
         };
@@ -2204,7 +2503,8 @@ impl App {
         let sep = || Span::styled("  ·  ", theme::faint());
         let desc = s["description"].as_str().unwrap_or("");
         let mut lines = vec![
-            // Headline: name, status, then the description (what it's doing).
+            // Headline: name, status, then the description (what it's
+            // doing: a short paragraph, wrapped below).
             Line::from(vec![
                 Span::styled(get("name"), Style::default().fg(theme::text()).bold()),
                 Span::raw("   "),
@@ -2217,21 +2517,18 @@ impl App {
                     theme::muted(),
                 ),
             ]),
-            if desc.is_empty() {
-                Line::from(Span::styled(
-                    format!(
-                        "no description — {} to add",
-                        self.keys.label(Action::Describe)
-                    ),
-                    theme::faint().italic(),
-                ))
-            } else {
-                Line::from(Span::styled(
-                    desc.to_string(),
-                    Style::default().fg(theme::yellow()),
-                ))
-            },
         ];
+        if desc.trim().is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "no description — {} to add",
+                    self.keys.label(Action::Describe)
+                ),
+                theme::faint().italic(),
+            )));
+        } else {
+            lines.extend(description_lines(desc));
+        }
         // The status in words, and any background shells (the chip is
         // in the headline; remote and agents have their own rows).
         for (label, l) in statustext::describe_status(s, rlord_core::types::now_ms()) {
@@ -2268,10 +2565,21 @@ impl App {
                     Style::default().fg(theme::cyan()),
                 ),
             ]),
-            Line::from(vec![
-                key("folder"),
-                Span::styled(tilde(&get("project_path")), theme::muted()),
-            ]),
+            Line::from({
+                let mut l = vec![
+                    key("folder"),
+                    Span::styled(tilde(&get("project_path")), theme::muted()),
+                ];
+                if s["folder_gone"] == true {
+                    let how = if s["status"] == "stopped" || s["status"] == "error" {
+                        format!("  gone · {} to recover", self.keys.label(Action::Attach))
+                    } else {
+                        "  gone · stop it to recover".to_string()
+                    };
+                    l.push(Span::styled(how, Style::default().fg(theme::yellow())));
+                }
+                l
+            }),
             Line::from({
                 let mut l = vec![key("agent")];
                 l.extend(theme::agent_marker(&get("agent")));
@@ -2576,10 +2884,17 @@ impl App {
         let prompt = match &self.mode {
             Mode::Normal => None,
             Mode::Filter(b) => Some(format!(
-                "search: {b}▏   (enter: jump · tab: keep filter · esc: clear · status:needs|turn|bg|working|limited|error · tag: · proj:)"
+                "search: {b}▏   (enter: jump · tab: keep till a session opens · esc: clear · status:needs|turn|bg|working|limited|error · tag: · proj:)"
             )),
             Mode::Rename(b) => Some(format!("rename: {b}▏")),
-            Mode::Describe(b) => Some(format!("description: {b}▏   (enter: save · esc: cancel)")),
+            Mode::Describe(b) => Some(format!(
+                "description: {b}▏   (enter: save{} · esc: cancel)",
+                if self.describe_joined.is_some() {
+                    ", its line breaks as spaces"
+                } else {
+                    ""
+                }
+            )),
             Mode::Tags(_) => Some("tags — see dialog".to_string()),
             Mode::RenameGroup(b) => Some(format!(
                 "rename group (on every session): #{b}▏   (enter: save · esc: cancel)"
@@ -2605,8 +2920,10 @@ impl App {
             )),
             Mode::Keys(_) => Some("keys — see the key screen".to_string()),
             Mode::Devices(_) => Some("devices — see the Devices screen".to_string()),
+            Mode::Dividers(_) => Some("list dividers — see dialog".to_string()),
             // The menu sits over the list; the footer stays as it is.
-            Mode::Menu(_) | Mode::Confirm(_) => None,
+            Mode::Menu(_) | Mode::Confirm(_) | Mode::Notice(_) => None,
+            Mode::MovePath(m) => Some(format!("move to: {}▏   (enter: move · esc: cancel)", m.buf)),
         };
         let line2 = if self.status_line.is_empty() {
             Line::raw("")
@@ -2636,6 +2953,12 @@ impl App {
                 Some(i) => (&rest[..i], &rest[i..]),
                 None => (rest, ""),
             };
+            let room = (line1_area.width as usize).saturating_sub(if label.is_empty() {
+                0
+            } else {
+                label.chars().count() + 3
+            });
+            let (text, hints) = footer_input(text, hints, room);
             let mut spans = Vec::new();
             if !label.is_empty() {
                 spans.push(Span::styled(
@@ -2863,6 +3186,66 @@ fn updated_at(s: &Value) -> Option<i64> {
     .iter()
     .filter_map(|k| s[*k].as_i64())
     .max()
+}
+
+/// A session's description in the details pane: a short paragraph, one
+/// `Line` per line it has (the pane's `Paragraph` wraps each), in the
+/// description's colour.
+fn description_lines(desc: &str) -> Vec<Line<'static>> {
+    let style = Style::default().fg(theme::desc());
+    desc.trim()
+        .lines()
+        .map(|l| Line::from(Span::styled(l.trim_end().to_string(), style)))
+        .collect()
+}
+
+/// What's typed in a one-row input (a description, a search) as it fits
+/// in `room` columns: whole, else its end after a `…` (the cursor is at
+/// the end, so that is the part being typed).
+fn input_tail(text: &str, room: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let w = |s: &str| s.chars().map(|c| c.width().unwrap_or(0)).sum::<usize>();
+    if w(text) <= room {
+        return text.to_string();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in text.chars().rev() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > room {
+            break;
+        }
+        used += cw;
+        tail.push(c);
+    }
+    std::iter::once('…').chain(tail.into_iter().rev()).collect()
+}
+
+/// A description as the one-row editor (`D`) holds it: its lines joined
+/// with spaces, and whether it had line breaks to join.
+fn one_line_description(desc: &str) -> (String, bool) {
+    let lines: Vec<&str> = desc
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    (lines.join(" "), desc.trim().contains('\n'))
+}
+
+/// A one-row input's text and hints in `room` columns: the hints follow
+/// the text and are cut at the edge (the row clips them); only when the
+/// text itself needs the room do they go, and the text shows its end
+/// (`input_tail`), where the cursor is.
+fn footer_input<'a>(text: &str, hints: &'a str, room: usize) -> (String, &'a str) {
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= room {
+        (text.to_string(), hints)
+    } else {
+        (input_tail(text, room), "")
+    }
 }
 
 /// The details pane's forks line for row `s`: the names when loaded for it
@@ -3105,6 +3488,9 @@ pub(crate) struct TestRpc {
     pub calls: Vec<(String, Value)>,
     /// What those calls answer, by method (missing: an error).
     pub answers: std::collections::HashMap<String, Value>,
+    /// Methods that fail, with their message and a typed error's data
+    /// (over `answers`).
+    pub failures: std::collections::HashMap<String, (String, Option<Value>)>,
     /// Calls made on another thread, with the sender to answer each.
     #[allow(clippy::type_complexity)]
     pub spawned: Vec<(
@@ -3118,6 +3504,13 @@ pub(crate) struct TestRpc {
 impl TestRpc {
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.calls.push((method.to_string(), params));
+        if let Some((message, data)) = self.failures.get(method) {
+            let message = format!("daemon error: {message}");
+            return Err(match data {
+                Some(d) => rlord_daemon::rpc::Coded::new(message, d.clone()).into(),
+                None => anyhow::anyhow!(message),
+            });
+        }
         self.answers
             .get(method)
             .cloned()
@@ -3330,7 +3723,8 @@ fn is_overlord_role(s: &Value) -> bool {
     rlord_daemon::overlord::is_overlord_role(s["role"].as_str().unwrap_or(""))
 }
 
-/// Between two asks for the newest release (the daemon checks daily).
+/// Between two asks for the newest release (the daemon checks every four
+/// hours).
 const UPDATE_ASK: Duration = Duration::from_secs(10 * 60);
 
 /// How long the highlight must rest before its preview loads.
@@ -3380,6 +3774,8 @@ enum Action {
     ReverseSort,
     /// Cycle the Usage column's measure (turns → tokens → context).
     Usage,
+    /// The list dividers' settings.
+    Dividers,
     Filter,
     ToggleLog,
     Describe,
@@ -3523,6 +3919,7 @@ impl KeyMap {
             (Action::Sort, &k.sort),
             (Action::ReverseSort, &k.reverse_sort),
             (Action::Usage, &k.usage),
+            (Action::Dividers, &k.dividers),
             (Action::Filter, &k.filter),
             (Action::ToggleLog, &k.toggle_log),
             (Action::Describe, &k.describe),
@@ -3554,6 +3951,7 @@ impl KeyMap {
                 || (*a == Action::Help && k.help == "?")
                 || (*a == Action::Command && k.command == ":")
                 || (*a == Action::Usage && k.usage == "U")
+                || (*a == Action::Dividers && k.dividers == "-")
                 || (*a == Action::Fork && k.fork == "f")
         };
         // Only the defaults give way; a step key the user set is theirs.
@@ -3684,7 +4082,17 @@ fn context_legend(
         .is_some_and(|a| rlord_core::agents::Agent::parse(a).is_some());
     let resumable = known && !s["agent_session"].is_null();
     let mut v = Vec::new();
-    if !stopped {
+    if overlord {
+        // Its overlay (inside rlord's tmux; full screen outside), started
+        // if needed: whether or not it has a conversation to resume.
+        v.push((Action::Attach, "open"));
+        if !stopped {
+            if resumable {
+                v.push((Action::Restart, "restart"));
+            }
+            v.push((Action::Stop, "stop"));
+        }
+    } else if !stopped {
         v.push((Action::Attach, "attach"));
         if resumable {
             v.push((Action::Restart, "restart"));
@@ -3849,7 +4257,14 @@ mod tests {
                               "archived_at": null, "pinned": false, "role": "overlord"});
         assert_eq!(
             labels(&context_legend(false, None, Some(&overlord))),
-            ["attach", "restart", "stop"]
+            ["open", "restart", "stop"]
+        );
+        // Stopped, even without a conversation: Enter starts and opens it.
+        let stopped = json!({"status": "stopped", "agent": "claude", "archived_at": null,
+                             "pinned": false, "role": "overlord"});
+        assert_eq!(
+            labels(&context_legend(false, None, Some(&stopped))),
+            ["open"]
         );
         // No conversation to resume: Enter and restart would only error.
         let fresh = json!({"status": "stopped", "agent": "codex", "archived_at": null,
@@ -4096,6 +4511,154 @@ mod tests {
             "{narrow}"
         );
     }
+
+    /// A paragraph of description wraps over the details pane's rows, in
+    /// the description's blue; the one-row input shows its end.
+    #[test]
+    fn a_long_description_wraps_and_the_input_clips() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        let desc = "Moving checkout onto the new design system components. \
+                    The cart and payment steps are done and tested. \
+                    Next: the address form, then the confirmation page; \
+                    blocked on the copy for the error states.";
+        app.sessions = vec![json!({"id": "01a", "name": "checkout", "status": "idle",
+                                   "agent": "claude", "description": desc})];
+        app.table.select(Some(0));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+        term.draw(|f| app.draw_details(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..30)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect();
+        let with = |w: &str| rows.iter().position(|r| r.contains(w));
+        let (first, last) = (with("Moving").unwrap(), with("error states.").unwrap());
+        assert!(last >= first + 3, "wrapped over rows: {rows:#?}");
+        // Nothing of it clipped, and the rest of the card below it.
+        assert!(with("blocked on").is_some() && with("groups").unwrap() > last);
+        let x = rows[first].find("Moving").unwrap();
+        let x = rows[first][..x].chars().count() as u16;
+        assert_eq!(buf[(x, first as u16)].fg, theme::desc());
+        assert_ne!(theme::desc(), theme::yellow());
+        assert_ne!(theme::desc(), theme::cyan());
+        // Several lines of it: each its own row.
+        assert_eq!(description_lines("one\ntwo\n").len(), 2);
+
+        assert_eq!(input_tail("short", 10), "short");
+        assert_eq!(input_tail("a long description", 8), "…ription");
+        assert_eq!(input_tail("abc", 0), "");
+        // Wide characters count double.
+        assert_eq!(input_tail("日本語の説明", 5), "…説明");
+    }
+
+    /// Entering a session from a search clears the search (typed filters
+    /// too: one string) and keeps the session entered selected for when
+    /// the user comes back; the tab, sort and archived view stay.
+    #[test]
+    fn entering_a_session_clears_the_search() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.filter = "auth tag:web".into();
+        app.sort = SortMode::Name;
+        app.tab = Tab::Groups;
+        app.dirty = false;
+        // The switch (or attach) failed: the search stays, and it says so.
+        let row = json!({"id": "01b", "name": "b"});
+        app.opened(&row, Err("can't find session: =rlord-b".into()));
+        assert_eq!(app.filter, "auth tag:web");
+        assert_eq!(app.pending_select, None);
+        assert_eq!(app.notices.len(), 1, "a notice");
+        assert!(app.status_line.contains("can't find session"));
+        // It worked: the search goes.
+        app.opened(&row, Ok(()));
+        assert!(app.filter.is_empty());
+        assert_eq!(app.query()["search"], Value::Null, "{}", app.query());
+        assert_eq!(app.query()["tag"], Value::Null);
+        assert_eq!(app.pending_select.as_deref(), Some("01b"));
+        assert!(app.dirty, "the list is reloaded unfiltered");
+        assert_eq!(app.sort, SortMode::Name);
+        assert_eq!(app.tab, Tab::Groups);
+        // No search: entering changes nothing.
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app2 = App::new(mpsc::channel().1, Config::default(), keys);
+        app2.entered(Some("01b"));
+        assert_eq!(app2.pending_select, None);
+        assert!(app2.filter.is_empty());
+
+        // A view (the default one, or one the overlord set): entering a
+        // session goes back to its query, not to nothing; only what the
+        // user typed on top goes.
+        app2.apply_view(&json!({"query": "tag:infra"}));
+        assert_eq!(app2.filter, "tag:infra");
+        app2.entered(Some("01b"));
+        assert_eq!(app2.filter, "tag:infra", "the view stays");
+        assert_eq!(app2.pending_select, None, "nothing to undo");
+        app2.filter = "tag:infra terraform".into();
+        app2.entered(Some("01c"));
+        assert_eq!(app2.filter, "tag:infra");
+        assert_eq!(app2.pending_select.as_deref(), Some("01c"));
+        // The user cleared the filter (esc): the view's query is gone too.
+        app2.clear_filter();
+        app2.filter = "billing".into();
+        app2.entered(Some("01d"));
+        assert!(app2.filter.is_empty());
+        // A search still being typed when a recovery attaches goes too.
+        app2.filter = "auth".into();
+        app2.mode = Mode::Filter("auth".into());
+        app2.entered(Some("01e"));
+        assert!(app2.filter.is_empty());
+        assert!(matches!(app2.mode, Mode::Normal));
+    }
+
+    /// The one-row description editor shows line breaks as spaces, says
+    /// so, and keeps the original when the user saves it unedited.
+    #[test]
+    fn a_multi_line_description_in_the_one_row_editor() {
+        assert_eq!(
+            one_line_description("Fixing it.\n\nNext: CI.\n"),
+            ("Fixing it. Next: CI.".to_string(), true)
+        );
+        assert_eq!(
+            one_line_description("One line."),
+            ("One line.".to_string(), false)
+        );
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        app.describe_joined = Some("Fixing it. Next: CI.".into());
+        app.mode = Mode::Describe("Fixing it. Next: CI.".into());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 4)).unwrap();
+        term.draw(|f| app.draw_footer(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let row: String = (0..140).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert!(row.contains("its line breaks as spaces"), "{row}");
+        // Saved unedited: kept as it was (not sent).
+        assert!(app.describe_unchanged("Fixing it. Next: CI."));
+        assert!(app.describe_joined.is_none(), "used once");
+        app.describe_joined = Some("Fixing it. Next: CI.".into());
+        assert!(!app.describe_unchanged("Fixing it. Next: CI and docs."));
+        // A one-line description is saved as typed.
+        assert!(!app.describe_unchanged("Fixing it."));
+    }
+
+    /// A one-row input keeps its hints after the text (the row cuts them
+    /// at the edge); only text that needs the room pushes them out.
+    #[test]
+    fn footer_hints_stay_until_the_text_needs_the_room() {
+        let hints = "   (enter: jump · tab: keep till a session opens · esc: clear)";
+        let (t, h) = footer_input("auth▏", hints, 30);
+        assert_eq!(
+            (t.as_str(), h),
+            ("auth▏", hints),
+            "hints kept, cut by the row"
+        );
+        let long = "x".repeat(40) + "▏";
+        let (t, h) = footer_input(&long, hints, 30);
+        assert_eq!(h, "");
+        assert!(t.starts_with('…') && t.ends_with('▏') && t.chars().count() == 30);
+    }
 }
 
 #[cfg(test)]
@@ -4117,5 +4680,15 @@ mod ansi_tests {
             .style
             .add_modifier
             .contains(ratatui::style::Modifier::BOLD)));
+    }
+}
+
+#[cfg(test)]
+mod tmux_socket_tests {
+    /// This test binary's tmux is a scratch server, never the user's.
+    #[test]
+    fn tests_never_reach_the_users_tmux() {
+        assert!(rlord_core::tmux::in_test_binary());
+        assert_ne!(rlord_core::tmux::socket_name(), "rlord");
     }
 }

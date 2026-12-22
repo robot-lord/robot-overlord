@@ -32,7 +32,12 @@ use super::transcript::{clip, Excerpts, TranscriptStats};
 /// storage and other flags).
 pub const MIN_MAJOR: u32 = 2;
 
+/// `$<var>`, else `~/<fallback>`; in a test binary always under its
+/// scratch root (`paths::test_root`).
 fn xdg(var: &str, fallback: &str) -> PathBuf {
+    if crate::tmux::in_test_binary() {
+        return crate::paths::test_root().join("xdg").join(fallback);
+    }
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -1834,7 +1839,8 @@ pub(crate) mod tests {
         assert_eq!(last(&cfg)["effect"], "ask");
         let rules = cfg["permissions"].as_array().unwrap();
         assert_eq!(rules[rules.len() - 2]["action"], "rlord_resume_after_limit");
-        assert_eq!(rules[rules.len() - 3]["action"], "rlord_send_to_session");
+        assert_eq!(rules[rules.len() - 3]["action"], "rlord_compact_session");
+        assert_eq!(rules[rules.len() - 4]["action"], "rlord_send_to_session");
         assert_eq!(cfg["agents"]["mine"]["permissions"], cfg["permissions"]);
     }
 

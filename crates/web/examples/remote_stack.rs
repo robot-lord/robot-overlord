@@ -10,6 +10,8 @@
 //! test runner writes those; the stack answers `<name>.done`):
 //!
 //! - `pair`: a new pairing code (`{"event":"qr","qr":"RLORD1:…"}`);
+//!   `pair-for SECS` pairs a device that expires SECS seconds after it
+//!   is confirmed (`relay.pair {lifetime}`);
 //! - `restart-relay`: stop the relay and start it on the same port with the
 //!   same key (a new `boot`, an empty queue);
 //! - `stop-plugin`, `start-plugin`: stop or start `rlord-web`;
@@ -405,10 +407,17 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
             tokio::task::spawn_blocking(move || rlord_daemon::ui::test_notice(&d, &text)).await?;
         return Ok(Some(say(json!({"event": "notice", "sent": sent}))));
     }
+    let lifetime = match line.trim().strip_prefix("pair-for ") {
+        Some(n) => Some(n.trim().parse::<u64>().context("pair-for SECS")?),
+        None => None,
+    };
     Ok(Some(match line.trim() {
         "" => json!({}),
-        "pair" => {
-            let p = tokio::task::spawn_blocking(|| rpc("relay.pair", json!({}))).await??;
+        l if l == "pair" || lifetime.is_some() => {
+            let p = tokio::task::spawn_blocking(move || {
+                rpc("relay.pair", json!({"lifetime": lifetime}))
+            })
+            .await??;
             // The code works once the plugin is linked to the relay (its
             // rendezvous is open there): only then is it handed out.
             connected().await?;
@@ -460,7 +469,8 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
         "confirm" => {
             let s = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await??;
             let pending = s["pending"].clone();
-            tokio::task::spawn_blocking(|| rpc("relay.confirm", json!({}))).await??;
+            let code = json!({"code": pending["code"]});
+            tokio::task::spawn_blocking(move || rpc("relay.confirm", code)).await??;
             HOLD_PAIRING.store(false, Ordering::SeqCst);
             say(json!({"event": "confirmed", "name": pending["name"], "code": pending["code"]}))
         }
@@ -499,7 +509,8 @@ async fn auto_confirm() {
         };
         if s["pending"].is_object() {
             let pending = s["pending"].clone();
-            if let Ok(Ok(_)) = tokio::task::spawn_blocking(|| rpc("relay.confirm", json!({}))).await
+            let code = json!({"code": pending["code"]});
+            if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || rpc("relay.confirm", code)).await
             {
                 say(
                     json!({"event": "confirmed", "name": pending["name"], "code": pending["code"]}),
@@ -611,7 +622,12 @@ fn main() -> Result<()> {
             };
             if let Some(done) = done {
                 let text = said.as_ref().map(Value::to_string).unwrap_or_default();
-                let _ = std::fs::write(done, text);
+                // Whole or not at all: a reader polls for the name, so it
+                // is renamed into place once written.
+                let tmp = done.with_extension("done.tmp");
+                if std::fs::write(&tmp, text).is_ok() {
+                    let _ = std::fs::rename(&tmp, &done);
+                }
             }
             if said.is_none() {
                 break;

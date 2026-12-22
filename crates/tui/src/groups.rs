@@ -116,7 +116,12 @@ impl App {
     }
 
     fn save_group_order(&mut self, order: Vec<String>) {
-        if let Some(v) = self.call("tag.order", json!({"order": order})) {
+        if let Some(v) = self.call_for(
+            "reorder the favourite groups",
+            None,
+            "tag.order",
+            json!({"order": order}),
+        ) {
             self.group_order = v["order"]
                 .as_array()
                 .map(|a| {
@@ -204,6 +209,8 @@ impl App {
     /// one-row `area` (a short window), the toolbar alone.
     pub(crate) fn draw_bars(&self, f: &mut Frame, area: Rect) {
         let compact = area.height < 4;
+        // The sort the list is in (a `sort:` search token's too).
+        let list_sort = self.list_sort();
         let tab = |t: Tab| -> Span<'static> {
             let active = self.tab == t;
             Span::styled(
@@ -309,10 +316,10 @@ impl App {
                 Span::styled(
                     // (The usage sort names its measure: the Usage
                     // column, which would say, may be hidden for width.)
-                    if self.sort == SortMode::Usage {
+                    if list_sort == SortMode::Usage {
                         format!("{} ", self.usage.title())
                     } else {
-                        format!("{} ", self.sort.title())
+                        format!("{} ", list_sort.title())
                     },
                     // (The quieter accent of the headers it switches.)
                     Style::default().fg(theme::accent_dim()),
@@ -320,7 +327,7 @@ impl App {
                 sort,
             ));
             // The direction: names A→Z, times newest first, unless flipped.
-            let ascending = (self.sort == SortMode::Name) != self.reverse;
+            let ascending = (list_sort == SortMode::Name) != self.reverse;
             bar.push((
                 Span::styled(
                     if ascending { "▲ " } else { "▼ " },
@@ -332,6 +339,34 @@ impl App {
             if let Some(k) = key(Action::ReverseSort) {
                 bar.push((Span::raw(" "), None));
                 bar.push(k);
+            }
+            // The sort's dividers, when it is a sort by time: `┄ 24h`
+            // (`┄ off` without any); a click opens their settings.
+            // (The sort the list is in: a `sort:` search token's too.)
+            let sort = list_sort;
+            if rlord_core::dividers::shown_for(sort, self.usage) {
+                let open = Some(mouse::Hit::Dividers(crate::dividers::Click::Open));
+                let set = self.config.list.dividers.active(sort, self.usage);
+                bar.push((Span::raw("  "), None));
+                bar.push((
+                    Span::styled("┄ ", Style::default().fg(theme::divider())),
+                    open.clone(),
+                ));
+                if tier < 2 {
+                    let (text, style) = if set.is_empty() {
+                        ("off".to_string(), theme::faint())
+                    } else {
+                        (
+                            set.iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                            Style::default().fg(theme::accent_dim()),
+                        )
+                    };
+                    bar.push((Span::styled(format!("{text} "), style), open));
+                }
+                bar.extend(key(Action::Dividers));
             }
             bar.push(sep());
             // What the Usage column shows; a click (or its key) moves it on:
@@ -383,10 +418,19 @@ impl App {
             .map(build)
             .find(|b| width(b) <= room)
             .unwrap_or_else(|| build(3));
+        // The name in big letters where it fits, with room beside it for
+        // at least the update notice's "↑ X.Y.Z" when there is one (else
+        // the spaced name, which leaves the first row to the notice).
+        let notice_min = self
+            .update_latest
+            .as_deref()
+            .filter(|l| rlord_core::releases::newer(l, env!("CARGO_PKG_VERSION")))
+            .map_or(0, |l| format!("↑ {l}").chars().count() as u16 + 3);
+        let big = area.width >= 52 + notice_min;
         // The toolbar is on the logo's last row (wide) or the one above.
         let bar_row = if compact {
             0
-        } else if area.width >= 52 {
+        } else if big {
             3
         } else {
             2
@@ -406,7 +450,7 @@ impl App {
                 ..area
             };
             f.render_widget(Paragraph::new(Line::from(bar)), row);
-            self.draw_update_notice(f, area, left + bar_w);
+            self.draw_update_notice(f, area, &[(0, left + bar_w)]);
             return;
         }
 
@@ -426,7 +470,7 @@ impl App {
             Line::from(l)
         };
         let [l0, l1, l2, l3] = logo;
-        let lines = if area.width >= 52 {
+        let lines = if big {
             let big = |(a, b): (&str, &str)| {
                 vec![
                     Span::styled(a.to_string(), robot_s),
@@ -455,30 +499,41 @@ impl App {
             ]
         };
         // Past what the first row holds: the logo's top and (wide) the name's.
+        // Else past the toolbar, else past the logo on its last row.
         let used = lines[0].width() as u16;
+        let places = [
+            (0, used),
+            (bar_row, left + bar_w),
+            (3, lines[3].width() as u16),
+        ];
         f.render_widget(Paragraph::new(lines), area);
-        self.draw_update_notice(f, area, used);
+        self.draw_update_notice(f, area, &places);
     }
 
-    /// "↑ X.Y.Z available · <how to update>", muted, at the right of the
-    /// header's first row, past its first `used` columns: when the daemon's
-    /// check found a release newer than this TUI. Shortened, then left
-    /// out, when there's no room.
-    fn draw_update_notice(&self, f: &mut Frame, area: Rect, used: u16) {
-        let room = area.width.saturating_sub(used + 3) as usize;
-        let Some(text) = update_notice(
-            self.update_latest.as_deref(),
-            env!("CARGO_PKG_VERSION"),
-            self.update_command,
-            room,
-        ) else {
+    /// "↑ X.Y.Z available · <how to update>", in the accent, at the right
+    /// of a header row: when the daemon's check found a release newer than
+    /// this TUI. `places`: (row, columns already used on it), in order of
+    /// preference; the first with room for the notice, shortened down to
+    /// "↑ X.Y.Z" before the next is tried. Left out only when none has
+    /// room even for that.
+    fn draw_update_notice(&self, f: &mut Frame, area: Rect, places: &[(u16, u16)]) {
+        let Some((row, text)) = places.iter().find_map(|&(row, used)| {
+            let room = area.width.saturating_sub(used + 3) as usize;
+            update_notice(
+                self.update_latest.as_deref(),
+                env!("CARGO_PKG_VERSION"),
+                self.update_command,
+                room,
+            )
+            .map(|t| (row, t))
+        }) else {
             return;
         };
-        let text = Span::styled(text, theme::muted());
+        let text = Span::styled(text, Style::default().fg(theme::accent()).bold());
         let w = text.width() as u16;
         let row = Rect {
             x: area.x + area.width - 1 - w,
-            y: area.y,
+            y: area.y + row,
             width: w,
             height: 1,
         };
@@ -668,7 +723,7 @@ impl App {
 
 /// The header's update notice: `latest` is newer than `current` (this
 /// TUI's version), in at most `room` columns: with `command` (how to
-/// update), else without it, else none.
+/// update), else without it, else just `↑ X.Y.Z`, else none.
 pub(crate) fn update_notice(
     latest: Option<&str>,
     current: &str,
@@ -677,7 +732,7 @@ pub(crate) fn update_notice(
 ) -> Option<String> {
     let latest = latest.filter(|l| rlord_core::releases::newer(l, current))?;
     let short = format!("↑ {latest} available");
-    [format!("{short} · {command}"), short]
+    [format!("{short} · {command}"), short, format!("↑ {latest}")]
         .into_iter()
         .find(|t| t.chars().count() <= room)
 }
@@ -698,9 +753,11 @@ mod tests {
         assert_eq!(n(Some("1.20.0-dev.4"), 80), None, "its own dev build");
         assert_eq!(n(None, 80), None, "not known");
         assert_eq!(n(Some("garbage"), 80), None);
-        // Short of room: the command goes, then all of it.
+        // Short of room: the command goes, then "available", then all of it.
         assert_eq!(n(Some("1.21.0"), 20).as_deref(), Some("↑ 1.21.0 available"));
-        assert_eq!(n(Some("1.21.0"), 10), None);
+        assert_eq!(n(Some("1.21.0"), 10).as_deref(), Some("↑ 1.21.0"));
+        assert_eq!(n(Some("1.21.0"), 8).as_deref(), Some("↑ 1.21.0"));
+        assert_eq!(n(Some("1.21.0"), 7), None);
         // A dev build sees its release.
         assert!(update_notice(Some("1.21.0"), "1.21.0-dev.2", "rlord update", 80).is_some());
     }
@@ -719,19 +776,23 @@ mod tests {
         assert_eq!(app.update_latest.as_deref(), Some("99.0.0"));
     }
 
-    /// Drawn in the header's first row, right of the name, muted; never
-    /// over the logo or the name, and gone when the window is too narrow.
+    /// Drawn in the header's first row, right of the name, in the accent;
+    /// never over the logo or the name; shortened to "↑ X.Y.Z", then moved
+    /// to a row with room, before it is left out.
     #[test]
     fn the_update_notice_sits_in_the_header() {
         let (_tx, rx) = std::sync::mpsc::channel();
         let keys = KeyMap::from_config(&Keys::default()).unwrap();
         let mut app = App::new(rx, Config::default(), keys);
         app.update_command = "brew upgrade rlord";
-        let header = |app: &App, w: u16, h: u16| -> Vec<String> {
+        let draw = |app: &App, w: u16, h: u16| {
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
             term.draw(|f| app.draw_bars(f, f.area())).unwrap();
-            let buf = term.backend().buffer();
+            term.backend().buffer().clone()
+        };
+        let header = |app: &App, w: u16, h: u16| -> Vec<String> {
+            let buf = draw(app, w, h);
             (0..h)
                 .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
                 .collect()
@@ -744,6 +805,11 @@ mod tests {
             "{rows:#?}"
         );
         assert!(rows[1..].iter().all(|r| !r.contains("available")));
+        // In the accent, bold: not muted.
+        let buf = draw(&app, 120, 4);
+        let x = (0..120).find(|&x| buf[(x, 0)].symbol() == "↑").unwrap();
+        assert_eq!(buf[(x, 0)].fg, theme::accent());
+        assert!(buf[(x, 0)].modifier.contains(Modifier::BOLD));
         // Narrow: beside the logo's top; short: the command goes.
         let rows = header(&app, 50, 4);
         assert!(
@@ -752,8 +818,22 @@ mod tests {
         );
         let rows = header(&app, 75, 4);
         assert!(rows[0].contains("↑ 99.0.0 available") && !rows[0].contains("brew"));
-        let rows = header(&app, 60, 4);
-        assert!(!rows[0].contains("available"), "no room: {rows:#?}");
+        // Shorter: just the version.
+        let rows = header(&app, 64, 4);
+        assert!(
+            rows[0].contains("↑ 99.0.0") && !rows[0].contains("available"),
+            "{rows:#?}"
+        );
+        // No room beside the big name: the spaced name, the notice on
+        // the first row. Never dropped.
+        for w in [56, 60] {
+            let rows = header(&app, w, 4);
+            assert!(rows[0].contains("↑ 99.0.0"), "{w}: {rows:#?}");
+            assert!(rows[1].contains("R O B O T"), "{w}: {rows:#?}");
+        }
+        app.update_latest = None;
+        assert!(header(&app, 56, 4)[0].contains("╦═╗╔═╗"), "no notice: big");
+        app.update_latest = Some("99.0.0".into());
         // Compact: after the toolbar, if it fits.
         let rows = header(&app, 200, 1);
         assert!(

@@ -7,8 +7,8 @@ import { Phone } from "../src/phone";
 import { wirePhone } from "../src/phoneApp";
 import type { UiCmd } from "../src/proto";
 import { Store } from "../src/store";
-import { decide } from "../src/ui";
-import { REMOTE_CAPS } from "../src/transport";
+import { decide, mayOpen } from "../src/ui";
+import { type Caps, MAC_REMOTE_CAPS, REMOTE_CAPS } from "../src/transport";
 import cmds from "./fixtures/ui_cmds.json";
 import { FakeBridge } from "./fake";
 
@@ -21,7 +21,7 @@ const cmd = (name: string): UiCmd => {
 
 const HELLO = { event: "hello", version: "1", build: "b", rev: "r-0", page: "dev1", api: 3 };
 
-function harness() {
+function harness(caps?: Caps) {
   const bridge = new FakeBridge();
   const store = new Store();
   const phone = new Phone();
@@ -34,6 +34,7 @@ function harness() {
     go: (h) => went.push(h),
     onHello: () => hellos++,
     firstId: 1,
+    ...(caps ? { caps } : {}),
   });
   /** The requests sent, by op. */
   const ops = () => bridge.all().flatMap((m) => (typeof m.op === "string" ? [m.op] : []));
@@ -113,5 +114,35 @@ describe("the phone entry", () => {
     expect(h.phone.conn.value?.state).toBe("unpaired");
     expect(h.phone.pairing.value).toEqual({ kind: "waiting", code: "654321" });
     expect(h.store.conn.value).toBe("closed");
+  });
+
+  it("the Mac's remote page greys out what a view-only device can't send", () => {
+    const h = harness(MAC_REMOTE_CAPS);
+    h.bridge.push(HELLO);
+    expect(h.store.input.value).toBe(true);
+    expect(mayOpen("describe", h.store.input.value)).toBe(true);
+    // The user made this Mac view-only on the host: the next hello says so.
+    // The box and forms stay (caps), disabled by `store.input`.
+    h.bridge.push({ ...HELLO, input: false });
+    expect(h.store.input.value).toBe(false);
+    expect(h.t.caps.tell && h.t.caps.setup).toBe(true);
+    expect(mayOpen("describe", h.store.input.value)).toBe(false);
+    expect(mayOpen("setup", h.store.input.value)).toBe(false);
+    expect(mayOpen("keys", h.store.input.value)).toBe(true);
+    h.bridge.push({ ...HELLO, input: true });
+    expect(mayOpen("setup", h.store.input.value)).toBe(true);
+    // Switched on the host while connected: the event, no new hello.
+    h.bridge.push({ event: "input", input: false });
+    expect(h.store.input.value).toBe(false);
+    h.bridge.push({ event: "input", input: true });
+    expect(h.store.input.value).toBe(true);
+  });
+
+  it("the phone's new session is greyed out on a view-only device", () => {
+    const h = harness();
+    h.bridge.push({ ...HELLO, input: false });
+    expect(h.store.input.value).toBe(false);
+    expect(mayOpen("describe", h.store.input.value)).toBe(false);
+    expect(mayOpen("fork", h.store.input.value)).toBe(true);
   });
 });

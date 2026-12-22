@@ -96,7 +96,8 @@ pub fn unique_file(dir: &Path, prefix: &str) -> PathBuf {
     ))
 }
 
-/// Remove files `unique_file` named in `dir` (`out-…`, `answer-…`) that a
+/// Remove files `unique_file` named in `dir` (`out-…`, `answer-…`,
+/// `err-…`) that a
 /// process that ended mid-run left behind. Only for a folder nothing is
 /// running in yet.
 pub fn sweep(dir: &Path) {
@@ -106,7 +107,10 @@ pub fn sweep(dir: &Path) {
     for e in entries.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if (name.starts_with("out-") || name.starts_with("answer-")) && name.ends_with(".txt") {
+        let ours = ["out-", "answer-", "err-"]
+            .iter()
+            .any(|p| name.starts_with(p));
+        if ours && name.ends_with(".txt") {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -131,6 +135,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         // Left behind by a run that never finished: swept.
         std::fs::write(dir.path().join("out-1-x.txt"), "").unwrap();
+        std::fs::write(dir.path().join("err-1-x.txt"), "").unwrap();
         std::fs::write(dir.path().join("keep.txt"), "").unwrap();
         sweep(dir.path());
         let left: Vec<_> = std::fs::read_dir(dir.path())

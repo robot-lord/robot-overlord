@@ -31,6 +31,12 @@
 //! **Coalescing.** A read after [`COALESCE`] of quiet goes at once;
 //! otherwise bytes gather until the frame is full or [`COALESCE`] has
 //! passed, so a spinner is one small frame per tick.
+//!
+//! **History.** An open with `"history": <lines>` (the desktop page) gets
+//! the pane's inline history in its answer (`web.pane_history`, clipped to
+//! [`HISTORY_BYTES`] by [`clip_history`]), and its view client leaves the
+//! mouse to the page (`page_scrolls`), which keeps its own scrollback, as
+//! the local desktop page does (`pane.rs`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -43,13 +49,16 @@ use rlord_e2e::stream::{self, CHUNK};
 use super::session::{code_of, error_answer, Phase};
 use super::{Actor, Input};
 use crate::bridge::{size, view_name, Bridge};
+use crate::daemon::ControlMap;
 
 /// Bytes a device may have unacknowledged on one stream.
 pub const WINDOW: u64 = 64 * 1024;
 /// Frames a device may have unacknowledged on one stream.
 pub const FRAMES: u64 = 48;
-/// Open panes per device.
-pub const PER_DEVICE: usize = 2;
+/// Open panes per device: the desktop page shows two at once, and
+/// switching sessions opens the next before the old one's close lands
+/// (one of slack).
+pub const PER_DEVICE: usize = 3;
 /// Remote panes in all (local pane sockets are counted apart).
 pub const MAX_REMOTE: usize = 8;
 /// A pane's own rate and burst, bytes.
@@ -64,6 +73,31 @@ pub const INPUT_FRAMES: usize = 64;
 /// What a fresh view client's first frame starts with after a hold
 /// overflowed: CAN (abort any sequence), then RIS (full reset).
 pub const RESET: &[u8] = b"\x18\x1bc";
+/// The most history a `pane.open` answer carries, bytes. The answer goes on
+/// the control stream (fragmented, at most `stream::MAX_MESSAGE`, 1 MiB,
+/// and JSON escaping of ESC and other control bytes can inflate text up to
+/// 6x), ahead of the pane stream's first byte and outside its credit and
+/// rate, so it must stay small.
+pub const HISTORY_BYTES: usize = 128 * 1024;
+
+/// The newest whole lines of `text` that fit in `max` bytes: whole lines
+/// are dropped from the front. A newest line longer than `max` by itself
+/// is dropped too (the result is empty): its tail could start inside an
+/// escape sequence, and no older line can be kept without it.
+pub fn clip_history(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    // The first line that starts at or after the earliest byte that fits.
+    // (`\n` is never part of a multi-byte character: the cut is on a
+    // char boundary.)
+    let from = text.len() - max;
+    let start = text.as_bytes()[from - 1..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(text.len(), |i| from + i);
+    &text[start..]
+}
 
 /// The limits a device is told in its `hello`.
 pub fn hello_limits() -> Value {
@@ -259,6 +293,9 @@ pub struct Tag {
 pub struct Target {
     pub tmux_session: String,
     pub read_only: bool,
+    /// The page keeps the pane's history and the wheel (as the first
+    /// client was attached: an open with `history`).
+    pub page_scrolls: bool,
 }
 
 fn report(tx: &mpsc::UnboundedSender<Input>, tag: &Tag, ev: Event) {
@@ -301,9 +338,9 @@ pub async fn run(
         // A fresh client once it may send again.
         if reattach && go.is_some() && term.is_none() {
             let (t, view) = (target.tmux_session.clone(), view_name());
-            let ro = target.read_only;
+            let (ro, scrolls) = (target.read_only, target.page_scrolls);
             let b = tokio::task::spawn_blocking(move || {
-                Bridge::attach(&t, &view, cols, rows, ro, false)
+                Bridge::attach(&t, &view, cols, rows, ro, scrolls)
             })
             .await;
             match b {
@@ -461,8 +498,9 @@ pub struct Opening {
 pub struct Panes {
     pub open: HashMap<(u32, u8), Pane>,
     pub opening: HashMap<(u32, u8), Opening>,
-    /// The daemon's last `control` map (`web.subscribe`).
-    pub control: Value,
+    /// The daemon's last `control` map (`web.subscribe`), ahead of it
+    /// where an answer said so.
+    pub control: ControlMap,
     /// Each device's last `pane.take` target, until it is answered.
     pub taking: HashMap<String, String>,
     /// `(device, session)`s this plugin stopped showing while the device
@@ -535,10 +573,9 @@ impl Panes {
     }
 }
 
-/// Whether `holder` (from the control map) is this device.
-fn holds(control: &Value, session: &str, device: &str) -> Option<bool> {
-    let entry = control.get(session)?;
-    Some(entry["holder"].as_str() == Some(&format!("device:{device}")))
+/// A device's name as a holder in the control map.
+fn surface(device: &str) -> String {
+    format!("device:{device}")
 }
 
 impl Actor {
@@ -559,14 +596,20 @@ impl Actor {
             .as_u64()
             .filter(|s| u8::try_from(*s).is_ok_and(stream::is_pane))
             .map(|s| s as u8);
-        let (Some(stream), Some((cols, rows)), Some(target)) =
-            (stream, size(args), args["target"].as_str())
+        // Lines of history wanted (0: none); anything but a count is refused.
+        let history = match args.get("history") {
+            None | Some(Value::Null) => Some(0),
+            Some(v) => v.as_u64(),
+        };
+        let (Some(stream), Some((cols, rows)), Some(target), Some(history)) =
+            (stream, size(args), args["target"].as_str(), history)
         else {
             return self.pane_error(
                 link,
                 &id,
                 "bad_request",
-                "pane.open needs a stream (1 to 250), a target and a size (2 to 1000)",
+                "pane.open needs a stream (1 to 250), a target and a size (2 to 1000); \
+                 its history is a count of lines",
             );
         };
         if self.panes.open.contains_key(&(link, stream))
@@ -577,7 +620,7 @@ impl Actor {
         if self.panes.count(Some(&device)) >= PER_DEVICE || self.panes.count(None) >= MAX_REMOTE {
             return self.pane_error(link, &id, "too_many", "too many panes are open");
         }
-        let may_type = self.devices.by_id(&device).is_none_or(|d| d.input);
+        let may_type = self.devices.may_type(&device);
         self.panes.opening.insert(
             (link, stream),
             Opening {
@@ -613,16 +656,49 @@ impl Actor {
                     let (c, r) = size(&v).unwrap_or((cols, rows));
                     let view = view_name();
                     let ro = !may_type;
+                    let scrolls = history > 0;
                     let tt = t.clone();
                     // The daemon counts this device as showing it now: a
                     // client that can't attach must be closed there.
                     let opened = v["id"].as_str().map(str::to_string);
                     match tokio::task::spawn_blocking(move || {
-                        Bridge::attach(&tt, &view, c, r, ro, false)
+                        Bridge::attach(&tt, &view, c, r, ro, scrolls)
                     })
                     .await
                     {
-                        Ok(Ok(b)) => Ok((b, v, t, c, r)),
+                        Ok(Ok(bridge)) => {
+                            // (The view's first bytes wait in its PTY
+                            // meanwhile.) A daemon that can't read it
+                            // gives none.
+                            let history = match &opened {
+                                Some(session) if scrolls => Some(
+                                    match d
+                                        .call(
+                                            "web.pane_history",
+                                            json!({"target": session, "lines": history}),
+                                        )
+                                        .await
+                                    {
+                                        Ok(h) => clip_history(
+                                            h["history"].as_str().unwrap_or(""),
+                                            HISTORY_BYTES,
+                                        )
+                                        .to_string(),
+                                        Err(_) => String::new(),
+                                    },
+                                ),
+                                _ => scrolls.then(String::new),
+                            };
+                            Ok(Opened {
+                                bridge,
+                                answer: v,
+                                tmux_session: t,
+                                cols: c,
+                                rows: r,
+                                page_scrolls: scrolls,
+                                history,
+                            })
+                        }
                         Ok(Err(e)) => {
                             Err(OpenFailed::opened("not_running", format!("{e:#}"), opened))
                         }
@@ -679,7 +755,15 @@ impl Actor {
             .links
             .get(&link)
             .is_some_and(|l| l.epoch == epoch && l.is_live());
-        let (bridge, v, tmux_session, cols, rows) = match result {
+        let Opened {
+            bridge,
+            answer: v,
+            tmux_session,
+            cols,
+            rows,
+            page_scrolls,
+            history,
+        } = match result {
             Err(f) => {
                 if live {
                     self.pane_error(link, &id, f.code, &f.message);
@@ -708,10 +792,20 @@ impl Actor {
         let gen = self.panes.next_gen;
         let (ctx, crx) = mpsc::unbounded_channel();
         let (itx, irx) = mpsc::channel(INPUT_FRAMES);
-        let control = holds(&self.panes.control, &session, &device).unwrap_or(v["control"] == true);
+        // The answer counts until the control line that shows it lands.
+        if v["control"] == true {
+            let seq = v["seq"].as_u64().unwrap_or(0);
+            self.panes.control.answer(&session, &surface(&device), seq);
+        }
+        let control = self
+            .panes
+            .control
+            .holds(&session, &surface(&device))
+            .unwrap_or(v["control"] == true);
         let target = Target {
             tmux_session,
             read_only: !may_type,
+            page_scrolls,
         };
         tokio::spawn(run(
             bridge,
@@ -754,7 +848,7 @@ impl Actor {
                 if may_type { "rw" } else { "ro" }
             ),
         );
-        let ok = json!({
+        let mut ok = json!({
             "stream": stream,
             "id": v["id"],
             "name": v["name"],
@@ -765,6 +859,11 @@ impl Actor {
             "rows": rows,
             "window": v["window"],
         });
+        // Asked for: always there (maybe ""), before the stream's first
+        // byte.
+        if let Some(h) = history {
+            ok["history"] = h.into();
+        }
         self.send_control(link, &json!({"id": id, "ok": ok}));
         self.pane_pump(link, stream);
     }
@@ -969,13 +1068,18 @@ impl Actor {
 
     /// The daemon's control map changed: who may type where, and the size
     /// a viewer's client draws at.
-    pub(crate) fn pane_control(&mut self, sessions: Value) {
+    pub(crate) fn pane_control(&mut self, seq: u64, sessions: Value) {
+        // (One older than an answer is passed over: the answer stands.)
+        if !self.panes.control.line(seq, sessions) {
+            return;
+        }
+        let sessions = &self.panes.control.sessions;
         for p in self.panes.open.values_mut() {
             let Some(entry) = sessions.get(&p.session) else {
                 p.control = false;
                 continue;
             };
-            p.control = entry["holder"].as_str() == Some(&format!("device:{}", p.device));
+            p.control = entry["holder"].as_str() == Some(&surface(&p.device));
             if !p.control {
                 if let Some((c, r)) = size(entry) {
                     if (c, r) != (p.cols, p.rows) {
@@ -985,7 +1089,6 @@ impl Actor {
                 }
             }
         }
-        self.panes.control = sessions;
     }
 
     /// The device's view-only switch changed: its open panes end (they
@@ -1005,7 +1108,21 @@ impl Actor {
 }
 
 /// What a `pane.open` attempt came to.
-pub type OpenResult = Result<(Bridge, Value, String, u16, u16), OpenFailed>;
+pub type OpenResult = Result<Opened, OpenFailed>;
+
+/// A `pane.open` the daemon opened and a view client attached to.
+pub struct Opened {
+    pub bridge: Bridge,
+    /// The daemon's answer.
+    pub answer: Value,
+    pub tmux_session: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// Attached for a page that keeps the history and the wheel.
+    pub page_scrolls: bool,
+    /// The history for the device's answer (None: not asked for).
+    pub history: Option<String>,
+}
 
 /// A `pane.open` that failed: the device's error, and the session if the
 /// daemon opened it (only the view client failed), to close there.
@@ -1044,8 +1161,11 @@ impl Actor {
         if answer["ok"]["control"] != true {
             return;
         }
+        let seq = answer["ok"]["seq"].as_u64().unwrap_or(0);
+        let id = answer["ok"]["id"].as_str().unwrap_or(&target);
+        self.panes.control.answer(id, &surface(device), seq);
         for p in self.panes.open.values_mut() {
-            if p.device == device && p.session == target {
+            if p.device == device && p.session == id {
                 p.control = true;
             }
         }
@@ -1229,14 +1349,49 @@ mod tests {
 
     #[test]
     fn holders_are_devices_by_id() {
-        let m = json!({"s1": {"holder": "device:abc"}, "s2": {"holder": "terminal"}});
-        assert_eq!(holds(&m, "s1", "abc"), Some(true));
-        assert_eq!(holds(&m, "s1", "abd"), Some(false));
-        assert_eq!(holds(&m, "s2", "abc"), Some(false));
-        assert_eq!(holds(&m, "s3", "abc"), None);
+        let mut m = ControlMap::default();
+        m.line(
+            1,
+            json!({"s1": {"holder": "device:abc"}, "s2": {"holder": "terminal"}}),
+        );
+        assert_eq!(m.holds("s1", &surface("abc")), Some(true));
+        assert_eq!(m.holds("s1", &surface("abd")), Some(false));
+        assert_eq!(m.holds("s2", &surface("abc")), Some(false));
+        assert_eq!(m.holds("s3", &surface("abc")), None);
         assert_eq!(
             hello_limits(),
-            json!({"max": 2, "window": 65536, "frames": 48})
+            json!({"max": 3, "window": 65536, "frames": 48})
         );
+    }
+
+    #[test]
+    fn history_keeps_the_newest_whole_lines() {
+        // Fits: as it is.
+        assert_eq!(clip_history("", 10), "");
+        assert_eq!(clip_history("a\nb\n", 4), "a\nb\n");
+        // Whole lines go from the front.
+        assert_eq!(clip_history("one\ntwo\nthree\n", 9), "three\n");
+        assert_eq!(clip_history("one\ntwo\nthree\n", 10), "two\nthree\n");
+        // The cut falls right at a line's start: that line stays.
+        assert_eq!(clip_history("aaaa\nbb\n", 3), "bb\n");
+        // No trailing newline: the last line counts the same.
+        assert_eq!(clip_history("one\ntwo\nthree", 6), "three");
+        // A newest line over the cap by itself: nothing.
+        assert_eq!(clip_history("a\nbbbbbbbbbb\n", 5), "");
+        assert_eq!(clip_history("a\nbbbbbbbbbb", 5), "");
+        // Multi-byte characters: the cut is on a line's start, never
+        // inside one (each \u{2500} is three bytes).
+        let t = "\u{2500}\u{2500}\u{2500}\nok\n";
+        for max in 1..t.len() {
+            let c = clip_history(t, max);
+            assert!(c.len() <= max && t.ends_with(c), "{max}: {c:?}");
+        }
+        assert_eq!(clip_history(t, 5), "ok\n");
+        // At the real cap: the newest lines, just under it.
+        let line = format!("\x1b[31m{}\x1b[0m\n", "x".repeat(90));
+        let big = line.repeat(2 * HISTORY_BYTES / line.len());
+        let c = clip_history(&big, HISTORY_BYTES);
+        assert!(c.len() <= HISTORY_BYTES && c.len() > HISTORY_BYTES - line.len());
+        assert!(c.starts_with("\x1b[31m") && big.ends_with(c));
     }
 }

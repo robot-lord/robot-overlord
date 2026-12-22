@@ -6,7 +6,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
 import { type Choice, Picker } from "../components/Picker";
+import { ViewOnly } from "../components/ViewOnly";
 import type { FormDefaults, FormRepos } from "../proto";
+import { sendForm } from "../outbox";
 import { href } from "../route";
 import type { Store } from "../store";
 import {
@@ -115,7 +117,10 @@ export function NewSession({ store }: { store: Store }) {
   };
   const hint = (h: Hint, next: NewForm) => edit(picked(next, h));
   const blocker = agentBlocker(agents, f.agent);
+  // Made view-only while open: it stays, and can't send.
+  const viewOnly = !store.input.value;
   const send = async () => {
+    if (viewOnly) return;
     const s = request(f);
     if ("error" in s) {
       setError(s.error);
@@ -128,7 +133,9 @@ export function NewSession({ store }: { store: Store }) {
     setBusy(true);
     setError(null);
     try {
-      await store.request(s.op, s.args);
+      // Answered, or waiting in the device's outbox for the computer
+      // (shown under the overlord's row, with Cancel): either way, sent.
+      await sendForm(store, s.op, s.args);
       close();
       location.hash = href({ kind: "overlord" });
     } catch (e) {
@@ -295,12 +302,13 @@ export function NewSession({ store }: { store: Store }) {
         )}
         {error && <p class="err">{error}</p>}
         <div class="buttons">
-          <button type="submit" class="primary" disabled={busy || blocker !== null}>
+          <button type="submit" class="primary" disabled={viewOnly || busy || blocker !== null}>
             {busy ? "sending…" : "Send to the overlord"}
           </button>
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
+          {viewOnly && <ViewOnly />}
         </div>
       </form>
     </Modal>

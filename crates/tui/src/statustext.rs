@@ -189,7 +189,8 @@ pub fn status_marks(s: &Value, narrow: bool, width: usize, now: i64) -> Vec<Item
 
 /// The overlord's messages waiting for the session (`mail`: `✉`, or `✉
 /// draft` when a draft in its input holds them) and a draft rlord
-/// stashed that may still be in the stash (`draft_stash`: "stale").
+/// stashed that may still be in the stash (`draft_stash`: "stale"), and
+/// rlord compacting it (`compacting`: messages wait).
 fn mail_marks(s: &Value) -> Vec<Item> {
     let mut v = Vec::new();
     let m = &s["mail"];
@@ -208,6 +209,14 @@ fn mail_marks(s: &Value) -> Vec<Item> {
             label: "mail",
             mark: Span::styled(mark, theme::faint()),
             text,
+            shown: true,
+        });
+    }
+    if s["compacting"] == true {
+        v.push(Item {
+            label: "compacting",
+            mark: Span::styled("compacting", theme::faint()),
+            text: "rlord is compacting its context: messages to it wait until that is over.".into(),
             shown: true,
         });
     }
@@ -442,7 +451,7 @@ mod tests {
     /// terminal holds, or nobody, isn't.
     #[test]
     fn a_session_held_elsewhere_is_marked() {
-        let held = json!({"status": "idle", "control": {"holder": "device:ab12", "by": "phone",
+        let held = json!({"status": "idle", "control": {"holder": "device:ab12", "by": "device",
             "name": "pocket", "away": true, "cols": 54, "rows": 40}});
         assert_eq!(
             texts(&held, 0)[1],
@@ -567,5 +576,8 @@ mod tests {
         );
         assert!(marks(&failed)[0].contains("with the box empty, press Ctrl+S"));
         assert!(marks(&json!({"status": "idle", "draft_stash": "pending"})).is_empty());
+        let compacting = json!({"status": "idle", "compacting": true});
+        assert!(marks(&compacting)[0].starts_with("compacting — rlord is compacting"));
+        assert!(marks(&json!({"status": "idle", "compacting": null})).is_empty());
     }
 }

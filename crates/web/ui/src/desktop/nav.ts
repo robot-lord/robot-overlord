@@ -26,7 +26,8 @@ import type {
 import type { TermCtx, TermExt } from "../term";
 import { href, parse, type Route, route } from "../route";
 import { query, SORTS, type Store } from "../store";
-import type { FormKind } from "../ui";
+import { type Caps, LOCAL_CAPS, menu } from "../transport";
+import { type FormKind, VIEW_ONLY } from "../ui";
 import { open as openForm } from "../views/List";
 import { openFork } from "../views/Session";
 import {
@@ -52,6 +53,7 @@ import {
   termKey,
 } from "./look";
 import { Alerts } from "./alerts";
+import { copyText, type Shell } from "./shell";
 import { type Field, groupName, moveFavourite, toggleFavourite } from "./edits";
 import { DesktopTerm } from "./termx";
 import {
@@ -70,6 +72,13 @@ export interface Ask {
   question: string;
   yes: () => void;
 }
+
+/** The switcher's commands for the local-only screens (`menu(caps)` picks them). */
+const SCREEN_COMMANDS: Record<"setup" | "keys" | "devices", Command> = {
+  setup: { id: "setup", label: "setup", words: "code folder: where repos live" },
+  keys: { id: "keys", label: "keys", words: "key bindings (read-only here)" },
+  devices: { id: "devices", label: "devices", words: "remote access relay paired phones" },
+};
 
 /** The usage measures, in the TUI's order (`U` steps through them). */
 const USAGE = ["turns", "tokens", "context"];
@@ -184,6 +193,8 @@ export class Nav {
   private paneFocus: Slot | null = null;
   /** What had the keyboard when the overlord's modal opened (it goes back there on close). */
   private overlordFrom: HTMLElement | null = null;
+  /** Keys pressed on the page so far (a restore waiting a frame yields to one). */
+  private keysSeen = 0;
   /** The last place focus was at home (see HOME). */
   private home: HTMLElement | null = null;
   /** Focus goes back here when the switcher closes without going anywhere. */
@@ -196,10 +207,21 @@ export class Nav {
 
   private readonly store: Store;
   private readonly storage: Storage | null;
+  /** The Mac app's shell, when the page runs in it. */
+  private readonly shell: Shell | null;
+  /** What the page's connection can do (the local page's, or the Mac app's remote page's). */
+  readonly caps: Caps;
 
-  constructor(store: Store, storage: Storage | null = null) {
+  constructor(
+    store: Store,
+    storage: Storage | null = null,
+    shell: Shell | null = null,
+    caps: Caps = LOCAL_CAPS,
+  ) {
     this.store = store;
     this.storage = storage;
+    this.shell = shell;
+    this.caps = caps;
     let raw: string | null = null;
     try {
       raw = storage?.getItem(SIDE_KEY) ?? null;
@@ -219,6 +241,7 @@ export class Nav {
       storage,
       (r) => this.go(r),
       () => this.shownIds(),
+      shell,
     );
     try {
       // The theme last drawn with, until the daemon answers (no flash of the default).
@@ -237,14 +260,17 @@ export class Nav {
 
   /** Ask the daemon for the keys (on every hello: a config reload may have moved one). */
   async load(): Promise<void> {
-    try {
-      const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
-      this.keys.value = keymap(r.keys);
-      // (The browser tests wait for this before pressing keys.)
-      document.documentElement.dataset.keys = "on";
-    } catch {
-      // Not answered: the next hello asks again.
+    if (this.caps.keys) {
+      try {
+        const r = await this.store.request<{ keys: KeyRow[] }>("keys.list");
+        this.keys.value = keymap(r.keys);
+        // (The browser tests wait for this before pressing keys.)
+        document.documentElement.dataset.keys = "on";
+      } catch {
+        // Not answered: the next hello asks again.
+      }
     }
+    if (!this.caps.theme) return;
     try {
       const t = await this.store.request<TermTheme>("term.theme");
       this.theme.value = t;
@@ -284,6 +310,7 @@ export class Nav {
         this.colors,
         this.dragging,
         () => this.focusedSlot() === slot,
+        (text) => copyText(this.shell, text),
       );
       this.terms[slot] = t;
       return {
@@ -354,9 +381,12 @@ export class Nav {
         if (this.paneFocus === "overlord") this.paneFocus = null;
         const from = this.overlordFrom;
         this.overlordFrom = null;
-        // Back to what it opened over: the keyboard goes back where it was.
+        // Back to what it opened over: the keyboard goes back where it was
+        // (unless a key pressed meanwhile already moved it on).
         if (h === href(under)) {
+          const keys = this.keysSeen;
           requestAnimationFrame(() => {
+            if (this.keysSeen !== keys) return;
             if (shownEl(from)) from.focus({ preventScroll: true });
             else this.restore();
           });
@@ -367,6 +397,7 @@ export class Nav {
     effect(() => {
       for (const r of this.store.snapshot.value?.rows ?? []) this.pins.seen(r.id, r.pinned);
     });
+    document.addEventListener("keydown", () => this.keysSeen++, true);
     document.addEventListener("keydown", (e) => this.onKey(e));
     this.alerts.install();
     // A form opens with the cursor in its first field. (The shared Modal
@@ -431,9 +462,13 @@ export class Nav {
   bindPane(slot: Slot, api: PaneApi | null, gone?: PaneApi): void {
     if (api) this.panes[slot] = api;
     else if (!gone || this.panes[slot] === gone) this.panes[slot] = null;
+    // Opened by a key: the keyboard at once, not when its link opens (what
+    // is typed meanwhile is sent then, pane.ts), so a key pressed elsewhere
+    // in between keeps the keyboard where it went.
+    if (api) this.paneOpened(slot, api);
   }
 
-  /** A pane's link opened: give it the keyboard if a key opened it. */
+  /** A pane is up or its link opened: give it the keyboard if a key opened it. */
   paneOpened(slot: Slot, api: PaneApi): void {
     if (this.paneFocus !== slot) return;
     this.paneFocus = null;
@@ -764,9 +799,14 @@ export class Nav {
     else requestAnimationFrame(() => this.restore());
   }
 
-  /** Open a session from the switcher or a key (a stopped one resumes first). */
+  /**
+   * Open a session from the switcher or a key (a stopped one resumes first,
+   * except on a view-only device: it only opens).
+   */
   openSession(s: SessionBase): void {
-    if (s.status === "stopped" && !s.archived_at) this.run("resuming…", "session.resume", s);
+    if (s.status === "stopped" && !s.archived_at && this.store.input.peek()) {
+      this.run("resuming…", "session.resume", s);
+    }
     this.go({ kind: "session", id: s.id });
   }
 
@@ -866,9 +906,8 @@ export class Nav {
         label: this.side.peek().dense ? "two lines per session" : "one line per session",
         words: "dense list rows compact",
       },
-      { id: "setup", label: "setup", words: "code folder: where repos live" },
-      { id: "keys", label: "keys", words: "key bindings (read-only here)" },
-      { id: "devices", label: "devices", words: "remote access relay paired phones" },
+      // The local-only screens this connection has (`caps`).
+      ...menu(this.caps).map((m) => SCREEN_COMMANDS[m]),
       { id: "help", label: "help", words: "keys and symbols cheat sheet", key: key("help") },
       {
         id: "text:+",
@@ -904,12 +943,15 @@ export class Nav {
         label: this.alerts.notifyOn.peek() ? "notifications off" : "notifications on",
         words: "notify me when a session needs you, while the page is away",
       },
-      {
+    );
+    // (The Mac app gives the page every key already.)
+    if (!this.alerts.inApp) {
+      out.push({
         id: "lock_keys",
         label: this.alerts.locked.peek() ? "keys back to the browser" : "keys to the agent",
         words: "full screen keyboard lock Ctrl-W Cmd-W reach the terminal",
-      },
-    );
+      });
+    }
     for (const a of o?.overlords ?? []) {
       if (a.active || !a.installed) continue;
       out.push({
@@ -951,7 +993,7 @@ export class Nav {
   /** Run a switcher command. */
   command(id: string): void {
     const store = this.store;
-    const form = (k: FormKind) => openForm(store, k);
+    const form = (k: FormKind) => openForm(store, k, this.caps);
     if (id.startsWith("sort:")) {
       const s = SORTS.find((x) => `sort:${x.sort}` === id);
       if (s) store.setView({ sort: s.sort, reverse: false });
@@ -975,6 +1017,7 @@ export class Nav {
       return;
     }
     if (id.startsWith("switch:")) {
+      if (this.refused()) return;
       const agent = id.slice("switch:".length);
       store.request("overlord.switch", { agent }).catch((err: unknown) => {
         store.toast.value = err instanceof Error ? err.message : String(err);
@@ -1090,6 +1133,9 @@ export class Nav {
    * `row`: the list row it was pressed on (focus moves on after archive).
    */
   rowAction(a: RowAction, s: SessionBase, row?: HTMLAnchorElement): boolean {
+    // A view-only device changes nothing: it opens, forks (the form says
+    // so) and reads, and is told so for the rest.
+    if (a !== "resume" && a !== "fork" && this.refused()) return true;
     switch (a) {
       case "resume":
         if (s.archived_at || isRunning(s)) return false;
@@ -1154,6 +1200,10 @@ export class Nav {
     edit: Field | null = null,
     tab: DetailsAt["tab"] = "card",
   ): void {
+    if (!this.caps.details) {
+      this.store.toast.value = "the details panel needs a newer rlord on the computer";
+      return;
+    }
     const a = document.activeElement;
     // (Not from inside the panel: an edit there hands focus back to where the panel was opened from.)
     if (a instanceof HTMLElement && a !== document.body && !a.closest(".details-panel")) {
@@ -1173,9 +1223,14 @@ export class Nav {
     else this.openDetails(s, null, tab);
   }
 
-  /** An edit in the panel is over (saved or not): focus goes back to where it was opened from. */
-  editDone(): void {
+  /**
+   * An edit in the panel is over (saved or not): focus goes back to where
+   * it was opened from. `n`: the request it was opened by; once a newer
+   * one is open (a key pressed while a save was on its way), nothing.
+   */
+  editDone(n?: number): void {
     const d = this.details.peek();
+    if (n !== undefined && d?.n !== n) return;
     if (d) this.details.value = { ...d, edit: null };
     const from = this.detailsFrom;
     requestAnimationFrame(() => {
@@ -1213,12 +1268,27 @@ export class Nav {
     return r.order;
   }
 
+  /**
+   * A view-only device can't change anything (the host refuses it): true,
+   * after saying so, on one.
+   */
+  refused(): boolean {
+    if (this.store.input.peek()) return false;
+    this.store.toast.value = VIEW_ONLY;
+    return true;
+  }
+
   /** A group's edit (the TUI's rules: untagged is no favourite and can't be renamed). */
   groupAction(a: GroupAction, g: Group): Promise<void> {
     const store = this.store;
     const say = (t: string) => {
       store.toast.value = t;
     };
+    if (this.refused()) return Promise.resolve();
+    if (!this.caps.groups) {
+      say("group edits need a newer rlord on the computer");
+      return Promise.resolve();
+    }
     if (a === "rename") {
       if (!g.tag) say("untagged isn't a group you can rename");
       else this.renaming.value = g.tag;
@@ -1470,7 +1540,7 @@ export class Nav {
         return true;
       }
       case "new":
-        openForm(store, "describe");
+        openForm(store, "describe", this.caps);
         return true;
       case "help":
         this.help.value = true;

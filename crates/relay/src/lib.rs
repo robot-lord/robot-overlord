@@ -396,6 +396,7 @@ impl Admin {
         let had = self.registry.remove_host(fp)?;
         if let Some(h) = self.hub.as_ref().and_then(|h| h.upgrade()) {
             h.close_host(fp, rlord_relay_proto::msg::close::NOT_ALLOWED);
+            h.forget_host(fp);
         }
         Ok(had)
     }

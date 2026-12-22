@@ -62,7 +62,7 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
     )?;
     let relay = Relay::start(root, &demo.dir.join("relay"))?;
     let env = demo.env()?;
-    let mut rlord = |args: &[&str]| -> Command {
+    let rlord = |args: &[&str]| -> Command {
         let mut c = Command::new(demo.dir.join("bin/rlord"));
         c.args(args).envs(&env);
         c
@@ -75,7 +75,8 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         &relay.token,
     ]))?;
     // The offer (its QR as text on the first line); it waits for the
-    // device and, with no terminal, leaves it for `relay confirm`.
+    // device and, with no terminal, leaves it waiting (confirmed below,
+    // on the daemon's socket).
     let mut pair = rlord(&["relay", "pair", "--text"])
         .stdout(Stdio::piped())
         .stdin(Stdio::null())
@@ -99,7 +100,7 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     let state = cmd::TempDir::new_in(&root.join("target"), "term-device")?;
-    let mut bridge = DeviceBridge::start(root, state.path(), &qr, None)?;
+    let mut bridge = DeviceBridge::start(root, state.path(), Some(&qr), None, None)?;
     // Control files for the tests (the bridge's network).
     let control = demo.dir.join("term-control");
     std::fs::create_dir_all(&control)?;
@@ -120,7 +121,7 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
     let status = loop {
         if !confirmed && last_try.elapsed() > Duration::from_millis(500) {
             last_try = Instant::now();
-            confirmed = try_confirm(&mut rlord);
+            confirmed = try_confirm(&demo);
             if confirmed {
                 // (It may not have seen the device before the confirm: it
                 // would wait out the offer.)
@@ -130,10 +131,10 @@ pub fn test_term(root: &Path, args: &[String]) -> Result<()> {
         }
         for (name, line) in pending_commands(&control)? {
             let r = bridge.send(&line);
-            std::fs::write(
-                control.join(format!("{name}.done")),
-                if r.is_ok() { "ok" } else { "error" },
-            )?;
+            // Renamed into place: a reader polls for the name.
+            let tmp = control.join(format!("{name}.done.tmp"));
+            std::fs::write(&tmp, if r.is_ok() { "ok" } else { "error" })?;
+            std::fs::rename(&tmp, control.join(format!("{name}.done")))?;
         }
         if let Some(s) = child.try_wait()? {
             break s;
@@ -187,14 +188,18 @@ fn blocked_lines(log: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `rlord relay confirm`: true once it worked (it fails until a device
-/// waits).
-fn try_confirm(rlord: &mut impl FnMut(&[&str]) -> Command) -> bool {
-    rlord(&["relay", "confirm"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// The host's user confirms the waiting device: `relay.confirm` on the
+/// demo daemon's socket (`rlord relay confirm` needs a terminal), with the
+/// code it shows. True once it worked (it fails until a device waits).
+fn try_confirm(demo: &Demo) -> bool {
+    let Ok(st) = demo.rpc("relay.status") else {
+        return false;
+    };
+    let Some(code) = st["pending"]["code"].as_str() else {
+        return false;
+    };
+    demo.rpc_with("relay.confirm", serde_json::json!({"code": code}))
+        .is_ok()
 }
 
 fn which(program: &str) -> Option<PathBuf> {

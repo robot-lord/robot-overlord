@@ -38,6 +38,9 @@ pub(crate) enum Hit {
     /// The toolbar's Usage control: the next measure (a click works even
     /// with no key bound to it).
     CycleUsage,
+    /// A list divider, the toolbar's `┄ 24h`, or a spot in their dialog
+    /// (`dividers.rs`).
+    Dividers(crate::dividers::Click),
     /// One of the overlord's earlier conversations in the details pane
     /// (1: the newest): show it in the preview.
     Conv(usize),
@@ -266,6 +269,9 @@ pub(crate) enum Pick {
     Key(KeyEvent),
     /// Make this agent's overlord the active one (the overlord's row).
     SwitchOverlord(&'static str),
+    /// Open the overlord full screen, not in its overlay (the overlord's
+    /// row, inside rlord's tmux).
+    OverlordFullScreen,
     /// Pick the session up when its usage limit resets.
     ResumeAfterLimit,
     /// Call off its scheduled resume.
@@ -381,8 +387,10 @@ impl App {
             }
             Hit::Tab(t) if !right => self.switch_tab(t),
             Hit::CycleUsage if !right => self.set_usage(Some(self.usage.next())),
+            Hit::Dividers(c) => self.click_dividers(c, right),
             Hit::SortBy(m) if !right => {
-                if self.sort == m {
+                // (Against the sort the list is in: a `sort:` token's too.)
+                if self.list_sort() == m {
                     self.reverse = !self.reverse;
                 } else {
                     self.sort = m;
@@ -441,6 +449,8 @@ impl App {
                         | Mode::Confirm(_)
                         | Mode::Command(_)
                         | Mode::ConfirmQuit
+                        | Mode::Notice(_)
+                        | Mode::Dividers(_)
                 ) =>
             {
                 return self.handle_key(esc, terminal)
@@ -475,7 +485,7 @@ impl App {
 
     /// Put the highlight back on what a menu or confirmation is about.
     /// False (with a note) when it is no longer in the list.
-    fn reselect(&mut self, target: &Target) -> bool {
+    pub(crate) fn reselect(&mut self, target: &Target) -> bool {
         let found = match target {
             Target::Session(id) => {
                 let at = self.sessions.iter().position(|s| s["id"] == id.as_str());
@@ -552,6 +562,17 @@ impl App {
         }));
     }
 
+    /// Archive session `id` (`name`), once the user says yes (the error
+    /// dialog's Archive).
+    pub(crate) fn confirm_archive_of(&mut self, id: &str, name: &str) {
+        self.mode = Mode::Confirm(Box::new(Confirm {
+            question: format!("Archive {name}?"),
+            verb: "archive",
+            target: Target::Session(id.to_string()),
+            then: Then::Archive,
+        }));
+    }
+
     /// Go back to the overlord's earlier conversation shown in the
     /// preview, once the user says yes.
     pub(crate) fn confirm_continue(&mut self) {
@@ -597,7 +618,12 @@ impl App {
             Then::Archive => self.action("session.archive", "archived"),
             Then::Continue(conv) => {
                 if self
-                    .call("overlord.continue", json!({"id": conv}))
+                    .call_for(
+                        "go back to that conversation",
+                        None,
+                        "overlord.continue",
+                        json!({"id": conv}),
+                    )
                     .is_some()
                 {
                     self.status_line = "the overlord is back on that conversation".into();
@@ -642,6 +668,10 @@ impl App {
                 self.switch_overlord(agent);
                 return Ok(false);
             }
+            Pick::OverlordFullScreen => {
+                self.attach_as(terminal, true)?;
+                return Ok(false);
+            }
             Pick::ResumeAfterLimit => {
                 self.resume_after_limit();
                 return Ok(false);
@@ -670,6 +700,10 @@ impl App {
             }
             Mode::Menu(m) => {
                 m.sel = i.min(m.items.len().saturating_sub(1));
+                Some(KeyCode::Enter)
+            }
+            Mode::Notice(n) => {
+                n.sel = i.min(n.actions.len().saturating_sub(1));
                 Some(KeyCode::Enter)
             }
             Mode::Keys(ks) => {
@@ -762,6 +796,10 @@ impl App {
         if !group {
             if let Some(s) = self.selected() {
                 if is_overlord_role(s) {
+                    // Enter opens its overlay; this, the old way in.
+                    if self.in_rlord_tmux {
+                        items.push((String::new(), "Open full screen", Pick::OverlordFullScreen));
+                    }
                     // The other agents an overlord can run on (installed
                     // ones): each has its own, started on the first switch.
                     for o in s["overlords"].as_array().into_iter().flatten() {
@@ -1697,6 +1735,22 @@ mod tests {
         assert!(has_row(&mut bound));
     }
 
+    /// The help says Enter on the overlord's row opens its overlay, and
+    /// where full screen is, only inside rlord's tmux: outside, Enter
+    /// opens it full screen.
+    #[test]
+    fn the_help_tells_the_overlay_from_the_row_only_inside_tmux() {
+        let mut app = fleet();
+        app.mode = Mode::Help;
+        let has =
+            |app: &mut App, text: &str| drawn_at(app, 150, 80).iter().any(|r| r.contains(text));
+        assert!(!has(&mut app, "on ◆ overlord: its overlay"));
+        assert!(!has(&mut app, "overlord's right-click menu"));
+        app.in_rlord_tmux = true;
+        assert!(has(&mut app, "on ◆ overlord: its overlay"));
+        assert!(has(&mut app, "overlord's right-click menu"));
+    }
+
     /// The toolbar narrows in steps: the Usage measure's name goes before
     /// any keycap does; then keycaps go and its Σ stays. What's drawn is
     /// still what's clicked.
@@ -1810,6 +1864,31 @@ mod tests {
         );
         let rows = drawn(&mut app);
         find(&rows, "Switch overlord to Codex");
+        // Outside tmux Enter is already full screen: no entry for it.
+        assert!(!got.iter().any(|(_, p)| *p == Pick::OverlordFullScreen));
+        // Inside rlord's tmux (Enter opens the overlay): the old way in.
+        app.mode = Mode::Normal;
+        app.in_rlord_tmux = true;
+        app.open_menu(30, 8, false);
+        let got = picks(&app);
+        assert!(
+            got.contains(&("Open full screen", Pick::OverlordFullScreen)),
+            "{got:?}"
+        );
+        find(&drawn(&mut app), "Open full screen");
+        // Picked: full screen (the daemon asked to start it), no overlay.
+        let i = got
+            .iter()
+            .position(|(_, p)| *p == Pick::OverlordFullScreen)
+            .unwrap();
+        app.pick(i, false, &mut handler_term()).unwrap();
+        assert!(app.rpc.spawned.is_empty(), "no overlay");
+        assert!(
+            app.rpc.calls.iter().any(|(m, _)| m == "overlord.ensure"),
+            "{:?}",
+            app.rpc.calls
+        );
+        app.in_rlord_tmux = false;
         // A limited session: resume it, unless that is already scheduled.
         app.mode = Mode::Normal;
         app.sessions[1]["limit"] = json!({"until": "3:00pm", "resume": false});

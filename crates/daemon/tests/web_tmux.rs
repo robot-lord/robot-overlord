@@ -768,6 +768,52 @@ fn pane_open(dir: &tempfile::TempDir, page: &str, cols: u16, rows: u16) -> serde
     )
 }
 
+/// An open's and a take's answers name the control line that first shows
+/// them (`seq`), so the plugin can keep the answer until that line lands:
+/// the lines come on the subscription, the answers on calls of their own.
+#[test]
+fn answers_name_the_control_line_that_shows_them() {
+    use serde_json::json;
+    use std::io::BufRead;
+    let Some(_g) = setup() else { return };
+    tmux::new_session("rlord_s1", "/tmp", "cat").unwrap();
+    let (_d, dir) = daemon(Default::default());
+    let s = std::os::unix::net::UnixStream::connect(dir.path().join("d.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut w = s.try_clone().unwrap();
+    writeln!(w, "{}", json!({"id": 1, "method": "web.subscribe"})).unwrap();
+    let mut lines = std::io::BufReader::new(s).lines();
+    lines.next().unwrap().unwrap();
+    let mut line_with = |seq: u64| loop {
+        let l = lines.next().expect("open").expect("a line in time");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        if v["notify"] == "control" && v["seq"].as_u64().is_some_and(|n| n >= seq) {
+            return v;
+        }
+    };
+    let o = pane_open(&dir, "p1", 54, 20);
+    assert_eq!(o["control"], true, "{o}");
+    let seq = o["seq"].as_u64().expect("a seq");
+    let id = o["id"].as_str().unwrap().to_string();
+    let l = line_with(seq);
+    assert_eq!(l["seq"], seq, "{l}");
+    assert_eq!(l["sessions"][&id]["holder"], "page:p1", "{l}");
+    // Another page takes it: a later line, and it shows the take.
+    let t = page_op(
+        &dir,
+        "p2",
+        "pane.take",
+        json!({"target": "s1", "cols": 60, "rows": 20}),
+    );
+    let seq2 = t["seq"].as_u64().expect("a seq");
+    assert!(seq2 > seq, "{t}");
+    assert_eq!(t["id"], id.as_str(), "{t}");
+    let l = line_with(seq2);
+    assert_eq!(l["seq"], seq2, "{l}");
+    assert_eq!(l["sessions"][&id]["holder"], "page:p2", "{l}");
+    tx(&["kill-server"]);
+}
+
 /// A device made view-only (the plugin's report) lets go of the pane it
 /// holds at once, not after a grace: the window follows the page viewing
 /// it. Opening again, it is only a viewer.
@@ -902,7 +948,13 @@ fn the_terminal_holding_unpins() {
         "pane.take",
         json!({"target": "s1", "cols": 54, "rows": 20}),
     );
-    assert_eq!(t, json!({"control": true, "cols": 54, "rows": 20}));
+    assert_eq!(t["control"], true, "{t}");
+    assert_eq!(
+        (t["cols"].clone(), t["rows"].clone()),
+        (json!(54), json!(20)),
+        "{t}"
+    );
+    assert!(t["id"].is_string() && t["seq"].is_u64(), "{t}");
     assert_eq!(window_of("rlord_s1"), (54, 20));
     assert_eq!(local_opt("rlord_s1", "key-table"), tmux::HELD_TABLE);
     // Twice is once.

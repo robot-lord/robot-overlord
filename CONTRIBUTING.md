@@ -117,7 +117,7 @@ target/release/rlord-relay --config /tmp/rwd/relay/relay.toml token new
 
 scripts/demo/demo.sh --web /tmp/rwd/t1 && source /tmp/rwd/t1/env.sh
 rlord relay setup '<address>' --token <token>
-rlord relay pair                    # scan with the app, check the code, confirm
+rlord relay pair                    # scan with the app, check the code, confirm (--expires 7d: for a while)
 ```
 
 `tailscale serve reset` takes it down. `relay.key` in `data_dir` is the
@@ -125,6 +125,48 @@ relay's identity: keep the folder, or every host sets the relay up again.
 Serve terminates TLS with Tailscale's own settings (it may accept TLS
 1.2); the host and the phone offer TLS 1.3 only, so the link is 1.3
 anyway.
+
+### The Mac app
+
+The Mac app (`apps/macos`, in progress: docs/working/mac-app.md) shows
+the desktop page in a window of its own, for this Mac's rlord (local
+mode: `rlord web url --json` and the plugin on 127.0.0.1) or a paired
+computer's (remote mode: the device engine and the bundled page, as on
+the phone), chosen in the Server menu. Local builds are signed by the
+project's team with Xcode's automatic signing (no hardened runtime or
+notarization yet): remote mode keeps its Secure Enclave keys in the
+app's keychain access group, which needs the team's Mac development
+profile. Sign in to Xcode once (Settings, Accounts, an Apple ID in the
+team `apps/macos/Config/Base.xcconfig` names); the first `app mac` or `app test-mac` then registers the
+app id and this Mac and makes the profile (`-allowProvisioningUpdates`).
+Without that team, set your own `DEVELOPMENT_TEAM` and bundle id in
+`apps/macos/Local.xcconfig` (see `Local.xcconfig.example`). An unsigned
+build can't pair: there is no fallback. It shares `apps/shared` with
+the iOS app.
+`app mac` and `app test-mac` first build what Xcode consumes: the
+remote page (`web build --mac`), the UniFFI bindings and the engine's
+macOS slice (`cargo xtask app core-mac`, an xcframework in
+`apps/macos/Frameworks`); generated files are not committed.
+
+```sh
+cargo xtask app mac --demo          # build it and run it against a throwaway demo rlord and a loopback host to pair with (Cmd-Q stops them)
+cargo xtask app mac                 # build it and open it for this Mac's own rlord
+cargo xtask app test-mac            # XCTest (unit and live) and XCUITest against a demo rlord and a loopback host
+cargo xtask app test-mac --unit     # the unit tests alone (no demo)
+```
+
+XCUITest on macOS needs Automation Mode, which asks for your password
+unless `sudo automationmodetool enable-automationmode-without-authentication`
+was run once; until then `test-mac` skips `rlordUITests` (the live
+XCTests in `rlordTests` cover the same flows) unless given `--ui`.
+The UI tests take over the mouse and keyboard while they run. `test-mac`
+re-signs Xcode's UI test runner without the App Sandbox (ad hoc, local
+only) so it can drive the demo through its control folder; the app it
+drives keeps the team's signature.
+
+`cargo xtask check-deps` holds its loopback carve-out: a URL to load only
+in `apps/macos/rlord/LocalPage.swift`, and loopback only there; App
+Transport Security `NSAllowsLocalNetworking` alone.
 
 ## Demo and screenshots
 

@@ -38,6 +38,13 @@ pub fn runtime_dir(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> PathBuf
 
 /// Mirrors rlord_daemon::autostart::log_path().
 pub fn default_log(env: &dyn Fn(&str) -> Option<String>, home: &Path, macos: bool) -> PathBuf {
+    // A data dir other than the default takes its log with it.
+    if let Some(data) =
+        var(env, "XDG_DATA_HOME").filter(|d| Path::new(d) != home.join(".local/share"))
+    {
+        return Path::new(&var(env, "XDG_STATE_HOME").unwrap_or(data))
+            .join("robot-overlord/rlordd.log");
+    }
     if macos {
         home.join("Library/Logs/rlordd.log")
     } else {
@@ -306,6 +313,18 @@ mod tests {
         assert_eq!(
             default_log(&env_of(&[("XDG_STATE_HOME", "/s")]), home, false),
             Path::new("/s/robot-overlord/rlordd.log")
+        );
+        assert_eq!(
+            default_log(&env_of(&[("XDG_DATA_HOME", "/d")]), home, true),
+            Path::new("/d/robot-overlord/rlordd.log")
+        );
+        assert_eq!(
+            default_log(
+                &env_of(&[("XDG_DATA_HOME", "/home/u/.local/share")]),
+                home,
+                true
+            ),
+            Path::new("/home/u/Library/Logs/rlordd.log")
         );
     }
 

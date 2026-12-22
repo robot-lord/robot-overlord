@@ -1,0 +1,9 @@
+# Made by `cargo xtask app mac`, never committed: the build, the UniFFI
+# bindings, the engine's xcframework and the remote page.
+/build/
+/Generated/
+/Frameworks/
+# Personal settings (see Local.xcconfig.example).
+/Local.xcconfig
+xcuserdata/
+*.xcuserstate

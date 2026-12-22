@@ -4,6 +4,7 @@
 
 import { useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
+import { ViewOnly } from "../components/ViewOnly";
 import type { Row, SessionBase } from "../proto";
 import { href } from "../route";
 import type { Store } from "../store";
@@ -33,6 +34,10 @@ export function Fork({ store, s }: { store: Store; s: SessionBase }) {
   const [worktree, setWorktree] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A fork's prompt is typing: a view-only device can't send one (the
+  // daemon refuses it too). Made view-only while open: it stays, and
+  // can't send.
+  const viewOnly = !store.input.value;
   const close = () => {
     store.form.value = null;
   };
@@ -41,6 +46,7 @@ export function Fork({ store, s }: { store: Store; s: SessionBase }) {
     if (open && !open.touched) store.form.value = { ...open, touched: true };
   };
   const send = async () => {
+    if (viewOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -116,12 +122,13 @@ export function Fork({ store, s }: { store: Store; s: SessionBase }) {
         </label>
         {error && <p class="err">{error}</p>}
         <div class="buttons">
-          <button type="submit" class="primary" disabled={busy}>
+          <button type="submit" class="primary" disabled={viewOnly || busy}>
             {busy ? "forking…" : "Fork"}
           </button>
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
+          {viewOnly && <ViewOnly />}
         </div>
       </form>
     </Modal>

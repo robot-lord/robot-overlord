@@ -4,7 +4,9 @@
 // the page is away, and "keys to the agent" (full screen with Keyboard
 // Lock, where the browser has it). Driven from snapshots of every live
 // session (its own view, as the switcher's): no op of its own. Only nav.ts
-// (the desktop page) makes one.
+// (the desktop page) makes one. In the Mac app (shell.ts) the same rule
+// drives the shell instead: its native notifications, the Dock's badge,
+// and no Keyboard Lock (every key but the app menu's reaches the page).
 
 import { computed, effect, type ReadonlySignal, signal } from "@preact/signals";
 import type { Snapshot, Unchanged } from "../proto";
@@ -21,6 +23,7 @@ import {
   pageTitle,
   type Waiter,
 } from "./calls";
+import { Badge, noticeFor, onShellEvent, readSettings, type Shell } from "./shell";
 
 /** Keyboard Lock (Chromium's `navigator.keyboard`), where the browser has it. */
 interface KeyboardLock {
@@ -53,8 +56,10 @@ export class Alerts {
   readonly locked = signal(false);
   /** An installed app's window. */
   readonly app = signal(false);
-  /** The browser has Keyboard Lock (Chromium). */
-  readonly lockable = typeof navigator !== "undefined" && keyboard() !== null;
+  /** In the Mac app: every key but its menu's already reaches the page. */
+  readonly inApp: boolean;
+  /** The browser has Keyboard Lock (Chromium), and the page needs it (not in the Mac app). */
+  readonly lockable: boolean;
   /** Every live session's names, by id (the title's open session, past the list's filter). */
   private names = new Map<string, string>();
   private rev: string | null = null;
@@ -67,23 +72,30 @@ export class Alerts {
   private readonly go: (r: Route) => void;
   /** The ids the page shows: the open session, or the overlord while its modal is open. */
   private readonly shown: () => string[];
+  /** The Mac app's shell, when the page runs in it. */
+  private readonly shell: Shell | null;
 
   constructor(
     store: Store,
     storage: Storage | null,
     go: (r: Route) => void,
     shown: () => string[],
+    shell: Shell | null = null,
   ) {
     this.store = store;
     this.storage = storage;
     this.go = go;
     this.shown = shown;
+    this.shell = shell;
+    this.inApp = shell !== null;
+    this.lockable = !shell && typeof navigator !== "undefined" && keyboard() !== null;
     try {
       this.notifyOn.value = storage?.getItem(NOTIFY_KEY) === "on";
     } catch {
       // Storage off: off.
     }
-    this.permission.value = permission();
+    // (The shell's answer comes later: `install`.)
+    this.permission.value = shell ? "default" : permission();
   }
 
   /** The line on the keys the browser keeps, for where the page runs now. */
@@ -93,6 +105,7 @@ export class Alerts {
       app: this.app.value,
       lockable: this.lockable,
       locked: this.locked.value,
+      shell: this.inApp,
     }),
   );
 
@@ -132,10 +145,36 @@ export class Alerts {
         this.locked.value = false;
       }
     });
-    // The browser's permission can change in its site settings.
+    // The browser's permission can change in its site settings (the OS's
+    // in System Settings).
     document.addEventListener("visibilitychange", () => {
-      this.permission.value = permission();
+      if (this.shell) void this.askShell("settings");
+      else this.permission.value = permission();
     });
+    if (this.shell) this.installShell(this.shell);
+  }
+
+  /** The Mac app: its permission, the Dock's badge, a notification's click. */
+  private installShell(shell: Shell): void {
+    void this.askShell("settings");
+    const badge = new Badge(shell);
+    effect(() => badge.update(this.waiting.value.length, this.store.conn.value));
+    onShellEvent((e) => {
+      if (e.type === "open") this.go(e.route);
+    });
+  }
+
+  /** The OS's notification permission, from the shell (`notify.ask` asks the user first). */
+  private async askShell(type: "settings" | "notify.ask"): Promise<string | null> {
+    if (!this.shell) return null;
+    let got = null;
+    try {
+      got = readSettings(await this.shell.ask({ type }));
+    } catch {
+      // An older or busy shell: as it was.
+    }
+    if (got) this.permission.value = got.notify;
+    return got?.notify ?? null;
   }
 
   private placeName(r: Route): string | null {
@@ -185,6 +224,10 @@ export class Alerts {
 
   private notify(w: Waiter): void {
     const { title, body } = notifyText(w);
+    if (this.shell) {
+      this.shell.post(noticeFor(w, { title, body }));
+      return;
+    }
     try {
       const n = new Notification(title, { body, tag: `rlord-${w.id}`, icon: "/icon-192.png" });
       n.addEventListener("click", () => {
@@ -202,11 +245,19 @@ export class Alerts {
    * needs one). A one-line answer for the page's notice.
    */
   async toggleNotify(): Promise<string> {
-    if (typeof Notification === "undefined") return "this browser has no notifications";
     if (this.notifyOn.peek()) {
       this.keep(false);
       return "notifications off";
     }
+    if (this.shell) {
+      const p = await this.askShell("notify.ask");
+      if (p !== "granted") {
+        return "macOS blocks rlord's notifications: allow them in System Settings, Notifications";
+      }
+      this.keep(true);
+      return "notifications on: a session that starts needing you while the window is away";
+    }
+    if (typeof Notification === "undefined") return "this browser has no notifications";
     let p = Notification.permission;
     if (p === "default") {
       try {

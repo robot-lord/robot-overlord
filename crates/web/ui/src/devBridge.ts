@@ -62,8 +62,12 @@ export function installDevBridge(
     flush();
   };
   ws.onclose = () => onClose?.();
+  // (Beside any other handler already there: a test's stand-in for the
+  // Mac app's shell, `rlordShell`.)
   w.webkit = {
+    ...w.webkit,
     messageHandlers: {
+      ...w.webkit?.messageHandlers,
       rlord: {
         postMessage(text: string) {
           // (The page listens before its first send.)

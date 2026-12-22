@@ -7,6 +7,7 @@ import { batch, computed, type Signal, signal } from "@preact/signals";
 import type {
   Control,
   ListView,
+  OutboxItem,
   PageOp,
   Query,
   Row,
@@ -165,6 +166,12 @@ export class Store {
   readonly surface = signal<string | null>(null);
   /** This screen may type into panes (false: a view-only device). */
   readonly input = signal(true);
+  /**
+   * The device's outbox (the engine's `outbox` event: a phone, the Mac
+   * app's remote page): requests waiting for the computer. Always empty
+   * on the local page.
+   */
+  readonly outbox = signal<OutboxItem[]>([]);
 
   /** The group the Groups tab shows: the picked one if it still exists. */
   readonly group = computed<string | null>(() => {

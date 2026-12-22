@@ -104,7 +104,17 @@ export interface Where {
   lockable: boolean;
   /** Full screen with the keys locked to the page. */
   locked: boolean;
+  /** In the Mac app, whose menu keeps only its standard keys. */
+  shell?: boolean;
 }
+
+/**
+ * The keys the Mac app keeps: its main menu's key equivalents
+ * (`apps/macos/rlord/MainMenu.swift`, whose test lists them). Change both
+ * together.
+ */
+export const APP_KEPT_LINE =
+  "This app keeps Cmd-Q, Cmd-W, Cmd-H, Cmd-M, Ctrl-Cmd-F and the Edit menu's Cmd-C, Cmd-V, Cmd-X, Cmd-A, Cmd-Z (macOS keeps its own, such as Cmd-Tab); every other key goes to the agent.";
 
 /**
  * One line on which keys the browser keeps from the agent, and how to get
@@ -114,6 +124,7 @@ export interface Where {
  * `keys to the agent`).
  */
 export function keptKeys(w: Where): string {
+  if (w.shell) return APP_KEPT_LINE;
   const mod = w.mac ? "Cmd" : "Ctrl";
   const kept = w.mac ? "Cmd-W, Cmd-T, Cmd-N, Cmd-Q" : "Ctrl-W, Ctrl-T, Ctrl-N, Ctrl-Tab";
   if (w.locked) {

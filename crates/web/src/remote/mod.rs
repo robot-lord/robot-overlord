@@ -142,8 +142,9 @@ pub enum Input {
     },
     /// A link's queue fell below `outq::LOW_MARK`.
     LinkLow(u32),
-    /// The daemon's map of held panes (`{"notify":"control"}`).
-    Control(Value),
+    /// The daemon's map of held panes (`{"notify":"control"}`) and its
+    /// line's `seq`.
+    Control(u64, Value),
     Tick,
 }
 
@@ -175,8 +176,8 @@ impl Handle {
     }
 
     /// Who holds which pane now (the daemon's whole map).
-    pub fn control(&self, sessions: Value) {
-        let _ = self.tx.send(Input::Control(sessions));
+    pub fn control(&self, seq: u64, sessions: Value) {
+        let _ = self.tx.send(Input::Control(seq, sessions));
     }
 }
 
@@ -240,6 +241,9 @@ pub(crate) struct Actor {
     /// When to signal devices without a live session (`signals.rs`).
     signals: Signals,
     last_expiry: Option<Instant>,
+    /// The devices whose lifetime had ended at the last check
+    /// (`lapse_devices`).
+    lapsed: Vec<String>,
     state_tx: watch::Sender<Value>,
     /// Devices' open panes (`panes.rs`).
     pub(crate) panes: panes::Panes,
@@ -266,6 +270,9 @@ pub fn start(
         eprintln!("rlord-web: remote devices: {e:#}");
         Devices::default()
     });
+    // Expired before this start: already dropped, forgotten and logged by
+    // an earlier one, so not again (`lapse_devices` handles only new ones).
+    let lapsed = lapsed_ids(&devices, now());
     let actor = Actor {
         d: d.clone(),
         mailboxes: mailbox::Mailboxes::new(dir.clone()),
@@ -294,6 +301,7 @@ pub fn start(
         last_mailbox_retry: Instant::now(),
         signals: Signals::default(),
         last_expiry: None,
+        lapsed,
         state_tx,
         panes: panes::Panes::default(),
     };
@@ -312,6 +320,16 @@ pub fn start(
     Handle { tx }
 }
 
+/// The devices whose lifetime has ended at `now`.
+fn lapsed_ids(devices: &Devices, now: u64) -> Vec<String> {
+    devices
+        .list
+        .iter()
+        .filter(|d| d.lapsed(now))
+        .map(|d| d.id.clone())
+        .collect()
+}
+
 /// Sends each new state to the daemon (`web.remote_state`), in order.
 async fn report_states(d: Daemon, mut rx: watch::Receiver<Value>) {
     while rx.changed().await.is_ok() {
@@ -325,6 +343,7 @@ async fn report_states(d: Daemon, mut rx: watch::Receiver<Value>) {
 impl Actor {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Input>) {
         self.expire_devices();
+        self.lapse_devices();
         self.report();
         while let Some(input) = rx.recv().await {
             self.handle(input);
@@ -403,7 +422,7 @@ impl Actor {
                 result,
             } => self.pane_opened(link, epoch, stream, id, device, may_type, *result),
             Input::LinkLow(link) => self.pane_link_low(link),
-            Input::Control(sessions) => self.pane_control(sessions),
+            Input::Control(seq, sessions) => self.pane_control(seq, sessions),
             Input::Tick => self.tick(),
         }
     }
@@ -412,7 +431,7 @@ impl Actor {
     fn wanted(&self) -> bool {
         self.cfg.enabled
             && self.pin_ok().is_ok()
-            && (!self.devices.list.is_empty() || self.pairing.is_some())
+            && (self.devices.any_active() || self.pairing.is_some())
     }
 
     /// The config's relay is the one the keys were made for.
@@ -455,7 +474,9 @@ impl Actor {
         {
             self.expire_devices();
         }
+        self.lapse_devices();
         self.pairing_tick();
+        self.unfinished_links();
         self.leave_due(None);
         self.signal_owed();
         let wanted = self.wanted();
@@ -859,10 +880,11 @@ impl Actor {
             .values()
             .filter_map(|l| l.live_device())
             .collect();
+        let secs = now();
         let now = Instant::now();
         let mut to_signal: Vec<B64> = Vec::new();
         for d in &self.devices.list {
-            if !live_devices.contains(&d.id) && self.signals.change(&d.id, now) {
+            if !d.lapsed(secs) && !live_devices.contains(&d.id) && self.signals.change(&d.id, now) {
                 to_signal.push(d.relay_fp.clone());
             }
         }
@@ -898,11 +920,12 @@ impl Actor {
         if n.is_none() || !self.connected_now() {
             return;
         }
+        let secs = now();
         let Some(fp) = self
             .devices
             .list
             .iter()
-            .find(|d| d.id == id)
+            .find(|d| d.id == id && !d.lapsed(secs))
             .map(|d| d.relay_fp.clone())
         else {
             return;
@@ -924,8 +947,10 @@ impl Actor {
             .filter_map(|l| l.live_device())
             .collect();
         let devices = &self.devices.list;
+        let secs = now();
         let due = self.signals.due(Instant::now(), |id| {
-            live_devices.iter().any(|l| l == id) || !devices.iter().any(|d| d.id == id)
+            live_devices.iter().any(|l| l == id)
+                || !devices.iter().any(|d| d.id == id && !d.lapsed(secs))
         });
         let fps: Vec<B64> = due
             .iter()
@@ -945,12 +970,52 @@ impl Actor {
             .devices
             .list
             .iter()
-            .filter(|d| d.expired(now, self.cfg.device_expiry_days))
+            .filter(|d| d.unused(now, self.cfg.device_expiry_days))
             .map(|d| d.id.clone())
             .collect();
         for id in expired {
             let _ = self.revoke(&id, "expired");
         }
+    }
+
+    /// Devices whose lifetime ended (`expires_at`, the user's choice when
+    /// pairing) are refused from then on as a revoked one is: off the
+    /// relay's allow-list (the relay closes them with 4403, and refuses
+    /// them after), their live links dropped, their mailbox forgotten.
+    /// The record stays, shown as expired, until the user removes it or
+    /// pairs the device again. Checked every tick, so a connected device
+    /// goes within a second of its end.
+    fn lapse_devices(&mut self) {
+        let lapsed = lapsed_ids(&self.devices, now());
+        if lapsed == self.lapsed {
+            return;
+        }
+        let new: Vec<String> = lapsed
+            .iter()
+            .filter(|id| !self.lapsed.contains(id))
+            .cloned()
+            .collect();
+        self.lapsed = lapsed;
+        for id in new {
+            self.mailboxes.forget(&id);
+            self.audit.log(&id, "expired (its lifetime ended)");
+            let fp = self
+                .devices
+                .by_id(&id)
+                .and_then(|d| d.relay_fp())
+                .unwrap_or_default();
+            let links: Vec<u32> = self
+                .links
+                .iter()
+                .filter(|(_, l)| l.fp() == fp)
+                .map(|(k, _)| *k)
+                .collect();
+            for l in links {
+                self.drop_link(l, "expired");
+            }
+        }
+        // (Shorter, or longer again after one was removed or re-paired.)
+        self.send_allow();
     }
 
     /// Revoke a device: its record and mailbox go, its live link closes,
@@ -979,12 +1044,16 @@ impl Actor {
         let cmd = req["cmd"].as_str().unwrap_or("");
         match cmd {
             "setup" => self.setup(req),
-            "pair" => self.pair(),
+            "pair" => self.pair(lifetime(&req["lifetime"])?),
             "pair_cancel" => {
                 self.cancel_pairing("cancelled");
                 Ok(json!({}))
             }
-            "confirm" => self.confirm(),
+            "confirm" => self.confirm(
+                req["code"]
+                    .as_str()
+                    .ok_or("which device? confirm with the code it shows (`code`)")?,
+            ),
             "reject" => {
                 self.reject_pending("rejected by the user")?;
                 Ok(json!({}))
@@ -1013,6 +1082,17 @@ impl Actor {
                     },
                 );
                 self.pane_input_changed(id);
+                // Its pages learn at once (as `hello.input`), so what it
+                // may no longer send greys out without a reconnect.
+                let live: Vec<u32> = self
+                    .links
+                    .iter()
+                    .filter(|(_, l)| l.live_device().as_deref() == Some(id))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for l in live {
+                    self.send_control(l, &json!({"event": "input", "input": on}));
+                }
                 Ok(json!({}))
             }
             "disable" => {
@@ -1068,6 +1148,7 @@ impl Actor {
 
     /// The state the daemon mirrors (`web.remote_state`).
     fn state(&self) -> Value {
+        let now = now();
         let live: Vec<String> = self
             .links
             .values()
@@ -1090,12 +1171,19 @@ impl Actor {
                 "last_seen": d.last_seen,
                 "linked": live.contains(&d.id),
                 "input": d.input,
+                "expires_at": d.expires_at,
+                "expired": d.lapsed(now),
             })).collect::<Vec<_>>(),
             "pairing": self.pairing.as_ref().map(|p| json!({"expires": p.expires})),
             "pending": self.pairing.as_ref().and_then(|p| p.pending.as_ref()).map(|w| json!({
                 "name": w.name,
                 "code": format!("{:06}", w.code),
                 "expires": w.deadline,
+                // Earlier links on this code that ended without proving
+                // it, or that the relay connection took with them. (A
+                // device the relay refused while this one waits is not
+                // seen here: the relay doesn't tell the host.)
+                "failed": self.pairing.as_ref().map_or(0, |p| p.attempts),
             })),
         })
     }
@@ -1110,6 +1198,18 @@ impl Actor {
                 true
             }
         });
+    }
+}
+
+/// `relay.pair`'s `lifetime`: seconds the device stays paired, null for
+/// never.
+fn lifetime(v: &Value) -> Result<Option<u64>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    match v.as_u64() {
+        Some(s) if s > 0 && s <= rlord_core::device_expiry::MAX => Ok(Some(s)),
+        _ => Err("lifetime: seconds above 0 (at most 100 years), or null for never".into()),
     }
 }
 
@@ -1129,6 +1229,21 @@ fn slept(prev: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lifetime_is_seconds_or_never() {
+        assert_eq!(lifetime(&Value::Null), Ok(None));
+        assert_eq!(lifetime(&json!(604_800)), Ok(Some(604_800)));
+        for bad in [
+            json!(0),
+            json!(-5),
+            json!("7d"),
+            json!(1.5),
+            json!(u64::MAX),
+        ] {
+            assert!(lifetime(&bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_sleep_shows_on_either_clock() {

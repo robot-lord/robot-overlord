@@ -19,8 +19,12 @@ use super::transcript::{clip, Title, Usage};
 use super::{Effect, Indexed};
 use crate::types::Status;
 
-/// `~/.codex` or `$CODEX_HOME`.
+/// `~/.codex` or `$CODEX_HOME`. In a test binary always its scratch one
+/// (`paths::test_root`).
 pub fn home() -> PathBuf {
+    if crate::tmux::in_test_binary() {
+        return crate::paths::test_root().join("codex");
+    }
     std::env::var_os("CODEX_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -328,6 +332,13 @@ pub(crate) const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("PostToolUse", None),
     ("SessionEnd", None),
 ];
+
+/// What a rollout line written by a compaction has in it, as raw JSON
+/// (quotes unescaped: never text inside a string): the `compacted` item
+/// (`{"timestamp":…,"type":"compacted","payload":…}`) and the
+/// `context_compacted` event.
+pub(crate) const COMPACTION_MARKS: &[&str] =
+    &[r#""type":"compacted""#, r#""type":"context_compacted""#];
 
 // ---- Codex's thread index ----
 

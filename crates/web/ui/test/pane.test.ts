@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BACKOFF_FIRST } from "../src/api";
 import { HIDE_CLOSE_MS, PaneSocket, type PaneState, type Screen } from "../src/pane";
+import { TYPE_AHEAD_MAX } from "../src/paneLink";
 import { CLOSE_UNAUTHORIZED } from "../src/proto";
 import { FakeSock } from "./fake";
 
@@ -53,6 +54,9 @@ function harness(target = "overlord", page: string | null = null, history = 0) {
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s).buffer;
+/** The bytes a socket was sent (not its JSON), as text. */
+const typed = (s: FakeSock) =>
+  s.sent.filter((x) => typeof x !== "string").map((x) => new TextDecoder().decode(x));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -118,7 +122,6 @@ describe("pane socket", () => {
   it("resets the screen at opened, then writes output and sends input", () => {
     const h = harness();
     h.p.connect();
-    h.p.input("ignored before opened");
     h.opened();
     expect(h.screen.resets).toBe(1);
     // (A plugin that doesn't say who controls: this page does.)
@@ -142,6 +145,44 @@ describe("pane socket", () => {
     expect(sent[1]).toEqual(new Uint8Array([0x1b, 0x80]));
     expect(JSON.parse(sent[2] as string)).toEqual({ type: "resize", cols: 120, rows: 40 });
     expect(sent).toHaveLength(3);
+  });
+
+  it("sends what was typed before the first open once it opens, and only then", () => {
+    const h = harness();
+    h.p.connect();
+    h.p.input("typed ");
+    h.p.input("ahead");
+    expect(h.last().sent).toHaveLength(0);
+    h.opened();
+    expect(typed(h.last())).toEqual(["typed ", "ahead"]);
+    // Lost and back: what is typed while it is away is not kept.
+    h.last().serverClose(1006);
+    h.p.input("lost");
+    vi.advanceTimersByTime(BACKOFF_FIRST);
+    h.p.input("lost too");
+    h.opened();
+    expect(typed(h.last())).toEqual([]);
+  });
+
+  it("keeps nothing typed ahead of an open that fails, and at most TYPE_AHEAD_MAX", () => {
+    const h = harness();
+    h.p.connect();
+    h.p.input("x".repeat(TYPE_AHEAD_MAX));
+    h.p.input("over");
+    h.last().accept();
+    h.last().push({ type: "closed", reason: "not_running", message: "" });
+    h.last().serverClose(1000);
+    h.p.connect();
+    h.opened();
+    expect(h.last().sent.filter((x) => typeof x !== "string")).toHaveLength(0);
+
+    const k = harness();
+    k.p.connect();
+    k.p.input("x".repeat(TYPE_AHEAD_MAX));
+    k.p.input("over");
+    k.opened();
+    const sent = k.last().sent.filter((x) => typeof x !== "string");
+    expect(sent).toHaveLength(1);
   });
 
   it("stops at not_running and not_found; connect tries again", () => {

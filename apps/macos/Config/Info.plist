@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The keys the build settings can't set (the rest come from
+     INFOPLIST_KEY_* in project.pbxproj). App Transport Security has one
+     key, NSAllowsLocalNetworking: local mode's web view loads the plugin's
+     page from 127.0.0.1 over http and ws. Nothing else: no arbitrary loads,
+     no exception domains (`cargo xtask check-deps` checks it). -->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

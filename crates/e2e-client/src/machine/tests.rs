@@ -130,6 +130,7 @@ fn record(device: &StaticKey, host: &StaticKey, label: &str) -> Record {
         rev: None,
         outbox: Outbox::default(),
         notified: vec![],
+        expires_at: None,
     }
 }
 
@@ -269,8 +270,7 @@ impl World {
     fn host_live(&mut self, link: u64, p: &[u8]) -> Option<(u64, Vec<Vec<u8>>)> {
         if p.len() > 2 && p[0] == 1 && p[1] == 1 && self.host.session.is_none() {
             let qr = self.host.qr.as_ref()?;
-            let (est, m2) =
-                Responder::pair(&self.host.key, qr, &FakeHost::relay(), p, None).unwrap();
+            let (est, m2) = Responder::pair(&self.host.key, qr, &FakeHost::relay(), p).unwrap();
             self.host.code = Some(est.short_code());
             self.host.device = est.remote_static;
             self.host.session = Some(est.into_session().unwrap());
@@ -281,14 +281,9 @@ impl World {
             if !self.host.answer {
                 return None;
             }
-            let (est, m2) = Responder::reconnect(
-                &self.host.key,
-                &self.host.device,
-                &FakeHost::relay(),
-                p,
-                None,
-            )
-            .unwrap();
+            let (est, m2) =
+                Responder::reconnect(&self.host.key, &self.host.device, &FakeHost::relay(), p)
+                    .unwrap();
             self.host.session = Some(est.into_session().unwrap());
             return Some((link, vec![m2]));
         }
@@ -321,14 +316,9 @@ impl World {
             }
             Some("mailbox_key") => {
                 let m1 = unb64(v["msg"].as_str().unwrap()).unwrap();
-                let (est, m2) = Responder::mailbox(
-                    &self.host.key,
-                    &self.host.device,
-                    &FakeHost::relay(),
-                    &m1,
-                    None,
-                )
-                .unwrap();
+                let (est, m2) =
+                    Responder::mailbox(&self.host.key, &self.host.device, &FakeHost::relay(), &m1)
+                        .unwrap();
                 self.host.mailbox = Some(est.into_mailbox().unwrap());
                 self.host.keyings += 1;
                 let ans = json!({"event": "mailbox_key", "msg": b64(&m2)});
@@ -1004,6 +994,54 @@ fn final_close_codes_stop_the_loop() {
     assert_eq!(w.dials.len(), 1);
 }
 
+/// The hello's `expires_at` is kept with the host's record; a 4403 once it
+/// has passed is `revoked` with `expired`, one before it plain `revoked`.
+#[test]
+fn a_revoke_after_the_hellos_expiry_says_expired() {
+    let soon = 1_700_000_000 + 3_600;
+    let world = |expires_at: Value| {
+        let mut w = World::paired();
+        w.host.hello_extra = json!({ "expires_at": expires_at });
+        w.foreground();
+        w.link_up(HostState::Online);
+        assert!(w.m.live());
+        w
+    };
+    // Kept, and dropped again by a hello that says never.
+    let mut w = world(json!(soon));
+    assert_eq!(w.saved().expires_at, Some(soon));
+    w.host.hello_extra = json!({ "expires_at": null });
+    w.closed(1006);
+    w.advance(1_000);
+    w.link_up(HostState::Online);
+    assert_eq!(w.saved().expires_at, None);
+    // Refused after it: expired.
+    let mut w = world(json!(soon));
+    w.now.wall = soon * 1000;
+    w.closed(close::NOT_ALLOWED);
+    let conn = w.page_events("conn").pop().unwrap();
+    assert_eq!(conn["state"], "revoked");
+    assert_eq!(conn["expired"], true);
+    assert!(
+        conn["detail"].as_str().unwrap().contains("expired"),
+        "{conn}"
+    );
+    assert!(w.disk.is_none());
+    // Refused before it (more than the clocks' slack), or with no
+    // lifetime: revoked.
+    for at in [json!(soon), Value::Null] {
+        let mut w = world(at.clone());
+        w.closed(close::NOT_ALLOWED);
+        let conn = w.page_events("conn").pop().unwrap();
+        assert_eq!(conn["state"], "revoked", "{at}");
+        assert!(conn.get("expired").is_none(), "{at}: {conn}");
+        assert!(conn["detail"]
+            .as_str()
+            .unwrap()
+            .contains("no longer paired"));
+    }
+}
+
 #[test]
 fn bye_retry_after_is_honoured() {
     let mut w = World::live();
@@ -1162,10 +1200,9 @@ fn a_replayed_message_2_poisons_and_redials() {
     w.link_up(HostState::Online);
     // A message 2 from another handshake.
     let other = StaticKey::from_private([5; 32]);
-    let (_, m1) =
-        Initiator::reconnect(&other, w.host.key.public(), &FakeHost::relay(), None).unwrap();
+    let (_, m1) = Initiator::reconnect(&other, w.host.key.public(), &FakeHost::relay()).unwrap();
     let (_, m2) =
-        Responder::reconnect(&w.host.key, other.public(), &FakeHost::relay(), &m1, None).unwrap();
+        Responder::reconnect(&w.host.key, other.public(), &FakeHost::relay(), &m1).unwrap();
     let n = w.closes.len();
     w.input(Input::Binary {
         link: w.link,
@@ -2011,14 +2048,14 @@ impl World {
 fn the_hello_carries_panes_and_input() {
     let mut w = World::paired();
     w.host.hello_extra =
-        json!({"panes": {"max": 2, "window": 65536, "frames": 48}, "input": false});
+        json!({"panes": {"max": 3, "window": 65536, "frames": 48}, "input": false});
     w.foreground();
     w.link_up(HostState::Online);
     let hello = w.page_events("hello").pop().unwrap();
     assert_eq!(hello["api"], API_MAX);
     assert_eq!(
         hello["panes"],
-        json!({"max": 2, "window": 65536, "frames": 48})
+        json!({"max": 3, "window": 65536, "frames": 48})
     );
     assert_eq!(hello["input"], false);
     // A reloaded page gets the same.

@@ -317,6 +317,15 @@
       "where": "list"
     },
     {
+      "default": "-",
+      "does": "list dividers (settings)",
+      "findings": [],
+      "id": "keys.dividers",
+      "key": "-",
+      "spec": "-",
+      "where": "list"
+    },
+    {
       "default": "l",
       "does": "log preview",
       "findings": [],

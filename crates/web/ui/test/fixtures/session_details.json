@@ -13,12 +13,12 @@
     {
       "kind": "notes_edited",
       "text": "bytes: 3",
-      "ts": 1796837781675
+      "ts": 1797380484699
     },
     {
       "kind": "described",
       "text": "description: the details panel",
-      "ts": 1796837781671
+      "ts": 1797380484697
     }
   ],
   "session": {
@@ -34,9 +34,24 @@
     "attention_reason": null,
     "branch": "main",
     "codex_daemon": false,
+    "compacting": null,
     "created_at": 1,
     "description": "the details panel",
     "draft_stash": null,
+    "folders": [
+      {
+        "branch": "main",
+        "by": null,
+        "first_head": null,
+        "from": 1,
+        "head": null,
+        "path": "/tmp",
+        "repo_path": null,
+        "to": null,
+        "why": null,
+        "workspace_path": null
+      }
+    ],
     "fork_count": 0,
     "forked_from": null,
     "forked_from_name": null,

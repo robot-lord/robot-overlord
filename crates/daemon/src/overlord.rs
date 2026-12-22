@@ -512,11 +512,23 @@ pub fn ensure_session(db: &Db, cfg: &Config, id: &str) -> Result<Value> {
     ensure_one(db, cfg, Some(s), &json!({}))
 }
 
+/// `ensure_session` without its tmux pass (keys, window name, bar): for a
+/// caller that has just run `profile::sync_all`, which did that for every
+/// overlord (`rlord reset`). Fresh folder and launch flags, and a restart
+/// if it isn't running.
+pub fn ensure_without_sync(db: &Db, cfg: &Config, id: &str) -> Result<Value> {
+    let s = db.resolve_ref(id)?;
+    if !is_overlord_role(&s.role) {
+        bail!("{} is not an overlord", s.name);
+    }
+    ensure_running(db, cfg, Some(s), &json!({}))
+}
+
 /// `ensure` for one overlord: `cur`, or (None) a new one from `params`.
 fn ensure_one(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -> Result<Value> {
     let v = ensure_running(db, cfg, cur, params)?;
-    style(db, cfg);
-    // The user's keys and the window name, on every path that starts it.
+    // Its bar (`style_cmds`), the user's keys and the window name, on
+    // every path that starts it: a tmux call to read and one to write.
     if let Some(s) = v["id"].as_str().and_then(|id| db.resolve_ref(id).ok()) {
         if let Err(e) = crate::profile::sync(db, cfg, &s, false) {
             tracing::debug!(error = %e, "syncing the overlord's tmux");
@@ -643,25 +655,38 @@ pub fn roster_rows(db: &Db) -> Result<(Vec<Session>, Option<String>)> {
 
 /// The overlord's color in the current theme (tmux spelling).
 pub fn color(cfg: &Config) -> String {
-    themes::resolve(&cfg.theme, themes::system_is_dark())
+    themes::resolve(&cfg.theme, themes::system_is_dark_cached())
         .overlord
         .tmux()
 }
 
 /// Each overlord's tmux bar: viewed full screen it should be unmistakable,
 /// otherwise it looks like any session. Re-run when the theme changes
-/// (`overlord.style`).
+/// (`overlord.style`, after a light/dark flip: the appearance asked
+/// fresh, never cached). Two tmux calls, however many overlords.
 pub fn style(db: &Db, cfg: &Config) {
+    let dark = themes::system_is_dark_fresh();
+    let live = tmux::session_names_checked().unwrap_or_default();
     let names: Vec<String> = all(db)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|s| s.tmux_session)
-        .filter(|t| tmux::has_session(t))
+        .filter(|t| live.contains(t))
         .collect();
-    if names.is_empty() {
-        return;
+    let cmds: Vec<Vec<String>> = names
+        .iter()
+        .flat_map(|n| style_cmds(cfg, n, dark))
+        .collect();
+    if let Err(e) = tmux::run_batch(&cmds) {
+        tracing::debug!(error = %e, "styling the overlord's session");
     }
-    let p = themes::resolve(&cfg.theme, themes::system_is_dark());
+}
+
+/// `style` for the overlord on tmux session `name`, as commands for
+/// `tmux::run_batch` (`profile::sync` adds them to its own), in the
+/// light or dark theme as `dark` says.
+pub fn style_cmds(cfg: &Config, name: &str, dark: bool) -> Vec<Vec<String>> {
+    let p = themes::resolve(&cfg.theme, dark);
     let back = if cfg.tmux.back.trim().is_empty() {
         "M-d"
     } else {
@@ -671,15 +696,8 @@ pub fn style(db: &Db, cfg: &Config) {
         "#[bold] ◆ OVERLORD #[nobold]· {} list  ",
         rlord_core::tmux::key_label(back)
     );
-    for name in names {
-        if let Err(e) = tmux::style_session(
-            &name,
-            &format!("bg={},fg={}", p.overlord.tmux(), p.on_accent.tmux()),
-            &label,
-        ) {
-            tracing::debug!(error = %e, "styling the overlord's session");
-        }
-    }
+    let bar = format!("bg={},fg={}", p.overlord.tmux(), p.on_accent.tmux());
+    tmux::style_session_cmds(name, &bar, &label)
 }
 
 fn ensure_running(db: &Db, cfg: &Config, cur: Option<Session>, params: &Value) -> Result<Value> {

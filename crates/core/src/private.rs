@@ -67,14 +67,15 @@ pub fn append(path: &Path) -> std::io::Result<std::fs::File> {
 /// Replace `path`'s contents: written to a new 0600 file beside it, then
 /// renamed over it, so a reader sees the old or the new text, never a
 /// half-written one, and the file is never readable by others. No fsync:
-/// for files rlord can write again (`write_synced` for the rest).
+/// for files rlord can write again, or whose loss in a power cut costs
+/// nothing that matters (`write_synced` for a file that must survive one).
 pub fn write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     write_with(path, contents, false)
 }
 
-/// `write`, synced to disk before the rename, for a file that must
-/// survive a crash.
-#[cfg(test)]
+/// `write`, for a file that must survive a crash or a power cut: the new
+/// file is synced before the rename, and its folder after it (so the
+/// rename itself is on disk). Slower: each call waits for the disk.
 pub fn write_synced(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     write_with(path, contents, true)
 }
@@ -104,8 +105,16 @@ fn write_with(path: &Path, contents: &[u8], sync: bool) -> std::io::Result<()> {
         });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return written;
     }
-    written
+    if sync {
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// A temp file name beside `path`, unique to this process and call.
@@ -164,6 +173,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "theirs");
         assert_ne!(tmp_beside(&p), tmp_beside(&p));
         std::fs::remove_file(&other).unwrap();
+        // Synced into a folder that isn't there: an error, nothing made.
+        let gone = t.path().join("gone").join("x.json");
+        assert!(write_synced(&gone, b"x").is_err());
+        assert!(!t.path().join("gone").exists());
+        // Synced over an existing file, folder and all: the new text.
+        write_synced(&p, b"four").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "four");
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
 
         let db = t.path().join("state.db");
         touch(&db).unwrap();

@@ -106,19 +106,36 @@ async fn world_with(n: usize, f: impl FnOnce(&mut rlord_relay::Config)) -> World
 
 /// Pair `name` through the CLI's commands, confirming the code.
 async fn pair(name: &str) -> Device {
-    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let dev = Device::new(name).unwrap();
+    pair_again(dev, json!({})).await
+}
+
+/// Pair `dev` (new, or paired before) with `relay.pair`'s `params`.
+async fn pair_again(mut dev: Device, params: Value) -> Device {
+    let name = dev.name.clone();
+    let name = name.as_str();
+    let p = rpc("relay.pair", params).await.unwrap();
     let qr = p["qr"].as_str().unwrap().to_string();
     assert!(qr.starts_with("RLORD1:"));
     status_until("connected for the pairing", |s| s["connected"] == true).await;
-    let mut dev = Device::new(name).unwrap();
     let run = dev.start_pairing(&qr).await.unwrap();
     assert_eq!(run.code, run.host_code);
     let s = status_until("pending", |s| s["pending"].is_object()).await;
     assert_eq!(s["pending"]["name"], name);
     assert_eq!(s["pending"]["code"], run.code);
-    // Not stored, not callable, until confirmed.
-    assert!(!s["devices"].to_string().contains(&dev.id()), "{s}");
-    let c = rpc("relay.confirm", json!({})).await.unwrap();
+    // Not stored, not callable, until confirmed (one paired before is
+    // still listed as it was: expired).
+    assert!(
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["id"] != dev.id().as_str() || d["expired"] == true),
+        "{s}"
+    );
+    let c = rpc("relay.confirm", json!({"code": &run.code}))
+        .await
+        .unwrap();
     assert_eq!(c["device"]["id"], dev.id());
     run.outcome(&mut dev, WAIT).await.unwrap();
     dev
@@ -163,18 +180,20 @@ async fn pair_confirm_then_use_it() {
     );
     assert_ne!(ask["error"]["code"], "not_allowed", "{ask}");
 
-    // What a device may not do (overlord.ask is the local page's only:
-    // the phone types into the overlord's pane).
+    // What a device may not do: manage devices (the user's alone).
     for op in [
-        "overlord.ask",
-        "overlord.setup_request",
-        "keys.list",
         "device.list",
+        "device.pair",
         "device.confirm",
         "device.revoke",
     ] {
         let a = live.request(&mut c, op, json!({})).await.unwrap();
         assert_eq!(a["error"]["code"], "not_allowed", "{op}: {a}");
+    }
+    // The desktop page's look-ups reach it (API 4: the Mac app's page).
+    for op in ["keys.list", "term.theme"] {
+        let a = live.request(&mut c, op, json!({})).await.unwrap();
+        assert!(a["ok"].is_object(), "{op}: {a}");
     }
 
     // A change reaches the live session.
@@ -364,6 +383,116 @@ async fn revoking_closes_the_door() {
     assert!(audit().contains(&format!("{} revoked", dev.id())));
 }
 
+/// A device paired for a while (`relay.pair {lifetime}`, the user's
+/// choice) is refused once its time is up, as a revoked one is: its live
+/// link closes, the relay turns it away with 4403, and it stays listed as
+/// expired until the user removes it. Pairing it again lets it back in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_device_is_refused_as_a_revoked_one() {
+    let _g = LOCK.lock().await;
+    let w = world(1).await;
+    let dev = pair_again(Device::new("lent-phone").unwrap(), json!({"lifetime": 3})).await;
+    let s = rpc("relay.devices", json!({})).await.unwrap();
+    let id = dev.id();
+    let mine = |s: &Value| {
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id.as_str())
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let d = mine(&s);
+    assert_eq!(d["expired"], false, "{s}");
+    let paired_at = d["paired_at"].as_u64().unwrap();
+    assert_eq!(d["expires_at"].as_u64(), Some(paired_at + 3), "{s}");
+    // Connected when its time runs out: the link closes. Its hello said
+    // when (the device keeps it, to say "expired" on the 4403).
+    let mut c = dev.connect().await.unwrap();
+    let mut live = dev.live(&mut c).await.unwrap();
+    assert_eq!(
+        live.hello["expires_at"].as_u64(),
+        Some(paired_at + 3),
+        "{}",
+        live.hello
+    );
+    let snap = live.request(&mut c, "snapshot", json!({})).await.unwrap();
+    assert!(snap["ok"]["rows"].is_array(), "{snap}");
+    let code = c.wait_closed(WAIT).await.unwrap();
+    assert!(code == close::NOT_ALLOWED || code >= 1000, "{code}");
+    // ... and from then on the relay refuses it, as a revoked device.
+    let t = Instant::now();
+    loop {
+        match dev.try_connect().await {
+            Err(ConnectError::Closed(code, _)) => {
+                assert_eq!(code, close::NOT_ALLOWED);
+                break;
+            }
+            Ok(c) => {
+                assert!(t.elapsed() < WAIT, "still admitted");
+                c.close().await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    // Still listed, as expired; the audit says why.
+    // (With no device left that may come, the relay connection closes
+    // until a pairing wants it.)
+    let s = status_until("expired", |s| mine(s)["expired"] == true).await;
+    assert_eq!(s["connected"], false, "{s}");
+    let expired = format!("{} expired", dev.id());
+    assert_eq!(audit().matches(&expired).count(), 1, "{}", audit());
+    // A plugin start finds it expired already: not logged (or forgotten)
+    // again, still listed as expired.
+    let d = w.rig.daemon.clone();
+    tokio::task::spawn_blocking(move || d.web().stop())
+        .await
+        .unwrap();
+    let d = w.rig.daemon.clone();
+    tokio::task::spawn_blocking(move || d.web().start(false).map(|_| ()))
+        .await
+        .unwrap()
+        .unwrap();
+    status_until("expired after a restart", |s| {
+        s["reported"] == true && mine(s)["expired"] == true
+    })
+    .await;
+    // (A few ticks.)
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(audit().matches(&expired).count(), 1, "{}", audit());
+    // No extending: it pairs again (for good this time) and is let in.
+    let dev = pair_again(dev, json!({})).await;
+    let s = rpc("relay.devices", json!({})).await.unwrap();
+    assert_eq!(mine(&s)["expired"], false, "{s}");
+    assert!(mine(&s)["expires_at"].is_null(), "{s}");
+    let mut c = dev.connect().await.unwrap();
+    let mut live = dev.live(&mut c).await.unwrap();
+    // Never, in its hello too.
+    assert!(live.hello["expires_at"].is_null(), "{}", live.hello);
+    let snap = live.request(&mut c, "snapshot", json!({})).await.unwrap();
+    assert!(snap["ok"]["rows"].is_array(), "{snap}");
+    c.close().await;
+    // An expired device is removed as one is unpaired.
+    let dev2 = pair_again(Device::new("short").unwrap(), json!({"lifetime": 1})).await;
+    let gone = |s: &Value| {
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == dev2.id().as_str() && d["expired"] == true)
+    };
+    status_until("the second expired", gone).await;
+    rpc("relay.revoke", json!({"device": dev2.id()}))
+        .await
+        .unwrap();
+    status_until("removed", |s| {
+        !s["devices"].to_string().contains(&dev2.id())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     let _g = LOCK.lock().await;
@@ -383,6 +512,24 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     let mut other = Device::new("second").unwrap();
     assert!(other.start_pairing(&qr).await.is_err());
 
+    // A try that fails before the device that waits: the waiting device
+    // says so (`failed`), for the prompts.
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let good = p["qr"].as_str().unwrap().to_string();
+    status_until("pairing open", |s| s["pairing"].is_object()).await;
+    let mut qr = rlord_e2e::QrPayload::decode(&good).unwrap();
+    qr.pairing_secret[0] ^= 1;
+    let mut d = Device::new("guess").unwrap();
+    assert!(d.start_pairing(&qr.encode()).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut dev = Device::new("pocket").unwrap();
+    let run = dev.start_pairing(&good).await.unwrap();
+    let s = status_until("pending", |s| s["pending"].is_object()).await;
+    assert_eq!(s["pending"]["name"], "pocket", "{s}");
+    assert_eq!(s["pending"]["failed"], 1, "{s}");
+    rpc("relay.reject", json!({})).await.unwrap();
+    assert!(run.outcome(&mut dev, WAIT).await.is_err());
+
     // A wrong secret three times closes the rendezvous.
     let p = rpc("relay.pair", json!({})).await.unwrap();
     let good = p["qr"].as_str().unwrap().to_string();
@@ -398,6 +545,78 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     status_until("pairing closed", |s| s["pairing"].is_null()).await;
     let mut late = Device::new("late").unwrap();
     assert!(late.start_pairing(&good).await.is_err());
+}
+
+/// A confirm pairs the device whose code the user checked, never whoever
+/// waits by then. A waiting device whose link a relay restart takes
+/// closes the pairing, whichever the plugin hears first (the device's
+/// link or its own connection going): its QR can't be reused. A prompt
+/// answered late, once another pairing's device waits, is refused and
+/// leaves that one waiting to be checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirm_pairs_only_the_device_whose_code_was_checked() {
+    let _g = LOCK.lock().await;
+    let World {
+        rig: _rig,
+        relay,
+        _relay_dir: relay_dir,
+    } = world(1).await;
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let qr = p["qr"].as_str().unwrap().to_string();
+    status_until("connected", |s| s["connected"] == true).await;
+    let mut first = Device::new("checked").unwrap();
+    let shown = first.start_pairing(&qr).await.unwrap();
+    let checked = shown.code.clone();
+    let s = status_until("pending", |s| s["pending"].is_object()).await;
+    assert_eq!(s["pending"]["code"], checked, "{s}");
+
+    // The relay goes and comes back (same port, same key): the waiting
+    // device left, so the pairing closed.
+    let addr = relay.addr();
+    relay.shutdown().await;
+    let mut cfg = rlord_relay::Config::new(relay_dir.path());
+    cfg.listen = addr;
+    let relay = rlord_relay::start(cfg).await.unwrap();
+    status_until("the pairing closed", |s| {
+        s["pending"].is_null() && s["pairing"].is_null()
+    })
+    .await;
+    assert!(shown.outcome(&mut first, WAIT).await.is_err());
+    let e = rpc("relay.confirm", json!({"code": checked}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("no device is waiting"), "{e}");
+    // Its QR is spent.
+    let mut late = Device::new("late").unwrap();
+    assert!(late.start_pairing(&qr).await.is_err());
+
+    // A new pairing, and another device waits: the old prompt's yes is
+    // refused.
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let qr = p["qr"].as_str().unwrap().to_string();
+    status_until("connected again", |s| s["connected"] == true).await;
+    let mut other = Device::new("swapped").unwrap();
+    let run = other.start_pairing(&qr).await.unwrap();
+    status_until("the other waits", |s| s["pending"]["name"] == "swapped").await;
+    if run.code != checked {
+        let e = rpc("relay.confirm", json!({"code": checked}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("isn't the one you checked"), "{e}");
+        let s = rpc("relay.status", json!({})).await.unwrap();
+        assert_eq!(s["pending"]["name"], "swapped", "{s}");
+        assert!(s["devices"].as_array().unwrap().is_empty(), "{s}");
+    }
+    // A confirm with no code is refused too.
+    let e = rpc("relay.confirm", json!({})).await.unwrap_err();
+    assert!(e.contains("code"), "{e}");
+    // Its own code, once checked, pairs it.
+    let c = rpc("relay.confirm", json!({"code": &run.code}))
+        .await
+        .unwrap();
+    assert_eq!(c["device"]["id"], other.id());
+    run.outcome(&mut other, WAIT).await.unwrap();
+    drop(relay);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -446,7 +665,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     c.send_live(m1.clone()).await.unwrap();
@@ -474,7 +692,6 @@ async fn replayed_and_tampered_frames_get_nothing() {
         &dev.static_key,
         &dev.host.as_ref().unwrap().static_key,
         &c.relay,
-        None,
     )
     .unwrap();
     m1[40] ^= 1;
@@ -864,6 +1081,46 @@ async fn a_device_flooding_its_link_never_breaks_anothers() {
     .await
     .unwrap();
     lc.event(&mut cc, "changed", WAIT).await.unwrap();
+    drop(w);
+}
+
+/// Keying a mailbox costs the host ML-KEM and X25519 work: it counts
+/// against the device's rate limit (burst 40), and a device past it loses
+/// its link (before, every one was answered and the link stayed). Another
+/// device is unaffected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_keying_mailboxes_without_end_loses_its_link() {
+    let _g = LOCK.lock().await;
+    let w = world(1).await;
+    let flood = pair("keys").await;
+    let calm = pair("calm").await;
+    let mut cf = flood.connect().await.unwrap();
+    let mut lf = flood.live(&mut cf).await.unwrap();
+    let host = flood.host.as_ref().unwrap().static_key;
+    // (Made first, then sent at once: made one by one in a debug build on
+    // a slow runner, the bucket's 20 a second keeps up with them.)
+    let evs: Vec<_> = (0..80)
+        .map(|_| {
+            let (_, m1) =
+                rlord_e2e::Initiator::mailbox(&flood.static_key, &host, &cf.relay).unwrap();
+            json!({"event": "mailbox_key", "msg": rlord_e2e_device::b64(&m1)})
+        })
+        .collect();
+    let mut sent = 0;
+    for ev in &evs {
+        if lf.send_json(&mut cf, ev).await.is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    assert!(sent > 41, "{sent}");
+    let code = cf.wait_closed(Duration::from_secs(30)).await.unwrap();
+    assert!(code == close::RESET || code == 1006, "{code}");
+    // The other device keys and asks as before.
+    let mut cc = calm.connect().await.unwrap();
+    let mut lc = calm.live(&mut cc).await.unwrap();
+    let snap = lc.request(&mut cc, "snapshot", json!({})).await.unwrap();
+    assert!(snap["ok"]["rows"].is_array(), "{snap}");
     drop(w);
 }
 

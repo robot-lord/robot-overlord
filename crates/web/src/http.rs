@@ -40,7 +40,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::daemon::Daemon;
+use crate::daemon::{ControlMap, Daemon};
 use crate::{assets, token};
 
 /// At most this many control sockets at once.
@@ -65,7 +65,7 @@ pub struct App {
     pub panes: AtomicUsize,
     /// Who holds which pane (the daemon's `control` map): pane sockets
     /// pass input on only for the holder, and size viewers' clients.
-    pub control: tokio::sync::watch::Sender<Value>,
+    pub control: tokio::sync::watch::Sender<ControlMap>,
     /// The open pages: id, and where its socket's messages go.
     pages: Mutex<BTreeMap<String, mpsc::Sender<Message>>>,
     page_seq: AtomicU64,
@@ -83,7 +83,7 @@ impl App {
             changes: broadcast::channel(16).0,
             controls: AtomicUsize::new(0),
             panes: AtomicUsize::new(0),
-            control: tokio::sync::watch::channel(Value::Object(Default::default())).0,
+            control: tokio::sync::watch::channel(ControlMap::default()).0,
             pages: Mutex::new(BTreeMap::new()),
             page_seq: AtomicU64::new(0),
             pages_sent: tokio::sync::Mutex::new(()),
@@ -128,9 +128,16 @@ impl App {
         self.rev.lock().expect("rev mutex").clone()
     }
 
-    /// The daemon's map of held panes changed.
-    pub fn control(&self, sessions: Value) {
-        self.control.send_replace(sessions);
+    /// The daemon's map of held panes changed (its line `seq`).
+    pub fn control(&self, seq: u64, sessions: Value) {
+        self.control.send_if_modified(|m| m.line(seq, sessions));
+    }
+
+    /// An answer said `surface` holds session `id` as of line `seq`: its
+    /// pane sockets pass its keys on now, not once that line lands.
+    pub fn held(&self, id: &str, surface: &str, seq: u64) {
+        self.control
+            .send_if_modified(|m| m.answer(id, surface, seq));
     }
 
     /// The daemon said something changed.
@@ -365,6 +372,13 @@ async fn serve_page(
                                 json!({"op": op, "args": args, "via": "local", "page": page}),
                             )
                             .await;
+                        if let Ok(v) = &r {
+                            if op == "pane.take" && v["control"] == true {
+                                let seq = v["seq"].as_u64().unwrap_or(0);
+                                let id = v["id"].as_str().unwrap_or("");
+                                app.held(id, &format!("page:{page}"), seq);
+                            }
+                        }
                         let msg = match r {
                             Ok(v) => Message::Text(json!({"id": id, "ok": v}).to_string().into()),
                             Err(e) => error(&id, browser_code(e.code), &e.message),

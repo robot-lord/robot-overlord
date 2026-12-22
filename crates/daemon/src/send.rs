@@ -27,8 +27,11 @@
 //! pending ones (kept in kv `send_pending`, framed as one), and a message
 //! sent directly takes them with it. A slow tick (`start`) types them in
 //! once the turn is over. A session that stops, is archived or goes away
-//! drops its pending messages. Every send, queue, delivery and drop is in
-//! the session's log.
+//! drops its pending messages. While rlord compacts a session
+//! (compact.rs), its messages wait as they do for a turn
+//! (`compaction_hold`, asked by every path: a send, a queued delivery,
+//! a Stop claim, and `type_checked`, which all typing goes through). Every
+//! send, queue, delivery and drop is in the session's log.
 //!
 //! Right before each paste (`type_into`), under the session's lock
 //! (locks.rs: a restart, stop or archive waits for it, and it for them),
@@ -125,7 +128,7 @@ const IDLE_FOR_MS: i64 = 2_000;
 const USER_ACTIVE_S: i64 = 5;
 
 /// Longest message accepted (characters).
-const MAX_CHARS: usize = 20_000;
+pub(crate) const MAX_CHARS: usize = 20_000;
 
 /// One paste at a time (they share tmux's `rlord_paste` buffer), and when
 /// each session was last typed into. Taken last (locks.rs), and nothing
@@ -147,10 +150,32 @@ pub struct Checks<'a> {
     pub overlay: Option<&'a str>,
     /// Not while its input holds a draft (`draft`).
     pub draft: bool,
+    /// With `draft`: a Claude session's draft may be set aside with its
+    /// prompt stash (stash.rs) rather than hold the text. False: any
+    /// draft holds it (`/compact`, which no turn follows to restore it).
+    /// Never for `How::Look`.
+    pub stash: bool,
     /// Who is typing, when it is rlord's own message: the prompt this
     /// makes is marked as rlord's (`own::mark`), not the user's. None:
     /// the text is the user's own (`overlord ask`), and so is its prompt.
     pub source: Option<Source>,
+    /// How the text goes in.
+    pub how: How,
+}
+
+/// How `type_into` puts text into a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// One bracketed paste, then Enter: a message (any length, several
+    /// lines, arriving as one).
+    Paste,
+    /// Typed as literal keys, then Enter, as a person types a slash
+    /// command (`/compact`): the agent's command menu takes it as one.
+    Keys,
+    /// Nothing typed or marked: only the checks (`Typed::Done`: it would
+    /// go in now). For what reaches the agent another way but must not
+    /// land on the user in it (compact.rs, through a server).
+    Look,
 }
 
 /// What `type_into` did.
@@ -229,7 +254,8 @@ impl std::fmt::Display for Why {
 /// Type `text` into `pane` (a pane id, `%n`: the session's pinned agent
 /// pane, never whatever pane is active) and submit it, unless `checks`
 /// say not now: out of copy mode first (its keys would take the Enter),
-/// one bracketed paste, a moment for it to land, then Enter. `session`:
+/// one bracketed paste (or the keys, `How::Keys`), a moment for it to
+/// land, then Enter (`How::Look`: only the checks). `session`:
 /// whose pane, remembered for `SETTLE`. Right before the paste the prompt
 /// to come is marked as rlord's (`own::mark`, durable; not for the
 /// user's own text, `Checks::source`), so it is never taken for the
@@ -243,9 +269,7 @@ pub fn type_into(
     checks: &Checks,
 ) -> Result<Typed> {
     if checks.settle && !settled_since_typed(session) {
-        return Ok(Typed::NotNow(
-            "it was typed into moments ago (its turn may not have started yet)".into(),
-        ));
+        return Ok(Typed::NotNow(TYPED_MOMENTS_AGO.into()));
     }
     if let Some(t) = checks.attached {
         let now_s = now_ms() / 1000;
@@ -255,18 +279,14 @@ pub fn type_into(
         if user_active(&clients, t, checks.overlay, now_s) {
             // Someone at it: a draft there may be in the making.
             crate::stash::forget_draft(session);
-            return Ok(Typed::NotNow(
-                "someone is typing in it (a terminal showing it was just used)".into(),
-            ));
+            return Ok(Typed::NotNow(SOMEONE_TYPING.into()));
         }
     }
     // With attributes: a dim placeholder isn't a draft.
     let ansi = tmux::capture_pane_id_ansi(pane)?;
     let plain = strip_ansi(&ansi);
     if !checks.agent.at_prompt(&plain) {
-        return Ok(Typed::NotNow(
-            "its screen isn't at its input prompt (a dialog or question is up)".into(),
-        ));
+        return Ok(Typed::NotNow(NOT_AT_PROMPT.into()));
     }
     if let Some(why) = resume_held(checks, &plain) {
         return Ok(Typed::NotNow(why.into()));
@@ -283,7 +303,9 @@ pub fn type_into(
     }
     if checks.draft {
         match draft(checks.agent, &ansi) {
-            Some(first_line) if checks.agent == Agent::Claude => {
+            Some(first_line)
+                if checks.agent == Agent::Claude && checks.stash && checks.how != How::Look =>
+            {
                 // Aged by the whole box, not just its first line.
                 let whole = crate::stash::input_region(&plain).unwrap_or_default();
                 let age = crate::stash::draft_age(session, &whole);
@@ -293,13 +315,12 @@ pub fn type_into(
                     crate::stash::Plan::Stash => stash = Some(first_line),
                 }
             }
-            Some(_) => {
-                return Ok(Typed::NotNow(Why::draft(
-                    "its input holds unsent text (a draft; the message would be added to it)",
-                )))
-            }
+            Some(_) => return Ok(Typed::NotNow(Why::draft(UNSENT_TEXT))),
             None => crate::stash::forget_draft(session),
         }
+    }
+    if checks.how == How::Look {
+        return Ok(Typed::Done);
     }
     // (Without `TYPING`: this takes the DB.) Not typed without its
     // marker: the prompt would be counted as the user's.
@@ -386,11 +407,22 @@ pub fn type_into(
     let mut typed = typing();
     let last = typed.get_or_insert_with(HashMap::new);
     let _ = tmux::cancel_mode(pane);
-    let pasted = tmux::paste(pane, text).and_then(|()| {
+    let put = match checks.how {
+        How::Keys => tmux::send_text(pane, text),
+        _ => tmux::paste(pane, text),
+    };
+    let typed_in = put.is_ok();
+    let pasted = put.and_then(|()| {
         std::thread::sleep(Duration::from_millis(150));
         tmux::send_keys(pane, &["Enter"])
     });
     if let Err(e) = pasted {
+        if typed_in && checks.how == How::Keys {
+            // The keys went in but not the Enter: not left there as a
+            // draft (one backspace per character; the box was empty).
+            let n = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            let _ = tmux::send_key_repeat(pane, n, "BSpace", false);
+        }
         drop(typed);
         unmark();
         if stash.is_some() {
@@ -416,6 +448,15 @@ pub(crate) fn typing() -> std::sync::MutexGuard<'static, Option<HashMap<String, 
 }
 
 /// Session `id` wasn't typed into in the last `SETTLE`.
+/// Tests: forget that `id` was typed into, so a test reusing an id isn't
+/// held by another test's typing.
+#[cfg(test)]
+pub(crate) fn forget_typed(id: &str) {
+    if let Some(m) = typing().as_mut() {
+        m.remove(id);
+    }
+}
+
 pub(crate) fn settled_since_typed(id: &str) -> bool {
     typing()
         .as_ref()
@@ -457,7 +498,7 @@ fn draft(agent: Agent, screen: &str) -> Option<String> {
 /// Why a session can't be sent anything at all (whatever its turn), if
 /// it can't. `limited`: when the usage limit it is stopped on resets, if
 /// it is (typed in now, the message gets only another limit reply).
-fn refusal(s: &Session, limited: Option<i64>, from_session: bool) -> Option<String> {
+pub(crate) fn refusal(s: &Session, limited: Option<i64>, from_session: bool) -> Option<String> {
     if crate::overlord::is_overlord_role(&s.role) {
         return Some(if from_session {
             "that is the overlord: sessions don't message it".into()
@@ -515,12 +556,49 @@ pub(crate) fn type_message(
     text: &str,
     source: Option<Source>,
 ) -> Result<Typed> {
+    type_checked(d, s, text, source, How::Paste)
+}
+
+/// Why nothing goes into session `s` now, by any route (typed, its
+/// server, a Stop hook's answer), though it may later: rlord is
+/// compacting it (compact.rs), and its messages wait as for a turn.
+/// Every path that sends a session anything asks this: `type_checked`
+/// (so every typing path), `send`, `next` (queued messages) and
+/// `stop_claim`.
+pub(crate) fn compaction_hold(db: &Db, s: &Session) -> Result<Option<String>> {
+    Ok(
+        crate::compact::running(db, &s.id)?
+            .then(|| format!("{} is compacting its context", s.name)),
+    )
+}
+
+/// `text` into session `s`'s agent pane `how`, after the checks every
+/// typing path shares (`type_into`'s, and these: its first prompt goes
+/// first, a compaction holds it, Codex's daemon isn't mid-turn). Only a
+/// message (`How::Paste`) may stash a Claude draft; any draft holds a
+/// command (`How::Keys`: no turn follows to restore it) or a look.
+/// `Source::Compact` is the compaction itself, which its own hold
+/// doesn't hold.
+pub(crate) fn type_checked(
+    d: &Daemon,
+    s: &Session,
+    text: &str,
+    source: Option<Source>,
+    how: How,
+) -> Result<Typed> {
     // Its first prompt goes before anything rlord types (`source`); the
     // first prompt itself (None) is exempt.
     if source.is_some() && first_waiting(&d.db(), &s.id)? {
         return Ok(Typed::NotNow(
             format!("{}'s first prompt hasn't gone in yet", s.name).into(),
         ));
+    }
+    let hold = match source {
+        Some(Source::Compact) => None,
+        _ => compaction_hold(&d.db(), s)?,
+    };
+    if let Some(why) = hold {
+        return Ok(Typed::NotNow(why.into()));
     }
     let pane = agent_pane(s)?;
     // On Codex's daemon another client may have started a turn rlord's
@@ -533,17 +611,25 @@ pub(crate) fn type_message(
         .lock()
         .expect("ui mutex")
         .as_ref()
-        .map(|(client, _)| client.clone());
+        .map(|o| o.client.clone());
     let checks = Checks {
         agent: Agent::named(&s.agent)?,
         settle: true,
         attached: s.tmux_session.as_deref(),
         overlay: overlay.as_deref(),
         draft: true,
+        stash: how == How::Paste,
         source,
+        how,
     };
     type_into(d, &s.id, &pane, text, &checks)
 }
+
+/// Why text wasn't typed, by check.
+const TYPED_MOMENTS_AGO: &str = "it was typed into moments ago (its turn may not have started yet)";
+const SOMEONE_TYPING: &str = "someone is typing in it (a terminal showing it was just used)";
+const NOT_AT_PROMPT: &str = "its screen isn't at its input prompt (a dialog or question is up)";
+const UNSENT_TEXT: &str = "its input holds unsent text (a draft; the message would be added to it)";
 
 /// Who a message part is from, for its log: the overlord, or a worker
 /// session (`from: {session, name}`, set only by `mcp::call_as`).
@@ -648,6 +734,13 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
         let why = format!("{} is {} (mid-turn)", s.name, s.status.label());
         return not_now(d, &s, &part, false, &why);
     }
+    // Compacting on rlord's request: messages wait for it to be done,
+    // like a turn (before OpenCode's server, which isn't typed into).
+    // (Read first: `not_now` takes the DB.)
+    let hold = compaction_hold(&d.db(), &s)?;
+    if let Some(why) = hold {
+        return not_now(d, &s, &part, when_idle, &why);
+    }
     // A Stop hook's answer is carrying the waiting ones right now: this
     // one joins the queue (sent with them it could arrive twice).
     if claim_out(&d.db(), &s.id)? {
@@ -696,7 +789,7 @@ pub fn send(d: &Daemon, params: &Value) -> Result<Value> {
 /// The user's words made safe like the overlord's notes
 /// (`context::clean`: no control, escape, bidi or zero-width characters),
 /// but keeping their tabs; trimmed.
-fn clean_words(text: &str) -> String {
+pub(crate) fn clean_words(text: &str) -> String {
     text.split('\t')
         .map(crate::context::clean)
         .collect::<Vec<_>>()
@@ -795,7 +888,7 @@ fn claimed_now(entry: &Value) -> bool {
 }
 
 /// `claimed_now` for session `id`'s pending messages.
-fn claim_out(db: &Db, id: &str) -> Result<bool> {
+pub(crate) fn claim_out(db: &Db, id: &str) -> Result<bool> {
     Ok(db.kv_map(PENDING_KEY)?.get(id).is_some_and(claimed_now))
 }
 
@@ -842,7 +935,7 @@ pub(crate) fn framed(parts: &[Value]) -> String {
 }
 
 /// The messages waiting for session `id`, in order.
-fn pending_parts(db: &Db, id: &str) -> Result<Vec<Value>> {
+pub(crate) fn pending_parts(db: &Db, id: &str) -> Result<Vec<Value>> {
     Ok(db
         .kv_map(PENDING_KEY)?
         .get(id)
@@ -896,6 +989,45 @@ pub(crate) fn queue(db: &Db, id: &str, part: &Value) -> Result<usize> {
     }
     db.insert_event(id, now, "message_queued", &ev.to_string())?;
     Ok(earlier)
+}
+
+/// Take back the waiting message tagged `tag` (its `tag` field: set by
+/// whoever queued it) for session `id`, queued for something that then
+/// didn't happen (`why`, logged as its drop). Only that one: an earlier
+/// message with the same words stays. Returns whether it was there.
+pub(crate) fn unqueue(db: &Db, id: &str, tag: &str, why: &str) -> Result<bool> {
+    let mut m = db.kv_map(PENDING_KEY)?;
+    let Some(entry) = m.get_mut(id) else {
+        return Ok(false);
+    };
+    let mut parts = parts_of(entry);
+    let Some(i) = parts.iter().position(|p| p["tag"] == tag) else {
+        return Ok(false);
+    };
+    parts.remove(i);
+    match entry.as_object_mut() {
+        Some(e) if !parts.is_empty() => {
+            // (A Stop claim counts the first parts it carried.)
+            if let Some(n) = e.get("claimed").and_then(Value::as_u64) {
+                if (i as u64) < n {
+                    e.insert("claimed".into(), json!(n - 1));
+                }
+            }
+            e.insert("text".into(), json!(framed(&parts)));
+            e.insert("parts".into(), json!(parts));
+        }
+        _ => {
+            m.remove(id);
+        }
+    }
+    db.kv_set_map(PENDING_KEY, &m)?;
+    db.insert_event(
+        id,
+        now_ms(),
+        "message_dropped",
+        &json!({"reason": why}).to_string(),
+    )?;
+    Ok(true)
 }
 
 /// `taken` (the first of session `id`'s waiting messages, as read) went
@@ -966,6 +1098,7 @@ pub(crate) fn stop_claim(
         || s.archived_at.is_some()
         || matches!(s.status, Status::Stopped | Status::Starting | Status::Error)
         || crate::limits::limited_in(db, &s.id, now)
+        || compaction_hold(db, s)?.is_some()
         || (agent == Agent::Codex && !codex_claims(db, s))
     {
         return Ok(None);
@@ -1075,7 +1208,7 @@ pub(crate) fn claim_ack(db: &Db, ack: &str, now: i64) -> Result<bool> {
 /// Whether session `id`'s first prompt hasn't reached it yet: held for its
 /// server (`first_prompt::pending_key`) or for typing (`FIRST_KEY`). The
 /// overlord's messages wait for it.
-fn first_waiting(db: &Db, id: &str) -> Result<bool> {
+pub(crate) fn first_waiting(db: &Db, id: &str) -> Result<bool> {
     Ok(db.kv_map(FIRST_KEY)?.contains_key(id) || crate::first_prompt::waiting(db, id, now_ms())?)
 }
 
@@ -1098,7 +1231,8 @@ enum Next {
     Drop(String),
 }
 
-fn next(s: Option<&Session>, limited: Option<i64>, now: i64) -> Next {
+/// `compacting`: rlord is compacting it (`compaction_hold`): it waits.
+fn next(s: Option<&Session>, limited: Option<i64>, compacting: bool, now: i64) -> Next {
     let Some(s) = s else {
         return Next::Drop("session gone".into());
     };
@@ -1110,7 +1244,7 @@ fn next(s: Option<&Session>, limited: Option<i64>, now: i64) -> Next {
         return Next::Wait;
     }
     // On a usage limit: it comes back when the limit resets.
-    if limited.is_some_and(|t| crate::limits::held(t, now)) {
+    if limited.is_some_and(|t| crate::limits::held(t, now)) || compacting {
         return Next::Wait;
     }
     let settled = s
@@ -1174,7 +1308,11 @@ fn lift_hold(entry: &mut Value, s: Option<&Session>) -> bool {
     }
 }
 
-fn tick(d: &Daemon) -> Result<()> {
+pub(crate) fn tick(d: &Daemon) -> Result<()> {
+    // Compactions that are over release their sessions' messages first.
+    if let Err(e) = crate::compact::tick(d) {
+        tracing::debug!(error = %e, "following compactions");
+    }
     // Whatever goes wrong delivering, drafts are pruned and restores run.
     let r = deliver_due(d);
     {
@@ -1199,13 +1337,15 @@ fn deliver_due(d: &Daemon) -> Result<()> {
     let mut lifted = false;
     {
         let db = d.db();
+        let compacting = crate::compact::running_ids(&db)?;
         for key in [FIRST_KEY, PENDING_KEY] {
             let mut m = db.kv_map(key)?;
             let now = now_ms();
             let mut dirty = false;
             for id in m.keys().cloned().collect::<Vec<_>>() {
                 let s = db.resolve_ref(&id).ok();
-                match next(s.as_ref(), limited.get(&id).copied(), now) {
+                let held = compacting.contains(&id);
+                match next(s.as_ref(), limited.get(&id).copied(), held, now) {
                     Next::Wait => {
                         if let Some(entry) = m.get_mut(&id) {
                             let l = lift_hold(entry, s.as_ref());
@@ -1263,7 +1403,7 @@ fn dropped_kind(key: &str) -> &'static str {
 fn deliver(d: &Daemon, id: &str, key: &str) -> Result<()> {
     let _session = d.sessions.lock(id);
     let limited = crate::limits::limited(d).get(id).copied();
-    let (s, text, parts) = {
+    let (s, text, parts, compacting) = {
         let db = d.db();
         let Ok(s) = db.resolve_ref(id) else {
             return Ok(()); // (gone: the next tick drops it)
@@ -1278,9 +1418,10 @@ fn deliver(d: &Daemon, id: &str, key: &str) -> Result<()> {
         if claimed_now(&entry) {
             return Ok(());
         }
-        (s, text, parts_of(&entry))
+        let compacting = compaction_hold(&db, &s)?.is_some();
+        (s, text, parts_of(&entry), compacting)
     };
-    if next(Some(&s), limited, now_ms()) != Next::Deliver {
+    if next(Some(&s), limited, compacting, now_ms()) != Next::Deliver {
         return Ok(());
     }
     // An OpenCode session's messages wait here only when its server
@@ -1424,7 +1565,9 @@ mod tests {
             attached: None,
             overlay: None,
             draft: true,
+            stash: true,
             source,
+            how: How::Paste,
         };
         let retrying = "  ┃\n  ╹▀▀▀▀\n  ⠋ Rate limited [retrying in 30s attempt #2]";
         let idle = "  ┃\n  ╹▀▀▀▀\n  ctrl+p commands";
@@ -1516,17 +1659,23 @@ mod tests {
         let why = refusal(&s, Some(now_ms() - 1_000), false).unwrap();
         assert!(why.contains("reset just now"), "{why}");
         // A queued message waits for the reset, then goes as usual.
-        assert_eq!(next(Some(&s), Some(now + 60_000), now), Next::Wait);
-        assert_eq!(next(Some(&s), None, now), Next::Deliver);
+        assert_eq!(next(Some(&s), Some(now + 60_000), false, now), Next::Wait);
+        assert_eq!(next(Some(&s), None, false, now), Next::Deliver);
         // Just past the reset: still held for the margin, like resume jobs.
         let margin = crate::limits::MARGIN_MS;
-        assert_eq!(next(Some(&s), Some(now - 1), now), Next::Wait);
-        assert_eq!(next(Some(&s), Some(now - margin + 1), now), Next::Wait);
-        assert_eq!(next(Some(&s), Some(now - margin), now), Next::Deliver);
+        assert_eq!(next(Some(&s), Some(now - 1), false, now), Next::Wait);
+        assert_eq!(
+            next(Some(&s), Some(now - margin + 1), false, now),
+            Next::Wait
+        );
+        assert_eq!(
+            next(Some(&s), Some(now - margin), false, now),
+            Next::Deliver
+        );
         // Stopped on a limit and archived: dropped, not held.
         s.archived_at = Some(1);
         assert!(matches!(
-            next(Some(&s), Some(now + 60_000), now),
+            next(Some(&s), Some(now + 60_000), false, now),
             Next::Drop(_)
         ));
     }
@@ -1548,22 +1697,24 @@ mod tests {
     fn a_pending_message_waits_for_a_settled_turn() {
         let now = 100_000;
         let mut s = session(Status::Working, "");
-        assert_eq!(next(Some(&s), None, now), Next::Wait);
+        assert_eq!(next(Some(&s), None, false, now), Next::Wait);
         s.status = Status::WaitingInput;
-        assert_eq!(next(Some(&s), None, now), Next::Wait);
+        assert_eq!(next(Some(&s), None, false, now), Next::Wait);
         // Its turn just ended: a moment first.
         s.status = Status::Idle;
         s.last_state_change_at = Some(now - 500);
-        assert_eq!(next(Some(&s), None, now), Next::Wait);
+        assert_eq!(next(Some(&s), None, false, now), Next::Wait);
         s.last_state_change_at = Some(now - IDLE_FOR_MS);
-        assert_eq!(next(Some(&s), None, now), Next::Deliver);
+        assert_eq!(next(Some(&s), None, false, now), Next::Deliver);
+        // rlord is compacting it: after that.
+        assert_eq!(next(Some(&s), None, true, now), Next::Wait);
         // A restart: wait for it.
         s.status = Status::Starting;
-        assert_eq!(next(Some(&s), None, now), Next::Wait);
+        assert_eq!(next(Some(&s), None, false, now), Next::Wait);
         // Stopped, archived or gone: dropped.
         s.status = Status::Stopped;
-        assert!(matches!(next(Some(&s), None, now), Next::Drop(_)));
-        assert!(matches!(next(None, None, now), Next::Drop(_)));
+        assert!(matches!(next(Some(&s), None, false, now), Next::Drop(_)));
+        assert!(matches!(next(None, None, false, now), Next::Drop(_)));
     }
 
     /// A second paste right after one: not now (before any tmux call).
@@ -1581,7 +1732,9 @@ mod tests {
             attached: None,
             overlay: None,
             draft: true,
+            stash: true,
             source: Some(Source::Send),
+            how: How::Paste,
         };
         let d = Daemon::new(
             Db::open_in_memory().unwrap(),
@@ -1798,8 +1951,36 @@ mod tests {
         assert_eq!(dropped_kind(FIRST_KEY), "first_prompt_dropped");
     }
 
-    /// Messages framed by code: the user's words, then the overlord's
-    /// background, labelled; several waiting ones as one.
+    /// `then` queued for a compaction that then didn't start is taken
+    /// back by its tag: never an earlier message with the same words, and
+    /// its drop logged.
+    #[test]
+    fn a_part_queued_for_nothing_is_taken_back() {
+        let db = Db::open_in_memory().unwrap();
+        let id = insert(&db);
+        let same = json!({"text": "then", "context": null});
+        let mut tagged = same.clone();
+        tagged["tag"] = json!("compact:7");
+        queue(&db, &id, &same).unwrap();
+        queue(&db, &id, &tagged).unwrap();
+        assert!(!unqueue(&db, &id, "compact:8", "x").unwrap());
+        assert!(unqueue(&db, &id, "compact:7", "not started").unwrap());
+        assert_eq!(pending_parts(&db, &id).unwrap(), vec![same.clone()]);
+        let text = db.kv_map(PENDING_KEY).unwrap()[&id]["text"].clone();
+        assert_eq!(text, json!(framed(std::slice::from_ref(&same))));
+        assert!(!unqueue(&db, &id, "compact:7", "x").unwrap());
+        let events = db.list_events(&id, 10).unwrap();
+        assert!(events.iter().any(|e| e.kind == "message_dropped"));
+        // The last one taken: nothing waits.
+        queue(&db, "s1", &tagged).unwrap();
+        let mut m = db.kv_map(PENDING_KEY).unwrap();
+        m.remove("s1");
+        db.kv_set_map(PENDING_KEY, &m).unwrap();
+        queue(&db, "s1", &tagged).unwrap();
+        assert!(unqueue(&db, "s1", "compact:7", "x").unwrap());
+        assert!(db.kv_map(PENDING_KEY).unwrap().get("s1").is_none());
+    }
+
     /// Waiting parts from different senders each keep their own header;
     /// a run from one sender shares one.
     #[test]
@@ -1862,6 +2043,8 @@ mod tests {
             .any(|p| p["from"] == "overlord" && p.get("by").is_none()));
     }
 
+    /// Messages framed by code: the user's words, then the overlord's
+    /// background, labelled; several waiting ones as one.
     #[test]
     fn messages_are_framed_and_add_up() {
         let one = framed(&[json!({"text": "fix the footer", "context": "web/footer.tsx"})]);
@@ -2065,6 +2248,7 @@ mod tests {
             return;
         }
         // Safety: test process only; the daemon never sets this.
+        let _serial = crate::TMUX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("RLORD_TMUX_SOCKET", "rlord-test-send");
         let tx = |args: &[&str]| tmux::command().args(args).output().unwrap();
         tx(&["kill-server"]);
@@ -2134,7 +2318,9 @@ mod tests {
             attached: None,
             overlay: None,
             draft: false,
+            stash: true,
             source: None,
+            how: How::Paste,
         };
         let pane = tmux::pane_id("rlord_s1").unwrap();
         let asked = "what is left to do";

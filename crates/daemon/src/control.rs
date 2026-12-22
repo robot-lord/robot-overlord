@@ -31,7 +31,9 @@
 //! Who learns it: the snapshot's rows and overlord carry `control`
 //! (`entry`), a change moves `rev`, and the plugin gets the whole map of
 //! held panes on its `web.subscribe` stream (`{"notify":"control",
-//! "sessions"}`), since it enforces typing and sizes the viewers' clients.
+//! "seq","sessions"}`), since it enforces typing and sizes the viewers'
+//! clients. An open's or a take's answer carries the `seq` of the first
+//! line that shows it (`Inner::seq`).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,12 +98,12 @@ impl Surface {
         }
     }
 
-    /// `terminal`, `web` or `phone`.
+    /// `terminal`, `web` or `device` (a paired phone or Mac).
     pub fn by(&self) -> &'static str {
         match self {
             Surface::Terminal => "terminal",
             Surface::Page(_) => "web",
-            Surface::Device(_) => "phone",
+            Surface::Device(_) => "device",
         }
     }
 }
@@ -516,10 +518,15 @@ impl Control {
         }
     }
 
-    /// The plugin's line: every held pane, with its tmux session.
-    pub fn notify_line(&self) -> String {
-        let sessions: serde_json::Map<String, Value> = self
-            .panes
+    /// The plugin's line: every held pane, with its tmux session, and the
+    /// line's `seq` (`Shared`'s).
+    pub fn notify_line(&self, seq: u64) -> String {
+        json!({"notify": "control", "seq": seq, "sessions": self.held()}).to_string()
+    }
+
+    /// Every held pane's entry, with its tmux session.
+    fn held(&self) -> serde_json::Map<String, Value> {
+        self.panes
             .iter()
             .filter(|(_, p)| p.holder.is_some())
             .map(|(id, p)| {
@@ -527,8 +534,7 @@ impl Control {
                 e["tmux_session"] = json!(p.tmux);
                 (id.clone(), e)
             })
-            .collect();
-        json!({"notify": "control", "sessions": sessions}).to_string()
+            .collect()
     }
 }
 
@@ -589,6 +595,12 @@ pub struct Shared {
 struct Inner {
     control: Control,
     applied: BTreeMap<String, Want>,
+    /// The last control line's number. The plugin reads the lines and a
+    /// screen's `web.pane_open` or `pane.take` answer on different
+    /// connections, so either may come first: the answer says which line
+    /// first shows it (`seq`), and the plugin keeps the answer over an
+    /// older line still on its way.
+    seq: u64,
 }
 
 impl Shared {
@@ -603,7 +615,8 @@ impl Shared {
 
     /// The plugin's control line.
     pub(crate) fn notify_line(&self) -> String {
-        self.lock().control.notify_line()
+        let inner = self.lock();
+        inner.control.notify_line(inner.seq)
     }
 }
 
@@ -676,11 +689,14 @@ pub(crate) fn who(d: &Daemon, surface: Surface) -> Who {
                     .as_ref()
                     .map(|p| p.name.clone())
                     .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "a phone".into()),
+                    .unwrap_or_else(|| "a paired device".into()),
                 // Only the user makes a device view-only, and the plugin
-                // reports it: one it doesn't list (no report yet) may type,
-                // as new devices may.
-                input: me.is_none_or(|p| p.input),
+                // reports it. One it doesn't list may not type: fail
+                // closed. A live device is always listed: the plugin
+                // reports as it starts (and exits with the daemon), and
+                // after a pairing before the device's first op can
+                // arrive through the relay.
+                input: me.is_some_and(|p| p.input),
                 surface,
             }
         }
@@ -691,25 +707,32 @@ pub(crate) fn who(d: &Daemon, surface: Surface) -> Who {
 /// when the public part moved (a change moves `rev`; the plugin gets the
 /// map). Returns `f`'s answer.
 fn with<T>(d: &Daemon, f: impl FnOnce(&mut Control) -> T) -> T {
+    with_seq(d, f).0
+}
+
+/// `with`, and the `seq` of the control line that shows the state after
+/// `f` (the one sent now, or the last one when nothing moved).
+fn with_seq<T>(d: &Daemon, f: impl FnOnce(&mut Control) -> T) -> (T, u64) {
     let mut inner = d.control.lock();
-    let before = inner.control.notify_line();
+    let before = inner.control.held();
     let entries_before = public(&inner.control);
     inner.control.key = take_label(d);
     let r = f(&mut inner.control);
     apply(&mut inner);
-    let after = inner.control.notify_line();
     let moved = entries_before != public(&inner.control);
     let busy = !inner.control.is_empty();
     // (Under the lock: two changes reach the plugin in their order.)
-    if moved || before != after {
+    if moved || before != inner.control.held() {
+        inner.seq += 1;
         d.changed();
-        d.notify_line(after);
+        d.notify_line(inner.control.notify_line(inner.seq));
     }
+    let seq = inner.seq;
     drop(inner);
     if busy {
         ensure_ticker(d);
     }
-    r
+    (r, seq)
 }
 
 /// The part of the state others see (each held pane's entry).
@@ -945,13 +968,14 @@ pub(crate) fn open(d: &Daemon, who: Who, params: &Value) -> Result<Value> {
     };
     let here = terminal_shows(d, &tmux::list_clients(), &tmux_name, t.overlord);
     let now = rlord_core::types::now_ms();
-    let control = with(d, |c| {
+    let (control, seq) = with_seq(d, |c| {
         c.open(
             &t.id, &tmux_name, t.overlord, &who, size.0, size.1, here, now,
         )
     });
     let window = tmux::window_size(&tmux_name);
     out["control"] = json!(control);
+    out["seq"] = json!(seq);
     if let Some((w, h)) = window {
         out["window"] = json!({"cols": w, "rows": h});
         if !control {
@@ -1016,7 +1040,7 @@ pub(crate) fn take(d: &Daemon, who: Who, params: &Value) -> Result<Value> {
     };
     let here = terminal_shows(d, &tmux::list_clients(), &tmux_name, t.overlord);
     let now = rlord_core::types::now_ms();
-    let r = with(d, |c| {
+    let (r, seq) = with_seq(d, |c| {
         let r = c.take(&t.id, &tmux_name, t.overlord, &who, size, here, now);
         let h = c.pane(&t.id).and_then(|p| p.holder.clone());
         r.map(|_| h)
@@ -1030,7 +1054,7 @@ pub(crate) fn take(d: &Daemon, who: Who, params: &Value) -> Result<Value> {
         // The terminal's: its window's size.
         (cols, rows) = tmux::window_size(&tmux_name).unwrap_or((0, 0));
     }
-    Ok(json!({"control": true, "cols": cols, "rows": rows}))
+    Ok(json!({"id": t.id, "control": true, "cols": cols, "rows": rows, "seq": seq}))
 }
 
 /// `control.get {target}`: the pane's `control` (null: free, or nobody
@@ -1470,7 +1494,10 @@ mod tests {
         let fresh = Control::default();
         assert!(fresh.wants().is_empty());
         assert!(fresh.entry("s1").is_null());
-        assert_eq!(fresh.notify_line(), r#"{"notify":"control","sessions":{}}"#);
+        assert_eq!(
+            fresh.notify_line(0),
+            r#"{"notify":"control","seq":0,"sessions":{}}"#
+        );
     }
 
     #[test]
@@ -1478,10 +1505,10 @@ mod tests {
         let mut c = Control::default();
         c.open("s1", "t1", false, &page("p1"), 80, 24, false, 0);
         c.open("s3", "t3", false, &phone("ro", false), 40, 20, false, 0);
-        let v: Value = serde_json::from_str(&c.notify_line()).unwrap();
+        let v: Value = serde_json::from_str(&c.notify_line(7)).unwrap();
         assert_eq!(
             v,
-            json!({"notify": "control", "sessions": {"s1": {
+            json!({"notify": "control", "seq": 7, "sessions": {"s1": {
                 "holder": "page:p1", "by": "web", "name": "a browser on mac",
                 "away": false, "cols": 80, "rows": 24, "tmux_session": "t1"}}})
         );
