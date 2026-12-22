@@ -102,10 +102,13 @@ impl Actor {
         self.open_rendezvous();
     }
 
-    /// The relay connection went: a pairing link with it. That counts as
-    /// a failed attempt (as a link that ends unproved does): a device that
-    /// takes its place once the rendezvous reopens is a new try, and the
-    /// tries are few.
+    /// The relay connection went: a pairing link with it. A device that
+    /// waited for the user's answer left, so the pairing closes, as when
+    /// its link alone ends (`pair_unlinked`): which of the two the plugin
+    /// hears first on a relay restart is a race, and either way no other
+    /// device may take the waiting one's place. A link still in its
+    /// handshake counts as a failed attempt (as one that ends unproved
+    /// does), and the rendezvous reopens on the next connection.
     pub(crate) fn pairing_link_gone(&mut self) {
         let Some(p) = &mut self.pairing else {
             return;
@@ -113,16 +116,16 @@ impl Actor {
         if p.link.take().is_none() {
             return;
         }
-        let waited = p.pending.take().is_some();
-        p.attempts += 1;
-        let out = p.attempts >= MAX_ATTEMPTS;
-        if waited {
+        if p.pending.take().is_some() {
             self.audit.log(
                 "",
-                "pairing: the relay connection dropped the waiting device",
+                "pairing: the device left before an answer (the relay connection dropped)",
             );
+            self.cancel_pairing("the device left");
+            return;
         }
-        if out {
+        p.attempts += 1;
+        if p.attempts >= MAX_ATTEMPTS {
             self.cancel_pairing("three failed attempts");
         }
     }

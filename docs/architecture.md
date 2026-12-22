@@ -1896,9 +1896,10 @@ the QR failed (the pending device's `failed`); a device the relay
 refused while another one waits is not seen by the host. The device is stored, put on the relay's allow-list and able to
 call anything only after the user confirms on the host. The confirm
 names the device the user checked by its code (`relay.confirm {code}`,
-from the CLI, the TUI and the page alike): if another device has taken
-its place meanwhile (the relay connection dropped and the rendezvous
-reopened; that counts as a failed try), the plugin refuses it. Never an MCP
+from the CLI, the TUI and the page alike): if another device waits by
+the time the user answers, the plugin refuses it. A waiting device that
+leaves (its link, or the host's relay connection, ends) closes the
+pairing, so none can take its place. Never an MCP
 tool, never reachable from a device. Confirming needs a person: `rlord
 relay confirm` asks on a terminal and refuses without one, and the TUI
 and the local page ask too. The overlord and worker sessions are told

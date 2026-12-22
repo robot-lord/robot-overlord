@@ -548,10 +548,11 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
 }
 
 /// A confirm pairs the device whose code the user checked, never whoever
-/// waits by then. The relay connection drops while a device waits (the
-/// pairing link goes with it, a failed try), the rendezvous reopens and
-/// another device takes its place: confirming the first one's code is
-/// refused, and leaves the new one waiting to be checked.
+/// waits by then. A waiting device whose link a relay restart takes
+/// closes the pairing, whichever the plugin hears first (the device's
+/// link or its own connection going): its QR can't be reused. A prompt
+/// answered late, once another pairing's device waits, is refused and
+/// leaves that one waiting to be checked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confirm_pairs_only_the_device_whose_code_was_checked() {
     let _g = LOCK.lock().await;
@@ -568,27 +569,36 @@ async fn a_confirm_pairs_only_the_device_whose_code_was_checked() {
     let checked = shown.code.clone();
     let s = status_until("pending", |s| s["pending"].is_object()).await;
     assert_eq!(s["pending"]["code"], checked, "{s}");
-    assert_eq!(s["pending"]["failed"], 0, "{s}");
 
-    // The relay goes and comes back (same port, same key).
+    // The relay goes and comes back (same port, same key): the waiting
+    // device left, so the pairing closed.
     let addr = relay.addr();
     relay.shutdown().await;
     let mut cfg = rlord_relay::Config::new(relay_dir.path());
     cfg.listen = addr;
     let relay = rlord_relay::start(cfg).await.unwrap();
-    status_until("reconnected, no one waiting", |s| {
-        s["connected"] == true && s["pending"].is_null() && s["pairing"].is_object()
+    status_until("the pairing closed", |s| {
+        s["pending"].is_null() && s["pairing"].is_null()
     })
     .await;
     assert!(shown.outcome(&mut first, WAIT).await.is_err());
+    let e = rpc("relay.confirm", json!({"code": checked}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("no device is waiting"), "{e}");
+    // Its QR is spent.
+    let mut late = Device::new("late").unwrap();
+    assert!(late.start_pairing(&qr).await.is_err());
 
-    // Another device takes the reopened rendezvous: a new try.
+    // A new pairing, and another device waits: the old prompt's yes is
+    // refused.
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let qr = p["qr"].as_str().unwrap().to_string();
+    status_until("connected again", |s| s["connected"] == true).await;
     let mut other = Device::new("swapped").unwrap();
     let run = other.start_pairing(&qr).await.unwrap();
-    let s = status_until("the other waits", |s| s["pending"]["name"] == "swapped").await;
-    assert_eq!(s["pending"]["failed"], 1, "{s}");
+    status_until("the other waits", |s| s["pending"]["name"] == "swapped").await;
     if run.code != checked {
-        // The user answers yes to the code they saw: refused.
         let e = rpc("relay.confirm", json!({"code": checked}))
             .await
             .unwrap_err();

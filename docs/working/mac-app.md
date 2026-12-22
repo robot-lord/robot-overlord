@@ -1578,8 +1578,11 @@ to aead 0.6's `AeadInOut`. The vectors are unchanged.
   a confirm without them, the plugin one whose code isn't the waiting
   device's (kept waiting). The CLI, the TUI (`Act::Confirm(code)`), the
   page (`confirmArgs`) and the test stacks pass the code they showed. A
-  pairing link the relay connection takes with it counts toward the
-  three attempts. `e2e-protocol.md` and `architecture.md` updated; no
+  waiting device whose link the relay connection takes with it closes
+  the pairing, as its own link ending does (one path or the other won a
+  race on a relay restart, so the offer was kept or lost by chance); a
+  link still in its handshake counts toward the three attempts.
+  `e2e-protocol.md` and `architecture.md` updated; no
   wire change, vectors unchanged.
 - Relay: a forgotten pair's queue numbers (`swept_to_*`, and a dropped
   queue's `next_seq`) stay until the relay restarts, so a device or host

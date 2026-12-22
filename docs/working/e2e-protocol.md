@@ -311,23 +311,26 @@ request id (§4).
    (`rlord_core::pair_words`; the page's copy in `Devices.tsx`). The
    pending device carries `failed`: earlier links on this QR that ended
    without proving the secret, or that the relay connection took with it
-   (a device waiting when it dropped included), shown as "1 earlier try
+   mid-handshake, shown as "1 earlier try
    with this code failed." A device the relay refused while another holds the
    rendezvous (closed 4429 at connect) is not counted: the relay
    doesn't tell the host. The confirm carries the code the user checked
    (`relay.confirm {code}`): the host pairs the waiting device only if
-   it shows that code, and refuses otherwise, keeping it waiting. Another
-   device can take the first one's place while the question is open (the
-   relay connection drops, the rendezvous reopens), so confirming
-   "whichever waits" could pair one the user never saw. The host stores
+   it shows that code, and refuses otherwise, keeping it waiting: a
+   prompt answered late (a pairing closed and opened again, a screen not
+   yet redrawn) must not pair whichever device waits by then. The host stores
    the device, sends the relay the new allow-list, answers
    `{"event":"pair","state":"done","host":"<host name>","host_key":"<host
    relay fingerprint>"}`, closes the rendezvous and drops the link. On
    reject, 120 s without an answer, or the link ending first:
-   `{"event":"pair","state":"rejected"}`, nothing stored.
+   `{"event":"pair","state":"rejected"}`, nothing stored. A waiting
+   device whose link ends, alone or with the host's relay connection,
+   closes the pairing (the QR is spent): no other device can take its
+   place, whichever the host hears of first on a relay restart.
 5. A pairing link that ends before its first transport frame decrypts,
-   or that the relay connection takes with it, counts as a failed
-   attempt; once three have failed, the host closes the rendezvous.
+   or that the relay connection takes with it before the device waits,
+   counts as a failed attempt; once three have failed, the host closes
+   the rendezvous.
 
 The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 
