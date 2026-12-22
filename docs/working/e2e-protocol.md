@@ -708,10 +708,13 @@ The daemon holds no keys and does no crypto.
   surface, cols, rows}` (the surface's terminal changed size: pinned
   again if it holds the pane) and `web.pane_closed {target, surface}`
   (it stopped showing it). The daemon pushes `{"notify":"control",
-  "sessions":{"<session id>":{"holder","by","name","away","cols","rows",
-  "tmux_session"}}}` (every held pane, on every change): the plugin
-  passes input on only for the holder and draws viewers at the holder's
-  size. `web.remote_state`'s devices carry `input` (view only when
+  "seq","sessions":{"<session id>":{"holder","by","name","away","cols",
+  "rows","tmux_session"}}}` (every held pane, on every change): the
+  plugin passes input on only for the holder and draws viewers at the
+  holder's size. `seq` numbers the lines; the `pane.open`,
+  `web.pane_open` and `pane.take` answers carry the `seq` of the line
+  that first shows them (`pane.take`'s also the session `id`), and the
+  plugin keeps an answer until that line lands. `web.remote_state`'s devices carry `input` (view only when
   false); `{cmd:"input", device, input}` sets it, as `revoke` does.
 - **Local page ops** (`remote: false`): `device.list`, `device.pair`,
   `device.pair_cancel`, `device.confirm {code}`, `device.reject`,

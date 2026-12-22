@@ -18,7 +18,7 @@
 // - Reconnecting is reopening: a new session's `hello` opens the pane
 //   anew, never resumes it.
 
-import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen } from "./paneLink";
+import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen, TypeAhead } from "./paneLink";
 import type { PageOp, PaneCloseReason, PaneEvent, PaneMessage, PaneOpened } from "./proto";
 import { ApiError } from "./transport";
 
@@ -119,6 +119,7 @@ function afterClose(reason: PaneCloseReason): "wait" | "retry" | "ended" | "gone
 /** One pane over the bridge. */
 export class RemotePaneLink implements PaneLink {
   private current: PaneState = { kind: "connecting" };
+  private readonly ahead = new TypeAhead();
   private stopped = false;
   /** The stream being opened or open, and whether its open was answered. */
   private stream: number | null = null;
@@ -203,10 +204,12 @@ export class RemotePaneLink implements PaneLink {
       .catch((e: unknown) => this.refused(gen, stream, e));
   }
 
+  /** Bytes typed into the terminal (before the first open: kept for it). */
   input(data: string | Uint8Array<ArrayBuffer>): void {
-    if (this.current.kind !== "open" || this.stream === null) return;
     const bytes = typeof data === "string" ? enc.encode(data) : data;
     if (bytes.length === 0) return;
+    if (this.current.kind === "connecting" && this.ahead.hold(bytes)) return;
+    if (this.current.kind !== "open" || this.stream === null) return;
     this.bridge.sendPane({ pane: "input", stream: this.stream, b: toBase64(bytes) });
   }
 
@@ -376,6 +379,8 @@ export class RemotePaneLink implements PaneLink {
 
   private set(s: PaneState): void {
     this.current = s;
+    const ahead = s.kind === "connecting" ? [] : this.ahead.take();
     this.onState(s);
+    if (s.kind === "open") for (const b of ahead) this.input(b);
   }
 }

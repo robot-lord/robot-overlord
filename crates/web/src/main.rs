@@ -131,9 +131,9 @@ async fn serve_on(port: u16) -> Result<ExitCode> {
                 daemon::Event::Remote { id, req } => remote.command(id, req),
                 // Who holds which pane: the remote task's typing and
                 // viewers' sizes, and the local pane sockets'.
-                daemon::Event::Control { sessions } => {
-                    remote.control(sessions.clone());
-                    pump.control(sessions);
+                daemon::Event::Control { seq, sessions } => {
+                    remote.control(seq, sessions.clone());
+                    pump.control(seq, sessions);
                 }
             }
         }

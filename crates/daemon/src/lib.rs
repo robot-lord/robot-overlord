@@ -107,7 +107,7 @@ pub struct Daemon {
     /// one for a paired device (the same; `n` when it is parked);
     /// `{"notify":"remote","id","req"}` — a user's relay command for the
     /// plugin (`relay.rs`; only `web.subscribe` gets these);
-    /// `{"notify":"control","sessions"}` — every held pane, for the
+    /// `{"notify":"control","seq","sessions"}` — every held pane, for the
     /// plugin (`control.rs`; only `web.subscribe` gets these).
     notify: tokio::sync::broadcast::Sender<String>,
     /// The TUI's current list view, as it last reported it.
@@ -2540,7 +2540,7 @@ mod tests {
         assert_eq!(got[0]["notify"], "changed", "{got:?}");
         assert!(
             got.iter()
-                .any(|v| v == &json!({"notify": "control", "sessions": {}})),
+                .any(|v| v["notify"] == "control" && v["sessions"] == json!({})),
             "{got:?}"
         );
     }

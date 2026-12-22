@@ -37,6 +37,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
 use crate::bridge::{size, view_name, Bridge};
+use crate::daemon::ControlMap;
 use crate::http::{self, App, Slot};
 
 /// At most this many pane sockets at once.
@@ -157,6 +158,10 @@ async fn pane(app: &Arc<App>, mut ws: WebSocket) {
     };
     let opened = json!({"type": "opened", "target": target, "id": t["id"], "name": t["name"],
         "control": t["control"] == true, "cols": cols, "rows": rows, "window": t["window"]});
+    // The answer counts until the control line that shows it lands.
+    if t["control"] == true {
+        app.held(&id, &surface, t["seq"].as_u64().unwrap_or(0));
+    }
     let me = Me {
         session: id.clone(),
         surface: surface.clone(),
@@ -208,8 +213,8 @@ struct Me {
 impl Me {
     /// Follow the daemon's control map: whether our keys reach the pane;
     /// as a viewer, the size to draw at (the holder's).
-    fn update(&mut self, map: &Value, pty: &crate::bridge::Pty) {
-        let entry = &map[&self.session];
+    fn update(&mut self, map: &ControlMap, pty: &crate::bridge::Pty) {
+        let entry = &map.sessions[&self.session];
         self.control = entry["holder"].as_str() == Some(self.surface.as_str());
         if !self.control {
             if let Some(s) = size(entry).filter(|s| *s != self.size) {

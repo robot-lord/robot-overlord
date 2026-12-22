@@ -21,8 +21,9 @@
 //!   `web.pane_closed`: a local page's pane socket opening, resizing and
 //!   closing a pane, so the daemon knows which screen holds it
 //!   (`control.rs`). Opening starts nothing.
-//! - `web.subscribe` also carries `{"notify":"control","sessions"}`, every
-//!   held pane, on each change (and once at the start).
+//! - `web.subscribe` also carries `{"notify":"control","seq","sessions"}`,
+//!   every held pane, on each change (and once at the start), numbered:
+//!   `web.pane_open`'s and `pane.take`'s answers name their line (`seq`).
 //! - `web.pages {pages}`: the pages (control sockets) open now, by the
 //!   page id the plugin gave each. `web.call` carries the id of the page
 //!   that asked (`page`), never set by the browser. The daemon keeps what

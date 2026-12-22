@@ -620,7 +620,10 @@ fn web_subscribe_coalesces_changes_and_carries_the_rev() {
     assert_eq!(ack["result"]["rev"], r.daemon.rev().as_str());
     // Then who holds which pane now (nobody).
     let control: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(control, json!({"notify": "control", "sessions": {}}));
+    assert_eq!(
+        control,
+        json!({"notify": "control", "seq": 0, "sessions": {}})
+    );
     // A burst of changes (more than the channel holds, so the subscriber
     // lags too).
     let began = Instant::now();
@@ -641,7 +644,7 @@ fn web_subscribe_coalesces_changes_and_carries_the_rev() {
         let v: Value = serde_json::from_str(&line).unwrap();
         // After a lag the control map comes again (lines were lost).
         if v["notify"] == "control" {
-            assert_eq!(v, json!({"notify": "control", "sessions": {}}));
+            assert_eq!(v, json!({"notify": "control", "seq": 0, "sessions": {}}));
             continue;
         }
         got.push(v);

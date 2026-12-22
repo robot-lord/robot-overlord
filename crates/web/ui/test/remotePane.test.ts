@@ -201,8 +201,9 @@ describe("a pane over the bridge", () => {
     h.bridge.push(HELLO);
     const p = h.make();
     p.connect();
-    // Nothing goes before the open is answered.
+    // Nothing goes before the open is answered: what is typed is kept for it.
     p.input("early");
+    expect(h.panes()).toEqual([]);
     h.answer();
     await settle();
     p.input("hello\r");
@@ -210,6 +211,7 @@ describe("a pane over the bridge", () => {
     p.resize(60, 30);
     p.stop();
     expect(h.panes()).toEqual([
+      { pane: "input", stream: 1, b: toBase64(new TextEncoder().encode("early")) },
       { pane: "input", stream: 1, b: toBase64(new TextEncoder().encode("hello\r")) },
       { pane: "input", stream: 1, b: toBase64(new Uint8Array([0x1b, 0x80])) },
       { pane: "resize", stream: 1, cols: 60, rows: 30 },

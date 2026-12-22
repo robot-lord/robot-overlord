@@ -49,6 +49,7 @@ use rlord_e2e::stream::{self, CHUNK};
 use super::session::{code_of, error_answer, Phase};
 use super::{Actor, Input};
 use crate::bridge::{size, view_name, Bridge};
+use crate::daemon::ControlMap;
 
 /// Bytes a device may have unacknowledged on one stream.
 pub const WINDOW: u64 = 64 * 1024;
@@ -497,8 +498,9 @@ pub struct Opening {
 pub struct Panes {
     pub open: HashMap<(u32, u8), Pane>,
     pub opening: HashMap<(u32, u8), Opening>,
-    /// The daemon's last `control` map (`web.subscribe`).
-    pub control: Value,
+    /// The daemon's last `control` map (`web.subscribe`), ahead of it
+    /// where an answer said so.
+    pub control: ControlMap,
     /// Each device's last `pane.take` target, until it is answered.
     pub taking: HashMap<String, String>,
     /// `(device, session)`s this plugin stopped showing while the device
@@ -571,10 +573,9 @@ impl Panes {
     }
 }
 
-/// Whether `holder` (from the control map) is this device.
-fn holds(control: &Value, session: &str, device: &str) -> Option<bool> {
-    let entry = control.get(session)?;
-    Some(entry["holder"].as_str() == Some(&format!("device:{device}")))
+/// A device's name as a holder in the control map.
+fn surface(device: &str) -> String {
+    format!("device:{device}")
 }
 
 impl Actor {
@@ -791,7 +792,16 @@ impl Actor {
         let gen = self.panes.next_gen;
         let (ctx, crx) = mpsc::unbounded_channel();
         let (itx, irx) = mpsc::channel(INPUT_FRAMES);
-        let control = holds(&self.panes.control, &session, &device).unwrap_or(v["control"] == true);
+        // The answer counts until the control line that shows it lands.
+        if v["control"] == true {
+            let seq = v["seq"].as_u64().unwrap_or(0);
+            self.panes.control.answer(&session, &surface(&device), seq);
+        }
+        let control = self
+            .panes
+            .control
+            .holds(&session, &surface(&device))
+            .unwrap_or(v["control"] == true);
         let target = Target {
             tmux_session,
             read_only: !may_type,
@@ -1058,13 +1068,18 @@ impl Actor {
 
     /// The daemon's control map changed: who may type where, and the size
     /// a viewer's client draws at.
-    pub(crate) fn pane_control(&mut self, sessions: Value) {
+    pub(crate) fn pane_control(&mut self, seq: u64, sessions: Value) {
+        // (One older than an answer is passed over: the answer stands.)
+        if !self.panes.control.line(seq, sessions) {
+            return;
+        }
+        let sessions = &self.panes.control.sessions;
         for p in self.panes.open.values_mut() {
             let Some(entry) = sessions.get(&p.session) else {
                 p.control = false;
                 continue;
             };
-            p.control = entry["holder"].as_str() == Some(&format!("device:{}", p.device));
+            p.control = entry["holder"].as_str() == Some(&surface(&p.device));
             if !p.control {
                 if let Some((c, r)) = size(entry) {
                     if (c, r) != (p.cols, p.rows) {
@@ -1074,7 +1089,6 @@ impl Actor {
                 }
             }
         }
-        self.panes.control = sessions;
     }
 
     /// The device's view-only switch changed: its open panes end (they
@@ -1147,8 +1161,11 @@ impl Actor {
         if answer["ok"]["control"] != true {
             return;
         }
+        let seq = answer["ok"]["seq"].as_u64().unwrap_or(0);
+        let id = answer["ok"]["id"].as_str().unwrap_or(&target);
+        self.panes.control.answer(id, &surface(device), seq);
         for p in self.panes.open.values_mut() {
-            if p.device == device && p.session == target {
+            if p.device == device && p.session == id {
                 p.control = true;
             }
         }
@@ -1332,11 +1349,15 @@ mod tests {
 
     #[test]
     fn holders_are_devices_by_id() {
-        let m = json!({"s1": {"holder": "device:abc"}, "s2": {"holder": "terminal"}});
-        assert_eq!(holds(&m, "s1", "abc"), Some(true));
-        assert_eq!(holds(&m, "s1", "abd"), Some(false));
-        assert_eq!(holds(&m, "s2", "abc"), Some(false));
-        assert_eq!(holds(&m, "s3", "abc"), None);
+        let mut m = ControlMap::default();
+        m.line(
+            1,
+            json!({"s1": {"holder": "device:abc"}, "s2": {"holder": "terminal"}}),
+        );
+        assert_eq!(m.holds("s1", &surface("abc")), Some(true));
+        assert_eq!(m.holds("s1", &surface("abd")), Some(false));
+        assert_eq!(m.holds("s2", &surface("abc")), Some(false));
+        assert_eq!(m.holds("s3", &surface("abc")), None);
         assert_eq!(
             hello_limits(),
             json!({"max": 3, "window": 65536, "frames": 48})

@@ -120,6 +120,13 @@ export async function restoreConfig(): Promise<void> {
 /** Open the page and wait for the list. */
 export async function openPage(page: Page, hash = "#/"): Promise<void> {
   // The token rides in the fragment; the page keeps it and takes it out.
+  // RLORD_E2E_THROTTLE=4: the page's CPU that many times slower (CI is
+  // slower than a Mac; races between the page's steps show up).
+  const rate = Number(process.env.RLORD_E2E_THROTTLE ?? 0);
+  if (rate > 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+  }
   await page.goto(stack.url);
   await expect(page.locator(".conn")).toHaveText("connected");
   await expect(page.locator(".rows a.row").first()).toBeVisible();

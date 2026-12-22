@@ -462,9 +462,13 @@ export class Nav {
   bindPane(slot: Slot, api: PaneApi | null, gone?: PaneApi): void {
     if (api) this.panes[slot] = api;
     else if (!gone || this.panes[slot] === gone) this.panes[slot] = null;
+    // Opened by a key: the keyboard at once, not when its link opens (what
+    // is typed meanwhile is sent then, pane.ts), so a key pressed elsewhere
+    // in between keeps the keyboard where it went.
+    if (api) this.paneOpened(slot, api);
   }
 
-  /** A pane's link opened: give it the keyboard if a key opened it. */
+  /** A pane is up or its link opened: give it the keyboard if a key opened it. */
   paneOpened(slot: Slot, api: PaneApi): void {
     if (this.paneFocus !== slot) return;
     this.paneFocus = null;

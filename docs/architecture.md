@@ -1489,7 +1489,12 @@ terminal's typed keys reach no pane; a bracketed paste from that
 terminal still does (tmux forwards pastes past key tables). Pages and
 phones are held back by the plugin, which passes input on only for the
 holder (the `{"notify":"control"}` line on `web.subscribe`) and draws
-viewers at the holder's size. A free pane goes to the screen that opens
+viewers at the holder's size. The lines are numbered (`seq`), and a
+`web.pane_open` or `pane.take` answer names the line that first shows
+it: the plugin reads the two on different connections, so it holds to
+the answer until that line lands and passes over older lines meanwhile
+(`ControlMap`, `crates/web/src/daemon.rs`). Otherwise the first keys
+typed into a pane just opened or taken are dropped. A free pane goes to the screen that opens
 it (not a view-only device); a holder that leaves keeps control 30 s
 (away), then it passes to the terminal if it shows the pane, else the
 screen used last (`ui::target`'s order), else the pane is free. A
@@ -1649,8 +1654,15 @@ ranking of suggestions, a new tag asked about first. The Groups tab's
 edit the favourites (`tag.order`, the whole list from the snapshot's
 order, as the TUI's) and rename (`tag.rename`, in `RenameGroup.tsx`).
 A pane takes the keyboard when it opens only if the user hasn't moved
-it elsewhere since the pane was mounted (term.ts, desktop only), so a
-slow open or a reconnect never takes it from a field.
+it elsewhere, or pressed a key elsewhere, since the pane was mounted
+(term.ts, desktop only), so a slow open or a reconnect never takes it
+from a field or the list. (A clicked row keeps the keyboard while its
+pane opens, and the list's keys pressed meanwhile move no focus.) A
+pane opened by a key takes the keyboard as soon as it is mounted
+(`Nav.bindPane`), not when its link opens, and what is typed before the
+link's first open is kept and sent then (`TypeAhead` in `paneLink.ts`,
+at most 4 KiB; a reconnect keeps nothing), so typing straight after
+Enter reaches the agent.
 
 **The overlord's modal** (`OverlordModal.tsx`) is the TUI's overlay on
 the page: the overlord is its own overarching session, not tied to what

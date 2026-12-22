@@ -16,7 +16,7 @@
 // pane, and a hidden tab closes it shortly after (`HIDE_CLOSE_MS`).
 
 import { BACKOFF_FIRST, BACKOFF_LAST, type OpenSock, openWebSocket, type Sock } from "./api";
-import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen } from "./paneLink";
+import { HIDE_CLOSE_MS, type PaneLink, type PaneState, type Screen, TypeAhead } from "./paneLink";
 import { CLOSE_UNAUTHORIZED } from "./proto";
 
 export { HIDE_CLOSE_MS, type PaneState, type Screen } from "./paneLink";
@@ -34,6 +34,7 @@ export class PaneSocket implements PaneLink {
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private current: PaneState = { kind: "connecting" };
+  private readonly ahead = new TypeAhead();
 
   private readonly url: string;
   private readonly token: string;
@@ -160,10 +161,12 @@ export class PaneSocket implements PaneLink {
     s.onerror = () => {};
   }
 
-  /** Bytes typed into the terminal. */
+  /** Bytes typed into the terminal (before the first open: kept for it). */
   input(data: string | Uint8Array<ArrayBuffer>): void {
+    const b = typeof data === "string" ? enc.encode(data) : data;
+    if (this.current.kind === "connecting" && this.ahead.hold(b)) return;
     if (this.current.kind !== "open" || !this.sock) return;
-    this.sock.send(typeof data === "string" ? enc.encode(data) : data);
+    this.sock.send(b);
   }
 
   resize(cols: number, rows: number): void {
@@ -214,6 +217,8 @@ export class PaneSocket implements PaneLink {
 
   private set(s: PaneState): void {
     this.current = s;
+    const ahead = s.kind === "connecting" ? [] : this.ahead.take();
     this.onState(s);
+    if (s.kind === "open") for (const b of ahead) this.sock?.send(b);
   }
 }

@@ -347,12 +347,18 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     link.input(d);
   };
 
-  // (Desktop) the keyboard went somewhere else after this pane was mounted.
+  // (Desktop) the keyboard went somewhere else after this pane was mounted,
+  // or a key was pressed somewhere else: the user is busy there. (A key
+  // counts too: a row clicked keeps the keyboard while its pane mounts, so
+  // the list's keys pressed before the pane opens move no focus.)
   let moved = false;
-  const onPageFocus = (e: FocusEvent): void => {
+  const onPageFocus = (e: Event): void => {
     if (!(e.target instanceof Node && el.contains(e.target))) moved = true;
   };
-  if (!phone) document.addEventListener("focusin", onPageFocus);
+  if (!phone) {
+    document.addEventListener("focusin", onPageFocus);
+    document.addEventListener("keydown", onPageFocus, true);
+  }
   const link = opts.makeLink(
     {
       get cols() {
@@ -372,7 +378,8 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
     (s) => {
       // The desktop's pane takes the keyboard when it opens, unless the
       // user moved it elsewhere since (a field, the list, the details
-      // panel): a slow open or a reconnect doesn't take it from them.
+      // panel) or typed elsewhere: a slow open or a reconnect doesn't take
+      // it from them.
       if (s.kind === "open" && !phone) {
         const a = document.activeElement;
         if (!moved || !a || a === document.body || el.contains(a)) term.focus();
@@ -618,6 +625,7 @@ export function mountTerm(el: HTMLElement, opts: TermOpts): TermHandle {
       link.stop();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("focusin", onPageFocus);
+      document.removeEventListener("keydown", onPageFocus, true);
       if (phone) window.removeEventListener("resize", onWindow);
       ro.disconnect();
       cancelAnimationFrame(frame);

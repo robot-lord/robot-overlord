@@ -157,8 +157,64 @@ pub enum Event {
     Remote { id: String, req: Value },
     /// Who holds which pane: the daemon's whole map, `{"<session id>":
     /// {"holder","by","name","away","cols","rows","tmux_session"}}`, on
-    /// every change.
-    Control { sessions: Value },
+    /// every change, numbered (`seq`, see `ControlMap`).
+    Control { seq: u64, sessions: Value },
+}
+
+/// The daemon's control map as the plugin knows it. The map's lines come
+/// on the subscription, and a screen's `web.pane_open` and `pane.take`
+/// answers on calls of their own, so an answer can come before the line
+/// that shows it. Each answer names that line (`seq`): the answer counts
+/// until it lands, and older lines still on their way are passed over.
+/// Otherwise a page that just opened or took a pane is a viewer for that
+/// moment, and the first keys it types are dropped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlMap {
+    /// The newest line this map shows (or an answer's, ahead of its line).
+    pub seq: u64,
+    pub sessions: Value,
+}
+
+impl Default for ControlMap {
+    fn default() -> ControlMap {
+        ControlMap {
+            seq: 0,
+            sessions: json!({}),
+        }
+    }
+}
+
+impl ControlMap {
+    /// A line from the subscription. False: older than what an answer
+    /// said already, kept out.
+    pub fn line(&mut self, seq: u64, sessions: Value) -> bool {
+        if seq < self.seq {
+            return false;
+        }
+        self.seq = seq;
+        self.sessions = sessions;
+        true
+    }
+
+    /// An answer: `surface` holds session `id` as of line `seq`. False:
+    /// the map is that new already.
+    pub fn answer(&mut self, id: &str, surface: &str, seq: u64) -> bool {
+        if seq <= self.seq || id.is_empty() {
+            return false;
+        }
+        self.seq = seq;
+        if !self.sessions.is_object() {
+            self.sessions = json!({});
+        }
+        self.sessions[id] = json!({"holder": surface});
+        true
+    }
+
+    /// Whether `surface` holds session `id` (None: nobody does).
+    pub fn holds(&self, id: &str, surface: &str) -> Option<bool> {
+        let entry = self.sessions.get(id)?;
+        Some(entry["holder"].as_str() == Some(surface))
+    }
 }
 
 /// The daemon's push stream.
@@ -201,6 +257,7 @@ fn event(line: &str) -> Option<Event> {
             }),
         },
         "control" => Some(Event::Control {
+            seq: v["seq"].as_u64().unwrap_or(0),
             sessions: v
                 .get("sessions")
                 .filter(|s| s.is_object())
@@ -242,6 +299,30 @@ async fn answer(lines: &mut Lines<BufReader<OwnedReadHalf>>) -> Result<Value, Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_counts_until_its_line_lands() {
+        let mut m = ControlMap::default();
+        assert!(m.line(4, json!({"s9": {"holder": "terminal"}})));
+        // The open's answer (line 6) before lines 5 and 6.
+        assert!(m.answer("s1", "page:p1", 6));
+        assert_eq!(m.holds("s1", "page:p1"), Some(true));
+        assert_eq!(m.holds("s9", "page:p1"), Some(false));
+        // Line 5, from before the open, is passed over.
+        assert!(!m.line(5, json!({})));
+        assert_eq!(m.holds("s1", "page:p1"), Some(true));
+        // Line 6 is the truth from then on, and so is every later one.
+        assert!(m.line(6, json!({"s1": {"holder": "page:p1", "cols": 80}})));
+        assert_eq!(m.sessions["s1"]["cols"], 80);
+        assert!(m.line(7, json!({"s1": {"holder": "device:d1"}})));
+        assert_eq!(m.holds("s1", "page:p1"), Some(false));
+        assert_eq!(m.holds("s2", "page:p1"), None);
+        // An answer the map has already seen the line of changes nothing.
+        assert!(!m.answer("s1", "page:p1", 7));
+        assert_eq!(m.holds("s1", "page:p1"), Some(false));
+        // A line sent again (the subscription lagged) is still taken.
+        assert!(m.line(7, json!({})));
+    }
 
     #[test]
     fn stream_lines_are_events() {
@@ -301,8 +382,9 @@ mod tests {
             json!({"id": "r2", "error": "no"})
         );
         assert_eq!(
-            event(r#"{"notify":"control","sessions":{"s1":{"holder":"terminal"}}}"#),
+            event(r#"{"notify":"control","seq":3,"sessions":{"s1":{"holder":"terminal"}}}"#),
             Some(Event::Control {
+                seq: 3,
                 sessions: json!({"s1": {"holder": "terminal"}})
             })
         );

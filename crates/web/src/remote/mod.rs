@@ -142,8 +142,9 @@ pub enum Input {
     },
     /// A link's queue fell below `outq::LOW_MARK`.
     LinkLow(u32),
-    /// The daemon's map of held panes (`{"notify":"control"}`).
-    Control(Value),
+    /// The daemon's map of held panes (`{"notify":"control"}`) and its
+    /// line's `seq`.
+    Control(u64, Value),
     Tick,
 }
 
@@ -175,8 +176,8 @@ impl Handle {
     }
 
     /// Who holds which pane now (the daemon's whole map).
-    pub fn control(&self, sessions: Value) {
-        let _ = self.tx.send(Input::Control(sessions));
+    pub fn control(&self, seq: u64, sessions: Value) {
+        let _ = self.tx.send(Input::Control(seq, sessions));
     }
 }
 
@@ -421,7 +422,7 @@ impl Actor {
                 result,
             } => self.pane_opened(link, epoch, stream, id, device, may_type, *result),
             Input::LinkLow(link) => self.pane_link_low(link),
-            Input::Control(sessions) => self.pane_control(sessions),
+            Input::Control(seq, sessions) => self.pane_control(seq, sessions),
             Input::Tick => self.tick(),
         }
     }
