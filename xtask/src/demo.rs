@@ -74,6 +74,11 @@ impl Demo {
 
     /// One call to its daemon (JSON lines on its socket), no parameters.
     pub fn rpc(&self, method: &str) -> Result<serde_json::Value> {
+        self.rpc_with(method, serde_json::json!({}))
+    }
+
+    /// `rpc`, with `params`.
+    pub fn rpc_with(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
         use std::io::{BufRead, BufReader, Write};
         let mut s = std::os::unix::net::UnixStream::connect(self.daemon_socket())
             .with_context(|| format!("connecting to the demo daemon for {method}"))?;
@@ -81,7 +86,7 @@ impl Demo {
         writeln!(
             s,
             "{}",
-            serde_json::json!({"id": 1, "method": method, "params": {}})
+            serde_json::json!({"id": 1, "method": method, "params": params})
         )?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line)?;

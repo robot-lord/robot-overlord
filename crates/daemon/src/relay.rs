@@ -82,7 +82,7 @@ pub fn user_call(d: &Daemon, method: &str, params: &Value) -> Option<Result<Valu
         "relay.setup" => setup(d, params),
         "relay.pair" => pair(d, params),
         "relay.pair_cancel" => pair_cancel(d),
-        "relay.confirm" => confirm(d),
+        "relay.confirm" => confirm(d, params),
         "relay.reject" => reject(d),
         "relay.devices" => devices(d),
         "relay.revoke" => revoke(d, params),
@@ -249,8 +249,20 @@ pub(crate) fn pair_cancel(d: &Daemon) -> Result<Value> {
 }
 
 /// The device waiting for confirmation: paired. Its `{device: {id, name}}`.
-pub(crate) fn confirm(d: &Daemon) -> Result<Value> {
-    forward(d, json!({"cmd": "confirm"}))
+/// `code` is the one the user checked (`pending.code`, six digits): the
+/// plugin pairs the waiting device only if it still shows it, so a device
+/// that took another's place since it was shown is never paired unseen.
+pub(crate) fn confirm(d: &Daemon, p: &Value) -> Result<Value> {
+    let code = confirm_code(p)?;
+    forward(d, json!({"cmd": "confirm", "code": code}))
+}
+
+/// `code` of a confirm: the six digits the waiting device showed.
+fn confirm_code(p: &Value) -> Result<&str> {
+    p["code"]
+        .as_str()
+        .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()))
+        .context("confirm needs the waiting device's code (six digits, as it shows it)")
 }
 
 pub(crate) fn reject(d: &Daemon) -> Result<Value> {

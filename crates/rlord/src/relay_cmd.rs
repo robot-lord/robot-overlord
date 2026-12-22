@@ -265,13 +265,21 @@ fn answer(pending: &Value, call: fn(&str, Value) -> Result<Value>) -> Result<()>
         return Ok(());
     }
     if ask_yes("Pair it? [y/N] ", "")? {
-        let r = call("relay.confirm", json!({}))?;
+        // The code shown: another device may have taken this one's place
+        // while the question waited, and the plugin pairs only the one
+        // still showing it.
+        let r = call("relay.confirm", confirm_params(pending))?;
         println!("{}", paired_text(&r["device"]));
     } else {
         call("relay.reject", json!({}))?;
         println!("turned the device away");
     }
     Ok(())
+}
+
+/// `relay.confirm`'s parameters for the device shown: its code.
+fn confirm_params(pending: &Value) -> Value {
+    json!({"code": pending["code"]})
 }
 
 /// `rlord relay confirm`: the waiting device, shown, then paired after a
@@ -506,6 +514,14 @@ mod tests {
             "{}",
             pending_text(&p)
         );
+    }
+
+    /// The confirm names the device shown, by its code: the plugin
+    /// refuses it if another device waits by then.
+    #[test]
+    fn the_confirm_carries_the_code_shown() {
+        let p = json!({"name": "tab", "code": "012345", "expires": 9, "failed": 0});
+        assert_eq!(confirm_params(&p), json!({"code": "012345"}));
     }
 
     /// Confirming needs a terminal; without one it is refused, naming the

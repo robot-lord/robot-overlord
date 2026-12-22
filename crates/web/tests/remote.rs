@@ -133,7 +133,9 @@ async fn pair_again(mut dev: Device, params: Value) -> Device {
             .all(|d| d["id"] != dev.id().as_str() || d["expired"] == true),
         "{s}"
     );
-    let c = rpc("relay.confirm", json!({})).await.unwrap();
+    let c = rpc("relay.confirm", json!({"code": &run.code}))
+        .await
+        .unwrap();
     assert_eq!(c["device"]["id"], dev.id());
     run.outcome(&mut dev, WAIT).await.unwrap();
     dev
@@ -543,6 +545,68 @@ async fn pairing_needs_the_secret_the_confirmation_and_one_use() {
     status_until("pairing closed", |s| s["pairing"].is_null()).await;
     let mut late = Device::new("late").unwrap();
     assert!(late.start_pairing(&good).await.is_err());
+}
+
+/// A confirm pairs the device whose code the user checked, never whoever
+/// waits by then. The relay connection drops while a device waits (the
+/// pairing link goes with it, a failed try), the rendezvous reopens and
+/// another device takes its place: confirming the first one's code is
+/// refused, and leaves the new one waiting to be checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirm_pairs_only_the_device_whose_code_was_checked() {
+    let _g = LOCK.lock().await;
+    let World {
+        rig: _rig,
+        relay,
+        _relay_dir: relay_dir,
+    } = world(1).await;
+    let p = rpc("relay.pair", json!({})).await.unwrap();
+    let qr = p["qr"].as_str().unwrap().to_string();
+    status_until("connected", |s| s["connected"] == true).await;
+    let mut first = Device::new("checked").unwrap();
+    let shown = first.start_pairing(&qr).await.unwrap();
+    let checked = shown.code.clone();
+    let s = status_until("pending", |s| s["pending"].is_object()).await;
+    assert_eq!(s["pending"]["code"], checked, "{s}");
+    assert_eq!(s["pending"]["failed"], 0, "{s}");
+
+    // The relay goes and comes back (same port, same key).
+    let addr = relay.addr();
+    relay.shutdown().await;
+    let mut cfg = rlord_relay::Config::new(relay_dir.path());
+    cfg.listen = addr;
+    let relay = rlord_relay::start(cfg).await.unwrap();
+    status_until("reconnected, no one waiting", |s| {
+        s["connected"] == true && s["pending"].is_null() && s["pairing"].is_object()
+    })
+    .await;
+    assert!(shown.outcome(&mut first, WAIT).await.is_err());
+
+    // Another device takes the reopened rendezvous: a new try.
+    let mut other = Device::new("swapped").unwrap();
+    let run = other.start_pairing(&qr).await.unwrap();
+    let s = status_until("the other waits", |s| s["pending"]["name"] == "swapped").await;
+    assert_eq!(s["pending"]["failed"], 1, "{s}");
+    if run.code != checked {
+        // The user answers yes to the code they saw: refused.
+        let e = rpc("relay.confirm", json!({"code": checked}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("isn't the one you checked"), "{e}");
+        let s = rpc("relay.status", json!({})).await.unwrap();
+        assert_eq!(s["pending"]["name"], "swapped", "{s}");
+        assert!(s["devices"].as_array().unwrap().is_empty(), "{s}");
+    }
+    // A confirm with no code is refused too.
+    let e = rpc("relay.confirm", json!({})).await.unwrap_err();
+    assert!(e.contains("code"), "{e}");
+    // Its own code, once checked, pairs it.
+    let c = rpc("relay.confirm", json!({"code": &run.code}))
+        .await
+        .unwrap();
+    assert_eq!(c["device"]["id"], other.id());
+    run.outcome(&mut other, WAIT).await.unwrap();
+    drop(relay);
 }
 
 #[tokio::test(flavor = "multi_thread")]

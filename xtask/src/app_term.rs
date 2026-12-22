@@ -189,10 +189,17 @@ fn blocked_lines(log: &str) -> Vec<&str> {
 }
 
 /// The host's user confirms the waiting device: `relay.confirm` on the
-/// demo daemon's socket (`rlord relay confirm` needs a terminal). True
-/// once it worked (it fails until a device waits).
+/// demo daemon's socket (`rlord relay confirm` needs a terminal), with the
+/// code it shows. True once it worked (it fails until a device waits).
 fn try_confirm(demo: &Demo) -> bool {
-    demo.rpc("relay.confirm").is_ok()
+    let Ok(st) = demo.rpc("relay.status") else {
+        return false;
+    };
+    let Some(code) = st["pending"]["code"].as_str() else {
+        return false;
+    };
+    demo.rpc_with("relay.confirm", serde_json::json!({"code": code}))
+        .is_ok()
 }
 
 fn which(program: &str) -> Option<PathBuf> {

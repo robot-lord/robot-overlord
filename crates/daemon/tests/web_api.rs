@@ -1430,7 +1430,7 @@ fn relay_commands_are_the_users_only() {
         (&json!(false), &json!(false), &json!(false)),
         "{st}"
     );
-    let e = method_error(&raw(&r.sock, "relay.confirm", json!({})));
+    let e = method_error(&raw(&r.sock, "relay.confirm", json!({"code": "123456"})));
     assert!(e.contains("rlord web install"), "{e}");
     let e = method_error(&raw(&r.sock, "relay.pair", json!({})));
     assert!(e.contains("rlord relay setup"), "{e}");
@@ -1593,7 +1593,11 @@ fn relay_commands_go_to_the_plugin_and_back() {
             json!({}),
             json!({"cmd": "pair_cancel"}),
         ),
-        ("relay.confirm", json!({}), json!({"cmd": "confirm"})),
+        (
+            "relay.confirm",
+            json!({"code": "012345"}),
+            json!({"cmd": "confirm", "code": "012345"}),
+        ),
         ("relay.reject", json!({}), json!({"cmd": "reject"})),
         (
             "relay.revoke",
@@ -1604,16 +1608,34 @@ fn relay_commands_go_to_the_plugin_and_back() {
         ok(&r.sock, method, params);
         assert_eq!(plugin.next()["req"], req, "{method}");
     }
-    let got = ok(&r.sock, "relay.confirm", json!({}));
+    let got = ok(&r.sock, "relay.confirm", json!({"code": "012345"}));
     plugin.next();
     assert_eq!(got["device"]["name"], "phone");
+    // A confirm names the device the user checked, by the code it showed:
+    // without one (or with something else) it is refused, never sent.
+    for params in [
+        json!({}),
+        json!({"code": ""}),
+        json!({"code": "12345"}),
+        json!({"code": "12345a"}),
+        json!({"code": 123456}),
+    ] {
+        let e = method_error(&raw(&r.sock, "relay.confirm", params.clone()));
+        assert!(e.contains("code"), "{params}: {e}");
+        let got = op(&r.sock, "device.confirm", params.clone());
+        assert!(got["error"].is_object(), "{params}: {got}");
+    }
     for (o, args, req) in [
         (
             "device.pair_cancel",
             json!({}),
             json!({"cmd": "pair_cancel"}),
         ),
-        ("device.confirm", json!({}), json!({"cmd": "confirm"})),
+        (
+            "device.confirm",
+            json!({"code": "654321"}),
+            json!({"cmd": "confirm", "code": "654321"}),
+        ),
         ("device.reject", json!({}), json!({"cmd": "reject"})),
         (
             "device.revoke",

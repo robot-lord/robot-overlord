@@ -469,7 +469,8 @@ async fn command(line: &str, daemon: &Arc<Daemon>, relay: &mut Relay) -> Result<
         "confirm" => {
             let s = tokio::task::spawn_blocking(|| rpc("relay.status", json!({}))).await??;
             let pending = s["pending"].clone();
-            tokio::task::spawn_blocking(|| rpc("relay.confirm", json!({}))).await??;
+            let code = json!({"code": pending["code"]});
+            tokio::task::spawn_blocking(move || rpc("relay.confirm", code)).await??;
             HOLD_PAIRING.store(false, Ordering::SeqCst);
             say(json!({"event": "confirmed", "name": pending["name"], "code": pending["code"]}))
         }
@@ -508,7 +509,8 @@ async fn auto_confirm() {
         };
         if s["pending"].is_object() {
             let pending = s["pending"].clone();
-            if let Ok(Ok(_)) = tokio::task::spawn_blocking(|| rpc("relay.confirm", json!({}))).await
+            let code = json!({"code": pending["code"]});
+            if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || rpc("relay.confirm", code)).await
             {
                 say(
                     json!({"event": "confirmed", "name": pending["name"], "code": pending["code"]}),

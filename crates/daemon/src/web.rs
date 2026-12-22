@@ -318,7 +318,8 @@ pub const OPS: &[Op] = &[
     // `lifetime`: seconds the device stays paired (null: never).
     local("device.pair", "", &["lifetime"]),
     local("device.pair_cancel", "", &[]),
-    local("device.confirm", "", &[]),
+    // `code`: the waiting device's code the user checked (six digits).
+    local("device.confirm", "", &["code"]),
     local("device.reject", "", &[]),
     local("device.revoke", "", &["device"]),
     // A session's (or, by its id, the overlord's) recent conversation as
@@ -519,7 +520,7 @@ fn call_op(d: &Daemon, found: &Op, args: Value, via: Via, page: &str) -> Result<
         "device.list" => crate::relay::status(d),
         "device.pair" => crate::relay::pair(d, &args),
         "device.pair_cancel" => crate::relay::pair_cancel(d),
-        "device.confirm" => crate::relay::confirm(d),
+        "device.confirm" => crate::relay::confirm(d, &args),
         "device.reject" => crate::relay::reject(d),
         "device.revoke" => crate::relay::revoke(d, &args),
         "device.input" => crate::relay::input(d, &args),

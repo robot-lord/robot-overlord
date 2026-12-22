@@ -212,7 +212,7 @@ pub async fn pair_with(name: &str, tuning: Tuning, params: Value) -> (Phone, tem
     let s = status_until("pending", |s| s["pending"].is_object()).await;
     assert_eq!(s["pending"]["name"], name);
     assert_eq!(s["pending"]["code"], code.as_str());
-    rpc("relay.confirm", json!({})).await.unwrap();
+    rpc("relay.confirm", json!({"code": code})).await.unwrap();
     phone.pairing_outcome(WAIT).await.unwrap();
     phone.conn("live", WAIT).await.unwrap();
     (phone, dir)

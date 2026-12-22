@@ -310,18 +310,24 @@ request id (§4).
    a different device scanned the QR: answer no
    (`rlord_core::pair_words`; the page's copy in `Devices.tsx`). The
    pending device carries `failed`: earlier links on this QR that ended
-   without proving the secret, shown as "1 earlier try with this code
-   failed." A device the relay refused while another holds the
+   without proving the secret, or that the relay connection took with it
+   (a device waiting when it dropped included), shown as "1 earlier try
+   with this code failed." A device the relay refused while another holds the
    rendezvous (closed 4429 at connect) is not counted: the relay
-   doesn't tell the host. The host stores
+   doesn't tell the host. The confirm carries the code the user checked
+   (`relay.confirm {code}`): the host pairs the waiting device only if
+   it shows that code, and refuses otherwise, keeping it waiting. Another
+   device can take the first one's place while the question is open (the
+   relay connection drops, the rendezvous reopens), so confirming
+   "whichever waits" could pair one the user never saw. The host stores
    the device, sends the relay the new allow-list, answers
    `{"event":"pair","state":"done","host":"<host name>","host_key":"<host
    relay fingerprint>"}`, closes the rendezvous and drops the link. On
    reject, 120 s without an answer, or the link ending first:
    `{"event":"pair","state":"rejected"}`, nothing stored.
-5. A pairing link that ends before its first transport frame decrypts
-   counts as a failed attempt; once three have failed, the host closes
-   the rendezvous.
+5. A pairing link that ends before its first transport frame decrypts,
+   or that the relay connection takes with it, counts as a failed
+   attempt; once three have failed, the host closes the rendezvous.
 
 The device id is `device_id(static)`: 16 hex characters of a labelled hash.
 
@@ -643,7 +649,7 @@ The daemon holds no keys and does no crypto.
   runs any op not listed at most once per request id (§4).
 - **User commands** (`relay.*`, `crates/daemon/src/relay.rs`; never on
   `OPS`, never in `mcp.rs`): `relay.status`, `relay.setup {address,
-  token?, reset?}`, `relay.pair {lifetime?}`, `relay.pair_cancel`, `relay.confirm`,
+  token?, reset?}`, `relay.pair {lifetime?}`, `relay.pair_cancel`, `relay.confirm {code}`,
   `relay.reject`, `relay.devices`, `relay.revoke {device}`,
   `relay.disable`. Those that need the plugin are forwarded on the
   `web.subscribe` stream as `{"notify":"remote","id":"<n>","req":{"cmd":
@@ -656,7 +662,7 @@ The daemon holds no keys and does no crypto.
   | `{cmd:"setup", address, token?, reset}` | `{origin, fingerprint}` | The plugin parses the address, makes the keys and `pin.json` (`reset`: deletes `remote/` first; without it, refuses when keys for another relay exist). The daemon then writes `[remote] relay`, `relay_key` and `enabled = true`. The daemon starts the plugin first if it isn't running. |
   | `{cmd:"pair", lifetime?}` | `{qr, expires, lifetime}` | `expires` in Unix seconds. `lifetime`: seconds the device stays paired once confirmed (absent or null: never); the plugin keeps the device's `expires_at`. The daemon adds `qr_rows` (the QR matrix, `rlord_core::qr`) for the page. |
   | `{cmd:"pair_cancel"}` | `{}` | |
-  | `{cmd:"confirm"}` / `{cmd:"reject"}` | `{device: {id, name, expires_at}}` / `{}` | The one pairing waiting for confirmation. |
+  | `{cmd:"confirm", code}` / `{cmd:"reject"}` | `{device: {id, name, expires_at}}` / `{}` | The one pairing waiting for confirmation. `code`: the six digits the user checked (`pending.code`); the daemon refuses a confirm without one, the plugin one whose code isn't the waiting device's. |
   | `{cmd:"revoke", device}` | `{}` | `device`: its id. |
   | `{cmd:"disable"}` | `{}` | The daemon also writes `enabled = false`. |
 
@@ -708,7 +714,7 @@ The daemon holds no keys and does no crypto.
   size. `web.remote_state`'s devices carry `input` (view only when
   false); `{cmd:"input", device, input}` sets it, as `revoke` does.
 - **Local page ops** (`remote: false`): `device.list`, `device.pair`,
-  `device.pair_cancel`, `device.confirm`, `device.reject`,
+  `device.pair_cancel`, `device.confirm {code}`, `device.reject`,
   `device.revoke`, answered by the same path.
 
 ## 6. Labels and signed layouts

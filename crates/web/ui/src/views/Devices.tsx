@@ -9,7 +9,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { Modal } from "../components/Modal";
 import { ago } from "../components/time";
-import type { Device, DeviceList, PairOffer } from "../proto";
+import type { Device, DeviceList, PairOffer, PendingDevice } from "../proto";
 import type { Store } from "../store";
 
 /** Modules of light margin around the code (what scanners want). */
@@ -35,6 +35,15 @@ export function qrPath(rows: string[], quiet = QUIET): { size: number; d: string
     }
   });
   return { size: rows.length + 2 * quiet, d: parts.join("") };
+}
+
+/**
+ * `device.confirm`'s arguments for the waiting device shown: its code. The
+ * computer pairs only a device that still shows it, so one that took the
+ * shown one's place meanwhile is refused, never paired unseen.
+ */
+export function confirmArgs(pending: PendingDevice): { code: string } {
+  return { code: pending.code };
 }
 
 /** A six-digit code as two groups of three. */
@@ -201,7 +210,7 @@ export function Devices({ store }: { store: Store }) {
                   class="primary"
                   disabled={busy}
                   onClick={() =>
-                    run("device.confirm", {}, (v) => {
+                    run("device.confirm", confirmArgs(pending), (v) => {
                       const d = (v as { device?: { name?: string } }).device;
                       return `Paired "${d?.name ?? "the device"}".`;
                     })

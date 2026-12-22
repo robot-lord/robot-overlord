@@ -45,7 +45,8 @@ pub(crate) enum Act {
     /// paired (None: never).
     Pair(Option<u64>),
     CancelPair,
-    Confirm,
+    /// Pair the waiting device whose code (this one) the screen showed.
+    Confirm(String),
     Reject,
     Revoke(String),
     /// Let the device type into sessions (true) or only watch (false).
@@ -135,7 +136,11 @@ impl Devices {
                 None
             }
             KeyCode::Char('x') if self.offer.is_some() => Some(Act::CancelPair),
-            KeyCode::Char('y') if self.pending().is_some() => Some(Act::Confirm),
+            // The code drawn: the plugin pairs only a device still showing it.
+            KeyCode::Char('y') if self.pending().is_some() => self
+                .pending()
+                .and_then(|p| p["code"].as_str())
+                .map(|c| Act::Confirm(c.to_string())),
             KeyCode::Char('n') if self.pending().is_some() => Some(Act::Reject),
             // A view-only device is read-only: it watches sessions and
             // changes nothing. New devices may type.
@@ -346,7 +351,7 @@ impl App {
             Some(Act::Close) => return,
             Some(Act::Pair(lifetime)) => ("relay.pair", json!({"lifetime": lifetime})),
             Some(Act::CancelPair) => ("relay.pair_cancel", json!({})),
-            Some(Act::Confirm) => ("relay.confirm", json!({})),
+            Some(Act::Confirm(code)) => ("relay.confirm", json!({"code": code})),
             Some(Act::Reject) => ("relay.reject", json!({})),
             Some(Act::Revoke(id)) => ("relay.revoke", json!({"device": id})),
             Some(Act::Input(id, on)) => ("relay.input", json!({"device": id, "input": on})),
@@ -609,7 +614,10 @@ mod tests {
             "{}",
             text(&s)
         );
-        assert_eq!(s.key(key(KeyCode::Char('y'))), Some(Act::Confirm));
+        assert_eq!(
+            s.key(key(KeyCode::Char('y'))),
+            Some(Act::Confirm("123456".into()))
+        );
         assert_eq!(s.key(key(KeyCode::Char('n'))), Some(Act::Reject));
         // An offer the plugin no longer has: gone too (once the plugin
         // has had a moment to report it).

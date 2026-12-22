@@ -1048,7 +1048,11 @@ impl Actor {
                 self.cancel_pairing("cancelled");
                 Ok(json!({}))
             }
-            "confirm" => self.confirm(),
+            "confirm" => self.confirm(
+                req["code"]
+                    .as_str()
+                    .ok_or("which device? confirm with the code it shows (`code`)")?,
+            ),
             "reject" => {
                 self.reject_pending("rejected by the user")?;
                 Ok(json!({}))
@@ -1175,8 +1179,9 @@ impl Actor {
                 "code": format!("{:06}", w.code),
                 "expires": w.deadline,
                 // Earlier links on this code that ended without proving
-                // it. (A device the relay refused while this one waits is
-                // not seen here: the relay doesn't tell the host.)
+                // it, or that the relay connection took with it. (A
+                // device the relay refused while this one waits is not
+                // seen here: the relay doesn't tell the host.)
                 "failed": self.pairing.as_ref().map_or(0, |p| p.attempts),
             })),
         })

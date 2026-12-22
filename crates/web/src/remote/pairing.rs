@@ -102,14 +102,28 @@ impl Actor {
         self.open_rendezvous();
     }
 
-    /// The relay connection went: a pairing link with it.
+    /// The relay connection went: a pairing link with it. That counts as
+    /// a failed attempt (as a link that ends unproved does): a device that
+    /// takes its place once the rendezvous reopens is a new try, and the
+    /// tries are few.
     pub(crate) fn pairing_link_gone(&mut self) {
-        let failed = self.pairing.as_ref().and_then(|p| p.link).is_some();
-        if let Some(p) = &mut self.pairing {
-            p.link = None;
-            if failed {
-                p.pending = None;
-            }
+        let Some(p) = &mut self.pairing else {
+            return;
+        };
+        if p.link.take().is_none() {
+            return;
+        }
+        let waited = p.pending.take().is_some();
+        p.attempts += 1;
+        let out = p.attempts >= MAX_ATTEMPTS;
+        if waited {
+            self.audit.log(
+                "",
+                "pairing: the relay connection dropped the waiting device",
+            );
+        }
+        if out {
+            self.cancel_pairing("three failed attempts");
         }
     }
 
@@ -286,10 +300,27 @@ impl Actor {
         }
     }
 
-    /// `relay.confirm`: store the waiting device and tell it.
-    pub(crate) fn confirm(&mut self) -> Result<Value, String> {
+    /// `relay.confirm {code}`: store the waiting device and tell it.
+    /// `code` is the one the user checked against the device in hand: the
+    /// device waiting now must show it. Another may have taken the first
+    /// one's place since it was shown (the relay connection dropped, and
+    /// a new device reached the reopened rendezvous), and confirming
+    /// "whoever waits" would pair a device the user never saw.
+    pub(crate) fn confirm(&mut self, code: &str) -> Result<Value, String> {
         let lifetime = self.pairing.as_ref().and_then(|p| p.lifetime);
-        let Some(w) = self.pairing.as_mut().and_then(|p| p.pending.take()) else {
+        let Some(p) = self.pairing.as_mut() else {
+            return Err("no device is waiting for confirmation".into());
+        };
+        let Some(waiting) = p.pending.as_ref() else {
+            return Err("no device is waiting for confirmation".into());
+        };
+        if format!("{:06}", waiting.code) != code {
+            return Err(format!(
+                "the device waiting now doesn't show code {code}: it isn't the one you checked. \
+                 Look at the waiting device's code again before you confirm it"
+            ));
+        }
+        let Some(w) = p.pending.take() else {
             return Err("no device is waiting for confirmation".into());
         };
         let id = device_id(&w.static_key);

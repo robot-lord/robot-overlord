@@ -148,7 +148,9 @@ async fn pair(name: &str) -> Device {
     let mut dev = Device::new(name).unwrap();
     let run = dev.start_pairing(&qr).await.unwrap();
     status_until("pending", |s| s["pending"].is_object()).await;
-    rpc("relay.confirm", json!({})).await.unwrap();
+    rpc("relay.confirm", json!({"code": &run.code}))
+        .await
+        .unwrap();
     run.outcome(&mut dev, WAIT).await.unwrap();
     dev
 }

@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceList, PairOffer } from "../src/proto";
 import {
+  confirmArgs,
   expiryText,
   LIFETIMES,
   leftText,
@@ -42,6 +43,8 @@ describe("the Devices view", () => {
     expect(listFits.devices[0]?.id).toBe("ab12cd34ef560789");
     expect(list.pending?.name).toBe("laptop");
     expect(spacedCode(list.pending?.code ?? "")).toBe("654 321");
+    // "Pair it" names the device shown, by its code.
+    expect(list.pending && confirmArgs(list.pending)).toEqual({ code: "654321" });
     expect(spacedCode("12345")).toBe("12345");
     // Earlier tries on the code that failed: none in the fixture.
     expect(failedText(list.pending?.failed)).toBeNull();
