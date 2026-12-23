@@ -1539,6 +1539,19 @@ fn main() -> Result<()> {
             }
             println!("  repo       {}  branch {}", g("repo_path"), g("branch"));
             println!("  dir        {}", g("project_path"));
+            // Where it has worked, newest first (at most a few).
+            let places = s["places"].as_array().cloned().unwrap_or_default();
+            for (i, p) in places.iter().take(4).enumerate() {
+                let branch = p["branch"].as_str().filter(|b| !b.is_empty());
+                println!(
+                    "  {:<10} {}{}{}  {}",
+                    if i == 0 { "worked in" } else { "" },
+                    p["path"].as_str().unwrap_or("?"),
+                    branch.map(|b| format!(" on {b}")).unwrap_or_default(),
+                    if p["gone"] == true { " (gone)" } else { "" },
+                    rel_age(p["last_seen"].as_i64())
+                );
+            }
             println!("  created    {}", t("created_at"));
             println!("  user msg   {}", t("last_user_msg_at"));
             println!("  rlord msg  {}", t("last_rlord_msg_at"));

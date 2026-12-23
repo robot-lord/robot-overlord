@@ -448,6 +448,42 @@ pub(crate) fn hook_folder(agent: &str, payload: &serde_json::Value) -> Option<St
     }
 }
 
+/// A place as `session.get` shows it (`gone`: added by the caller, outside
+/// the DB lock).
+pub(crate) fn place_json(p: &rlord_core::db::PlaceRow) -> serde_json::Value {
+    serde_json::json!({
+        "path": p.path, "branch": p.branch, "repo": p.repo_path,
+        "first_seen": p.first_seen, "last_seen": p.last_seen, "count": p.count,
+        "source": p.source, "why": p.why,
+    })
+}
+
+/// A list row's `place`: its newest place, only when that isn't the row's
+/// own folder and branch; `more`: how many earlier ones it has.
+pub(crate) fn list_place(
+    s: &rlord_core::types::Session,
+    p: &rlord_core::db::LatestPlace,
+) -> Option<serde_json::Value> {
+    let top = s
+        .workspace_path
+        .as_deref()
+        .or(s.repo_path.as_deref())
+        .unwrap_or(&s.project_path);
+    let same = p.path == top && p.branch == s.branch.as_deref().unwrap_or("");
+    (!same).then(|| {
+        serde_json::json!({"path": p.path, "branch": p.branch, "more": p.count.saturating_sub(1)})
+    })
+}
+
+/// "path (branch)", or the path alone when it has none.
+pub(crate) fn label(path: &str, branch: &str) -> String {
+    if branch.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path} ({branch})")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -128,7 +128,24 @@ pub fn agents_list() -> Result<Value> {
 pub fn session_list(db: &Db, params: &Value) -> Result<Value> {
     let q: SessionQuery =
         serde_json::from_value(params.clone()).context("invalid session query")?;
-    Ok(serde_json::to_value(db.sessions(&q)?)?)
+    let rows = db.sessions(&q)?;
+    let mut v = serde_json::to_value(&rows)?;
+    // Where each works now, when that isn't its own folder (`places`; one
+    // grouped query).
+    if !rows.is_empty() {
+        let latest = db.latest_places()?;
+        if let Value::Array(a) = &mut v {
+            for (row, s) in a.iter_mut().zip(&rows) {
+                if let Some(p) = latest
+                    .get(&s.id)
+                    .and_then(|p| crate::places::list_place(s, p))
+                {
+                    row["place"] = p;
+                }
+            }
+        }
+    }
+    Ok(v)
 }
 
 pub fn session_unarchive(db: &Db, params: &Value) -> Result<Value> {
@@ -1437,8 +1454,15 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
     let [s] = s;
     // (Its folders, the current one first: here only, not on the list.)
     let folders = db.folders_of(&s.id)?;
+    // (Where it has worked, newest first: `places`.)
+    let places: Vec<Value> = db
+        .places_of(&s.id)?
+        .iter()
+        .map(crate::places::place_json)
+        .collect();
     let mut v = serde_json::to_value(s)?;
     v["folders"] = serde_json::to_value(folders)?;
+    v["places"] = json!(places);
     Ok(v)
 }
 

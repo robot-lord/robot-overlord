@@ -899,6 +899,14 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
     match name {
         "session_brief" => {
             let rows = d.db().context_rows(&me.id)?;
+            // Where it has worked, newest first (`places`).
+            let places: Vec<Value> = d
+                .db()
+                .places_of(&me.id)?
+                .iter()
+                .take(4)
+                .map(|p| json!({"path": p.path, "branch": p.branch}))
+                .collect();
             let related: Vec<Value> = seen
                 .iter()
                 .filter(|v| v.rank == 0)
@@ -918,6 +926,7 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
                 "notes": clip(&me.notes, 8_000),
                 "tags": me.tags,
                 "folder": me.project_path, "repo": me.repo_path, "branch": me.branch,
+                "places": places,
                 "forked_from": me.forked_from_name,
                 "first_prompt": first_prompt(d, me).map(|p| clip(&p, 4_000)),
                 "background_notes": clip(&notes.join("\n\n"), 8_000),
@@ -1182,6 +1191,7 @@ mod tests {
         let brief = call(&d, &token, "session_brief", &json!({})).unwrap();
         assert_eq!(brief["id"], "01ME");
         assert_eq!(brief["related"][0]["id"], "01LINKED");
+        assert_eq!(brief["places"], json!([]), "none recorded yet");
         let _ = std::fs::remove_dir_all(&b);
     }
 

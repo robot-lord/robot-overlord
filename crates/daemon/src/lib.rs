@@ -1081,6 +1081,16 @@ impl Daemon {
                 annotate_status(self, &mut rows, true);
                 usage::annotate(self, &mut rows, true);
                 let [mut row] = rows;
+                // Which of the places it worked in are gone (a stat each,
+                // after the DB lock).
+                if let Some(places) = row["places"].as_array_mut() {
+                    for p in places {
+                        let gone = !p["path"]
+                            .as_str()
+                            .is_some_and(|f| std::path::Path::new(f).is_dir());
+                        p["gone"] = json!(gone);
+                    }
+                }
                 // The ways back, when asked (not on every look):
                 // `recovery: true` (after a `folder_gone` refusal), or
                 // `"if_gone"` (the overlord's get_session). Either way
@@ -3455,6 +3465,62 @@ mod tests {
         assert!(slim_hook_payload(r#"{"prompt":"fix it"}"#)
             .get("prompt_wake")
             .is_none());
+    }
+
+    /// `session.get` lists where a session worked, newest first, with the
+    /// gone ones marked; a list row names its newest place only when that
+    /// isn't its own folder and branch.
+    #[test]
+    fn a_session_shows_where_it_worked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_string_lossy().into_owned();
+        let db = Db::open_in_memory().unwrap();
+        db.insert_session(&rlord_core::db::NewSession {
+            id: "01w",
+            name: "w",
+            agent: "claude",
+            agent_session: None,
+            project_path: &home,
+            tmux_session: None,
+            launch_spec: "{}",
+            created_at: 1,
+            repo_path: Some(&home),
+            workspace_path: None,
+            branch: Some("main"),
+            role: "",
+        })
+        .unwrap();
+        let note = |db: &Db, path: &str, branch: &str, at: i64| {
+            let p = rlord_core::db::PlaceSeen {
+                path,
+                branch,
+                source: "hook",
+                ..Default::default()
+            };
+            db.note_place("01w", &p, at).unwrap();
+        };
+        note(&db, &home, "main", 10);
+        note(&db, "/nonexistent/rlord/wt", "fix", 20);
+        let d = Daemon::new(db, Config::default());
+        let g = d.rpc("session.get", json!({"ref": "01w"})).unwrap();
+        let places = g["places"].as_array().unwrap();
+        assert_eq!(places.len(), 2, "{g}");
+        assert_eq!(
+            (&places[0]["path"], &places[0]["branch"], &places[0]["gone"]),
+            (&json!("/nonexistent/rlord/wt"), &json!("fix"), &json!(true))
+        );
+        assert_eq!(places[1]["gone"], false);
+        let row = |d: &Daemon| {
+            d.rpc("session.list", json!({})).unwrap()[0]
+                .get("place")
+                .cloned()
+        };
+        assert_eq!(
+            row(&d),
+            Some(json!({"path": "/nonexistent/rlord/wt", "branch": "fix", "more": 1}))
+        );
+        note(&d.db(), &home, "main", 30);
+        assert_eq!(row(&d), None, "back in its own folder");
     }
 
     /// The folder a session's own hooks run in is queued for `places`;
