@@ -2682,6 +2682,8 @@ fn run_daemon() -> Result<()> {
         // Load every live session's sub-agent data in the background.
         rlord_daemon::warm::start(&daemon);
         rlord_daemon::summary::start(&daemon);
+        // Where sessions work: their checkouts and branches (places.rs).
+        rlord_daemon::places::start(&daemon);
         // Restart an idle overlord on a fresh conversation (context hygiene).
         rlord_daemon::overlord::start_fresh_keeper(&daemon);
         // Remove rlord's read-only trees of repos that are gone or unused.

@@ -149,7 +149,7 @@ impl Missing {
 /// When folder `p`'s checkout last moved: its git dir's `logs/HEAD`
 /// (appended at every commit, checkout or reset), else `HEAD`. A file
 /// read and two stats; None when it can't be told (then git is asked).
-fn git_stamp(p: &str) -> Option<std::time::SystemTime> {
+pub(crate) fn git_stamp(p: &str) -> Option<std::time::SystemTime> {
     let dot = std::path::Path::new(p).join(".git");
     let dir = if dot.is_dir() {
         dot
@@ -207,13 +207,15 @@ const GIT_LOOK: Duration = Duration::from_secs(2);
 const FOLDERS_BUDGET: Duration = Duration::from_secs(15);
 
 /// Session `s` just stopped (any way: the user, its hooks, a dead pane):
-/// the branch and commit its folder is on, kept for a later recovery
+/// queued for `places`, and the branch and commit its folder is on, kept for a later recovery
 /// while the folder is still there to read (the checker's last look may
 /// be a minute old). Git outside the DB lock; best effort.
 pub(crate) fn note_head(d: &Daemon, s: &Session) {
     if crate::overlord::is_overlord_role(&s.role) {
         return;
     }
+    // One last look at where it worked (`places`, its own worker).
+    d.places.stopped(&s.id, &s.project_path);
     let Some((branch, head)) = look_folder(&s.project_path) else {
         return;
     };

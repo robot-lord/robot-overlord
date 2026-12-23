@@ -491,6 +491,23 @@ pub fn apply_as(
             by,
             ts,
         )?;
+        // Also where it works now (`places`): the new folder's checkout,
+        // when it is in a repo.
+        if let Some(repo) = place.repo_path.as_deref() {
+            let top = place.workspace_path.as_deref().unwrap_or(repo);
+            db.note_place(
+                id,
+                &rlord_core::db::PlaceSeen {
+                    path: top,
+                    branch: place.branch.as_deref().unwrap_or(""),
+                    repo_path: Some(repo),
+                    head,
+                    source: by,
+                    why: None,
+                },
+                ts,
+            )?;
+        }
         // (A gone folder noted by the checker belongs to the old place:
         // no `folder_back` for the new one.)
         db.kv_delete(&crate::recheck::folder_gone_key(id))?;

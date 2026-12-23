@@ -20,6 +20,7 @@ pub mod moves;
 pub mod opencode;
 pub mod overlord;
 pub mod own;
+pub mod places;
 pub mod profile;
 pub mod reason;
 pub mod recall;
@@ -131,6 +132,8 @@ pub struct Daemon {
     pub(crate) remote: remote::Remote,
     /// Archive summaries being written (summary.rs).
     pub(crate) summaries: summary::Summaries,
+    /// Where sessions work: the hooks' side of `places.rs`.
+    pub(crate) places: places::Places,
     /// Sessions stopped on a usage limit (limits.rs).
     pub(crate) limits: limits::Limits,
     /// Background work still running at a turn's end (background.rs).
@@ -176,6 +179,7 @@ impl Daemon {
             warm: Default::default(),
             remote: Default::default(),
             summaries: Default::default(),
+            places: Default::default(),
             limits: Default::default(),
             background: Default::default(),
             roster: Mutex::new(None),
@@ -1034,7 +1038,13 @@ impl Daemon {
             "session.group" => methods::session_group(&db, &params),
             "session.log" => methods::session_log(&db, &params),
             "hook.emit" => {
-                let r = methods::hook_emit_turn(&db, &params, turn_open, moved.as_ref());
+                let r = methods::hook_emit_turn(
+                    &db,
+                    &params,
+                    turn_open,
+                    moved.as_ref(),
+                    Some(&self.places),
+                );
                 methods::save_cursors(&db);
                 r
             }
@@ -1618,6 +1628,14 @@ pub fn slim_hook_payload(raw: &str) -> Value {
                 if let Some(x) = v.get(*k).filter(|x| !x.is_null()) {
                     out.insert((*k).to_string(), x.clone());
                 }
+            }
+            // A shell call's own folder (Codex's `workdir`), for where the
+            // session works (`places::hook_folder`); bounded.
+            if let Some(w) = v["tool_input"]["workdir"]
+                .as_str()
+                .filter(|w| !w.is_empty() && w.len() <= 1024)
+            {
+                out.insert("workdir".to_string(), json!(w));
             }
             if let Some(prompt) = v.get("prompt").and_then(Value::as_str) {
                 // Claude's prompt for a background task that finished.
@@ -3318,7 +3336,7 @@ mod tests {
             // read, only past the cheap checks.)
             let s = db.resolve_ref("01cl").unwrap();
             let open = methods::turn_open_for(&s, &p);
-            methods::hook_emit_turn(&db, &p, open, None).unwrap()
+            methods::hook_emit_turn(&db, &p, open, None, None).unwrap()
         };
         let stopped_at = db.resolve_ref("01cl").unwrap().last_agent_msg_at.unwrap();
         // A client can't claim a turn open: only the typed argument counts.
@@ -3437,6 +3455,84 @@ mod tests {
         assert!(slim_hook_payload(r#"{"prompt":"fix it"}"#)
             .get("prompt_wake")
             .is_none());
+    }
+
+    /// The folder a session's own hooks run in is queued for `places`;
+    /// another conversation's, a sub-agent's and an overlord's are not.
+    #[test]
+    fn hooks_note_where_the_session_works() {
+        let db = Db::open_in_memory().unwrap();
+        for (id, role) in [("01work", ""), ("01over", "overlord")] {
+            db.insert_session(&rlord_core::db::NewSession {
+                id,
+                name: id,
+                agent: "claude",
+                agent_session: Some("conv-1"),
+                project_path: "/tmp/w",
+                tmux_session: Some("rlord_places_absent"),
+                launch_spec: "{}",
+                created_at: 1,
+                repo_path: None,
+                workspace_path: None,
+                branch: None,
+                role,
+            })
+            .unwrap();
+            db.set_status(id, rlord_core::types::Status::Working, 1)
+                .unwrap();
+        }
+        let (places, rx) = places::Places::with_queue(16);
+        let emit = |id: &str, event: &str, payload: Value| {
+            let mut payload = payload;
+            payload["hook_event_name"] = json!(event);
+            methods::hook_emit_placed(
+                &db,
+                &json!({"instance": id, "agent": "claude", "event": event,
+                        "payload": payload}),
+                &|_, _| rlord_core::agents::Indexed::NotListed,
+                &places,
+            )
+            .unwrap()
+        };
+        let tool = json!({"session_id": "conv-1", "tool_name": "Bash", "cwd": "/r/a"});
+        emit("01work", "PostToolUse", tool.clone());
+        emit("01work", "PostToolUse", tool.clone());
+        let got: Vec<places::Seen> = rx.try_iter().collect();
+        assert_eq!(got.len(), 1, "the same folder again queues nothing");
+        assert_eq!((got[0].cwd.as_str(), got[0].source), ("/r/a", "hook"));
+        // Another conversation in the pane, a sub-agent, an overlord.
+        emit(
+            "01work",
+            "PostToolUse",
+            json!({"session_id": "conv-x", "tool_name": "Bash", "cwd": "/r/x"}),
+        );
+        emit(
+            "01work",
+            "PostToolUse",
+            json!({"session_id": "conv-1", "agent_id": "a1", "cwd": "/r/sub"}),
+        );
+        emit("01over", "PostToolUse", tool.clone());
+        emit(
+            "01over",
+            "Stop",
+            json!({"session_id": "conv-1", "cwd": "/r/o"}),
+        );
+        assert_eq!(rx.try_iter().count(), 0);
+        // A turn's end looks again, the folder unchanged.
+        emit(
+            "01work",
+            "Stop",
+            json!({"session_id": "conv-1", "cwd": "/r/a"}),
+        );
+        let got: Vec<places::Seen> = rx.try_iter().collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].cwd.as_str(), got[0].source), ("/r/a", "stop"));
+        // Codex's shell call names its own folder: kept by the client.
+        let p = slim_hook_payload(
+            r#"{"hook_event_name":"PostToolUse","cwd":"/r","tool_input":{"command":["ls"],"workdir":"/r/wt"}}"#,
+        );
+        assert_eq!(p["workdir"], "/r/wt");
+        assert_eq!(places::hook_folder("codex", &p).as_deref(), Some("/r/wt"));
     }
 
     /// A user's `/clear` in the overlord: recorded as a fresh conversation

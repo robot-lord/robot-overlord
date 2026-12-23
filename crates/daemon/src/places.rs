@@ -1,0 +1,658 @@
+//! Where a session has worked: the git checkouts (top folder and branch)
+//! its agent ran in, kept in `session_places` (`Db::note_place`). Plain
+//! code, no AI. (The rules: "Sessions that change folder" in
+//! `docs/architecture.md`.)
+//!
+//! A place is a checkout's top folder plus the branch checked out there:
+//! never a file or a subfolder. A folder outside git is not recorded here
+//! (`/tmp`, `~`: noise); only a session's own `note_workspace` can note
+//! one. rlord's `.rlord-latest` trees are never recorded.
+//!
+//! Signals, all from what rlord already gets:
+//! - every hook of a session's own conversation (`saw`, from
+//!   `methods::hook_emit_in`): its `cwd` (Codex: a shell call's own
+//!   `workdir` when the payload has one);
+//! - a turn's end (Claude and Codex `Stop` / `StopFailure`, OpenCode's
+//!   `Ended`): a look even when `cwd` didn't change, for a branch switch;
+//! - a stop of any kind (`stopped`, from `recheck::note_head`).
+//!
+//! The hook path does no git and no DB work: one mutex, one map look-up,
+//! one string compare, and on a change one non-blocking send on a bounded
+//! queue (full: dropped, and the next hook tries again). One worker
+//! thread resolves what was queued, latest first per session and at most
+//! once per session every `INTERVAL`: a folder seen before costs no git
+//! (cached), and its branch and commit are read again only when its
+//! `logs/HEAD` moved (`recheck::git_stamp`). Every git call is bounded and
+//! none runs under the DB lock.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use rlord_core::db::PlaceSeen;
+
+use crate::Daemon;
+
+/// The queue between the hooks and the worker.
+const QUEUE: usize = 256;
+/// The least time between two resolutions of one session's place.
+const INTERVAL: Duration = Duration::from_secs(5);
+/// Folders whose checkout is remembered.
+const CACHE: usize = 256;
+/// An unchanged place is written again (its `last_seen`) after this long.
+const TOUCH: Duration = Duration::from_secs(600);
+/// The longest one git read may take.
+const GIT_LOOK: Duration = Duration::from_secs(2);
+
+/// One look to make: session `id` is in folder `cwd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub id: String,
+    pub cwd: String,
+    /// `hook` or `stop`.
+    pub source: &'static str,
+    /// The session stopped: forget it once noted.
+    pub stop: bool,
+}
+
+/// The hooks' side: each session's last folder, and the queue.
+#[derive(Default)]
+pub struct Places {
+    last: Mutex<HashMap<String, String>>,
+    tx: Mutex<Option<SyncSender<Seen>>>,
+}
+
+impl Places {
+    /// A queue for tests (the worker's side is theirs).
+    #[cfg(test)]
+    pub(crate) fn with_queue(cap: usize) -> (Places, Receiver<Seen>) {
+        let (tx, rx) = mpsc::sync_channel(cap);
+        let p = Places::default();
+        *p.tx.lock().unwrap() = Some(tx);
+        (p, rx)
+    }
+
+    fn send(&self, s: Seen) -> bool {
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        match tx.as_ref().map(|t| t.try_send(s)) {
+            Some(Ok(())) => true,
+            Some(Err(TrySendError::Full(_) | TrySendError::Disconnected(_))) | None => false,
+        }
+    }
+
+    /// A hook of session `id`'s own conversation ran in `cwd`. Queued only
+    /// when it differs from the last one seen, or at a turn's end
+    /// (`turn_end`: the branch may have changed under the same folder).
+    /// Never blocks.
+    pub(crate) fn saw(&self, id: &str, cwd: &str, turn_end: bool) {
+        if cwd.is_empty() || !cwd.starts_with('/') {
+            return;
+        }
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let same = last.get(id).is_some_and(|c| c == cwd);
+        if same && !turn_end {
+            return;
+        }
+        let sent = self.send(Seen {
+            id: id.to_string(),
+            cwd: cwd.to_string(),
+            source: if turn_end { "stop" } else { "hook" },
+            stop: false,
+        });
+        // (Not sent: the map stays as it was, so the next hook tries again.)
+        if sent && !same {
+            last.insert(id.to_string(), cwd.to_string());
+        }
+    }
+
+    /// Session `id` stopped (any way): one last look where it was (its
+    /// last folder seen, else `home`), and it is forgotten here.
+    pub(crate) fn stopped(&self, id: &str, home: &str) {
+        let cwd = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+            .unwrap_or_else(|| home.to_string());
+        if cwd.starts_with('/') {
+            self.send(Seen {
+                id: id.to_string(),
+                cwd,
+                source: "stop",
+                stop: true,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn last_of(&self, id: &str) -> Option<String> {
+        self.last.lock().unwrap().get(id).cloned()
+    }
+}
+
+/// Start the worker.
+pub fn start(d: &Arc<Daemon>) {
+    let (tx, rx) = mpsc::sync_channel::<Seen>(QUEUE);
+    *d.places.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    let me = Arc::downgrade(d);
+    std::thread::spawn(move || run(me, rx));
+}
+
+fn run(me: std::sync::Weak<Daemon>, rx: Receiver<Seen>) {
+    let git = |dir: &str, args: &[&str]| {
+        rlord_core::latest::run(
+            &rlord_core::latest::GitEnv::default(),
+            Path::new(dir),
+            args,
+            GIT_LOOK,
+        )
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.text().to_string())
+    };
+    let mut w = Worker::new(&git, &crate::recheck::git_stamp);
+    let mut pending: HashMap<String, Seen> = HashMap::new();
+    loop {
+        let wait = w.next_due(&pending).unwrap_or(Duration::from_secs(60));
+        match rx.recv_timeout(wait) {
+            Ok(s) => queue(&mut pending, s),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        while let Ok(s) = rx.try_recv() {
+            queue(&mut pending, s);
+        }
+        let Some(d) = me.upgrade() else {
+            return;
+        };
+        let mut changed = false;
+        for s in w.due(&mut pending) {
+            // (Git here, outside the DB lock.)
+            let Some(p) = w.take(&s) else {
+                continue;
+            };
+            let seen = PlaceSeen {
+                path: &p.path,
+                branch: &p.branch,
+                repo_path: p.repo.as_deref(),
+                head: p.head.as_deref(),
+                source: s.source,
+                why: None,
+            };
+            match d.db().note_place(&s.id, &seen, rlord_core::types::now_ms()) {
+                Ok(entered) => changed |= entered,
+                Err(e) => tracing::debug!(session = %s.id, error = %e, "noting a place"),
+            }
+        }
+        // (A new newest place shows in the list: clients refetch.)
+        if changed {
+            d.changed();
+        }
+    }
+}
+
+/// Latest wins per session; a stop stays a stop.
+fn queue(pending: &mut HashMap<String, Seen>, s: Seen) {
+    let stop = s.stop || pending.get(&s.id).is_some_and(|p| p.stop);
+    pending.insert(s.id.clone(), Seen { stop, ..s });
+}
+
+/// A place as resolved from a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    /// The checkout's top folder.
+    pub path: String,
+    /// '' when detached.
+    pub branch: String,
+    pub repo: Option<String>,
+    pub head: Option<String>,
+}
+
+/// A folder's checkout, as last read.
+struct Checkout {
+    /// None: not in a repo (or one of rlord's own trees).
+    place: Option<Resolved>,
+    /// Its `logs/HEAD` when read: unchanged, nothing is read again.
+    stamp: Option<SystemTime>,
+    used: Instant,
+}
+
+type Git<'a> = dyn Fn(&str, &[&str]) -> Option<String> + 'a;
+type Stamp<'a> = dyn Fn(&str) -> Option<SystemTime> + 'a;
+
+/// The worker's state: the folder cache, when each session was last
+/// resolved, and what was last written for it.
+pub(crate) struct Worker<'a> {
+    git: &'a Git<'a>,
+    stamp: &'a Stamp<'a>,
+    cache: HashMap<String, Checkout>,
+    last_run: HashMap<String, Instant>,
+    noted: HashMap<String, (Resolved, Instant)>,
+}
+
+impl<'a> Worker<'a> {
+    pub(crate) fn new(git: &'a Git<'a>, stamp: &'a Stamp<'a>) -> Self {
+        Worker {
+            git,
+            stamp,
+            cache: HashMap::new(),
+            last_run: HashMap::new(),
+            noted: HashMap::new(),
+        }
+    }
+
+    /// How long until the first pending session may be resolved.
+    fn next_due(&self, pending: &HashMap<String, Seen>) -> Option<Duration> {
+        let now = Instant::now();
+        pending
+            .keys()
+            .map(|id| match self.last_run.get(id) {
+                Some(t) => INTERVAL.saturating_sub(now.duration_since(*t)),
+                None => Duration::ZERO,
+            })
+            .min()
+    }
+
+    /// The pending looks whose session may be resolved now (at most once
+    /// every `INTERVAL`), taken out of `pending`.
+    fn due(&mut self, pending: &mut HashMap<String, Seen>) -> Vec<Seen> {
+        let now = Instant::now();
+        self.last_run
+            .retain(|_, t| now.duration_since(*t) < INTERVAL);
+        let ids: Vec<String> = pending
+            .keys()
+            .filter(|id| !self.last_run.contains_key(*id))
+            .cloned()
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| {
+                self.last_run.insert(id.clone(), now);
+                pending.remove(&id)
+            })
+            .collect()
+    }
+
+    /// What to write for look `s`: its place, or None (not a repo, gone,
+    /// or the same as last written, recently).
+    pub(crate) fn take(&mut self, s: &Seen) -> Option<Resolved> {
+        let r = self.resolve(&s.cwd);
+        let fresh = r.as_ref().is_some_and(|r| {
+            self.noted
+                .get(&s.id)
+                .is_some_and(|(n, at)| n == r && at.elapsed() < TOUCH)
+        });
+        if s.stop {
+            self.noted.remove(&s.id);
+        } else if let Some(r) = &r {
+            if !fresh {
+                self.noted.insert(s.id.clone(), (r.clone(), Instant::now()));
+            }
+        }
+        r.filter(|_| !fresh)
+    }
+
+    /// The checkout folder `cwd` is in, with its branch and commit.
+    pub(crate) fn resolve(&mut self, cwd: &str) -> Option<Resolved> {
+        if rlord_tree(cwd) || !Path::new(cwd).is_dir() {
+            self.cache.remove(cwd);
+            return None;
+        }
+        if let Some(c) = self.cache.get_mut(cwd) {
+            c.used = Instant::now();
+            let Some(p) = c.place.clone() else {
+                return None;
+            };
+            let stamp = (self.stamp)(&p.path);
+            if stamp.is_some() && stamp == c.stamp {
+                return Some(p);
+            }
+            let (branch, head) = read_head(self.git, &p.path);
+            let p = Resolved { branch, head, ..p };
+            c.place = Some(p.clone());
+            c.stamp = stamp;
+            return Some(p);
+        }
+        let place = self.first_look(cwd);
+        let stamp = place.as_ref().and_then(|p| (self.stamp)(&p.path));
+        if self.cache.len() >= CACHE {
+            if let Some(k) = self
+                .cache
+                .iter()
+                .min_by_key(|(_, c)| c.used)
+                .map(|(k, _)| k.clone())
+            {
+                self.cache.remove(&k);
+            }
+        }
+        self.cache.insert(
+            cwd.to_string(),
+            Checkout {
+                place: place.clone(),
+                stamp,
+                used: Instant::now(),
+            },
+        );
+        place
+    }
+
+    /// Folder `cwd`'s checkout from git: one call (two for a repo with no
+    /// commit yet).
+    fn first_look(&self, cwd: &str) -> Option<Resolved> {
+        let all = (self.git)(
+            cwd,
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--git-common-dir",
+                "HEAD",
+                "--symbolic-full-name",
+                "HEAD",
+            ],
+        );
+        let (top, common, head, branch) = match all {
+            Some(out) => {
+                let l: Vec<&str> = out.lines().map(str::trim).collect();
+                if l.len() < 4 {
+                    return None;
+                }
+                (
+                    l[0].to_string(),
+                    l[1].to_string(),
+                    Some(l[2].to_string()),
+                    branch_of(l[3]),
+                )
+            }
+            // No commit yet (HEAD names nothing), or not a repo.
+            None => {
+                let out = (self.git)(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+                let mut l = out.lines().map(str::trim);
+                let (top, common) = (l.next()?.to_string(), l.next()?.to_string());
+                let branch = (self.git)(&top, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                    .map(|b| b.trim().to_string())
+                    .unwrap_or_default();
+                (top, common, None, branch)
+            }
+        };
+        if top.is_empty() {
+            return None;
+        }
+        let path = crate::moves::resolved(&top);
+        if rlord_tree(&path) {
+            return None;
+        }
+        // (`--git-common-dir` may answer relative to the folder asked from.)
+        let common = if Path::new(&common).is_absolute() {
+            std::path::PathBuf::from(common)
+        } else {
+            Path::new(cwd).join(common)
+        };
+        let repo = common
+            .parent()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .map(|p| p.to_string_lossy().into_owned());
+        Some(Resolved {
+            path,
+            branch,
+            repo,
+            head,
+        })
+    }
+}
+
+/// The branch and commit checked out at `top` (one git call; two when
+/// there is no commit yet).
+fn read_head(git: &Git<'_>, top: &str) -> (String, Option<String>) {
+    match git(top, &["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]) {
+        Some(out) => {
+            let mut l = out.lines().map(str::trim);
+            let head = l.next().map(str::to_string);
+            (l.next().map(branch_of).unwrap_or_default(), head)
+        }
+        None => (
+            git(top, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                .map(|b| b.trim().to_string())
+                .unwrap_or_default(),
+            None,
+        ),
+    }
+}
+
+/// `refs/heads/x` is branch `x`; anything else (`HEAD`: detached) none.
+fn branch_of(full: &str) -> String {
+    full.strip_prefix("refs/heads/").unwrap_or("").to_string()
+}
+
+/// Whether `p` is in one of rlord's own read-only trees (`repo_latest`).
+fn rlord_tree(p: &str) -> bool {
+    Path::new(p)
+        .components()
+        .any(|c| c.as_os_str() == rlord_core::latest::TREE_NAME)
+}
+
+/// The folder a hook says its session works in: `cwd`, or for Codex a
+/// shell call's own `workdir` (relative to `cwd`) when the payload has
+/// one. None when it says nothing usable.
+pub(crate) fn hook_folder(agent: &str, payload: &serde_json::Value) -> Option<String> {
+    let cwd = payload["cwd"].as_str().filter(|c| c.starts_with('/'));
+    let workdir = (agent == rlord_core::agents::Agent::Codex.name())
+        .then(|| payload["workdir"].as_str())
+        .flatten()
+        .filter(|w| !w.is_empty());
+    match (workdir, cwd) {
+        (Some(w), _) if w.starts_with('/') => Some(w.to_string()),
+        (Some(w), Some(c)) => Some(Path::new(c).join(w).to_string_lossy().into_owned()),
+        (None, Some(c)) => Some(c.to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::process::Command;
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A repo with one commit on `main`, and a worktree `wt` on `feat`.
+    fn repo() -> (tempfile::TempDir, String, String) {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path().join("repo");
+        std::fs::create_dir_all(r.join("src")).unwrap();
+        sh(&r, &["init", "-q", "-b", "main"]);
+        sh(&r, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        sh(&r, &["worktree", "add", "-q", "../wt", "-b", "feat"]);
+        let r = crate::moves::resolved(&r.to_string_lossy());
+        let wt = crate::moves::resolved(&t.path().join("wt").to_string_lossy());
+        (t, r, wt)
+    }
+
+    fn real_git(dir: &str, args: &[&str]) -> Option<String> {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    fn seen(id: &str, cwd: &str) -> Seen {
+        Seen {
+            id: id.into(),
+            cwd: cwd.into(),
+            source: "hook",
+            stop: false,
+        }
+    }
+
+    #[test]
+    fn the_same_folder_queues_nothing_and_a_change_once() {
+        let (p, rx) = Places::with_queue(4);
+        p.saw("s", "/a", false);
+        p.saw("s", "/a", false);
+        p.saw("s", "/a", false);
+        assert_eq!(rx.try_iter().count(), 1);
+        p.saw("s", "/b", false);
+        assert_eq!(rx.try_recv().unwrap().cwd, "/b");
+        // A turn's end looks again, the folder unchanged.
+        p.saw("s", "/b", true);
+        assert_eq!(rx.try_recv().unwrap().source, "stop");
+        // Relative or empty: nothing.
+        p.saw("s", "rel", false);
+        p.saw("s", "", false);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_full_queue_leaves_the_map_as_it_was() {
+        let (p, rx) = Places::with_queue(1);
+        p.saw("s", "/a", false);
+        p.saw("s", "/b", false); // full: dropped
+        assert_eq!(p.last_of("s").as_deref(), Some("/a"));
+        rx.try_recv().unwrap();
+        p.saw("s", "/b", false); // the next hook tries again
+        assert_eq!(rx.try_recv().unwrap().cwd, "/b");
+        assert_eq!(p.last_of("s").as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn a_stop_looks_where_it_last_was_and_forgets_it() {
+        let (p, rx) = Places::with_queue(4);
+        p.stopped("s", "/home");
+        let s = rx.try_recv().unwrap();
+        assert_eq!((s.cwd.as_str(), s.stop), ("/home", true));
+        p.saw("s", "/a", false);
+        rx.try_recv().unwrap();
+        p.stopped("s", "/home");
+        assert_eq!(rx.try_recv().unwrap().cwd, "/a");
+        assert_eq!(p.last_of("s"), None);
+    }
+
+    #[test]
+    fn a_subfolder_is_its_checkout_and_outside_git_is_nothing() {
+        let (t, r, wt) = repo();
+        let calls = RefCell::new(0);
+        let git = |d: &str, a: &[&str]| {
+            *calls.borrow_mut() += 1;
+            real_git(d, a)
+        };
+        let stamp = crate::recheck::git_stamp;
+        let mut w = Worker::new(&git, &stamp);
+        let p = w.resolve(&format!("{r}/src")).unwrap();
+        assert_eq!((p.path.as_str(), p.branch.as_str()), (r.as_str(), "main"));
+        assert_eq!(p.repo.as_deref(), Some(r.as_str()));
+        assert!(p.head.is_some());
+        assert_eq!(*calls.borrow(), 1, "one git call for a first look");
+        let p = w.resolve(&wt).unwrap();
+        assert_eq!((p.path.as_str(), p.branch.as_str()), (wt.as_str(), "feat"));
+        assert_eq!(p.repo.as_deref(), Some(r.as_str()), "the main repo");
+        // Outside git: nothing, and asked once.
+        let plain = t.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let plain = plain.to_string_lossy().into_owned();
+        let n = *calls.borrow();
+        assert_eq!(w.resolve(&plain), None);
+        assert_eq!(w.resolve(&plain), None);
+        assert!(*calls.borrow() - n <= 2, "cached");
+        // rlord's own trees: nothing, no git.
+        let tree = format!("{r}/.worktrees/{}", rlord_core::latest::TREE_NAME);
+        std::fs::create_dir_all(&tree).unwrap();
+        let n = *calls.borrow();
+        assert_eq!(w.resolve(&tree), None);
+        assert_eq!(*calls.borrow(), n);
+        // Gone: nothing.
+        assert_eq!(w.resolve("/nonexistent/rlord/x"), None);
+    }
+
+    #[test]
+    fn an_unchanged_checkout_runs_no_git_and_a_branch_switch_is_seen() {
+        let (_t, r, _wt) = repo();
+        let calls = RefCell::new(0);
+        let git = |d: &str, a: &[&str]| {
+            *calls.borrow_mut() += 1;
+            real_git(d, a)
+        };
+        let stamp = crate::recheck::git_stamp;
+        let mut w = Worker::new(&git, &stamp);
+        assert_eq!(w.resolve(&r).unwrap().branch, "main");
+        let n = *calls.borrow();
+        assert_eq!(w.resolve(&r).unwrap().branch, "main");
+        assert_eq!(*calls.borrow(), n, "logs/HEAD unchanged: no git");
+        // A branch switch with no `cd`.
+        std::thread::sleep(Duration::from_millis(20));
+        sh(Path::new(&r), &["checkout", "-q", "-b", "other"]);
+        assert_eq!(w.resolve(&r).unwrap().branch, "other");
+        assert_eq!(*calls.borrow(), n + 1);
+        // Detached: no branch.
+        std::thread::sleep(Duration::from_millis(20));
+        sh(Path::new(&r), &["checkout", "-q", "--detach"]);
+        assert_eq!(w.resolve(&r).unwrap().branch, "");
+    }
+
+    #[test]
+    fn the_same_place_again_is_not_written_and_a_session_waits_its_turn() {
+        let (_t, r, wt) = repo();
+        let git = real_git;
+        let stamp = crate::recheck::git_stamp;
+        let mut w = Worker::new(&git, &stamp);
+        assert!(w.take(&seen("s", &r)).is_some());
+        assert!(
+            w.take(&seen("s", &format!("{r}/src"))).is_none(),
+            "same place"
+        );
+        assert!(w.take(&seen("s", &wt)).is_some());
+        assert!(w.take(&seen("s", &r)).is_some(), "A, B, A: A again");
+        // A stop is written once more and forgotten.
+        let stop = Seen {
+            stop: true,
+            ..seen("s", &r)
+        };
+        assert!(w.take(&stop).is_none(), "unchanged since just now");
+        assert!(w.take(&seen("s", &r)).is_some(), "forgotten at the stop");
+        // At most once per session every INTERVAL; latest wins.
+        let mut pending = HashMap::new();
+        queue(&mut pending, seen("a", "/1"));
+        queue(&mut pending, seen("a", "/2"));
+        let due = w.due(&mut pending);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cwd, "/2");
+        queue(&mut pending, seen("a", "/3"));
+        queue(&mut pending, seen("b", "/x"));
+        let due = w.due(&mut pending);
+        assert_eq!(due.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert!(pending.contains_key("a"), "a waits");
+        assert!(w.next_due(&pending).unwrap() > Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_hook_names_its_folder() {
+        let p = serde_json::json!({"cwd": "/r/a", "workdir": "sub"});
+        assert_eq!(hook_folder("claude", &p).as_deref(), Some("/r/a"));
+        assert_eq!(hook_folder("codex", &p).as_deref(), Some("/r/a/sub"));
+        let p = serde_json::json!({"cwd": "/r/a", "workdir": "/r/b"});
+        assert_eq!(hook_folder("codex", &p).as_deref(), Some("/r/b"));
+        assert_eq!(
+            hook_folder("codex", &serde_json::json!({"cwd": "/r"})).as_deref(),
+            Some("/r")
+        );
+        assert_eq!(
+            hook_folder("claude", &serde_json::json!({"cwd": "rel"})),
+            None
+        );
+    }
+}

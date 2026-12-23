@@ -1340,11 +1340,12 @@ impl Db {
     }
 
     /// Session `id` worked in `p` at `ts`: one row per (path, branch),
-    /// upserted, in one transaction with the trim to `PLACES_KEPT`. It
-    /// counts as entering the place unless that place is already the
-    /// newest (a turn-end touch, a daemon restart). A session that is gone
-    /// gets nothing.
-    pub fn note_place(&self, id: &str, p: &PlaceSeen, ts: i64) -> Result<()> {
+    /// upserted, in one transaction with the trim to `PLACES_KEPT`
+    /// (`PLACES_KEPT_ARCHIVED` once archived). It counts as entering the
+    /// place unless that place is already the newest (a turn-end touch, a
+    /// daemon restart). A session that is gone gets nothing. Returns
+    /// whether it entered (the newest place changed).
+    pub fn note_place(&self, id: &str, p: &PlaceSeen, ts: i64) -> Result<bool> {
         self.atomically(|| {
             let newest: Option<(String, String)> = self
                 .conn
@@ -1380,7 +1381,19 @@ impl Db {
                     p.why,
                     entered as i64
                 ])?;
-            self.trim_places(id, PLACES_KEPT)
+            let archived: bool = self
+                .conn
+                .prepare_cached("SELECT archived_at IS NOT NULL FROM sessions WHERE id = ?1")?
+                .query_row(params![id], |r| r.get(0))
+                .optional()?
+                .unwrap_or(false);
+            let keep = if archived {
+                PLACES_KEPT_ARCHIVED
+            } else {
+                PLACES_KEPT
+            };
+            self.trim_places(id, keep)?;
+            Ok(entered)
         })
     }
 
