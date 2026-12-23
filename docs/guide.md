@@ -517,10 +517,11 @@ nothing about it.
 
 Restart it (`enter`, `rlord restart`, auto-resume, or the overlord):
 when there is a safe way back, rlord takes it by itself and says where
-it went: its Claude conversation's folder, the last checkout of the same
-repo it worked in, the folder its branch is checked out in, or its
-worktree put back on its branch (or the newest branch it worked on). The
-agent is told where it is now. Otherwise a dialog opens at once and
+it went: its Claude conversation's folder, a checkout of the same repo
+it clearly worked in, the folder its branch is checked out in, or its
+worktree put back on its own branch. It never moves a session into
+another session's folder or onto another branch by itself. The agent is
+told where it is now. Otherwise a dialog opens at once and
 lists the ways back, the usual one first:
 
 - `w` **Where it worked**: continue in the last checkout of the same

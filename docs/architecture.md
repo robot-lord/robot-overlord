@@ -370,7 +370,7 @@ its agent ran in, whatever folder its conversation is filed under.
 | | Places seen automatically | Not seen |
 |---|---|---|
 | Claude Code | every hook's `cwd` of its own conversation (its shell's folder, which persists across Bash calls; checked live on 2.1.353 for a worktree inside the project folder); the branch at each turn's end and stop | a `git -C` or `cd x && …` that leaves the shell where it was; a sibling worktree outside the project folder (Claude resets its shell there): `note_workspace` |
-| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live); the branch at turn end and stop | anything else |
+| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live), kept as its place until its `cwd` changes or a tool call with no `workdir` comes in a turn that had none (a Stop or prompt hook never undoes it, so it doesn't flip every turn); the branch at turn end and stop | anything else |
 | OpenCode | its fixed `directory`; the branch at turn end (`Ended`) and stop | any other folder (no folder signal) |
 
 - **A move (Claude)**: a hook of the session's own conversation whose
@@ -439,8 +439,9 @@ its agent ran in, whatever folder its conversation is filed under.
   and not an overlord's, one mutex, a map look-up and a string compare;
   a change (or a turn's end) is one non-blocking send on a bounded queue
   (256; full: dropped, the next hook tries again). The tool-call path
-  checks only what needs no tmux call (its conversation id, rlord's tmux
-  server). One worker thread resolves, latest wins per session, at most
+  (which returns before the full checks) checks its conversation id and
+  rlord's tmux server, and its own pane (a tmux call) only when the place
+  changed. One worker thread resolves, latest wins per session, at most
   once per session every 5 s: a folder seen before costs no git
   (cache of 256), its branch and commit are re-read only when its
   `logs/HEAD` moved, each git read bounded at 2 s, never under the DB
@@ -448,7 +449,8 @@ its agent ran in, whatever folder its conversation is filed under.
   (any way: `recheck::note_head`) makes one last look and forgets the
   session; a repoint (`moves::apply_as`) notes the new home. The list's
   rows carry `place {path, branch, more}` only when the newest place
-  isn't the row's own folder and branch (one grouped query); the TUI
+  isn't the row's own folder and branch (any branch when the row names
+  none: a session in its repo's own checkout; one grouped query); the TUI
   shows it as "works in" under the folder. `session.get` carries
   `places` (newest first, `gone` by a stat each, after the DB lock),
   `session_brief` the newest four, `rlord show` and the error report a
@@ -482,28 +484,40 @@ its agent ran in, whatever folder its conversation is filed under.
   a named folder (`path`), `archive`. The first of conversation, worked,
   checkout, recreate, recreate_new, path is the default (the last place
   worked in wins over putting the old path back: the user's choice);
-  never archive. With no history the options are as they were. A `session.move {path}` without `how` is that
+  never archive. With no history the options are as they were. A place
+  that is another live (not archived) session's home, or holds one, is
+  never offered as `worked` (`History::homes`, `Db::homes_except`). A `session.move {path}` without `how` is that
   recovery only when the session has something to recover and its
   conversation isn't filed under the path already
   (`recover::path_is_recovery`); else the plain repoint (the CLI and the
   overlord agree). **A restart recovers by itself** (always, no
-  setting; `Daemon::auto_recover`, under the session's lock, before the
-  restart look): when the folder is gone and the default is safe
-  (`How::safe`: `conversation`, `worked`, `checkout`, `recreate`), it is
-  planned outside the DB lock and committed with `by: restart`, the
-  `moved` event marked `auto`, and the restart's answer carries
-  `recovered {how, from, to, branch}` (the TUI's status line, `rlord
-  restart`). Never `recreate_new` (a new branch), `main` or `path`: those
-  stay the user's, in the dialog. A failed plan or commit (undone) leaves
-  the `folder_gone` refusal as before. So the TUI's Enter, `rlord
+  setting; `Daemon::auto_recover`, under the session's lock, after the
+  restart look; with nothing gone, no DB read): when the folder is gone
+  it takes the first option it may take unasked (`Opt::auto`,
+  `Recovery::auto`): `conversation`; `worked` only on a clear sign (seen
+  there at least twice, noted by the session itself, or on its own
+  branch); `checkout` only into a folder no other live session calls
+  home; `recreate` only on the session's own branch. Never a `recreate`
+  on a history branch, `recreate_new` (a new branch), `main` or `path`:
+  those stay the user's, in the dialog. An automatic move never puts a
+  session on another session's branch or worktree. It is planned from
+  the ways back already worked out (git once), committed with `by:
+  restart`, the `moved` event marked `auto`, and the restart's answer
+  carries `recovered {how, from, to, branch}` (the TUI's status line,
+  `rlord restart`); a restart that then fails says where it was put
+  first, in its error. A failed plan or commit (undone) leaves the
+  `folder_gone` refusal as before; the restart look is made again after
+  a recovery. So the TUI's Enter, `rlord
   restart`, auto-resume and the overlord's restart all recover; only a
   `folder_gone` refusal opens the dialog, which opens at once and gets
   its options off the UI thread. **The place note**: a recovery
   (automatic or not) that changes the folder or the branch writes one
   background note by plain code (`context::place_note`, `source =
   'rlord'`): where it is now, the gone folder, up to two places before,
-  "check `git status`". Replaced at the next one (so it goes again),
-  never copied to a fork, rendered first under its own heading ("Where
+  "check `git status`". Any repoint removes it (`moves::apply_with`:
+  back in its own folder on its branch, by hand or by a recovery, it no
+  longer holds); a recovery that moves it writes a new one (so it goes
+  again). Never copied to a fork, rendered first under its own heading ("Where
   you are", from rlord's code, not the overlord); it reaches the agent
   the way its background does (see "Session background"). A locked
   worktree registration (a drive not mounted?) is never put back or
@@ -1152,9 +1166,10 @@ inside the session's own repo.
   {path, branch?, why?}` is checked in plain code before anything is
   stored: `path` absolute (or `~`), a folder, at most 1,024 bytes, no
   control characters, reduced to its checkout's top (kept as given
-  outside git); git decides the branch (the one checked out; a `branch`
-  that differs is noted after it only if that repo has it); `why` one
-  line, 200 chars; refused for an overlord. The scoped MCP server's
+  outside git); git decides the branch: the one checked out there is
+  recorded, a `branch` that differs is refused (never a branch not
+  checked out there); `why` one line, 200 chars; refused for an
+  overlord. The scoped MCP server's
   `initialize` instructions (`session_tools::SCOPED_INSTRUCTIONS`) and
   the background's "rlord tools" section each say, in one sentence, to
   call it on moving to another worktree or branch. A test places every tool in exactly one
