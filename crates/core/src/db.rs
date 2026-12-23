@@ -2012,6 +2012,31 @@ impl Db {
         Ok(true)
     }
 
+    /// Session `session_id`'s one note from `source`, replaced by `body`
+    /// (the old one deleted, the new one unseen: it goes to the agent
+    /// again). At most one such row.
+    pub fn context_replace(
+        &self,
+        session_id: &str,
+        at: i64,
+        body: &str,
+        source: &str,
+    ) -> Result<()> {
+        self.atomically(|| {
+            self.conn.execute(
+                "DELETE FROM session_context WHERE session_id = ?1 AND kind = 'note' \
+                   AND source = ?2",
+                params![session_id, source],
+            )?;
+            self.conn.execute(
+                "INSERT INTO session_context (session_id, at, kind, body, source) \
+                 VALUES (?1, ?2, 'note', ?3, ?4)",
+                params![session_id, at, body, source],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Whether a session has any notes or links (without loading them).
     pub fn context_exists(&self, session_id: &str) -> Result<bool> {
         Ok(self.conn.query_row(

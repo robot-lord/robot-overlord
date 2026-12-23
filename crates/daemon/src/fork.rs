@@ -591,18 +591,17 @@ pub(crate) fn rows(
     // stored shows exactly what is stored. (The parent's own fork note is
     // never copied: not counted. The links cut below are never ones these
     // rows add: those are the parent and `related`, never cut.)
-    let add = context::kept_rows(
-        parent_rows
-            .iter()
-            .filter(|r| !(r.kind == "note" && r.source == "fork")),
-        add,
-    );
+    // (Nor rlord's place note: where the parent was put back.)
+    let own_note = |r: &ContextRow| {
+        r.kind == "note" && (r.source == "fork" || r.source == context::PLACE_SOURCE)
+    };
+    let add = context::kept_rows(parent_rows.iter().filter(|r| !own_note(r)), add);
     let copied_links: Vec<&ContextRow> = parent_rows.iter().filter(|r| r.kind == "link").collect();
     let new_links = add.iter().filter(|r| r.kind == "link").count();
     let over = (copied_links.len() + new_links).saturating_sub(context::LINKS_MAX);
     let except = parent_rows
         .iter()
-        .filter(|r| r.kind == "note" && r.source == "fork")
+        .filter(|r| own_note(r))
         .chain(
             copied_links
                 .iter()
@@ -1381,6 +1380,8 @@ mod tests {
         refs.push("n-p".into());
         let w8 = want(&db, &json!({"ref": "p", "related": refs})).unwrap();
         assert_eq!(w8.related, eight);
+        // rlord's place note on the parent: never copied.
+        context::set_place_note(&db, "p", "rlord put this session in `/x`.", 5).unwrap();
         let parent_rows = db.context_rows("p").unwrap();
         let (except, add) = rows(&w, &parent_rows, &ForkFolder::Shared, 1_800_000_000_000);
         // Its note and its link to the parent first, then the overlord's
@@ -1409,7 +1410,15 @@ mod tests {
                 .unwrap()
                 .id
         };
-        assert_eq!(except, [id_of("Forked from"), id_of("r01"), id_of("r02")]);
+        assert_eq!(
+            except,
+            [
+                id_of("Forked from"),
+                id_of("rlord put"),
+                id_of("r01"),
+                id_of("r02")
+            ]
+        );
 
         // Copied as the fork starts.
         mk(&db, "f", "claude", Some("c-f"), here, "");

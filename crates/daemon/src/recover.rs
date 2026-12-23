@@ -873,6 +873,31 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
             &plan.by,
             plan.auto,
         )?;
+        // Put somewhere else, or on another branch: its agent is told
+        // where it is now (one note, replaced; `context::place_note`).
+        let elsewhere = resolved(&plan.place.project_path) != resolved(&plan.from);
+        if elsewhere || plan.place.branch != s.branch {
+            let new_top = plan
+                .place
+                .workspace_path
+                .clone()
+                .or(plan.place.repo_path.clone())
+                .unwrap_or(plan.place.project_path.clone());
+            let earlier: Vec<(String, String)> = db
+                .places_of(&s.id)?
+                .into_iter()
+                .filter(|p| p.path != new_top && p.path != plan.from)
+                .map(|p| (p.path, p.branch))
+                .collect();
+            let body = crate::context::place_note(
+                &plan.place.project_path,
+                plan.place.branch.as_deref(),
+                &plan.from,
+                plan.auto,
+                &earlier,
+            );
+            crate::context::set_place_note(db, &s.id, &body, rlord_core::types::now_ms())?;
+        }
         match &plan.copied {
             Some((from, to, fresh)) => carry_transcript(db, &s.id, from, to, *fresh),
             None => Ok(None),
@@ -1219,6 +1244,8 @@ mod tests {
         let f = db.folders_of("s").unwrap();
         assert_eq!(f[1].why.as_deref(), Some("recreated"));
         assert_eq!(f[0].path, r.wt);
+        // Back where it was, on its branch: no note.
+        assert!(db.context_rows("s").unwrap().is_empty());
         // Removed with `rm` (git still lists it): cleared, then recreated.
         let s = db.resolve_ref("s").unwrap();
         std::fs::remove_dir_all(&r.wt).unwrap();
@@ -1482,6 +1509,19 @@ mod tests {
         );
         // (Its new home is a place too.)
         assert_eq!(db.places_of("s").unwrap()[0].path, y);
+        // Its agent is told where it is now, and where it was.
+        let notes = db.context_rows("s").unwrap();
+        let note = &notes.iter().find(|r| r.source == "rlord").unwrap().body;
+        assert!(
+            note.contains(&format!(
+                "rlord put this session in `{y}` on branch `feat/y`"
+            )),
+            "{note}"
+        );
+        assert!(
+            note.contains(&format!("its folder `{}` was gone", r.wt)),
+            "{note}"
+        );
     }
 
     /// Its own branch is gone: the worktree is put back on the newest
@@ -1545,6 +1585,13 @@ mod tests {
         // The offered one.
         let v = plan_commit_h(&db, &s, &r, json!({"ref": "s", "how": "recreate"}), &h).unwrap();
         assert_eq!(v["branch"], "feat/old");
+        // Same folder, another branch: its agent is told.
+        let notes = db.context_rows("s").unwrap();
+        assert!(
+            notes[0].body.contains("on branch `feat/old`"),
+            "{}",
+            notes[0].body
+        );
         assert_eq!(git::checked_out_branch(&r.wt).as_deref(), Some("feat/old"));
         // Closed folder rows count too (after the places).
         let h2 = History {

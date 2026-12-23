@@ -3633,6 +3633,11 @@ mod tests {
                 .join(rlord_core::agents::claude::project_slug(&y))
                 .join("c-1.jsonl");
             assert!(copied.is_file(), "the conversation went with it");
+            let notes = d.db().context_rows("01c").unwrap();
+            assert!(
+                notes[0].body.starts_with("rlord restarted this session in"),
+                "{notes:?}"
+            );
             // There now: a second restart has nothing to recover.
             assert_eq!(d.auto_recover("01c", None), None);
         });
