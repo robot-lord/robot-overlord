@@ -1409,6 +1409,25 @@ impl Db {
         Ok(())
     }
 
+    /// The folders the live (not archived) sessions other than `id` call
+    /// home: each one's folder and its worktree (overlords left out).
+    pub fn homes_except(&self, id: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT project_path, workspace_path FROM sessions \
+             WHERE id <> ?1 AND archived_at IS NULL AND role = ''",
+        )?;
+        let rows = st.query_map(params![id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (p, w) = r?;
+            out.push(p);
+            out.extend(w);
+        }
+        Ok(out)
+    }
+
     /// Session `id`'s places, newest first: at most `PLACES_KEPT`.
     pub fn places_of(&self, id: &str) -> Result<Vec<PlaceRow>> {
         let mut st = self.conn.prepare_cached(
@@ -2035,6 +2054,17 @@ impl Db {
             )?;
             Ok(())
         })
+    }
+
+    /// Remove session `session_id`'s notes from `source` (rlord's place
+    /// note, once it no longer holds).
+    pub fn context_delete_source(&self, session_id: &str, source: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM session_context WHERE session_id = ?1 AND kind = 'note' \
+               AND source = ?2",
+            params![session_id, source],
+        )?;
+        Ok(())
     }
 
     /// Whether a session has any notes or links (without loading them).

@@ -568,8 +568,14 @@ impl Daemon {
         let stored = db.transcript_source(&s.id)?;
         let folders = db.folders_of(&s.id)?;
         let places = db.places_of(&s.id)?;
+        let homes = db.homes_except(&s.id)?;
         let open = folders.first().cloned();
-        Ok((s, stored, open, recover::History { places, folders }))
+        let h = recover::History {
+            places,
+            folders,
+            homes,
+        };
+        Ok((s, stored, open, h))
     }
 
     /// A `session.move {how}` (a session whose folder is gone, put back
@@ -587,28 +593,32 @@ impl Daemon {
         )
     }
 
-    /// A restart of session `r` whose folder is gone (`look`, or its
-    /// folder isn't there): recovered first, by plain code, when the
-    /// default way back is safe (`recover::How::safe`: where its
-    /// conversation is, where it last worked, where its branch is, or its
-    /// worktree put back on a branch that exists). Planned outside the DB
-    /// lock, recorded under it (`by: restart`, the `moved` event marked
-    /// `auto`), undone if that fails. Under the session's lock (the
-    /// caller's). None: nothing gone, nothing safe, or it failed (the
-    /// restart then refuses with `folder_gone` and the dialog opens).
+    /// A restart of session `r` whose folder is gone (`look` says so, or
+    /// its folder isn't there): recovered first, by plain code, with the
+    /// first way back it may take unasked (`recover::Recovery::auto`:
+    /// where its conversation is, a place it clearly worked in, where its
+    /// own branch is, or its worktree put back on its own branch; never
+    /// into another session's folder). Planned outside the DB lock from
+    /// the ways back worked out here (git once), recorded under it (`by:
+    /// restart`, the `moved` event marked `auto`), undone if that fails.
+    /// Under the session's lock (the caller's). None: nothing gone (no DB
+    /// read), nothing safe, or it failed (the restart then refuses with
+    /// `folder_gone` and the dialog opens). No look (an overlord, an
+    /// unknown session): None.
     fn auto_recover(&self, r: &str, look: Option<&moves::Prepared>) -> Option<Value> {
-        let gone = matches!(look.map(|l| &l.outcome), Some(moves::Restart::Gone { .. }));
-        let (s, stored, open, h) = self.recovery_read(r).ok()?;
-        if !gone && std::path::Path::new(&s.project_path).is_dir() {
+        let look = look?;
+        let gone = matches!(look.outcome, moves::Restart::Gone { .. });
+        if !gone && std::path::Path::new(&look.from).is_dir() {
             return None;
         }
+        let (s, stored, open, h) = self.recovery_read(r).ok()?;
         let projects = rlord_core::agents::claude::projects_dir();
         let t = recover::target(&s, stored.as_deref(), &projects, open.as_ref())?;
         let rec = recover::recovery(&s, t, &h);
-        let opt = rec.options.first().filter(|o| o.how.safe())?;
+        let opt = rec.auto()?.clone();
         let params = json!({"ref": s.id, "how": opt.how.name(), "branch": opt.branch,
                             "auto": true});
-        let plan = match recover::plan_as(
+        let plan = match recover::plan_in(
             &s,
             stored.as_deref(),
             open.as_ref(),
@@ -616,6 +626,7 @@ impl Daemon {
             &projects,
             &h,
             "restart",
+            Some(rec),
         ) {
             Ok(p) => p,
             Err(e) => {
@@ -1189,11 +1200,17 @@ impl Daemon {
         }
         // Recovered on the way: the answer says how (the TUI's status
         // line, the CLI's message).
+        // The move is made either way: a restart that then failed still
+        // says where it was put (and the list refetches).
+        if recovered.is_some() {
+            self.changed();
+        }
         let r = match (r, recovered) {
             (Ok(mut v), Some(rec)) => {
                 v["recovered"] = rec;
                 Ok(v)
             }
+            (Err(e), Some(rec)) => Err(e.context(recovered_first(&rec))),
             (r, _) => r,
         };
         if method == "session.unarchive" && r.is_ok() {
@@ -1222,6 +1239,20 @@ impl Daemon {
         }
         r.map_err(MethodError::Internal)
     }
+}
+
+/// What a restart that failed after recovering its folder says first:
+/// where rlord put it.
+fn recovered_first(rec: &Value) -> String {
+    let on = rec["branch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!(" on {b}"))
+        .unwrap_or_default();
+    format!(
+        "its folder was gone, so rlord moved it to {}{on}; then the restart failed",
+        rec["to"].as_str().unwrap_or("?")
+    )
 }
 
 /// A failed method's answer: its message with every cause (`{:#}`, so a
@@ -1713,7 +1744,7 @@ pub fn slim_hook_payload(raw: &str) -> Value {
                 }
             }
             // A shell call's own folder (Codex's `workdir`), for where the
-            // session works (`places::hook_folder`); bounded.
+            // session works (`places::hook_seen`); bounded.
             if let Some(w) = v["tool_input"]["workdir"]
                 .as_str()
                 .filter(|w| !w.is_empty() && w.len() <= 1024)
@@ -3605,7 +3636,21 @@ mod tests {
                 source: "hook",
                 ..Default::default()
             };
+            // (Seen there twice: a clear sign it worked there.)
             db.note_place("01c", &seen, 10).unwrap();
+            db.note_place(
+                "01c",
+                &rlord_core::db::PlaceSeen {
+                    path: &x,
+                    branch: "feat/x",
+                    repo_path: Some(&r),
+                    source: "hook",
+                    ..Default::default()
+                },
+                11,
+            )
+            .unwrap();
+            db.note_place("01c", &seen, 12).unwrap();
             // Its conversation, filed under its old folder.
             let projects = rlord_core::agents::claude::projects_dir();
             let dir = projects.join(rlord_core::agents::claude::project_slug(&x));
@@ -3614,9 +3659,12 @@ mod tests {
             std::fs::write(dir.join("c-1.jsonl"), format!("{line}\n")).unwrap();
             git(&repo, &["worktree", "remove", ".worktrees/x"]);
             let d = Daemon::new(db, Config::default());
+            let auto = |id: &str| d.auto_recover(id, d.restart_look(id).as_ref());
             // Not in a repo: nothing safe to do by itself.
-            assert_eq!(d.auto_recover("01p", None), None, "nothing safe");
-            let v = d.auto_recover("01c", None).expect("recovered");
+            assert_eq!(auto("01p"), None, "nothing safe");
+            // No look (an overlord, an unknown session): nothing.
+            assert_eq!(d.auto_recover("01c", None), None);
+            let v = auto("01c").expect("recovered");
             assert_eq!(
                 (v["how"].as_str(), v["to"].as_str()),
                 (Some("worked"), Some(y.as_str()))
@@ -3639,8 +3687,22 @@ mod tests {
                 "{notes:?}"
             );
             // There now: a second restart has nothing to recover.
-            assert_eq!(d.auto_recover("01c", None), None);
+            assert_eq!(auto("01c"), None);
         });
+    }
+
+    /// A restart that failed after its folder was recovered still says
+    /// where it was put, and keeps the error's code.
+    #[test]
+    fn a_failed_restart_after_a_recovery_says_where_it_went() {
+        let e: anyhow::Error = rpc::Coded::new("no pane".to_string(), json!({"code": "x"})).into();
+        let e = e.context(recovered_first(&json!({"to": "/r/y", "branch": "feat/y"})));
+        assert_eq!(
+            format!("{e:#}"),
+            "its folder was gone, so rlord moved it to /r/y on feat/y; then the restart \
+             failed: no pane"
+        );
+        assert!(rpc::Coded::of(&e).is_some());
     }
 
     /// `session.get` lists where a session worked, newest first, with the
@@ -3687,9 +3749,14 @@ mod tests {
         );
         assert_eq!(places[1]["gone"], false);
         let row = |d: &Daemon| {
-            d.rpc("session.list", json!({})).unwrap()[0]
-                .get("place")
-                .cloned()
+            let v = d.rpc("session.list", json!({})).unwrap();
+            let w = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == "01w")
+                .cloned();
+            w.and_then(|w| w.get("place").cloned())
         };
         assert_eq!(
             row(&d),
@@ -3697,6 +3764,39 @@ mod tests {
         );
         note(&d.db(), &home, "main", 30);
         assert_eq!(row(&d), None, "back in its own folder");
+        // A row with no branch (its repo's own checkout, no worktree): its
+        // folder on any branch is its own, not "works in".
+        d.db()
+            .insert_session(&rlord_core::db::NewSession {
+                id: "01n",
+                name: "n",
+                agent: "claude",
+                agent_session: None,
+                project_path: &home,
+                tmux_session: None,
+                launch_spec: "{}",
+                created_at: 2,
+                repo_path: Some(&home),
+                workspace_path: None,
+                branch: None,
+                role: "",
+            })
+            .unwrap();
+        let p = rlord_core::db::PlaceSeen {
+            path: &home,
+            branch: "other",
+            source: "hook",
+            ..Default::default()
+        };
+        d.db().note_place("01n", &p, 40).unwrap();
+        let rows = d.rpc("session.list", json!({})).unwrap();
+        let n = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "01n")
+            .unwrap();
+        assert!(n.get("place").is_none(), "no branch on the row: {n}");
     }
 
     /// The folder a session's own hooks run in is queued for `places`;
@@ -3774,7 +3874,9 @@ mod tests {
             r#"{"hook_event_name":"PostToolUse","cwd":"/r","tool_input":{"command":["ls"],"workdir":"/r/wt"}}"#,
         );
         assert_eq!(p["workdir"], "/r/wt");
-        assert_eq!(places::hook_folder("codex", &p).as_deref(), Some("/r/wt"));
+        let mut o = String::new();
+        let h = places::hook_seen("codex", "PostToolUse", &p, &mut o).unwrap();
+        assert_eq!(h.workdir, Some("/r/wt"));
     }
 
     /// A user's `/clear` in the overlord: recorded as a fresh conversation

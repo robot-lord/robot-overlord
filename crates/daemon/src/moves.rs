@@ -524,6 +524,9 @@ pub(crate) fn apply_with(
                 ts,
             )?;
         }
+        // rlord's place note said where a recovery put it: no longer so
+        // (a recovery writes its own after this, `recover::commit`).
+        db.context_delete_source(id, crate::context::PLACE_SOURCE)?;
         // (A gone folder noted by the checker belongs to the old place:
         // no `folder_back` for the new one.)
         db.kv_delete(&crate::recheck::folder_gone_key(id))?;

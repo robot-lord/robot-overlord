@@ -97,16 +97,6 @@ impl How {
             How::Conversation | How::Worked | How::Checkout | How::Main | How::Path
         )
     }
-
-    /// Whether an automatic restart may take it unasked: it goes back to
-    /// where the session was, on a branch that exists. Not `recreate_new`
-    /// (a new branch), `main` or `path` (the user's call).
-    pub fn safe(self) -> bool {
-        matches!(
-            self,
-            How::Conversation | How::Worked | How::Checkout | How::Recreate
-        )
-    }
 }
 
 /// What a recovery knows of where the session has been: its places
@@ -116,6 +106,22 @@ impl How {
 pub struct History {
     pub places: Vec<PlaceRow>,
     pub folders: Vec<FolderRow>,
+    /// The folders other live (not archived) sessions call home
+    /// (`Db::homes_except`): never a place to move this one into unasked.
+    pub homes: Vec<String>,
+}
+
+impl History {
+    /// Whether folder `p` is another session's home, or holds one (its
+    /// worktree).
+    fn occupied(&self, p: &str) -> bool {
+        let p = resolved(p);
+        let under = format!("{}/", p.trim_end_matches('/'));
+        self.homes.iter().any(|h| {
+            let h = resolved(h);
+            h == p || h.starts_with(&under)
+        })
+    }
 }
 
 /// How many of the history's branches a recovery asks git about.
@@ -235,6 +241,11 @@ pub struct Opt {
     /// The branch it goes back to (`recreate`) or was last seen on there
     /// (`worked`), when known.
     pub branch: Option<String>,
+    /// An automatic restart may take it unasked (`Recovery::auto`): back
+    /// to where the session itself was, on its own branch or a place it
+    /// clearly worked in, never into another session's folder. Never
+    /// `recreate_new` (a new branch), `main` or `path` (the user's call).
+    pub auto: bool,
 }
 
 /// The ways back for a `Target`, worked out from git.
@@ -340,6 +351,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
         to: Some(f.clone()),
         start: None,
         branch: None,
+        auto: true,
     });
     let mut worked = None;
     let mut recreate = None;
@@ -355,6 +367,8 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
         // isn't mounted.)
         out.locked = git::worktree_locked(&repo, folder);
         if movable {
+            // (Taken unasked only on a clear sign it worked there: seen
+            // there twice, said so itself, or on its own branch.)
             worked = last_worked(&repo, &t.folder, h).map(|p| Opt {
                 how: How::Worked,
                 note: match p.branch.as_str() {
@@ -367,6 +381,9 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                 to: Some(p.path.clone()),
                 start: None,
                 branch: Some(p.branch.clone()).filter(|b| !b.is_empty()),
+                auto: p.count >= 2
+                    || p.source == "tool"
+                    || (!p.branch.is_empty() && t.branch.as_deref() == Some(p.branch.as_str())),
             });
         }
         match t.branch.as_deref() {
@@ -383,12 +400,16 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                             to: None,
                             start: None,
                             branch: Some(b.to_string()),
+                            // (Its own branch, at its own path.)
+                            auto: true,
                         })
                     }
                     Some((at, true)) if movable => {
                         checkout = Some(Opt {
                             how: How::Checkout,
                             note: format!("{b} is checked out at {}: continue there", tilde(&at)),
+                            // (Never into another session's folder unasked.)
+                            auto: !h.occupied(&at),
                             to: Some(at),
                             start: None,
                             branch: Some(b.to_string()),
@@ -423,6 +444,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                         to: None,
                         start: Some(commit),
                         branch: Some(b.to_string()),
+                        auto: false,
                     });
                 }
             }
@@ -441,6 +463,8 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                     to: None,
                     start: None,
                     branch: Some(b),
+                    // (Not its own branch: the user's call.)
+                    auto: false,
                 });
             }
         }
@@ -451,6 +475,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                 to: Some(repo.clone()),
                 start: None,
                 branch: None,
+                auto: false,
             });
         }
     }
@@ -460,6 +485,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
         to: None,
         start: None,
         branch: None,
+        auto: false,
     });
     let archive = Opt {
         how: How::Archive,
@@ -467,6 +493,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
         to: None,
         start: None,
         branch: None,
+        auto: false,
     };
     // (The default first: where its conversation is, else where it last
     // worked, else where its branch is, else its worktree put back, else a
@@ -492,9 +519,9 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
 }
 
 /// The newest place in `h` that is a folder now, a checkout of `repo`
-/// other than the main one, and not the gone `folder`. A place noted by
-/// the session's own tool counts only this way: same repo. At most a stat
-/// per place.
+/// other than the main one, not the gone `folder`, and not another live
+/// session's home (`History::occupied`). A place noted by the session's
+/// own tool counts only this way: same repo. At most a stat per place.
 fn last_worked<'a>(repo: &str, folder: &str, h: &'a History) -> Option<&'a PlaceRow> {
     let repo = resolved(repo);
     let gone = resolved(folder);
@@ -504,6 +531,7 @@ fn last_worked<'a>(repo: &str, folder: &str, h: &'a History) -> Option<&'a Place
             && path != repo
             && p.repo_path.as_deref().map(resolved).as_deref() == Some(repo.as_str())
             && Path::new(&p.path).is_dir()
+            && !h.occupied(&p.path)
     })
 }
 
@@ -551,6 +579,12 @@ fn history_branch(repo: &str, folder: &Path, own: Option<&str>, h: &History) -> 
 }
 
 impl Recovery {
+    /// The option an automatic restart takes: the first it may take
+    /// unasked (`Opt::auto`). None: the dialog's.
+    pub fn auto(&self) -> Option<&Opt> {
+        self.options.iter().find(|o| o.auto)
+    }
+
     /// `folder_recovery` as `session.get` and the error modal show it.
     pub fn to_json(&self) -> Value {
         let options: Vec<Value> = self
@@ -661,6 +695,22 @@ pub(crate) fn plan_as(
     h: &History,
     by: &str,
 ) -> Result<Plan> {
+    plan_in(s, stored, open, params, projects, h, by, None)
+}
+
+/// `plan_as`; `known`: the ways back already worked out for this session
+/// just now (an automatic restart's), not asked of git again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_in(
+    s: &Session,
+    stored: Option<&str>,
+    open: Option<&FolderRow>,
+    params: &Value,
+    projects: &Path,
+    h: &History,
+    by: &str,
+    known: Option<Recovery>,
+) -> Result<Plan> {
     refuse_overlord(s, "moved")?;
     // (Only rlord's own restart recovers by itself.)
     let auto = by == "restart" && params["auto"] == true;
@@ -685,14 +735,19 @@ pub(crate) fn plan_as(
             s.name
         );
     }
-    let Some(t) = target(s, stored, projects, open) else {
-        bail!(
-            "{}'s folder {} is there: nothing to recover",
-            s.name,
-            s.project_path
-        );
+    let r = match known {
+        Some(r) => r,
+        None => {
+            let Some(t) = target(s, stored, projects, open) else {
+                bail!(
+                    "{}'s folder {} is there: nothing to recover",
+                    s.name,
+                    s.project_path
+                );
+            };
+            recovery(s, t, h)
+        }
     };
-    let r = recovery(s, t, h);
     let offered = r.options.iter().find(|o| o.how == how).cloned();
     let opt = match (how, offered) {
         (How::Path, _) => Opt {
@@ -701,6 +756,7 @@ pub(crate) fn plan_as(
             to: Some(given_path(params)?),
             start: None,
             branch: None,
+            auto: false,
         },
         (_, Some(o)) => o,
         (_, None) => {
@@ -875,6 +931,8 @@ pub fn commit(db: &Db, plan: &Plan) -> Result<Value> {
         )?;
         // Put somewhere else, or on another branch: its agent is told
         // where it is now (one note, replaced; `context::place_note`).
+        // Back in its own folder on its branch: none (the repoint above
+        // removed any earlier one).
         let elsewhere = resolved(&plan.place.project_path) != resolved(&plan.from);
         if elsewhere || plan.place.branch != s.branch {
             let new_top = plan
@@ -1236,6 +1294,8 @@ mod tests {
         git_in(&r.repo, &["worktree", "remove", &r.wt]);
         let got = rec(&s, &r);
         assert_eq!(hows(&got), ["recreate", "main", "path", "archive"]);
+        // Its own branch at its own path: a restart may do it unasked.
+        assert_eq!(got.auto().map(|o| o.how), Some(How::Recreate));
         let v = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "recreate"})).unwrap();
         assert_eq!(v["how"], "recreate");
         assert_eq!(v["conversation"], "here");
@@ -1266,6 +1326,16 @@ mod tests {
         let got = rec(&s, &r);
         assert_eq!(hows(&got), ["checkout", "path", "archive"]);
         assert_eq!(got.options[0].to.as_deref(), Some(r.repo.as_str()));
+        assert!(got.options[0].auto, "nobody else's folder");
+        // Another live session lives there: offered, never taken unasked.
+        let h = History {
+            homes: vec![r.repo.clone()],
+            ..History::default()
+        };
+        let t = target(&s, None, &r.projects, None).unwrap();
+        let busy = recovery(&s, t, &h);
+        assert_eq!(hows(&busy), ["checkout", "path", "archive"]);
+        assert!(busy.auto().is_none());
         let v = plan_commit(&db, &s, &r, json!({"ref": "s", "how": "checkout"})).unwrap();
         assert_eq!(v["to"], r.repo);
         assert_eq!(
@@ -1476,6 +1546,7 @@ mod tests {
                 place(&r.wt, "feat/x", Some(&r.repo), 10, "hook"),
             ],
             folders: Vec::new(),
+            homes: Vec::new(),
         };
         git_in(&r.repo, &["worktree", "remove", &r.wt]);
         let t = target(&s, None, &r.projects, None).unwrap();
@@ -1486,7 +1557,27 @@ mod tests {
         );
         assert_eq!(got.options[0].to.as_deref(), Some(y.as_str()));
         assert_eq!(got.options[0].branch.as_deref(), Some("feat/y"));
-        assert!(How::Worked.safe() && !How::RecreateNew.safe() && !How::Main.safe());
+        // Seen there once only: offered, not taken unasked; a restart
+        // takes its own branch put back instead.
+        assert!(!got.options[0].auto);
+        assert_eq!(got.auto().map(|o| o.how), Some(How::Recreate));
+        // Seen there twice (or said so itself, or on its own branch):
+        // taken unasked.
+        let mut h2 = h.clone();
+        h2.places[4].count = 2;
+        let t2 = target(&s, None, &r.projects, None).unwrap();
+        assert_eq!(
+            recovery(&s, t2, &h2).auto().map(|o| o.how),
+            Some(How::Worked)
+        );
+        // Another live session's home (or a folder holding it): never
+        // offered as where it worked.
+        h2.homes = vec![format!("{y}/sub")];
+        let t2 = target(&s, None, &r.projects, None).unwrap();
+        assert_eq!(
+            hows(&recovery(&s, t2, &h2)),
+            ["recreate", "main", "path", "archive"]
+        );
         // An empty history: as before.
         assert_eq!(
             hows(&recovery(&s, t, &History::default())),
@@ -1522,6 +1613,9 @@ mod tests {
             note.contains(&format!("its folder `{}` was gone", r.wt)),
             "{note}"
         );
+        // Moved home by hand: the note no longer holds, and goes.
+        moves::apply(&db, "s", &y, &place_of(&r.repo), "user").unwrap();
+        assert!(db.context_rows("s").unwrap().is_empty());
     }
 
     /// Its own branch is gone: the worktree is put back on the newest
@@ -1544,11 +1638,14 @@ mod tests {
                 place(&r.wt, "feat/old", Some(&r.repo), 20, "hook"),
             ],
             folders: Vec::new(),
+            homes: Vec::new(),
         };
         let t = target(&s, None, &r.projects, None).unwrap();
         let got = recovery(&s, t, &h);
         assert_eq!(hows(&got)[..2], ["recreate", "recreate_new"]);
         assert_eq!(got.options[0].branch.as_deref(), Some("feat/old"));
+        // Not its own branch: never taken unasked, nor a new branch.
+        assert!(got.auto().is_none(), "the dialog's");
         assert!(
             got.options[0].note.contains("feat/old"),
             "{:?}",
@@ -1608,6 +1705,7 @@ mod tests {
                 why: None,
                 by: None,
             }],
+            homes: Vec::new(),
         };
         assert_eq!(
             history_branch(&r.repo, Path::new("/nonexistent/rlord/q2"), None, &h2).as_deref(),

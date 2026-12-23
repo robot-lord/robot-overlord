@@ -57,11 +57,38 @@ pub(crate) struct Seen {
     pub stop: bool,
 }
 
-/// The hooks' side: each session's last folder, and the queue.
+/// The hooks' side: what each session's hooks last said, and the queue.
 #[derive(Default)]
 pub struct Places {
-    last: Mutex<HashMap<String, String>>,
+    last: Mutex<HashMap<String, Last>>,
     tx: Mutex<Option<SyncSender<Seen>>>,
+}
+
+/// What one hook says about where its session works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HookSeen<'a> {
+    /// The agent's own folder (Codex: its thread's).
+    pub cwd: &'a str,
+    /// Codex: a shell call's own folder, absolute.
+    pub workdir: Option<&'a str>,
+    /// A tool call's hook.
+    pub tool: bool,
+    /// A turn's end (the branch may have changed under the same folder).
+    pub turn_end: bool,
+}
+
+/// A session's last hooks, as `saw` keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Last {
+    /// The folder last queued.
+    place: String,
+    /// The agent's own folder, as its hooks last said.
+    cwd: String,
+    /// Codex: the shell calls' folder, kept until the agent shows it works
+    /// in its own folder again (see `saw`).
+    workdir: Option<String>,
+    /// A `workdir` was seen since the last turn's end.
+    workdir_turn: bool,
 }
 
 impl Places {
@@ -82,39 +109,85 @@ impl Places {
         }
     }
 
-    /// A hook of session `id`'s own conversation ran in `cwd`. Queued only
-    /// when it differs from the last one seen, or at a turn's end
-    /// (`turn_end`: the branch may have changed under the same folder).
-    /// Never blocks.
-    pub(crate) fn saw(&self, id: &str, cwd: &str, turn_end: bool) {
-        if cwd.is_empty() || !cwd.starts_with('/') {
+    /// A hook of session `id`'s own conversation (`h`). Its place is the
+    /// shell calls' `workdir` while there is one, else its own folder;
+    /// queued only when that changed, or at a turn's end. A `workdir` is
+    /// kept until the agent's own folder changes, or a tool call with none
+    /// comes in a turn that had none (it works in its own folder again):
+    /// a Stop or a prompt hook, which never carry one, don't undo it, so
+    /// Codex doesn't flip between the two every turn. `verify`: asked only
+    /// before queueing a changed place (it may call tmux); false drops the
+    /// hook. Never blocks.
+    pub(crate) fn saw(&self, id: &str, h: &HookSeen, verify: &dyn Fn() -> bool) {
+        if !h.cwd.starts_with('/') {
             return;
         }
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        let same = last.get(id).is_some_and(|c| c == cwd);
-        if same && !turn_end {
+        let prev = last.get(id).cloned();
+        let mut next = prev.clone().unwrap_or(Last {
+            place: String::new(),
+            cwd: h.cwd.to_string(),
+            workdir: None,
+            workdir_turn: false,
+        });
+        match h.workdir.filter(|w| w.starts_with('/')) {
+            Some(w) => {
+                next.workdir = Some(w.to_string());
+                next.workdir_turn = true;
+            }
+            None if next.cwd != h.cwd => next.workdir = None,
+            None if h.tool && !next.workdir_turn => next.workdir = None,
+            None => {}
+        }
+        next.cwd = h.cwd.to_string();
+        let place = next.workdir.clone().unwrap_or_else(|| next.cwd.clone());
+        let changed = prev.as_ref().is_none_or(|p| p.place != place);
+        if h.turn_end {
+            next.workdir_turn = false;
+        }
+        if !changed && !h.turn_end {
+            last.insert(id.to_string(), next);
+            return;
+        }
+        if changed && !verify() {
             return;
         }
         let sent = self.send(Seen {
             id: id.to_string(),
-            cwd: cwd.to_string(),
-            source: if turn_end { "stop" } else { "hook" },
+            cwd: place.clone(),
+            source: if h.turn_end { "stop" } else { "hook" },
             stop: false,
         });
-        // (Not sent: the map stays as it was, so the next hook tries again.)
-        if sent && !same {
-            last.insert(id.to_string(), cwd.to_string());
+        // (A changed place not sent: the map stays as it was, so the next
+        // hook tries again.)
+        if sent || !changed {
+            next.place = if sent { place } else { next.place };
+            last.insert(id.to_string(), next);
         }
     }
 
+    /// `saw` for a folder known to be the session's own (OpenCode's
+    /// fixed one), with no workdir.
+    pub(crate) fn saw_folder(&self, id: &str, cwd: &str, turn_end: bool) {
+        let h = HookSeen {
+            cwd,
+            workdir: None,
+            tool: false,
+            turn_end,
+        };
+        self.saw(id, &h, &|| true);
+    }
+
     /// Session `id` stopped (any way): one last look where it was (its
-    /// last folder seen, else `home`), and it is forgotten here.
+    /// last place seen, else `home`), and it is forgotten here.
     pub(crate) fn stopped(&self, id: &str, home: &str) {
         let cwd = self
             .last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id)
+            .map(|l| l.place)
+            .filter(|p| !p.is_empty())
             .unwrap_or_else(|| home.to_string());
         if cwd.starts_with('/') {
             self.send(Seen {
@@ -128,7 +201,7 @@ impl Places {
 
     #[cfg(test)]
     fn last_of(&self, id: &str) -> Option<String> {
-        self.last.lock().unwrap().get(id).cloned()
+        self.last.lock().unwrap().get(id).map(|l| l.place.clone())
     }
 }
 
@@ -432,21 +505,35 @@ fn rlord_tree(p: &str) -> bool {
         .any(|c| c.as_os_str() == rlord_core::latest::TREE_NAME)
 }
 
-/// The folder a hook says its session works in: `cwd`, or for Codex a
-/// shell call's own `workdir` (relative to `cwd`) when the payload has
-/// one. None when it says nothing usable.
-pub(crate) fn hook_folder(agent: &str, payload: &serde_json::Value) -> Option<String> {
-    let cwd = payload["cwd"].as_str().filter(|c| c.starts_with('/'));
+/// What a hook says about where its session works (`saw`): its `cwd`,
+/// and for Codex a shell call's own `workdir` (relative to `cwd`) when the
+/// payload has one. `owned`: holds the resolved `workdir`. None when it
+/// says nothing usable.
+pub(crate) fn hook_seen<'a>(
+    agent: &str,
+    event: &str,
+    payload: &'a serde_json::Value,
+    owned: &'a mut String,
+) -> Option<HookSeen<'a>> {
+    let cwd = payload["cwd"].as_str().filter(|c| c.starts_with('/'))?;
     let workdir = (agent == rlord_core::agents::Agent::Codex.name())
         .then(|| payload["workdir"].as_str())
         .flatten()
         .filter(|w| !w.is_empty());
-    match (workdir, cwd) {
-        (Some(w), _) if w.starts_with('/') => Some(w.to_string()),
-        (Some(w), Some(c)) => Some(Path::new(c).join(w).to_string_lossy().into_owned()),
-        (None, Some(c)) => Some(c.to_string()),
-        _ => None,
-    }
+    let workdir = match workdir {
+        Some(w) if w.starts_with('/') => Some(w),
+        Some(w) => {
+            *owned = Path::new(cwd).join(w).to_string_lossy().into_owned();
+            Some(owned.as_str())
+        }
+        None => None,
+    };
+    Some(HookSeen {
+        cwd,
+        workdir,
+        tool: payload.get("tool_name").is_some_and(|t| !t.is_null()),
+        turn_end: matches!(event, "Stop" | "StopFailure"),
+    })
 }
 
 /// The longest `path` and `branch` `note_workspace` takes, and the most of
@@ -458,16 +545,16 @@ const WHY_MAX: usize = 200;
 /// What `note_workspace` records: a place, and the reason given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Noted {
-    pub places: Vec<Resolved>,
+    pub place: Resolved,
     pub why: Option<String>,
 }
 
 /// `note_workspace`'s arguments checked, in plain code, before anything is
 /// stored: `path` absolute after `~`, a directory, at most `PATH_MAX`
 /// bytes, no control characters, reduced to its checkout's top folder (as
-/// given when it isn't in a repo); git decides the branch (the one checked
-/// out there; a `branch` that differs is noted too, after it, only if
-/// that repo has it); `why` one line, clipped.
+/// given when it isn't in a repo); git decides the branch: the one checked
+/// out there is recorded, and a `branch` that differs is refused (a branch
+/// not checked out there is never recorded); `why` one line, clipped.
 pub(crate) fn check_workspace(git: &Git<'_>, args: &serde_json::Value) -> anyhow::Result<Noted> {
     use anyhow::bail;
     let control = |t: &str| t.chars().any(char::is_control);
@@ -515,38 +602,27 @@ pub(crate) fn check_workspace(git: &Git<'_>, args: &serde_json::Value) -> anyhow
         if branch.is_some() {
             bail!("note_workspace: {real} isn't in a git repo, so it has no branch");
         }
-        let p = Resolved {
+        let place = Resolved {
             path: real,
             branch: String::new(),
             repo: None,
             head: None,
         };
-        return Ok(Noted {
-            places: vec![p],
-            why,
-        });
+        return Ok(Noted { place, why });
     };
-    let mut places = vec![here.clone()];
     if let Some(b) = branch.filter(|b| *b != here.branch) {
-        let repo = here.repo.as_deref().unwrap_or(&here.path);
-        if !rlord_core::git::branch_exists(repo, b) {
-            bail!(
-                "note_workspace: {repo} has no branch `{b}`; {} has `{}` checked out",
-                here.path,
-                if here.branch.is_empty() {
-                    "a detached HEAD"
-                } else {
-                    &here.branch
-                }
-            );
-        }
-        places.push(Resolved {
-            branch: b.to_string(),
-            head: None,
-            ..here
-        });
+        bail!(
+            "note_workspace: {} has {} checked out, not `{b}`: check out `{b}` there first, \
+             or leave `branch` out",
+            here.path,
+            if here.branch.is_empty() {
+                "a detached HEAD".to_string()
+            } else {
+                format!("`{}`", here.branch)
+            }
+        );
     }
-    Ok(Noted { places, why })
+    Ok(Noted { place: here, why })
 }
 
 /// `note_workspace` for session `me` (never an overlord): checked
@@ -562,29 +638,23 @@ pub(crate) fn note_workspace(
     let n = check_workspace(&git, args)?;
     let now = rlord_core::types::now_ms();
     let db = d.db();
-    db.atomically(|| {
-        for (i, p) in n.places.iter().enumerate() {
-            db.note_place(
-                &me.id,
-                &PlaceSeen {
-                    path: &p.path,
-                    branch: &p.branch,
-                    repo_path: p.repo.as_deref(),
-                    head: p.head.as_deref(),
-                    source: "tool",
-                    why: n.why.as_deref(),
-                },
-                // (The given branch, after the one checked out: newest.)
-                now + i as i64,
-            )?;
-        }
-        Ok(())
-    })?;
+    let p = &n.place;
+    db.note_place(
+        &me.id,
+        &PlaceSeen {
+            path: &p.path,
+            branch: &p.branch,
+            repo_path: p.repo.as_deref(),
+            head: p.head.as_deref(),
+            source: "tool",
+            why: n.why.as_deref(),
+        },
+        now,
+    )?;
     drop(db);
     d.changed();
-    let last = n.places.last().expect("at least one place");
     Ok(serde_json::json!({
-        "noted": {"path": last.path, "branch": last.branch, "repo": last.repo},
+        "noted": {"path": p.path, "branch": p.branch, "repo": p.repo},
     }))
 }
 
@@ -599,7 +669,8 @@ pub(crate) fn place_json(p: &rlord_core::db::PlaceRow) -> serde_json::Value {
 }
 
 /// A list row's `place`: its newest place, only when that isn't the row's
-/// own folder and branch; `more`: how many earlier ones it has.
+/// own folder and branch (any branch, when the row names none); `more`:
+/// how many earlier ones it has.
 pub(crate) fn list_place(
     s: &rlord_core::types::Session,
     p: &rlord_core::db::LatestPlace,
@@ -609,7 +680,9 @@ pub(crate) fn list_place(
         .as_deref()
         .or(s.repo_path.as_deref())
         .unwrap_or(&s.project_path);
-    let same = p.path == top && p.branch == s.branch.as_deref().unwrap_or("");
+    // (No branch on the row, e.g. a session in a repo's main checkout
+    // with no worktree of its own: any branch at its folder is its own.)
+    let same = p.path == top && s.branch.as_deref().is_none_or(|b| b == p.branch);
     (!same).then(|| {
         serde_json::json!({"path": p.path, "branch": p.branch, "more": p.count.saturating_sub(1)})
     })
@@ -680,29 +753,29 @@ mod tests {
     #[test]
     fn the_same_folder_queues_nothing_and_a_change_once() {
         let (p, rx) = Places::with_queue(4);
-        p.saw("s", "/a", false);
-        p.saw("s", "/a", false);
-        p.saw("s", "/a", false);
+        p.saw_folder("s", "/a", false);
+        p.saw_folder("s", "/a", false);
+        p.saw_folder("s", "/a", false);
         assert_eq!(rx.try_iter().count(), 1);
-        p.saw("s", "/b", false);
+        p.saw_folder("s", "/b", false);
         assert_eq!(rx.try_recv().unwrap().cwd, "/b");
         // A turn's end looks again, the folder unchanged.
-        p.saw("s", "/b", true);
+        p.saw_folder("s", "/b", true);
         assert_eq!(rx.try_recv().unwrap().source, "stop");
         // Relative or empty: nothing.
-        p.saw("s", "rel", false);
-        p.saw("s", "", false);
+        p.saw_folder("s", "rel", false);
+        p.saw_folder("s", "", false);
         assert!(rx.try_recv().is_err());
     }
 
     #[test]
     fn a_full_queue_leaves_the_map_as_it_was() {
         let (p, rx) = Places::with_queue(1);
-        p.saw("s", "/a", false);
-        p.saw("s", "/b", false); // full: dropped
+        p.saw_folder("s", "/a", false);
+        p.saw_folder("s", "/b", false); // full: dropped
         assert_eq!(p.last_of("s").as_deref(), Some("/a"));
         rx.try_recv().unwrap();
-        p.saw("s", "/b", false); // the next hook tries again
+        p.saw_folder("s", "/b", false); // the next hook tries again
         assert_eq!(rx.try_recv().unwrap().cwd, "/b");
         assert_eq!(p.last_of("s").as_deref(), Some("/b"));
     }
@@ -713,7 +786,7 @@ mod tests {
         p.stopped("s", "/home");
         let s = rx.try_recv().unwrap();
         assert_eq!((s.cwd.as_str(), s.stop), ("/home", true));
-        p.saw("s", "/a", false);
+        p.saw_folder("s", "/a", false);
         rx.try_recv().unwrap();
         p.stopped("s", "/home");
         assert_eq!(rx.try_recv().unwrap().cwd, "/a");
@@ -835,50 +908,129 @@ mod tests {
         }
         // A subfolder: its checkout's top, on the branch checked out.
         let n = check(json!({"path": format!("{r}/src")})).unwrap();
-        assert_eq!(n.places.len(), 1);
         assert_eq!(
-            (n.places[0].path.as_str(), n.places[0].branch.as_str()),
+            (n.place.path.as_str(), n.place.branch.as_str()),
             (r.as_str(), "main")
         );
-        assert_eq!(n.places[0].repo.as_deref(), Some(r.as_str()));
-        // Git decides: another branch only if the repo has it, noted after.
-        let n = check(json!({"path": wt, "branch": "main"})).unwrap();
-        let got: Vec<&str> = n.places.iter().map(|p| p.branch.as_str()).collect();
-        assert_eq!(got, ["feat", "main"]);
-        let e = check(json!({"path": wt, "branch": "nope"})).unwrap_err();
-        assert!(e.to_string().contains("no branch `nope`"), "{e}");
-        // The same branch: one place.
-        assert_eq!(
-            check(json!({"path": wt, "branch": "feat"}))
-                .unwrap()
-                .places
-                .len(),
-            1
+        assert_eq!(n.place.repo.as_deref(), Some(r.as_str()));
+        // Git decides: a branch not checked out there is refused, even one
+        // the repo has.
+        let e = check(json!({"path": wt, "branch": "main"})).unwrap_err();
+        assert!(
+            e.to_string().contains("has `feat` checked out, not `main`"),
+            "{e}"
         );
+        assert!(check(json!({"path": wt, "branch": "nope"})).is_err());
+        // The one checked out: fine.
+        let n = check(json!({"path": wt, "branch": "feat"})).unwrap();
+        assert_eq!(n.place.branch, "feat");
         // Outside git: kept as given, no branch.
         let plain = t.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         let n = check(json!({"path": plain, "why": format!("{}\nmore", "w".repeat(300))})).unwrap();
-        assert_eq!(n.places[0].branch, "");
-        assert_eq!(n.places[0].repo, None);
+        assert_eq!(n.place.branch, "");
+        assert_eq!(n.place.repo, None);
         assert!(n.why.unwrap().chars().count() <= WHY_MAX + 1);
         assert!(check(json!({"path": plain, "branch": "x"})).is_err());
     }
 
     #[test]
     fn a_hook_names_its_folder() {
-        let p = serde_json::json!({"cwd": "/r/a", "workdir": "sub"});
-        assert_eq!(hook_folder("claude", &p).as_deref(), Some("/r/a"));
-        assert_eq!(hook_folder("codex", &p).as_deref(), Some("/r/a/sub"));
-        let p = serde_json::json!({"cwd": "/r/a", "workdir": "/r/b"});
-        assert_eq!(hook_folder("codex", &p).as_deref(), Some("/r/b"));
+        let mut o = String::new();
+        let p = json!({"cwd": "/r/a", "workdir": "sub", "tool_name": "shell"});
+        let h = hook_seen("claude", "PostToolUse", &p, &mut o).unwrap();
+        assert_eq!((h.cwd, h.workdir, h.tool), ("/r/a", None, true));
+        let h = hook_seen("codex", "PostToolUse", &p, &mut o).unwrap();
+        assert_eq!(h.workdir, Some("/r/a/sub"));
+        let mut o = String::new();
+        let p = json!({"cwd": "/r/a", "workdir": "/r/b"});
         assert_eq!(
-            hook_folder("codex", &serde_json::json!({"cwd": "/r"})).as_deref(),
-            Some("/r")
+            hook_seen("codex", "Stop", &p, &mut o).unwrap().workdir,
+            Some("/r/b")
         );
+        let p = json!({"cwd": "/r"});
+        let h = hook_seen("codex", "Stop", &p, &mut o).unwrap();
+        assert!(h.turn_end && !h.tool && h.workdir.is_none());
         assert_eq!(
-            hook_folder("claude", &serde_json::json!({"cwd": "rel"})),
+            hook_seen("claude", "Stop", &json!({"cwd": "rel"}), &mut o),
             None
         );
+    }
+
+    /// Codex: the shell calls' `workdir` and the thread's `cwd` (in every
+    /// other hook) don't take turns being its place. Its own folder comes
+    /// back only when its `cwd` changes or a tool call with no `workdir`
+    /// comes in a turn that had none.
+    #[test]
+    fn codex_does_not_flip_between_workdir_and_cwd() {
+        let (p, rx) = Places::with_queue(64);
+        let hook =
+            |cwd: &'static str, workdir: Option<&'static str>, tool: bool, end: bool| HookSeen {
+                cwd,
+                workdir,
+                tool,
+                turn_end: end,
+            };
+        let saw = |h: HookSeen| p.saw("s", &h, &|| true);
+        let places = |rx: &Receiver<Seen>| -> Vec<(String, &'static str)> {
+            rx.try_iter().map(|s| (s.cwd, s.source)).collect()
+        };
+        for _turn in 0..3 {
+            saw(hook("/r", None, false, false)); // prompt
+            saw(hook("/r", Some("/r/wt"), true, false)); // shell in the worktree
+            saw(hook("/r", None, true, false)); // apply_patch, same turn
+            saw(hook("/r", None, false, true)); // Stop
+        }
+        assert_eq!(
+            places(&rx),
+            [
+                ("/r".to_string(), "hook"),
+                ("/r/wt".to_string(), "hook"),
+                ("/r/wt".to_string(), "stop"),
+                ("/r/wt".to_string(), "stop"),
+                ("/r/wt".to_string(), "stop"),
+            ],
+            "one change, then a look per turn's end at the same place"
+        );
+        // A turn that works in its own folder only: back to it.
+        saw(hook("/r", None, true, false));
+        assert_eq!(places(&rx), [("/r".to_string(), "hook")]);
+        // Its own folder changed: that, whatever the workdir was.
+        saw(hook("/r", Some("/r/wt"), true, false));
+        saw(hook("/q", None, false, false));
+        assert_eq!(
+            places(&rx),
+            [("/r/wt".to_string(), "hook"), ("/q".to_string(), "hook")]
+        );
+    }
+
+    /// The fast hook path's pane check runs only when the place changes;
+    /// refused, nothing is kept.
+    #[test]
+    fn the_check_runs_only_on_a_change() {
+        let (p, rx) = Places::with_queue(8);
+        let asked = std::cell::Cell::new(0);
+        let h = HookSeen {
+            cwd: "/a",
+            workdir: None,
+            tool: true,
+            turn_end: false,
+        };
+        let no = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        p.saw("s", &h, &no);
+        assert_eq!((asked.get(), p.last_of("s")), (1, None));
+        assert!(rx.try_recv().is_err());
+        let yes = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        p.saw("s", &h, &yes);
+        p.saw("s", &h, &yes);
+        p.saw("s", &h, &yes);
+        assert_eq!(asked.get(), 2, "asked once more, at the change");
+        assert_eq!(rx.try_iter().count(), 1);
     }
 }

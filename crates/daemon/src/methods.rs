@@ -2089,8 +2089,9 @@ fn hook_emit_in(
     // Where its agent works (`places`): the hook's folder, for the
     // session's own conversation only (`ours`), live (not replayed), not a
     // sub-agent's (its temporary worktree isn't the session's place), not
-    // an overlord's. A map look-up, no git, no write.
-    let note_place = |ours: bool| {
+    // an overlord's. A map look-up, no git, no write. `verify`: run only
+    // when the place changed (it may ask tmux).
+    let note_place = |ours: bool, verify: &dyn Fn() -> bool| {
         let Some(places) = places else {
             return;
         };
@@ -2101,18 +2102,21 @@ fn hook_emit_in(
         if crate::overlord::is_overlord_role(&s.role) {
             return;
         }
-        if let Some(cwd) = crate::places::hook_folder(agent, &payload) {
-            places.saw(&s.id, &cwd, matches!(event, "Stop" | "StopFailure"));
+        let mut owned = String::new();
+        if let Some(h) = crate::places::hook_seen(agent, event, &payload, &mut owned) {
+            places.saw(&s.id, &h, verify);
         }
     };
     if let Some(a) = own_agent {
         let (kind, effect) = a.map_hook_event(event, &payload);
         if matches!(kind, "tool" | "notification") && effect.apply(s.status).is_none() && !wakes {
-            // (Not run past the checks below: only the cheap ones here, no
-            // tmux call. Its own conversation by id; from its tmux server.)
+            // (Not run past the checks below: the cheap ones here, its own
+            // conversation by id, from its tmux server; its own pane, a
+            // tmux call, only when the place changed.)
             let sid = payload.get("session_id").and_then(Value::as_str);
             let same = sid.is_none_or(|sid| s.agent_session.as_deref() == Some(sid));
-            note_place(by_thread || (same && outside_tmux(params).is_none()));
+            let ours = by_thread || (same && outside_tmux(params).is_none());
+            note_place(ours, &|| by_thread || foreign_hook(&s, params).is_none());
             return Ok(json!({"ok": true, "unchanged": true}));
         }
     }
@@ -2195,7 +2199,7 @@ fn hook_emit_in(
             // What binding from the agent's index would have needed.
             clear_bind_keys(db, &s.id)?;
         }
-        note_place(whose != Whose::Other);
+        note_place(whose != Whose::Other, &|| true);
         // The session's background, for its own conversation only (not a
         // sub-agent's thread; a forked or background copy was refused
         // above): the hook prints it for the agent.

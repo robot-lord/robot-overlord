@@ -504,7 +504,7 @@ fn on_signal(
     // A turn's end: a look at its folder's branch (`places`). OpenCode's
     // folder is fixed; the branch there may have changed.
     if *signal == Signal::Ended {
-        d.places.saw(&s.id, &s.project_path, true);
+        d.places.saw_folder(&s.id, &s.project_path, true);
     }
     if *signal == Signal::Created {
         changed |= apply_deferred(d, Some(svc), &[&s])?;

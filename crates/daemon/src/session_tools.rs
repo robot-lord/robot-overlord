@@ -531,7 +531,7 @@ pub fn tools() -> Value {
         tool("note_workspace",
              "Tell rlord the folder you are working in now, when you start working in another git worktree or switch branch. rlord uses it to bring this session back in the right place after a restart. Not for files or subfolders: rlord keeps the checkout's top folder. Runs unasked.",
              json!({"path": s("The folder: absolute, or starting with ~"),
-                    "branch": s("Optional: the branch you work on there, when it isn't the one checked out (that repo must have it)"),
+                    "branch": s("Optional: the branch you expect there; refused unless it is the one checked out (check it out first)"),
                     "why": s("Optional: one line on what you do there")}), &["path"]),
         tool("read_history",
              "Read a session's conversation: its end, or around a line from search_history. Any rlord session; `transcript` only for a related one.",
