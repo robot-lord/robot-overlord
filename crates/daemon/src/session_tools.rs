@@ -1,8 +1,9 @@
 //! A worker session's rlord toolset: the overlord's tools (minus a hidden
 //! few) and its own look-ups, bound to the session by a token, with only
-//! look-ups pre-approved. Every tool that changes something goes through
-//! the agent's own permission prompt, the same gate a CLI call through
-//! its shell gets.
+//! look-ups pre-approved, and `note_workspace` (its own place history,
+//! `mcp::PREAPPROVED_WRITES`). Every other tool that changes something
+//! goes through the agent's own permission prompt, the same gate a CLI
+//! call through its shell gets.
 //!
 //! - **Token.** Each session (never an overlord) gets a random token at its
 //!   start, kept across restarts (kv `session_token:<id>` and the 0600 file
@@ -334,9 +335,14 @@ pub fn codex_approvals() -> Vec<String> {
     .collect()
 }
 
+/// The scoped MCP server's `initialize` instructions (`rlord mcp
+/// --session`): Claude and in-pane Codex.
+pub const SCOPED_INSTRUCTIONS: &str = "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session. When you start working in another git worktree or switch branch, call `note_workspace` once with that folder (it runs unasked).";
+
 /// The "rlord tools" section of a session's background: what its tools
 /// are for and how to call them (MCP, else `rlord context`). `dir`: its
 /// own folder (`context::session_dir`). None when it has no token yet.
+
 pub fn lookup_section(dir: &Path) -> Option<String> {
     let token = token_in(dir);
     if !token.is_file() {
@@ -350,6 +356,9 @@ pub fn lookup_section(dir: &Path) -> Option<String> {
          tag sessions. Use the `{SERVER}` tools for that, not the `rlord` \
          CLI. Look-ups run unasked; anything that changes a session or the \
          user's screen asks the user first. `self` names your own session. \
+         When you start working in another git worktree or switch branch, \
+         call `note_workspace` once with that folder (as a `{SERVER}` tool \
+         it runs unasked). \
          With no `{SERVER}` tools, run `{} context --token-file {} --socket {} \
          help` (each call asks the user). It needs rlord's socket: in a \
          sandbox, run it outside the sandbox (ask to escalate, or run it \
@@ -520,6 +529,11 @@ pub fn tools() -> Value {
                     "scope": {"type": "string", "enum": ["related", "all"],
                               "description": "related (default): your related sessions and yours; all: every rlord session (never conversations outside rlord)"},
                     "limit": n("How many sessions (default 5, at most 8)")}), &["query"]),
+        tool("note_workspace",
+             "Tell rlord the folder you are working in now, when you start working in another git worktree or switch branch. rlord uses it to bring this session back in the right place after a restart. Not for files or subfolders: rlord keeps the checkout's top folder. Runs unasked.",
+             json!({"path": s("The folder: absolute, or starting with ~"),
+                    "branch": s("Optional: the branch you work on there, when it isn't the one checked out (that repo must have it)"),
+                    "why": s("Optional: one line on what you do there")}), &["path"]),
         tool("read_history",
              "Read a session's conversation: its end, or around a line from search_history. Any rlord session; `transcript` only for a related one.",
              json!({"session": s("The session: its id, id prefix or name"),
@@ -933,6 +947,7 @@ fn run(d: &Daemon, me: &Session, seen: &[Seen], name: &str, args: &Value) -> Res
                 "related": related,
             }))
         }
+        "note_workspace" => crate::places::note_workspace(d, me, args),
         "related_sessions" => {
             let limit = args["limit"].as_u64().unwrap_or(6).clamp(1, 10) as usize;
             let words: Vec<String> = arg(args, "query")
@@ -1192,6 +1207,50 @@ mod tests {
         assert_eq!(brief["id"], "01ME");
         assert_eq!(brief["related"][0]["id"], "01LINKED");
         assert_eq!(brief["places"], json!([]), "none recorded yet");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// `note_workspace` records a place for the caller only, unasked, and
+    /// never for an overlord.
+    #[test]
+    fn note_workspace_records_its_own_place() {
+        let (d, b, token) = daemon("nw");
+        let dir = tempfile::tempdir().unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let v = call(
+            &d,
+            &token,
+            "note_workspace",
+            &json!({"path": folder, "why": "trying a fix\nsecond line"}),
+        )
+        .unwrap();
+        assert_eq!(v["noted"]["path"], folder.as_str());
+        let p = d.db().places_of("01ME").unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            (p[0].source.as_str(), p[0].why.as_deref()),
+            ("tool", Some("trying a fix"))
+        );
+        assert!(d.db().places_of("01SAMEREPO").unwrap().is_empty());
+        // Refused: not a folder.
+        assert!(call(
+            &d,
+            &token,
+            "note_workspace",
+            &json!({"path": "/nonexistent/rlord"})
+        )
+        .is_err());
+        // Pre-approved, and not marked read-only.
+        assert!(crate::mcp::worker_preapproved("note_workspace"));
+        assert!(claude_allowed().contains(&format!("mcp__{SERVER}__note_workspace")));
+        // An overlord: refused.
+        let over = d.db().resolve_ref("01OVER").unwrap();
+        assert!(crate::places::note_workspace(&d, &over, &json!({"path": folder})).is_err());
+        // Both instructions name it.
+        assert!(SCOPED_INSTRUCTIONS.contains("`note_workspace`"));
+        let mine = crate::context::session_dir(&b, "01ME");
+        assert!(lookup_section(&mine).unwrap().contains("`note_workspace`"));
         let _ = std::fs::remove_dir_all(&b);
     }
 

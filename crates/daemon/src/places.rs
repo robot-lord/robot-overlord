@@ -140,18 +140,20 @@ pub fn start(d: &Arc<Daemon>) {
     std::thread::spawn(move || run(me, rx));
 }
 
+/// One bounded git read in `dir` (None: it failed or took too long).
+pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
+    rlord_core::latest::run(
+        &rlord_core::latest::GitEnv::default(),
+        Path::new(dir),
+        args,
+        GIT_LOOK,
+    )
+    .ok()
+    .filter(|o| o.ok)
+    .map(|o| o.text().to_string())
+}
+
 fn run(me: std::sync::Weak<Daemon>, rx: Receiver<Seen>) {
-    let git = |dir: &str, args: &[&str]| {
-        rlord_core::latest::run(
-            &rlord_core::latest::GitEnv::default(),
-            Path::new(dir),
-            args,
-            GIT_LOOK,
-        )
-        .ok()
-        .filter(|o| o.ok)
-        .map(|o| o.text().to_string())
-    };
     let mut w = Worker::new(&git, &crate::recheck::git_stamp);
     let mut pending: HashMap<String, Seen> = HashMap::new();
     loop {
@@ -219,7 +221,7 @@ struct Checkout {
     used: Instant,
 }
 
-type Git<'a> = dyn Fn(&str, &[&str]) -> Option<String> + 'a;
+pub(crate) type Git<'a> = dyn Fn(&str, &[&str]) -> Option<String> + 'a;
 type Stamp<'a> = dyn Fn(&str) -> Option<SystemTime> + 'a;
 
 /// The worker's state: the folder cache, when each session was last
@@ -314,7 +316,7 @@ impl<'a> Worker<'a> {
             c.stamp = stamp;
             return Some(p);
         }
-        let place = self.first_look(cwd);
+        let place = look(self.git, cwd);
         let stamp = place.as_ref().and_then(|p| (self.stamp)(&p.path));
         if self.cache.len() >= CACHE {
             if let Some(k) = self
@@ -336,69 +338,70 @@ impl<'a> Worker<'a> {
         );
         place
     }
+}
 
-    /// Folder `cwd`'s checkout from git: one call (two for a repo with no
-    /// commit yet).
-    fn first_look(&self, cwd: &str) -> Option<Resolved> {
-        let all = (self.git)(
-            cwd,
-            &[
-                "rev-parse",
-                "--show-toplevel",
-                "--git-common-dir",
-                "HEAD",
-                "--symbolic-full-name",
-                "HEAD",
-            ],
-        );
-        let (top, common, head, branch) = match all {
-            Some(out) => {
-                let l: Vec<&str> = out.lines().map(str::trim).collect();
-                if l.len() < 4 {
-                    return None;
-                }
-                (
-                    l[0].to_string(),
-                    l[1].to_string(),
-                    Some(l[2].to_string()),
-                    branch_of(l[3]),
-                )
+/// Folder `cwd`'s checkout from git (None: not in a repo, or one of
+/// rlord's own trees): one call (two for a repo with no
+/// commit yet).
+pub(crate) fn look(git: &Git<'_>, cwd: &str) -> Option<Resolved> {
+    let all = git(
+        cwd,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--git-common-dir",
+            "HEAD",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+    );
+    let (top, common, head, branch) = match all {
+        Some(out) => {
+            let l: Vec<&str> = out.lines().map(str::trim).collect();
+            if l.len() < 4 {
+                return None;
             }
-            // No commit yet (HEAD names nothing), or not a repo.
-            None => {
-                let out = (self.git)(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
-                let mut l = out.lines().map(str::trim);
-                let (top, common) = (l.next()?.to_string(), l.next()?.to_string());
-                let branch = (self.git)(&top, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-                    .map(|b| b.trim().to_string())
-                    .unwrap_or_default();
-                (top, common, None, branch)
-            }
-        };
-        if top.is_empty() {
-            return None;
+            (
+                l[0].to_string(),
+                l[1].to_string(),
+                Some(l[2].to_string()),
+                branch_of(l[3]),
+            )
         }
-        let path = crate::moves::resolved(&top);
-        if rlord_tree(&path) {
-            return None;
+        // No commit yet (HEAD names nothing), or not a repo.
+        None => {
+            let out = git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+            let mut l = out.lines().map(str::trim);
+            let (top, common) = (l.next()?.to_string(), l.next()?.to_string());
+            let branch = git(&top, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                .map(|b| b.trim().to_string())
+                .unwrap_or_default();
+            (top, common, None, branch)
         }
-        // (`--git-common-dir` may answer relative to the folder asked from.)
-        let common = if Path::new(&common).is_absolute() {
-            std::path::PathBuf::from(common)
-        } else {
-            Path::new(cwd).join(common)
-        };
-        let repo = common
-            .parent()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .map(|p| p.to_string_lossy().into_owned());
-        Some(Resolved {
-            path,
-            branch,
-            repo,
-            head,
-        })
+    };
+    if top.is_empty() {
+        return None;
     }
+    let path = crate::moves::resolved(&top);
+    if rlord_tree(&path) {
+        return None;
+    }
+    // (`--git-common-dir` may answer relative to the folder asked from.)
+    let common = if Path::new(&common).is_absolute() {
+        std::path::PathBuf::from(common)
+    } else {
+        Path::new(cwd).join(common)
+    };
+    let repo = common
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned());
+    Some(Resolved {
+        path,
+        branch,
+        repo,
+        head,
+    })
 }
 
 /// The branch and commit checked out at `top` (one git call; two when
@@ -448,6 +451,145 @@ pub(crate) fn hook_folder(agent: &str, payload: &serde_json::Value) -> Option<St
     }
 }
 
+/// The longest `path` and `branch` `note_workspace` takes, and the most of
+/// its `why` kept.
+const PATH_MAX: usize = 1024;
+const BRANCH_MAX: usize = 200;
+const WHY_MAX: usize = 200;
+
+/// What `note_workspace` records: a place, and the reason given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Noted {
+    pub places: Vec<Resolved>,
+    pub why: Option<String>,
+}
+
+/// `note_workspace`'s arguments checked, in plain code, before anything is
+/// stored: `path` absolute after `~`, a directory, at most `PATH_MAX`
+/// bytes, no control characters, reduced to its checkout's top folder (as
+/// given when it isn't in a repo); git decides the branch (the one checked
+/// out there; a `branch` that differs is noted too, after it, only if
+/// that repo has it); `why` one line, clipped.
+pub(crate) fn check_workspace(git: &Git<'_>, args: &serde_json::Value) -> anyhow::Result<Noted> {
+    use anyhow::bail;
+    let control = |t: &str| t.chars().any(char::is_control);
+    let Some(raw) = args["path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        bail!("note_workspace: `path` is required");
+    };
+    if raw.len() > PATH_MAX || control(raw) {
+        bail!("note_workspace: `path` must be one folder path of at most {PATH_MAX} bytes");
+    }
+    let path = rlord_core::config::expand_tilde(raw);
+    if !path.starts_with('/') {
+        bail!("note_workspace: `path` must be absolute (or start with ~)");
+    }
+    let real = std::fs::canonicalize(&path)
+        .ok()
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned());
+    let Some(real) = real else {
+        bail!("note_workspace: {path} is not a folder");
+    };
+    if rlord_tree(&real) {
+        bail!("note_workspace: {path} is rlord's own read-only tree, not a workspace");
+    }
+    let branch = args["branch"]
+        .as_str()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let Some(b) = branch {
+        if b.chars().count() > BRANCH_MAX || control(b) {
+            bail!("note_workspace: `branch` must be one branch name of at most {BRANCH_MAX} characters");
+        }
+    }
+    let why = args["why"]
+        .as_str()
+        .and_then(|w| w.lines().map(str::trim).find(|l| !l.is_empty()))
+        .map(|w| {
+            let w: String = w.chars().filter(|c| !c.is_control()).collect();
+            rlord_core::agents::transcript::clip(&w, WHY_MAX)
+        });
+    let Some(here) = look(git, &real) else {
+        if branch.is_some() {
+            bail!("note_workspace: {real} isn't in a git repo, so it has no branch");
+        }
+        let p = Resolved {
+            path: real,
+            branch: String::new(),
+            repo: None,
+            head: None,
+        };
+        return Ok(Noted {
+            places: vec![p],
+            why,
+        });
+    };
+    let mut places = vec![here.clone()];
+    if let Some(b) = branch.filter(|b| *b != here.branch) {
+        let repo = here.repo.as_deref().unwrap_or(&here.path);
+        if !rlord_core::git::branch_exists(repo, b) {
+            bail!(
+                "note_workspace: {repo} has no branch `{b}`; {} has `{}` checked out",
+                here.path,
+                if here.branch.is_empty() {
+                    "a detached HEAD"
+                } else {
+                    &here.branch
+                }
+            );
+        }
+        places.push(Resolved {
+            branch: b.to_string(),
+            head: None,
+            ..here
+        });
+    }
+    Ok(Noted { places, why })
+}
+
+/// `note_workspace` for session `me` (never an overlord): checked
+/// (`check_workspace`, git outside the DB lock), then noted as its own.
+pub(crate) fn note_workspace(
+    d: &Daemon,
+    me: &rlord_core::types::Session,
+    args: &serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    if crate::overlord::overlords_at(&me.role, &me.project_path) {
+        anyhow::bail!("note_workspace: not for the overlord");
+    }
+    let n = check_workspace(&git, args)?;
+    let now = rlord_core::types::now_ms();
+    let db = d.db();
+    db.atomically(|| {
+        for (i, p) in n.places.iter().enumerate() {
+            db.note_place(
+                &me.id,
+                &PlaceSeen {
+                    path: &p.path,
+                    branch: &p.branch,
+                    repo_path: p.repo.as_deref(),
+                    head: p.head.as_deref(),
+                    source: "tool",
+                    why: n.why.as_deref(),
+                },
+                // (The given branch, after the one checked out: newest.)
+                now + i as i64,
+            )?;
+        }
+        Ok(())
+    })?;
+    drop(db);
+    d.changed();
+    let last = n.places.last().expect("at least one place");
+    Ok(serde_json::json!({
+        "noted": {"path": last.path, "branch": last.branch, "repo": last.repo},
+    }))
+}
+
 /// A place as `session.get` shows it (`gone`: added by the caller, outside
 /// the DB lock).
 pub(crate) fn place_json(p: &rlord_core::db::PlaceRow) -> serde_json::Value {
@@ -487,6 +629,7 @@ pub(crate) fn label(path: &str, branch: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::cell::RefCell;
     use std::process::Command;
 
@@ -673,6 +816,55 @@ mod tests {
         assert_eq!(due.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b"]);
         assert!(pending.contains_key("a"), "a waits");
         assert!(w.next_due(&pending).unwrap() > Duration::from_secs(3));
+    }
+
+    #[test]
+    fn note_workspace_checks_what_it_is_given() {
+        let (t, r, wt) = repo();
+        let check = |a: serde_json::Value| check_workspace(&real_git, &a);
+        // Refused: missing, relative, not a folder, too long, control
+        // characters, rlord's own tree.
+        for bad in [
+            json!({}),
+            json!({"path": "rel/x"}),
+            json!({"path": "/nonexistent/rlord/x"}),
+            json!({"path": format!("/{}", "a".repeat(PATH_MAX))}),
+            json!({"path": format!("{r}\n/etc")}),
+            json!({"path": r, "branch": "a\u{7}b"}),
+            json!({"path": r, "branch": "b".repeat(BRANCH_MAX + 1)}),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+        // A subfolder: its checkout's top, on the branch checked out.
+        let n = check(json!({"path": format!("{r}/src")})).unwrap();
+        assert_eq!(n.places.len(), 1);
+        assert_eq!(
+            (n.places[0].path.as_str(), n.places[0].branch.as_str()),
+            (r.as_str(), "main")
+        );
+        assert_eq!(n.places[0].repo.as_deref(), Some(r.as_str()));
+        // Git decides: another branch only if the repo has it, noted after.
+        let n = check(json!({"path": wt, "branch": "main"})).unwrap();
+        let got: Vec<&str> = n.places.iter().map(|p| p.branch.as_str()).collect();
+        assert_eq!(got, ["feat", "main"]);
+        let e = check(json!({"path": wt, "branch": "nope"})).unwrap_err();
+        assert!(e.to_string().contains("no branch `nope`"), "{e}");
+        // The same branch: one place.
+        assert_eq!(
+            check(json!({"path": wt, "branch": "feat"}))
+                .unwrap()
+                .places
+                .len(),
+            1
+        );
+        // Outside git: kept as given, no branch.
+        let plain = t.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let n = check(json!({"path": plain, "why": format!("{}\nmore", "w".repeat(300))})).unwrap();
+        assert_eq!(n.places[0].branch, "");
+        assert_eq!(n.places[0].repo, None);
+        assert!(n.why.unwrap().chars().count() <= WHY_MAX + 1);
+        assert!(check(json!({"path": plain, "branch": "x"})).is_err());
     }
 
     #[test]

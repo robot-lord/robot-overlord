@@ -134,11 +134,13 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
 
 /// Worker tools that run without asking (rlord pre-approves them in the
 /// agent's flags, `session_tools::wiring_args`): the session's own
-/// look-ups, `READ_ONLY_TOOLS` that aren't hidden, and two look-ups that
-/// run agent CLIs to list models but change nothing the user sees. Every
-/// other worker tool goes through the agent's own permission prompt.
+/// look-ups, `READ_ONLY_TOOLS` that aren't hidden, two look-ups that
+/// run agent CLIs to list models but change nothing the user sees, and
+/// the one write in `PREAPPROVED_WRITES`. Every other worker tool goes
+/// through the agent's own permission prompt.
 pub const WORKER_PREAPPROVED: &[&str] = &[
     "session_brief",
+    "note_workspace",
     "related_sessions",
     "session_summary",
     "search_history",
@@ -154,6 +156,14 @@ pub const WORKER_PREAPPROVED: &[&str] = &[
     "get_session_defaults",
     "list_agents",
 ];
+
+/// The pre-approved worker tools that write: `note_workspace` only. It
+/// records where the calling session works (its own `session_places`
+/// rows, bounded, shown to no one else and touching no other session); a
+/// prompt on every worktree change would mean it is never called. A place
+/// it notes is used by an automatic restart only inside the session's own
+/// repo (`recover`). Not marked read-only to the agent.
+pub const PREAPPROVED_WRITES: &[&str] = &["note_workspace"];
 
 /// Descriptions in `tools()` written in the overlord's voice, replaced for
 /// workers: (tool, parameter or "" for the tool itself, text).
@@ -246,7 +256,8 @@ fn hidden_from_workers(name: &str) -> bool {
 /// The tools a worker session gets (`sctx.tools`): its own look-ups
 /// (`session_tools::tools`), then `tools()` without `WORKER_HIDDEN`, with
 /// `WORKER_WORDING` applied, `self` offered on every `session` parameter,
-/// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`.
+/// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`
+/// less `PREAPPROVED_WRITES`.
 pub fn worker_tools() -> Value {
     // (Built once: every worker's `tools/list` and `rlord context` asks.)
     static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(build_worker_tools);
@@ -276,7 +287,8 @@ fn build_worker_tools() -> Value {
             }
         }
         offer_self(&mut t["inputSchema"]["properties"]);
-        t["annotations"] = json!({"readOnlyHint": worker_preapproved(&name)});
+        let read_only = worker_preapproved(&name) && !PREAPPROVED_WRITES.contains(&name.as_str());
+        t["annotations"] = json!({"readOnlyHint": read_only});
     }
     Value::Array(out)
 }
@@ -1711,6 +1723,11 @@ mod tests {
     fn worker_preapproved_is_read_only() {
         let own = crate::session_tools::names();
         for name in WORKER_PREAPPROVED {
+            if PREAPPROVED_WRITES.contains(name) {
+                // (The one write, with its reason: `PREAPPROVED_WRITES`.)
+                assert!(own.contains(&name.to_string()), "{name}: only its own");
+                continue;
+            }
             assert!(
                 own.contains(&name.to_string())
                     || READ_ONLY_TOOLS.contains(name)
@@ -1813,7 +1830,7 @@ mod tests {
             let name = t["name"].as_str().unwrap();
             assert_eq!(
                 t["annotations"]["readOnlyHint"],
-                json!(worker_preapproved(name)),
+                json!(worker_preapproved(name) && !PREAPPROVED_WRITES.contains(&name)),
                 "{name}"
             );
         }
