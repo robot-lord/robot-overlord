@@ -552,8 +552,8 @@ impl Daemon {
         ))
     }
 
-    /// Session `r` as a recovery reads it: the row, its transcript path
-    /// and its open folder-history row (one short DB hold).
+    /// Session `r` as a recovery reads it: the row, its transcript path,
+    /// its open folder-history row and its history (one short DB hold).
     fn recovery_read(
         &self,
         r: &str,
@@ -561,26 +561,81 @@ impl Daemon {
         rlord_core::types::Session,
         Option<String>,
         Option<rlord_core::db::FolderRow>,
+        recover::History,
     )> {
         let db = self.db();
         let s = db.resolve_ref(r)?;
         let stored = db.transcript_source(&s.id)?;
-        let open = db.folders_of(&s.id)?.into_iter().next();
-        Ok((s, stored, open))
+        let folders = db.folders_of(&s.id)?;
+        let places = db.places_of(&s.id)?;
+        let open = folders.first().cloned();
+        Ok((s, stored, open, recover::History { places, folders }))
     }
 
     /// A `session.move {how}` (a session whose folder is gone, put back
     /// or moved on: `recover.rs`), its slow part: git, the copy. Under the
     /// session's lock, never under the DB lock.
     fn plan_recovery(&self, params: &Value) -> Result<recover::Plan> {
-        let (s, stored, open) = self.recovery_read(methods::p_str(params, "ref")?)?;
+        let (s, stored, open, h) = self.recovery_read(methods::p_str(params, "ref")?)?;
         recover::plan(
             &s,
             stored.as_deref(),
             open.as_ref(),
             params,
             &rlord_core::agents::claude::projects_dir(),
+            &h,
         )
+    }
+
+    /// A restart of session `r` whose folder is gone (`look`, or its
+    /// folder isn't there): recovered first, by plain code, when the
+    /// default way back is safe (`recover::How::safe`: where its
+    /// conversation is, where it last worked, where its branch is, or its
+    /// worktree put back on a branch that exists). Planned outside the DB
+    /// lock, recorded under it (`by: restart`, the `moved` event marked
+    /// `auto`), undone if that fails. Under the session's lock (the
+    /// caller's). None: nothing gone, nothing safe, or it failed (the
+    /// restart then refuses with `folder_gone` and the dialog opens).
+    fn auto_recover(&self, r: &str, look: Option<&moves::Prepared>) -> Option<Value> {
+        let gone = matches!(look.map(|l| &l.outcome), Some(moves::Restart::Gone { .. }));
+        let (s, stored, open, h) = self.recovery_read(r).ok()?;
+        if !gone && std::path::Path::new(&s.project_path).is_dir() {
+            return None;
+        }
+        let projects = rlord_core::agents::claude::projects_dir();
+        let t = recover::target(&s, stored.as_deref(), &projects, open.as_ref())?;
+        let rec = recover::recovery(&s, t, &h);
+        let opt = rec.options.first().filter(|o| o.how.safe())?;
+        let params = json!({"ref": s.id, "how": opt.how.name(), "branch": opt.branch,
+                            "auto": true});
+        let plan = match recover::plan_as(
+            &s,
+            stored.as_deref(),
+            open.as_ref(),
+            &params,
+            &projects,
+            &h,
+            "restart",
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::info!(session = %s.id, how = opt.how.name(), error = %format!("{e:#}"), "no automatic recovery");
+                return None;
+            }
+        };
+        let done = recover::commit(&self.db(), &plan);
+        match done {
+            Ok(v) => {
+                tracing::info!(session = %s.id, how = opt.how.name(), to = %v["to"], "recovered at a restart");
+                Some(json!({"how": v["how"], "from": v["from"], "to": v["to"],
+                            "branch": v["branch"]}))
+            }
+            Err(e) => {
+                recover::undo(&plan);
+                tracing::info!(session = %s.id, error = %format!("{e:#}"), "automatic recovery not recorded");
+                None
+            }
+        }
     }
 
     /// A `session.move {path}` without `how`: a recovery to that folder
@@ -598,7 +653,7 @@ impl Daemon {
         let Some(r) = params["ref"].as_str() else {
             return;
         };
-        let Ok((s, stored, open)) = self.recovery_read(r) else {
+        let Ok((s, stored, open, _)) = self.recovery_read(r) else {
             return;
         };
         if recover::path_is_recovery(
@@ -616,12 +671,13 @@ impl Daemon {
     /// or the one its Claude conversation is filed under, is gone): git
     /// and the disk, outside the DB lock.
     fn folder_recovery(&self, row: &Value) -> Option<Value> {
-        let (s, stored, open) = self.recovery_read(row["id"].as_str()?).ok()?;
+        let (s, stored, open, h) = self.recovery_read(row["id"].as_str()?).ok()?;
         recover::options(
             &s,
             stored.as_deref(),
             &rlord_core::agents::claude::projects_dir(),
             open.as_ref(),
+            &h,
         )
     }
 
@@ -971,9 +1027,17 @@ impl Daemon {
         });
         // A restart's look at where the conversation is, and a move's
         // checks (the disk, git): here, never under the DB lock.
-        let restart_look = (method == "session.restart")
+        let mut restart_look = (method == "session.restart")
             .then(|| self.restart_look(params["ref"].as_str().unwrap_or("")))
             .flatten();
+        // A restart whose folder is gone recovers first when it safely can
+        // (always on): then it starts where it was put, looked at again.
+        let recovered = (method == "session.restart")
+            .then(|| self.auto_recover(params["ref"].as_str().unwrap_or(""), restart_look.as_ref()))
+            .flatten();
+        if recovered.is_some() {
+            restart_look = self.restart_look(params["ref"].as_str().unwrap_or(""));
+        }
         // (With `how`: a recovery, which makes the folder or copies the
         // conversation here.)
         if method == "session.move" && params.get("how").is_none_or(Value::is_null) {
@@ -1123,6 +1187,15 @@ impl Daemon {
                 summary::enqueue(self, &s.id, false);
             }
         }
+        // Recovered on the way: the answer says how (the TUI's status
+        // line, the CLI's message).
+        let r = match (r, recovered) {
+            (Ok(mut v), Some(rec)) => {
+                v["recovered"] = rec;
+                Ok(v)
+            }
+            (r, _) => r,
+        };
         if method == "session.unarchive" && r.is_ok() {
             if let Some(id) = params["ref"].as_str() {
                 warm::enqueue_ref(self, id);
@@ -3465,6 +3538,104 @@ mod tests {
         assert!(slim_hook_payload(r#"{"prompt":"fix it"}"#)
             .get("prompt_wake")
             .is_none());
+    }
+
+    /// A restart whose folder is gone recovers by itself when the default
+    /// is safe: to where it last worked (a Claude conversation copied
+    /// along), the `moved` event marked `auto`. Nothing safe: no recovery
+    /// (the restart refuses with `folder_gone`).
+    #[test]
+    fn a_restart_recovers_a_gone_folder_by_itself_when_it_safely_can() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        rlord_core::paths::with_test_root(&root, || {
+            let git = |dir: &std::path::Path, args: &[&str]| {
+                let ok = std::process::Command::new("git")
+                    .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                    .args(args)
+                    .current_dir(dir)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success();
+                assert!(ok, "git {args:?}");
+            };
+            let repo = root.join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            git(
+                &repo,
+                &["worktree", "add", "-q", "-b", "feat/x", ".worktrees/x"],
+            );
+            git(
+                &repo,
+                &["worktree", "add", "-q", "-b", "feat/y", ".worktrees/y"],
+            );
+            let r = repo.to_string_lossy().into_owned();
+            let x = format!("{r}/.worktrees/x");
+            let y = format!("{r}/.worktrees/y");
+            let db = Db::open_in_memory().unwrap();
+            for (id, agent, folder, repo_path) in [
+                ("01c", "claude", x.as_str(), Some(r.as_str())),
+                ("01p", "claude", "/nonexistent/rlord/plain", None),
+            ] {
+                db.insert_session(&rlord_core::db::NewSession {
+                    id,
+                    name: id,
+                    agent,
+                    agent_session: Some("c-1"),
+                    project_path: folder,
+                    tmux_session: None,
+                    launch_spec: "{}",
+                    created_at: 1,
+                    repo_path,
+                    workspace_path: repo_path.map(|_| folder),
+                    branch: repo_path.map(|_| "feat/x"),
+                    role: "",
+                })
+                .unwrap();
+                db.set_status(id, rlord_core::types::Status::Stopped, 2)
+                    .unwrap();
+            }
+            let seen = rlord_core::db::PlaceSeen {
+                path: &y,
+                branch: "feat/y",
+                repo_path: Some(&r),
+                source: "hook",
+                ..Default::default()
+            };
+            db.note_place("01c", &seen, 10).unwrap();
+            // Its conversation, filed under its old folder.
+            let projects = rlord_core::agents::claude::projects_dir();
+            let dir = projects.join(rlord_core::agents::claude::project_slug(&x));
+            std::fs::create_dir_all(&dir).unwrap();
+            let line = json!({"type": "user", "cwd": x, "message": {"content": "hi"}});
+            std::fs::write(dir.join("c-1.jsonl"), format!("{line}\n")).unwrap();
+            git(&repo, &["worktree", "remove", ".worktrees/x"]);
+            let d = Daemon::new(db, Config::default());
+            // Not in a repo: nothing safe to do by itself.
+            assert_eq!(d.auto_recover("01p", None), None, "nothing safe");
+            let v = d.auto_recover("01c", None).expect("recovered");
+            assert_eq!(
+                (v["how"].as_str(), v["to"].as_str()),
+                (Some("worked"), Some(y.as_str()))
+            );
+            let s = d.db().resolve_ref("01c").unwrap();
+            assert_eq!(s.project_path, y);
+            let ev = d.db().list_events("01c", 5).unwrap();
+            let moved = ev.iter().find(|e| e.kind == "moved").unwrap();
+            assert_eq!(
+                (moved.payload["auto"].clone(), moved.payload["by"].clone()),
+                (json!(true), json!("restart"))
+            );
+            let copied = projects
+                .join(rlord_core::agents::claude::project_slug(&y))
+                .join("c-1.jsonl");
+            assert!(copied.is_file(), "the conversation went with it");
+            // There now: a second restart has nothing to recover.
+            assert_eq!(d.auto_recover("01c", None), None);
+        });
     }
 
     /// `session.get` lists where a session worked, newest first, with the

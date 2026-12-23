@@ -1275,6 +1275,9 @@ fn main() -> Result<()> {
                 r["id"].as_str().unwrap_or("?"),
                 r["status"].as_str().unwrap_or("?")
             );
+            if let Some(line) = rlord_tui::recovered_line(&r) {
+                println!("  {line}");
+            }
             Ok(())
         }
         Command::Stop { r#ref } => {

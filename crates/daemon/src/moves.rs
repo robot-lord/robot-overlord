@@ -476,6 +476,22 @@ pub fn apply_as(
     why: &str,
     by: &str,
 ) -> Result<()> {
+    apply_with(db, id, from, place, head, why, by, false)
+}
+
+/// `apply_as`; `auto`: a recovery rlord made by itself at a restart (its
+/// `moved` event says so).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_with(
+    db: &Db,
+    id: &str,
+    from: &str,
+    place: &Place,
+    head: Option<&str>,
+    why: &str,
+    by: &str,
+    auto: bool,
+) -> Result<()> {
     let ts = now_ms();
     db.atomically(|| {
         db.set_place(
@@ -511,12 +527,11 @@ pub fn apply_as(
         // (A gone folder noted by the checker belongs to the old place:
         // no `folder_back` for the new one.)
         db.kv_delete(&crate::recheck::folder_gone_key(id))?;
-        db.insert_event(
-            id,
-            ts,
-            "moved",
-            &json!({"from": from, "to": place.project_path, "by": by, "why": why}).to_string(),
-        )
+        let mut e = json!({"from": from, "to": place.project_path, "by": by, "why": why});
+        if auto {
+            e["auto"] = json!(true);
+        }
+        db.insert_event(id, ts, "moved", &e.to_string())
     })?;
     tracing::info!(session = %id, from, to = %place.project_path, by, why, "session moved");
     Ok(())

@@ -1441,11 +1441,11 @@ impl App {
                 .to_string();
             let what = method.strip_prefix("session.").unwrap_or(method);
             let tried = format!("{what} {name}");
-            if self
-                .call_for(&tried, Some(&id), method, json!({"ref": id}))
-                .is_some()
-            {
+            if let Some(v) = self.call_for(&tried, Some(&id), method, json!({"ref": id})) {
                 self.status_line = format!("{verb} {name}");
+                if let Some(r) = recovered_line(&v) {
+                    self.status_line = format!("{}: {r}", self.status_line);
+                }
             }
             self.dirty = true;
         }
@@ -1689,15 +1689,19 @@ impl App {
     }
 
     /// Enter on stopped row `s`: restart it (`attach` then opens it). Its
-    /// folder gone is answered by the restart itself: a Claude
-    /// conversation filed under another folder that is there is followed
-    /// as always; else the refusal (`folder_gone`) opens the ways back,
-    /// Recreate first (nothing is recreated unasked). None: not started.
+    /// folder gone is answered by the restart itself: it recovers by
+    /// itself when it safely can (where its conversation is, where it last
+    /// worked, its branch's folder, its worktree put back), and the status
+    /// line says where it went; else the refusal (`folder_gone`) opens the
+    /// ways back. None: not started.
     fn resume_for_attach(&mut self, s: &Value) -> Option<Value> {
         let id = s["id"].as_str().unwrap_or("").to_string();
         let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
         let v = self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id}))?;
         self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
+        if let Some(r) = recovered_line(&v) {
+            self.status_line = format!("{}: {r}", self.status_line);
+        }
         self.dirty = true;
         Some(v)
     }
@@ -4142,6 +4146,19 @@ fn context_legend(
     v
 }
 
+/// A restart that recovered a gone folder on the way (`recovered` in its
+/// answer): where it went, for the status line.
+pub fn recovered_line(v: &Value) -> Option<String> {
+    let r = v.get("recovered")?;
+    let to = rlord_core::config::contract_tilde(r["to"].as_str()?);
+    let on = r["branch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!(" on {b}"))
+        .unwrap_or_default();
+    Some(format!("its folder was gone, so it continues in {to}{on}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4674,5 +4691,21 @@ mod tmux_socket_tests {
     fn tests_never_reach_the_users_tmux() {
         assert!(rlord_core::tmux::in_test_binary());
         assert_ne!(rlord_core::tmux::socket_name(), "rlord");
+    }
+}
+
+#[cfg(test)]
+mod recovered_tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_that_recovered_says_where_it_went() {
+        let v = json!({"name": "a", "recovered": {"how": "worked", "to": "/r/.worktrees/y",
+                                                  "branch": "feat/y"}});
+        assert_eq!(
+            recovered_line(&v).as_deref(),
+            Some("its folder was gone, so it continues in /r/.worktrees/y on feat/y")
+        );
+        assert_eq!(recovered_line(&json!({"name": "a"})), None);
     }
 }
