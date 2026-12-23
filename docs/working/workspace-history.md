@@ -2,7 +2,45 @@
 
 # Workspace history: where a session has worked
 
-Plan only. Nothing here is implemented yet.
+Being implemented on `feat/workspace-history` (see Progress at the end).
+
+## Decisions (the user, on the open questions)
+
+1. `note_workspace` is **pre-approved** for workers (no prompt). CLAUDE.md's
+   "pre-approved: look-ups only" now names it as the one exception, with
+   the reason.
+2. Automatic recovery on restart is **always on**, with no setting. The
+   dialog shows only when no safe option exists.
+3. Recovery prefers the **last worked-in place** (same repo) over
+   recreating the original path.
+4. OpenCode: **accept the limit** (home folder and branch changes only).
+   No spike.
+
+Defaults the user didn't object to: folders outside git are not recorded
+automatically; caps of 12 places a session and 4 once archived; an
+automatic restart never uses `recreate_new` or the main checkout (those
+stay in the dialog). Stressed: efficiency and cleanup (no per-file data,
+bounded rows, nothing heavy on the hook path, history cleaned up with
+sessions).
+
+## Step 0 findings (live, scratch only)
+
+- (a) Claude, 2.1.353, `-p` with hooks from `--settings` in a scratch
+  repo: a Bash `cd .worktrees/in` (a worktree **inside** the project
+  folder) moves the hook `cwd` there, from the `PostToolUse` of the `cd`
+  itself on, and it stays (the next `pwd` and the `Stop` carry it).
+  **Verified.** A `cd` to a sibling worktree **outside** the project
+  folder was not run (Claude's permission check stops a `cd` outside its
+  working folders in `-p`); unverified whether it persists once allowed.
+  Claude is known to reset its shell to the project folder after such a
+  `cd`, so a sibling worktree is the tool's job (`note_workspace`).
+- (b) Codex: **not checked.** It needs rlord's hooks trusted in the
+  user's Codex config (`/hooks`) or a scratch `CODEX_HOME` holding a copy
+  of the user's credentials; both are outside the live-check rules.
+  Designed for both outcomes: `rlord hook emit` keeps a string
+  `tool_input.workdir` as `workdir` (bounded), and for Codex `places`
+  uses it when present, else the thread's `cwd`. If Codex never sends it,
+  nothing changes.
 
 ## Problem
 
