@@ -342,7 +342,6 @@ pub const SCOPED_INSTRUCTIONS: &str = "rlord tools for this session. Use them fo
 /// The "rlord tools" section of a session's background: what its tools
 /// are for and how to call them (MCP, else `rlord context`). `dir`: its
 /// own folder (`context::session_dir`). None when it has no token yet.
-
 pub fn lookup_section(dir: &Path) -> Option<String> {
     let token = token_in(dir);
     if !token.is_file() {

@@ -303,9 +303,7 @@ impl<'a> Worker<'a> {
         }
         if let Some(c) = self.cache.get_mut(cwd) {
             c.used = Instant::now();
-            let Some(p) = c.place.clone() else {
-                return None;
-            };
+            let p = c.place.clone()?;
             let stamp = (self.stamp)(&p.path);
             if stamp.is_some() && stamp == c.stamp {
                 return Some(p);
