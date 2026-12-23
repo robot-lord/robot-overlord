@@ -37,8 +37,12 @@ When a change touches anything the overlord can see or do, update
   for and when to use it. A test fails if a tool isn't mentioned. Place it
   for worker sessions too (they get the overlord's tools over
   `rlord_session`): read-only or not (`READ_ONLY_TOOLS`), pre-approved
-  (`WORKER_PREAPPROVED`, look-ups only), hidden (`WORKER_HIDDEN`, with
-  why), or, by default, asking through the agent's permission prompt;
+  (`WORKER_PREAPPROVED`, look-ups only; the one write is a session's
+  own `note_workspace`, in `PREAPPROVED_WRITES`: a prompt at every
+  worktree change would mean it is never called, it touches only the
+  caller's own bounded place history, and recovery uses such a place
+  unasked only inside the session's own repo), hidden (`WORKER_HIDDEN`,
+  with why), or, by default, asking through the agent's permission prompt;
   reword it in `WORKER_WORDING` if its description speaks as the
   overlord. A test fails if a tool isn't classified.
 - **New session meta-context** (a field, tags, groups, notes, a state): say

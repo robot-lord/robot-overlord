@@ -171,7 +171,7 @@ const WORKER_WORDING: &[(&str, &str, &str)] = &[
     (
         "get_session",
         "",
-        "Everything about one session: details, notes, background (notes for its agent and related sessions), recent events, sub-agents.",
+        "Everything about one session: details, notes, background (notes for its agent and related sessions), recent events, sub-agents, and where it has worked (`places`, newest first).",
     ),
     (
         "get_ui_state",
@@ -389,7 +389,7 @@ pub fn tools() -> Value {
                 "reverse": b("Reverse the sort"),
             }), &[]),
         tool("get_session",
-            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
+            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), where it has worked (`places`: checkouts and branches, newest first, `gone` marked), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("read_screen",
             "The text currently on a session's terminal (its live pane), last N lines.",
@@ -647,12 +647,13 @@ pub fn tools() -> Value {
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
         tool("move_session",
-            "Fix where a session lives. A session can outlive its worktree: when its folder is gone (`folder_gone` in list_sessions), get_session lists `folder_recovery` options; pass one as `how` (`recreate` puts the worktree back at the same path and is the usual choice) and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
+            "Fix where a session lives. A session can outlive its worktree, and a restart recovers a gone folder by itself when it safely can; use this when a restart still refuses or the user names another place: get_session lists `folder_recovery` options (the default first); pass one as `how` and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
             json!({
                 "session": s(SESSION_REF),
-                "how": {"type": "string", "enum": ["conversation", "recreate", "recreate_new", "checkout", "main", "path"],
-                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
+                "how": {"type": "string", "enum": ["conversation", "worked", "recreate", "recreate_new", "checkout", "main", "path"],
+                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), worked (the last place it worked in, a checkout of its repo that is there), recreate (the worktree back at the same path on its branch, or the newest branch it worked on), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
                 "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under). A path alone for a session whose folder is gone takes its conversation along when it isn't filed there already"),
+                "branch": s("With how=recreate: put the worktree back on this branch instead (it must exist and be checked out nowhere else)"),
                 "restart": {"type": "boolean", "description": "Restart it once moved (default false)"},
             }), &["session"]),
     ])
@@ -1540,6 +1541,9 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
                    "by": if by.session().is_some() { "session" } else { "overlord" }});
             if let Some(how) = arg_str(args, "how") {
                 params["how"] = json!(how);
+            }
+            if let Some(b) = arg_str(args, "branch") {
+                params["branch"] = json!(b);
             }
             let mut v = d.rpc("session.move", params)?;
             // (Restarted only once moved; a failed restart is its own

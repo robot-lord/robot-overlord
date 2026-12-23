@@ -509,18 +509,27 @@ works for Claude Code sessions.
 ### When a session's folder is gone
 
 Removing a worktree doesn't lose the session: the session, its
-conversation and the folders it has lived in stay with rlord. The list
-marks its folder `(gone)` (search `folder:gone` lists them), the details
-say `gone · enter to recover`, and `rlord attention` names a running one.
-rlord does nothing about it by itself.
+conversation, the folders it has lived in and the checkouts it has
+worked in stay with rlord. The list marks its folder `(gone)` (search
+`folder:gone` lists them), the details say `gone · enter to recover`,
+and `rlord attention` names a running one. While it runs, rlord does
+nothing about it.
 
-Press `enter` on it (stopped): if its Claude conversation is filed under
-another folder that is there, rlord follows it as always; otherwise a
-dialog opens at once and lists the ways back, the usual one first:
+Restart it (`enter`, `rlord restart`, auto-resume, or the overlord):
+when there is a safe way back, rlord takes it by itself and says where
+it went: its Claude conversation's folder, the last checkout of the same
+repo it worked in, the folder its branch is checked out in, or its
+worktree put back on its branch (or the newest branch it worked on). The
+agent is told where it is now. Otherwise a dialog opens at once and
+lists the ways back, the usual one first:
 
-- `r` **Recreate**: the worktree back at the same path on its branch (a
-  new branch of the same name, from its last commit or the main branch,
-  when the branch is gone too). Nothing in the agent's own files changes.
+- `w` **Where it worked**: continue in the last checkout of the same
+  repo it worked in.
+- `r` **Recreate**: the worktree back at the same path on its branch, or
+  on the newest branch it worked on (a new branch of the same name, from
+  its last commit or the main branch, when the branch is gone too; `n`
+  **New branch** when both are offered). Nothing in the agent's own
+  files changes.
 - `b` **Its branch**: the branch is checked out somewhere else; continue
   there.
 - `h` **Main checkout**: continue in the repo's main checkout.

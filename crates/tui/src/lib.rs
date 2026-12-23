@@ -2593,6 +2593,27 @@ impl App {
                 }
                 l
             }),
+        ]);
+        // Where it works now, when that isn't its folder and branch
+        // (`place`, from the places it worked in).
+        if let Some(p) = s.get("place").filter(|p| p.is_object()) {
+            let mut l = vec![
+                key("works in"),
+                Span::styled(tilde(p["path"].as_str().unwrap_or("?")), theme::muted()),
+            ];
+            if let Some(b) = p["branch"].as_str().filter(|b| !b.is_empty()) {
+                l.push(Span::styled(
+                    format!("  ⎇ {b}"),
+                    Style::default().fg(theme::cyan()),
+                ));
+            }
+            if let Some(n) = p["more"].as_u64().filter(|n| *n > 0) {
+                l.push(sep());
+                l.push(Span::styled(format!("{n} earlier"), theme::faint()));
+            }
+            lines.push(Line::from(l));
+        }
+        lines.extend([
             Line::from({
                 let mut l = vec![key("agent")];
                 l.extend(theme::agent_marker(&get("agent")));
@@ -4511,6 +4532,40 @@ mod tests {
             narrow.contains(" new ") && narrow.contains(" quit ") && narrow.contains(" overlord "),
             "{narrow}"
         );
+    }
+
+    /// Where it works now, under its folder, only when the row has a
+    /// `place` (another checkout or branch than its own).
+    #[test]
+    fn the_details_say_where_it_works_now() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        let rows = |app: &App| -> Vec<String> {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+            term.draw(|f| app.draw_details(f, f.area())).unwrap();
+            let buf = term.backend().buffer().clone();
+            (0..30)
+                .map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect())
+                .collect()
+        };
+        app.sessions = vec![json!({"id": "01a", "name": "login", "status": "idle",
+                                   "agent": "claude", "project_path": "/r/.worktrees/x",
+                                   "place": {"path": "/r/.worktrees/y", "branch": "feat/y",
+                                             "more": 3}})];
+        app.table.select(Some(0));
+        let got = rows(&app);
+        let folder = got.iter().position(|r| r.contains("folder")).unwrap();
+        let line = &got[folder + 1];
+        assert!(line.contains("works in "), "{got:#?}");
+        assert!(
+            line.contains("/r/.worktrees/y") && line.contains("⎇ feat/y"),
+            "{line}"
+        );
+        assert!(line.contains("3 earlier"), "{line}");
+        app.sessions[0].as_object_mut().unwrap().remove("place");
+        assert!(!rows(&app).iter().any(|r| r.contains("works in")));
     }
 
     /// A paragraph of description wraps over the details pane's rows, in

@@ -525,3 +525,57 @@ committed before 5 to 7 change what a restart does.
 6. **The caps**: 12 places a session, 4 once archived. Fine?
 7. **OpenCode**: accept home plus branch changes for now, or spend a
    spike on reading its tool events for a `workdir`?
+
+## Progress
+
+Steps 0 to 9 done on `feat/workspace-history` (version 1.33.0), not yet
+reconciled: the lasting parts are already in `docs/architecture.md`
+("Sessions that change folder", the schema block, the worker tools, the
+MCP `move_session` notes, "Session background"), `docs/guide.md` ("When a
+session's folder is gone"), `overlord.md` and `CLAUDE.md`.
+
+### Deviations from the plan (all small)
+
+- `Db::note_place` works out `entered` itself (the newest row isn't this
+  place) and returns it; the worker calls `changed()` only then.
+- `source` values: `hook`, `stop`, `tool` (`note_workspace`), or who moved
+  it (`hook`, `restart`, `user`, `overlord`, `session`) for a repoint.
+- The tool-call hook path (it returns early, before the tmux pane
+  compare) checks only what needs no tmux call: its conversation id and
+  rlord's tmux server (`methods::outside_tmux`). Other events go through
+  the full checks first.
+- The worker doesn't write an unchanged place again for 10 minutes
+  (`TOUCH`): a turn's end on the same checkout writes nothing.
+- `worked` also skips the repo's main checkout (an automatic restart
+  never goes there; `main` stays in the dialog).
+- `recreate` tries the target's own branch first; the history's newest
+  branch only when that one can't be put back (its own branch is the
+  newest for that path in practice: a stop notes it).
+- Automatic recovery has no `recover` flag on `session.restart`: always
+  on (decision 2), at every restart path. Only when the restart look says
+  `Gone` or the folder isn't there; nothing extra otherwise.
+- The place note is written for any recovery that changes folder or
+  branch ("rlord put…" by hand, "rlord restarted…" automatically).
+- `note_workspace` is not marked `readOnlyHint` (`mcp::PREAPPROVED_WRITES`).
+- TUI dialog: `w` **Where it worked**; `recreate_new` gets `n` **New
+  branch** when a `recreate` is offered too (else `r` as before).
+- The scoped MCP instructions moved to `session_tools::SCOPED_INSTRUCTIONS`
+  (testable).
+- ui-shots: the pinned demo session gets two places (`PLACES` glue), so
+  the details' "working in" line is in the update-list shot.
+
+### Owed
+
+- Reconcile in the finishing PR: the docs above already hold what lasts;
+  `git rm` this file (no residue expected beyond the unverified checks
+  below, which can go in the archive README row if still open).
+- Unverified live: Codex `PostToolUse` carrying `tool_input.workdir`
+  (step 0 (b)); Claude's shell after a `cd` to a sibling worktree outside
+  the project folder (step 0 (a), second half).
+- No direct test for OpenCode `Ended` queueing a look (`on_signal` needs
+  its server); the call is one line next to `apply`.
+- Not tested: Codex's `resume_cwd` after an automatic recovery to another
+  folder (tests never read a Codex home); it is the existing
+  `moves::codex_elsewhere` path, unchanged.
+- `rlord move` has no `--branch` for `recreate` (RPC and `move_session`
+  only).

@@ -161,6 +161,11 @@ pub(crate) fn folder_notice(
         )
     });
     let mut actions = Vec::new();
+    // (Its worktree put back on a branch that is there, and a new branch:
+    // both offered, each its own key.)
+    let both = recovery["options"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|o| o["how"] == "recreate"));
     for o in recovery["options"].as_array().into_iter().flatten() {
         let how = o["how"].as_str().unwrap_or("");
         let note = o["note"].as_str().unwrap_or("").to_string();
@@ -172,6 +177,8 @@ pub(crate) fn folder_notice(
         };
         let (key, label, act) = match how {
             "conversation" => ('f', "Follow it", recover(how)),
+            "worked" => ('w', "Where it worked", recover(how)),
+            "recreate_new" if both => ('n', "New branch", recover(how)),
             "recreate" | "recreate_new" => ('r', "Recreate", recover(how)),
             "checkout" => ('b', "Its branch", recover(how)),
             "main" => ('h', "Main checkout", recover(how)),
@@ -923,6 +930,32 @@ mod tests {
         answer_options(&mut app);
         app.poll_notices();
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    /// Where it last worked has its own key; with its worktree put back on
+    /// a branch that is there, a new branch gets another.
+    #[test]
+    fn where_it_worked_and_a_new_branch_have_their_own_keys() {
+        let r = json!({"folder": "/w/x", "options": [
+            {"how": "worked", "note": "it last worked in /w/y: continue there", "to": "/w/y"},
+            {"how": "recreate", "note": "put the worktree back at /w/x on feat/old"},
+            {"how": "recreate_new", "note": "branch feat/x is gone: a new one"},
+            {"how": "archive", "note": "keep it, out of the list"}]});
+        let n = folder_notice("s1", "x", "t".into(), None, &r, Report::default());
+        let keys: Vec<(char, &str)> = n
+            .actions
+            .iter()
+            .map(|a| (a.key, a.label.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ('w', "Where it worked"),
+                ('r', "Recreate"),
+                ('n', "New branch"),
+                ('x', "Archive")
+            ]
+        );
     }
 
     /// Each key sends its option; `m` asks for a folder first.
