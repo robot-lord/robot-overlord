@@ -1441,11 +1441,11 @@ impl App {
                 .to_string();
             let what = method.strip_prefix("session.").unwrap_or(method);
             let tried = format!("{what} {name}");
-            if self
-                .call_for(&tried, Some(&id), method, json!({"ref": id}))
-                .is_some()
-            {
+            if let Some(v) = self.call_for(&tried, Some(&id), method, json!({"ref": id})) {
                 self.status_line = format!("{verb} {name}");
+                if let Some(r) = recovered_line(&v) {
+                    self.status_line = format!("{}: {r}", self.status_line);
+                }
             }
             self.dirty = true;
         }
@@ -1689,15 +1689,19 @@ impl App {
     }
 
     /// Enter on stopped row `s`: restart it (`attach` then opens it). Its
-    /// folder gone is answered by the restart itself: a Claude
-    /// conversation filed under another folder that is there is followed
-    /// as always; else the refusal (`folder_gone`) opens the ways back,
-    /// Recreate first (nothing is recreated unasked). None: not started.
+    /// folder gone is answered by the restart itself: it recovers by
+    /// itself when it safely can (where its conversation is, where it last
+    /// worked, its branch's folder, its worktree put back), and the status
+    /// line says where it went; else the refusal (`folder_gone`) opens the
+    /// ways back. None: not started.
     fn resume_for_attach(&mut self, s: &Value) -> Option<Value> {
         let id = s["id"].as_str().unwrap_or("").to_string();
         let tried = format!("restart {}", s["name"].as_str().unwrap_or("it"));
         let v = self.call_for(&tried, Some(&id), "session.restart", json!({"ref": id}))?;
         self.status_line = format!("resumed {}", v["name"].as_str().unwrap_or(""));
+        if let Some(r) = recovered_line(&v) {
+            self.status_line = format!("{}: {r}", self.status_line);
+        }
         self.dirty = true;
         Some(v)
     }
@@ -2589,6 +2593,27 @@ impl App {
                 }
                 l
             }),
+        ]);
+        // Where it works now, when that isn't its folder and branch
+        // (`place`, from the places it worked in).
+        if let Some(p) = s.get("place").filter(|p| p.is_object()) {
+            let mut l = vec![
+                key("works in"),
+                Span::styled(tilde(p["path"].as_str().unwrap_or("?")), theme::muted()),
+            ];
+            if let Some(b) = p["branch"].as_str().filter(|b| !b.is_empty()) {
+                l.push(Span::styled(
+                    format!("  ⎇ {b}"),
+                    Style::default().fg(theme::cyan()),
+                ));
+            }
+            if let Some(n) = p["more"].as_u64().filter(|n| *n > 0) {
+                l.push(sep());
+                l.push(Span::styled(format!("{n} earlier"), theme::faint()));
+            }
+            lines.push(Line::from(l));
+        }
+        lines.extend([
             Line::from({
                 let mut l = vec![key("agent")];
                 l.extend(theme::agent_marker(&get("agent")));
@@ -4142,6 +4167,19 @@ fn context_legend(
     v
 }
 
+/// A restart that recovered a gone folder on the way (`recovered` in its
+/// answer): where it went, for the status line.
+pub fn recovered_line(v: &Value) -> Option<String> {
+    let r = v.get("recovered")?;
+    let to = rlord_core::config::contract_tilde(r["to"].as_str()?);
+    let on = r["branch"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!(" on {b}"))
+        .unwrap_or_default();
+    Some(format!("its folder was gone, so it continues in {to}{on}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4496,6 +4534,40 @@ mod tests {
         );
     }
 
+    /// Where it works now, under its folder, only when the row has a
+    /// `place` (another checkout or branch than its own).
+    #[test]
+    fn the_details_say_where_it_works_now() {
+        let (_tx, rx) = mpsc::channel();
+        let keys = KeyMap::from_config(&rlord_core::config::Keys::default()).unwrap();
+        let mut app = App::new(rx, Config::default(), keys);
+        let rows = |app: &App| -> Vec<String> {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+            term.draw(|f| app.draw_details(f, f.area())).unwrap();
+            let buf = term.backend().buffer().clone();
+            (0..30)
+                .map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect())
+                .collect()
+        };
+        app.sessions = vec![json!({"id": "01a", "name": "login", "status": "idle",
+                                   "agent": "claude", "project_path": "/r/.worktrees/x",
+                                   "place": {"path": "/r/.worktrees/y", "branch": "feat/y",
+                                             "more": 3}})];
+        app.table.select(Some(0));
+        let got = rows(&app);
+        let folder = got.iter().position(|r| r.contains("folder")).unwrap();
+        let line = &got[folder + 1];
+        assert!(line.contains("works in "), "{got:#?}");
+        assert!(
+            line.contains("/r/.worktrees/y") && line.contains("⎇ feat/y"),
+            "{line}"
+        );
+        assert!(line.contains("3 earlier"), "{line}");
+        app.sessions[0].as_object_mut().unwrap().remove("place");
+        assert!(!rows(&app).iter().any(|r| r.contains("works in")));
+    }
+
     /// A paragraph of description wraps over the details pane's rows, in
     /// the description's blue; the one-row input shows its end.
     #[test]
@@ -4674,5 +4746,21 @@ mod tmux_socket_tests {
     fn tests_never_reach_the_users_tmux() {
         assert!(rlord_core::tmux::in_test_binary());
         assert_ne!(rlord_core::tmux::socket_name(), "rlord");
+    }
+}
+
+#[cfg(test)]
+mod recovered_tests {
+    use super::*;
+
+    #[test]
+    fn a_restart_that_recovered_says_where_it_went() {
+        let v = json!({"name": "a", "recovered": {"how": "worked", "to": "/r/.worktrees/y",
+                                                  "branch": "feat/y"}});
+        assert_eq!(
+            recovered_line(&v).as_deref(),
+            Some("its folder was gone, so it continues in /r/.worktrees/y on feat/y")
+        );
+        assert_eq!(recovered_line(&json!({"name": "a"})), None);
     }
 }

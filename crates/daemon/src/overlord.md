@@ -31,6 +31,7 @@ doubt, delegate.
 | "A divider in the list", "split the list at yesterday", "a line at a week ago", "no line under the pinned ones" | `set_list_dividers` |
 | "Set up rlord", "my code is in X", work that needs a new repo while no code folder is set | `confirm_setup`: the user confirms on their screen |
 | A session's folder is gone (`folder_gone`), a restart refused for it, "its worktree was removed" | `get_session` for its `folder_recovery`, then `move_session` with the first option unless the user named another; restart it if they asked |
+| "Where was X working?", "X came back in the wrong folder" | `get_session` (its `places`); `move_session` if the user wants it elsewhere |
 | A restart refused because its conversation "is filed under" another folder that is there, "X is in another worktree now" | `move_session` without `how`, then restart it if the user asked |
 | `[rlord error report]` | read it; fix it with the tool it points to if one call does it, else say in a line what failed and what the user can do. Never retry an action the user didn't ask to retry more than once |
 
@@ -81,6 +82,9 @@ session.
   when unknown; `"loading"` while rlord reads it: ask again shortly).
   "Which sessions are biggest / nearly full?": sort by
   `usage` with the measure asked about; don't read transcripts for it.
+  `get_session`'s `places` are where it has worked (checkouts and
+  branches, newest first, `gone` marked). Sessions record them
+  themselves (hooks, `note_workspace`): never maintain them.
 - `get_ui_state` — what the user is looking at: their current list view
   (tab/filter/sort), the default view, and which session their terminal shows.
 - `goto_session` — switch the user's terminal to a session (this hides you;
@@ -164,12 +168,15 @@ session.
   shown as `error` failed to start (its `start_error` says what its pane
   showed); restarting it is the user's call.
 - `move_session` — fix where a session lives. A session outlives its
-  worktree: when its folder is gone (`folder_gone`), `get_session` lists
-  `folder_recovery`; pass its first option as `how` unless the user named
-  another. `conversation` (its conversation is in a folder that is
-  there) or `recreate` (the worktree back at the same path) is the usual
-  one and touches no agent's files; another folder (`checkout`, `main`,
-  `path`) works for Claude and Codex only (OpenCode: recreate or archive).
+  worktree, and a restart recovers a gone folder by itself when it
+  safely can (where it last worked, its branch's folder, its worktree
+  put back). Use `move_session` when a restart still refuses or the user
+  names another place: `get_session` lists `folder_recovery`; pass its
+  first option as `how` unless the user named another. `conversation`,
+  `worked` (the last place it worked in) or `recreate` (the worktree back
+  at the same path; it may name a `branch`) is the usual one; another
+  folder (`worked`, `checkout`, `main`, `path`) works for Claude and
+  Codex only (OpenCode: recreate or archive).
   Its hint says when the branch is merged: suggest archiving then only
   if no more work is headed its way (see "Work streams"), never archive
   unasked. Never delete a worktree or a branch to make an option

@@ -491,14 +491,20 @@ pub fn report_error(d: &Daemon, params: &Value) -> Result<Value> {
             match db.resolve_ref(r) {
                 Ok(s) => {
                     let folders = db.folders_of(&s.id).unwrap_or_default();
-                    Some((s, folders))
+                    let places = db.places_of(&s.id).unwrap_or_default();
+                    Some((s, folders, places))
                 }
                 Err(_) => None,
             }
         }
         None => None,
     };
-    let text = format_error_report(params, session.as_ref().map(|(s, f)| (s, f.as_slice())));
+    let text = format_error_report(
+        params,
+        session
+            .as_ref()
+            .map(|(s, f, p)| (s, f.as_slice(), p.as_slice())),
+    );
     deliver(d, "Your error report", &text)
 }
 
@@ -507,11 +513,16 @@ const REPORT_ERROR_CHARS: usize = 1_000;
 
 /// The `[rlord error report]` message: what the user tried, what failed,
 /// and, for a session, its agent, status, branch and repo, whether its
-/// folder is gone (with what rlord can do about it), and its earlier
-/// folders. No transcript, no file contents.
+/// folder is gone (with what rlord can do about it), its earlier
+/// folders, and the newest places it worked in. No transcript, no file
+/// contents.
 pub fn format_error_report(
     p: &Value,
-    session: Option<(&rlord_core::types::Session, &[rlord_core::db::FolderRow])>,
+    session: Option<(
+        &rlord_core::types::Session,
+        &[rlord_core::db::FolderRow],
+        &[rlord_core::db::PlaceRow],
+    )>,
 ) -> String {
     let tried = p["action"]
         .as_str()
@@ -523,11 +534,11 @@ pub fn format_error_report(
     );
     let mut m = String::from("[rlord error report]\n");
     match &session {
-        Some((s, _)) => m += &format!("The user tried: {tried} (session {})\n", s.id),
+        Some((s, _, _)) => m += &format!("The user tried: {tried} (session {})\n", s.id),
         None => m += &format!("The user tried: {tried}\n"),
     }
     m += &format!("It failed: {text}\n");
-    if let Some((s, folders)) = session {
+    if let Some((s, folders, places)) = session {
         let mut facts = vec![s.agent.clone(), s.status.as_str().to_string()];
         if let Some(b) = &s.branch {
             facts.push(format!("branch {b}"));
@@ -561,6 +572,14 @@ pub fn format_error_report(
             .collect();
         if !earlier.is_empty() {
             m += &format!("Earlier folders: {}\n", earlier.join("; "));
+        }
+        let worked: Vec<String> = places
+            .iter()
+            .take(3)
+            .map(|p| crate::places::label(&p.path, &p.branch))
+            .collect();
+        if !worked.is_empty() {
+            m += &format!("Worked in, newest first: {}\n", worked.join("; "));
         }
     }
     m += "Ask: fix it if one rlord tool call does, else tell me what to do.";
@@ -629,13 +648,29 @@ mod tests {
             1_764_547_200_000,
         )
         .unwrap();
+        db.note_place(
+            "01s",
+            &rlord_core::db::PlaceSeen {
+                path: "/nonexistent/rlord/wt",
+                branch: "fix",
+                source: "hook",
+                ..Default::default()
+            },
+            1_764_547_300_000,
+        )
+        .unwrap();
         let s = db.resolve_ref("01s").unwrap();
         let f = db.folders_of("01s").unwrap();
+        let p = db.places_of("01s").unwrap();
         let m = format_error_report(
             &json!({"action": "restart login", "text": "x".repeat(3000),
                     "data": {"code": "folder_gone",
                              "options": [{"how": "recreate"}, {"how": "path"}]}}),
-            Some((&s, &f)),
+            Some((&s, &f, &p)),
+        );
+        assert!(
+            m.contains("Worked in, newest first: /nonexistent/rlord/wt (fix)\n"),
+            "{m}"
         );
         assert!(
             m.contains("The user tried: restart login (session 01s)"),

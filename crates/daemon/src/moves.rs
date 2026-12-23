@@ -476,6 +476,22 @@ pub fn apply_as(
     why: &str,
     by: &str,
 ) -> Result<()> {
+    apply_with(db, id, from, place, head, why, by, false)
+}
+
+/// `apply_as`; `auto`: a recovery rlord made by itself at a restart (its
+/// `moved` event says so).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_with(
+    db: &Db,
+    id: &str,
+    from: &str,
+    place: &Place,
+    head: Option<&str>,
+    why: &str,
+    by: &str,
+    auto: bool,
+) -> Result<()> {
     let ts = now_ms();
     db.atomically(|| {
         db.set_place(
@@ -491,15 +507,34 @@ pub fn apply_as(
             by,
             ts,
         )?;
+        // Also where it works now (`places`): the new folder's checkout,
+        // when it is in a repo.
+        if let Some(repo) = place.repo_path.as_deref() {
+            let top = place.workspace_path.as_deref().unwrap_or(repo);
+            db.note_place(
+                id,
+                &rlord_core::db::PlaceSeen {
+                    path: top,
+                    branch: place.branch.as_deref().unwrap_or(""),
+                    repo_path: Some(repo),
+                    head,
+                    source: by,
+                    why: None,
+                },
+                ts,
+            )?;
+        }
+        // rlord's place note said where a recovery put it: no longer so
+        // (a recovery writes its own after this, `recover::commit`).
+        db.context_delete_source(id, crate::context::PLACE_SOURCE)?;
         // (A gone folder noted by the checker belongs to the old place:
         // no `folder_back` for the new one.)
         db.kv_delete(&crate::recheck::folder_gone_key(id))?;
-        db.insert_event(
-            id,
-            ts,
-            "moved",
-            &json!({"from": from, "to": place.project_path, "by": by, "why": why}).to_string(),
-        )
+        let mut e = json!({"from": from, "to": place.project_path, "by": by, "why": why});
+        if auto {
+            e["auto"] = json!(true);
+        }
+        db.insert_event(id, ts, "moved", &e.to_string())
     })?;
     tracing::info!(session = %id, from, to = %place.project_path, by, why, "session moved");
     Ok(())

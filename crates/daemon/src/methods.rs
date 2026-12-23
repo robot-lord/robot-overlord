@@ -128,7 +128,25 @@ pub fn agents_list() -> Result<Value> {
 pub fn session_list(db: &Db, params: &Value) -> Result<Value> {
     let q: SessionQuery =
         serde_json::from_value(params.clone()).context("invalid session query")?;
-    Ok(serde_json::to_value(db.sessions(&q)?)?)
+    let rows = db.sessions(&q)?;
+    let mut v = serde_json::to_value(&rows)?;
+    // Where each works now, when that isn't its own folder (`places`; one
+    // grouped query over these rows').
+    if !rows.is_empty() {
+        let ids: Vec<&str> = rows.iter().map(|s| s.id.as_str()).collect();
+        let latest = db.latest_places(&ids)?;
+        if let Value::Array(a) = &mut v {
+            for (row, s) in a.iter_mut().zip(&rows) {
+                if let Some(p) = latest
+                    .get(&s.id)
+                    .and_then(|p| crate::places::list_place(s, p))
+                {
+                    row["place"] = p;
+                }
+            }
+        }
+    }
+    Ok(v)
 }
 
 pub fn session_unarchive(db: &Db, params: &Value) -> Result<Value> {
@@ -1437,8 +1455,15 @@ pub fn session_get(db: &Db, params: &Value) -> Result<Value> {
     let [s] = s;
     // (Its folders, the current one first: here only, not on the list.)
     let folders = db.folders_of(&s.id)?;
+    // (Where it has worked, newest first: `places`.)
+    let places: Vec<Value> = db
+        .places_of(&s.id)?
+        .iter()
+        .map(crate::places::place_json)
+        .collect();
     let mut v = serde_json::to_value(s)?;
     v["folders"] = serde_json::to_value(folders)?;
+    v["places"] = json!(places);
     Ok(v)
 }
 
@@ -1897,6 +1922,9 @@ pub fn session_archive(db: &Db, params: &Value) -> Result<Value> {
     db.kv_delete(&needs_you_key(&s.id))?;
     db.set_status(&s.id, Status::Stopped, now)?;
     db.set_archived(&s.id, Some(now))?;
+    // Where it worked: the newest few kept, for a restart after
+    // unarchiving (`places`).
+    db.trim_places(&s.id, rlord_core::db::PLACES_KEPT_ARCHIVED)?;
     // Its look-ups stop answering (a start after unarchiving makes a new
     // token).
     if let Err(e) = crate::session_tools::revoke(db, &paths::data_dir(), &s.id) {
@@ -1920,7 +1948,7 @@ pub fn session_log(db: &Db, params: &Value) -> Result<Value> {
 
 /// Ingest one live agent hook event (from `rlord hook emit`).
 pub fn hook_emit(db: &Db, params: &Value) -> Result<Value> {
-    hook_emit_turn(db, params, None, None)
+    hook_emit_turn(db, params, None, None, None)
 }
 
 /// `hook_emit`, with whether the session's transcript shows a turn open
@@ -1928,11 +1956,13 @@ pub fn hook_emit(db: &Db, params: &Value) -> Result<Value> {
 /// None: not asked). Never taken from the request.
 /// `moved`: where a Claude session moved itself, as its hook shows
 /// (`moves::from_hook`, worked out before the DB lock; None: no move).
+/// `places`: where it notes the folder its agent works in (None: not).
 pub(crate) fn hook_emit_turn(
     db: &Db,
     params: &Value,
     turn_open: Option<bool>,
     moved: Option<&crate::moves::HookMove>,
+    places: Option<&crate::places::Places>,
 ) -> Result<Value> {
     hook_emit_in(
         db,
@@ -1941,6 +1971,7 @@ pub(crate) fn hook_emit_turn(
         true,
         turn_open,
         moved,
+        places,
     )
 }
 
@@ -1968,6 +1999,7 @@ pub fn hook_replay(db: &Db, params: &Value) -> Result<Value> {
         false,
         None,
         None,
+        None,
     )
 }
 
@@ -1979,7 +2011,7 @@ pub(crate) fn hook_emit_with(
     params: &Value,
     indexed: &dyn Fn(Agent, &str) -> Indexed,
 ) -> Result<Value> {
-    hook_emit_in(db, params, indexed, true, None, None)
+    hook_emit_in(db, params, indexed, true, None, None, None)
 }
 
 /// `hook_emit_with`, with a move seen before the lock (tests).
@@ -1990,10 +2022,22 @@ pub(crate) fn hook_emit_moved(
     indexed: &dyn Fn(Agent, &str) -> Indexed,
     moved: &crate::moves::HookMove,
 ) -> Result<Value> {
-    hook_emit_in(db, params, indexed, true, None, Some(moved))
+    hook_emit_in(db, params, indexed, true, None, Some(moved), None)
+}
+
+/// `hook_emit_with`, noting places in `places` (tests).
+#[cfg(test)]
+pub(crate) fn hook_emit_placed(
+    db: &Db,
+    params: &Value,
+    indexed: &dyn Fn(Agent, &str) -> Indexed,
+    places: &crate::places::Places,
+) -> Result<Value> {
+    hook_emit_in(db, params, indexed, true, None, None, Some(places))
 }
 
 /// `live`: its client waits for the answer (false: replayed).
+#[allow(clippy::too_many_arguments)]
 fn hook_emit_in(
     db: &Db,
     params: &Value,
@@ -2001,6 +2045,7 @@ fn hook_emit_in(
     live: bool,
     turn_open: Option<bool>,
     moved: Option<&crate::moves::HookMove>,
+    places: Option<&crate::places::Places>,
 ) -> Result<Value> {
     // `instance`: the hook's RLORD_SESSION_ID. A hook Codex's background
     // server ran has none (`by: "thread"`): see `codex_daemon::route`.
@@ -2042,9 +2087,48 @@ fn hook_emit_in(
             // (Read before the DB lock was taken: `turn_open_for`.)
             &|_, _| turn_open == Some(true),
         );
+    // Where its agent works (`places`): the hook's folder, for the
+    // session's own conversation only (`ours`), live (not replayed), not a
+    // sub-agent's (its temporary worktree isn't the session's place), not
+    // an overlord's. A map look-up, no git, no write, no tmux. `check`:
+    // the hook's pane, for the worker to compare once the place changed.
+    let note_place = |ours: bool, check: Option<&crate::places::PaneCheck>| {
+        let Some(places) = places else {
+            return;
+        };
+        let sub = payload.get("agent_id").is_some_and(|a| !a.is_null());
+        if !ours || !live || own_agent.is_none() || sub {
+            return;
+        }
+        if crate::overlord::is_overlord_role(&s.role) {
+            return;
+        }
+        let mut owned = String::new();
+        if let Some(h) = crate::places::hook_seen(agent, event, &payload, &mut owned) {
+            places.saw(&s.id, &h, check);
+        }
+    };
     if let Some(a) = own_agent {
         let (kind, effect) = a.map_hook_event(event, &payload);
         if matches!(kind, "tool" | "notification") && effect.apply(s.status).is_none() && !wakes {
+            // (Not run past the checks below: the cheap ones here, its own
+            // conversation by id, from its tmux server; its own pane, a
+            // tmux call, by the worker, only when the place changed.)
+            let sid = payload.get("session_id").and_then(Value::as_str);
+            let same = sid.is_none_or(|sid| s.agent_session.as_deref() == Some(sid));
+            let ours = by_thread || (same && outside_tmux(params).is_none());
+            let check = match (
+                by_thread,
+                s.tmux_session.as_deref(),
+                params["pane"].as_str(),
+            ) {
+                (false, Some(session), Some(pane)) => Some(crate::places::PaneCheck {
+                    session: session.to_string(),
+                    pane: pane.to_string(),
+                }),
+                _ => None,
+            };
+            note_place(ours, check.as_ref());
             return Ok(json!({"ok": true, "unchanged": true}));
         }
     }
@@ -2127,6 +2211,7 @@ fn hook_emit_in(
             // What binding from the agent's index would have needed.
             clear_bind_keys(db, &s.id)?;
         }
+        note_place(whose != Whose::Other, None);
         // The session's background, for its own conversation only (not a
         // sub-agent's thread; a forked or background copy was refused
         // above): the hook prints it for the agent.
@@ -2636,9 +2721,31 @@ fn conversation(
 /// it ran outside rlord's tmux, or in another pane than the session's.
 /// Hooks from older clients (no `pane` field) are taken as before.
 fn foreign_hook(s: &rlord_core::types::Session, params: &Value) -> Option<&'static str> {
-    let Some(pane) = params.get("pane")?.as_str() else {
+    if let Some(why) = outside_tmux(params) {
+        return Some(why);
+    }
+    let pane = params.get("pane")?.as_str()?;
+    match s.tmux_session.as_deref() {
+        Some(n) if !own_pane(n, pane) => Some("another pane"),
+        _ => None,
+    }
+}
+
+/// Whether `pane` is tmux session `session`'s agent pane; true too when it
+/// has no live pane to compare with (stopped, starting). A tmux call:
+/// never under a lock where it can be helped (`places` asks from its
+/// worker).
+pub(crate) fn own_pane(session: &str, pane: &str) -> bool {
+    tmux::pane_id(session).ok().is_none_or(|own| own == pane)
+}
+
+/// `foreign_hook`'s checks that need no tmux call: the hook ran in no
+/// tmux pane, or in another tmux server than rlord's.
+fn outside_tmux(params: &Value) -> Option<&'static str> {
+    // (No `pane` field at all: an older client, taken as before.)
+    if !params.get("pane")?.is_string() {
         return Some("not in a tmux pane");
-    };
+    }
     let socket = tmux::socket_name();
     if params["tmux"]
         .as_str()
@@ -2646,15 +2753,7 @@ fn foreign_hook(s: &rlord_core::types::Session, params: &Value) -> Option<&'stat
     {
         return Some("another tmux server");
     }
-    let own = s
-        .tmux_session
-        .as_deref()
-        .and_then(|n| tmux::pane_id(n).ok());
-    match own {
-        Some(own) if own != pane => Some("another pane"),
-        // No live pane to compare with (stopped, starting): accept.
-        _ => None,
-    }
+    None
 }
 
 /// SubagentStart/SubagentStop → `subagents` rows. Claude's internal helper

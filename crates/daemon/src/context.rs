@@ -178,6 +178,64 @@ agent session, not by the overlord.\n";
 /// or its `create_session` / `fork_session`), as against `overlord`.
 pub const SESSION_SOURCE: &str = "session";
 
+/// The source of the one note rlord's own code writes (`place_note`):
+/// where a recovery put the session. Replaced, never appended; never
+/// copied to a fork; shown under its own heading.
+pub const PLACE_SOURCE: &str = "rlord";
+
+/// The place note, by plain code: where a recovery put the session
+/// (`to`, on `branch`), the gone folder it left (`from`), whether rlord
+/// did it by itself at a restart, and up to two places it worked in
+/// before (path, branch).
+pub fn place_note(
+    to: &str,
+    branch: Option<&str>,
+    from: &str,
+    auto: bool,
+    earlier: &[(String, String)],
+) -> String {
+    let on = |b: &str| {
+        if b.is_empty() {
+            String::new()
+        } else {
+            format!(" on branch `{}`", one_line(b, 200))
+        }
+    };
+    let mut out = format!(
+        "rlord {} this session in `{}`{}: its folder `{}` was gone.",
+        if auto { "restarted" } else { "put" },
+        one_line(to, 1_024),
+        on(branch.unwrap_or("")),
+        one_line(from, 1_024)
+    );
+    let before: Vec<String> = earlier
+        .iter()
+        .take(2)
+        .map(|(p, b)| format!("`{}`{}", one_line(p, 1_024), on(b)))
+        .collect();
+    if !before.is_empty() {
+        out.push_str(&format!(" Before that it worked in {}.", before.join(", ")));
+    }
+    out.push_str(" Check `git status` before you go on.");
+    out
+}
+
+/// Store session `id`'s place note (`place_note`), replacing the last.
+pub fn set_place_note(db: &Db, id: &str, body: &str, at: i64) -> Result<()> {
+    db.context_replace(id, at, body, PLACE_SOURCE)
+}
+
+/// Whether row `r` is rlord's place note.
+fn is_place(r: &ContextRow) -> bool {
+    r.kind == "note" && r.source == PLACE_SOURCE
+}
+
+/// The heading rlord's place note goes under (not with the overlord's
+/// notes).
+const PLACE_HEAD: &str = "\n## Where you are (from rlord's code, not the overlord)\n";
+/// The most of a place note shown.
+const PLACE_MAX: usize = 1_500;
+
 /// A worker session's note as stored: its name first, by code.
 pub fn from_session(name: &str, note: &str) -> String {
     format!("From session \"{}\": {note}", one_line(name, 80))
@@ -295,11 +353,22 @@ fn compose(
     budget: usize,
 ) -> String {
     let mut out = header;
+    // rlord's place note first, under its own heading (short, clipped),
+    // when it fits.
+    if let Some(p) = rows.iter().rev().find(|r| is_place(r)) {
+        let text = format!(
+            "{PLACE_HEAD}{}\n",
+            agents::transcript::clip(&clean(p.body.trim()), PLACE_MAX)
+        );
+        if out.chars().count() + text.chars().count() <= budget {
+            out.push_str(&text);
+        }
+    }
     let available = budget.saturating_sub(out.chars().count());
     // Each note's line, rendered once.
     let lines: Vec<String> = rows
         .iter()
-        .filter(|r| r.kind == "note")
+        .filter(|r| r.kind == "note" && !is_place(r))
         .map(note_line)
         .collect();
     // What the notes need in all: their lines plus the section's overhead,
@@ -1743,6 +1812,70 @@ mod tests {
         }
         // Resumed into another conversation: the whole of it.
         assert!(reply(Some("resume"), "c2").unwrap().contains("use staging"));
+    }
+
+    /// rlord's place note: one row, replaced (and so handed over again) at
+    /// the next recovery, under its own heading, within the budget.
+    #[test]
+    fn the_place_note_is_one_row_replaced_under_its_own_heading() {
+        let db = Db::open_in_memory().unwrap();
+        session(&db, "a", "alpha", "");
+        let s = db.resolve_ref("a").unwrap();
+        let file = Path::new("/f");
+        let reply = |source: Option<&str>| {
+            let r = hook_reply_from(
+                &db,
+                &s,
+                Agent::Claude,
+                "SessionStart",
+                source,
+                Some("c1"),
+                file,
+            )
+            .unwrap()?;
+            assert!(ack(&db, &r.ack, 1).unwrap());
+            Some(text(&r.output).to_string())
+        };
+        store(&db, "a", &["use staging".into()], &[], 1).unwrap();
+        let note = place_note(
+            "/r/.worktrees/y",
+            Some("feat/y"),
+            "/r/.worktrees/x",
+            true,
+            &[
+                ("/r/.worktrees/z".into(), "z".into()),
+                ("/r".into(), String::new()),
+            ],
+        );
+        assert_eq!(
+            note,
+            "rlord restarted this session in `/r/.worktrees/y` on branch `feat/y`: its folder \
+             `/r/.worktrees/x` was gone. Before that it worked in `/r/.worktrees/z` on branch \
+             `z`, `/r`. Check `git status` before you go on."
+        );
+        set_place_note(&db, "a", &note, 2).unwrap();
+        let t = reply(Some("startup")).unwrap();
+        let at = t.find("## Where you are").expect("its own heading");
+        assert!(t[at..].contains("feat/y"));
+        assert!(
+            t.find("## Notes").unwrap() > at,
+            "before the overlord's notes"
+        );
+        assert!(
+            !t[t.find("## Notes").unwrap()..].contains("feat/y"),
+            "not among them"
+        );
+        assert!(t.chars().count() <= CLAUDE_BUDGET);
+        assert_eq!(reply(Some("resume")), None, "handed over");
+        // The next recovery replaces it: one row, and it goes again.
+        set_place_note(&db, "a", &note.replace("feat/y", "feat/w"), 3).unwrap();
+        let notes = db.context_rows("a").unwrap();
+        assert_eq!(notes.iter().filter(|r| r.source == PLACE_SOURCE).count(), 1);
+        let t = reply(Some("resume")).unwrap();
+        assert!(
+            t.contains("feat/w") && t.contains("## Where you are"),
+            "{t}"
+        );
     }
 
     #[test]

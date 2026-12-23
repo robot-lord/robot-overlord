@@ -509,18 +509,28 @@ works for Claude Code sessions.
 ### When a session's folder is gone
 
 Removing a worktree doesn't lose the session: the session, its
-conversation and the folders it has lived in stay with rlord. The list
-marks its folder `(gone)` (search `folder:gone` lists them), the details
-say `gone · enter to recover`, and `rlord attention` names a running one.
-rlord does nothing about it by itself.
+conversation, the folders it has lived in and the checkouts it has
+worked in stay with rlord. The list marks its folder `(gone)` (search
+`folder:gone` lists them), the details say `gone · enter to recover`,
+and `rlord attention` names a running one. While it runs, rlord does
+nothing about it.
 
-Press `enter` on it (stopped): if its Claude conversation is filed under
-another folder that is there, rlord follows it as always; otherwise a
-dialog opens at once and lists the ways back, the usual one first:
+Restart it (`enter`, `rlord restart`, auto-resume, or the overlord):
+when there is a safe way back, rlord takes it by itself and says where
+it went: its Claude conversation's folder, a checkout of the same repo
+it clearly worked in, the folder its branch is checked out in, or its
+worktree put back on its own branch. It never moves a session into
+another session's folder or onto another branch by itself. The agent is
+told where it is now. Otherwise a dialog opens at once and
+lists the ways back, the usual one first:
 
-- `r` **Recreate**: the worktree back at the same path on its branch (a
-  new branch of the same name, from its last commit or the main branch,
-  when the branch is gone too). Nothing in the agent's own files changes.
+- `w` **Where it worked**: continue in the last checkout of the same
+  repo it worked in.
+- `r` **Recreate**: the worktree back at the same path on its branch, or
+  on the newest branch it worked on (a new branch of the same name, from
+  its last commit or the main branch, when the branch is gone too; `n`
+  **New branch** when both are offered). Nothing in the agent's own
+  files changes.
 - `b` **Its branch**: the branch is checked out somewhere else; continue
   there.
 - `h` **Main checkout**: continue in the repo's main checkout.
@@ -886,6 +896,13 @@ the schema changed").
   the same as a shell command would. To let one run unasked, allow it
   in your own agent settings (in Claude Code, "always allow" on the
   prompt, or an allow rule for `mcp__rlord_session__<tool>`).
+- **One write runs unasked: `note_workspace`.** A session calls it when
+  it starts working in another worktree or switches branch. It only
+  records that place in the session's own history, which rlord uses to
+  bring the session back in the right folder after a restart; it
+  changes no files and no other session. A prompt at every worktree
+  change would mean it is never called. rlord only moves a session to
+  such a place by itself inside the session's own repo.
 - What a session does is recorded as that session's: a message it sends
   says it is from that session, not from you or the overlord; a session
   it starts says who started it in its log, its background and its

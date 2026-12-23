@@ -134,11 +134,13 @@ pub const WORKER_HIDDEN: &[(&str, &str)] = &[
 
 /// Worker tools that run without asking (rlord pre-approves them in the
 /// agent's flags, `session_tools::wiring_args`): the session's own
-/// look-ups, `READ_ONLY_TOOLS` that aren't hidden, and two look-ups that
-/// run agent CLIs to list models but change nothing the user sees. Every
-/// other worker tool goes through the agent's own permission prompt.
+/// look-ups, `READ_ONLY_TOOLS` that aren't hidden, two look-ups that
+/// run agent CLIs to list models but change nothing the user sees, and
+/// the one write in `PREAPPROVED_WRITES`. Every other worker tool goes
+/// through the agent's own permission prompt.
 pub const WORKER_PREAPPROVED: &[&str] = &[
     "session_brief",
+    "note_workspace",
     "related_sessions",
     "session_summary",
     "search_history",
@@ -155,13 +157,21 @@ pub const WORKER_PREAPPROVED: &[&str] = &[
     "list_agents",
 ];
 
+/// The pre-approved worker tools that write: `note_workspace` only. It
+/// records where the calling session works (its own `session_places`
+/// rows, bounded, shown to no one else and touching no other session); a
+/// prompt on every worktree change would mean it is never called. A place
+/// it notes is used by an automatic restart only inside the session's own
+/// repo (`recover`). Not marked read-only to the agent.
+pub const PREAPPROVED_WRITES: &[&str] = &["note_workspace"];
+
 /// Descriptions in `tools()` written in the overlord's voice, replaced for
 /// workers: (tool, parameter or "" for the tool itself, text).
 const WORKER_WORDING: &[(&str, &str, &str)] = &[
     (
         "get_session",
         "",
-        "Everything about one session: details, notes, background (notes for its agent and related sessions), recent events, sub-agents.",
+        "Everything about one session: details, notes, background (notes for its agent and related sessions), recent events, sub-agents, and where it has worked (`places`, newest first).",
     ),
     (
         "get_ui_state",
@@ -246,7 +256,8 @@ fn hidden_from_workers(name: &str) -> bool {
 /// The tools a worker session gets (`sctx.tools`): its own look-ups
 /// (`session_tools::tools`), then `tools()` without `WORKER_HIDDEN`, with
 /// `WORKER_WORDING` applied, `self` offered on every `session` parameter,
-/// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`.
+/// and `annotations.readOnlyHint` true exactly for `WORKER_PREAPPROVED`
+/// less `PREAPPROVED_WRITES`.
 pub fn worker_tools() -> Value {
     // (Built once: every worker's `tools/list` and `rlord context` asks.)
     static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(build_worker_tools);
@@ -276,7 +287,8 @@ fn build_worker_tools() -> Value {
             }
         }
         offer_self(&mut t["inputSchema"]["properties"]);
-        t["annotations"] = json!({"readOnlyHint": worker_preapproved(&name)});
+        let read_only = worker_preapproved(&name) && !PREAPPROVED_WRITES.contains(&name.as_str());
+        t["annotations"] = json!({"readOnlyHint": read_only});
     }
     Value::Array(out)
 }
@@ -377,7 +389,7 @@ pub fn tools() -> Value {
                 "reverse": b("Reverse the sort"),
             }), &[]),
         tool("get_session",
-            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
+            "Everything about one session: details, notes, background (your notes for its agent and related sessions), recent events, sub-agents, the folders it has lived in (`folders`, current first), where it has worked (`places`: checkouts and branches, newest first, `gone` marked), and, when its folder is gone, `folder_recovery` (the ways back for move_session, the default first).",
             json!({"session": s(SESSION_REF)}), &["session"]),
         tool("read_screen",
             "The text currently on a session's terminal (its live pane), last N lines.",
@@ -635,12 +647,13 @@ pub fn tools() -> Value {
                 "action": {"type": "string", "enum": ["restart", "stop", "archive", "unarchive"]},
             }), &["session", "action"]),
         tool("move_session",
-            "Fix where a session lives. A session can outlive its worktree: when its folder is gone (`folder_gone` in list_sessions), get_session lists `folder_recovery` options; pass one as `how` (`recreate` puts the worktree back at the same path and is the usual choice) and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
+            "Fix where a session lives. A session can outlive its worktree, and a restart recovers a gone folder by itself when it safely can; use this when a restart still refuses or the user names another place: get_session lists `folder_recovery` options (the default first); pass one as `how` and `restart: true` to start it after. `how: \"path\"` needs `path`. Without `how`: repoint a Claude session at the folder its conversation is already filed under (rlord follows those moves by itself; use this when a restart's refusal names `rlord move`). Stopped sessions only, except that correction.",
             json!({
                 "session": s(SESSION_REF),
-                "how": {"type": "string", "enum": ["conversation", "recreate", "recreate_new", "checkout", "main", "path"],
-                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), recreate (the worktree back at the same path on its branch), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
+                "how": {"type": "string", "enum": ["conversation", "worked", "recreate", "recreate_new", "checkout", "main", "path"],
+                        "description": "A recovery for a session whose folder is gone, from get_session's folder_recovery: conversation (its Claude conversation is in another folder that is there: follow it), worked (the last place it worked in, a checkout of its repo that is there), recreate (the worktree back at the same path on its branch, or the newest branch it worked on), recreate_new (its branch is gone: a new one of the same name there), checkout (where its branch is checked out), main (the repo's main checkout), path (the folder in `path`). Another folder than the same path: Claude and Codex only (a Claude conversation is copied there; the original stays). Archiving is session_action."},
                 "path": s("Absolute folder: with how=path, where to continue; without how, the folder to point it at (omit to use the folder its conversation is filed under). A path alone for a session whose folder is gone takes its conversation along when it isn't filed there already"),
+                "branch": s("With how=recreate: put the worktree back on this branch instead (it must exist and be checked out nowhere else)"),
                 "restart": {"type": "boolean", "description": "Restart it once moved (default false)"},
             }), &["session"]),
     ])
@@ -1529,6 +1542,9 @@ pub fn call_as(d: &Daemon, by: &Caller, name: &str, args: &Value) -> Result<Valu
             if let Some(how) = arg_str(args, "how") {
                 params["how"] = json!(how);
             }
+            if let Some(b) = arg_str(args, "branch") {
+                params["branch"] = json!(b);
+            }
             let mut v = d.rpc("session.move", params)?;
             // (Restarted only once moved; a failed restart is its own
             // error, with the folder already fixed.)
@@ -1711,6 +1727,11 @@ mod tests {
     fn worker_preapproved_is_read_only() {
         let own = crate::session_tools::names();
         for name in WORKER_PREAPPROVED {
+            if PREAPPROVED_WRITES.contains(name) {
+                // (The one write, with its reason: `PREAPPROVED_WRITES`.)
+                assert!(own.contains(&name.to_string()), "{name}: only its own");
+                continue;
+            }
             assert!(
                 own.contains(&name.to_string())
                     || READ_ONLY_TOOLS.contains(name)
@@ -1813,7 +1834,7 @@ mod tests {
             let name = t["name"].as_str().unwrap();
             assert_eq!(
                 t["annotations"]["readOnlyHint"],
-                json!(worker_preapproved(name)),
+                json!(worker_preapproved(name) && !PREAPPROVED_WRITES.contains(&name)),
                 "{name}"
             );
         }

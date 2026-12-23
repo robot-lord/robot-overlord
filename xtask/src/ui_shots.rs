@@ -15,7 +15,8 @@
 //! bar's band: vhs's terminal never reports a light or dark background, so
 //! it runs rlord's own theme hook on the demo's server. The pinned
 //! session gets a paragraph of description (`DESCRIBE`, shown in the
-//! list's details). Last per theme, the update notice: a newer release
+//! list's details), and two places it worked in (`PLACES`: the details'
+//! "works in" line). Last per theme, the update notice: a newer release
 //! made up in the demo's kv (`UPDATE_ON`), then the check turned on (the
 //! demo has it off: no network) and `rlord reset` (a new daemon reads it
 //! fresh: no check is due, as kv says one just ran), the list's header and
@@ -77,7 +78,7 @@ const VIEWS: [(&str, &str); 14] = [
     ("notice-folder", "Error dialog: folder gone"),
     (
         "update-list",
-        "Update notice in the header; a paragraph description in the details",
+        "Update notice in the header; in the details a paragraph description and where it works now",
     ),
     ("update-session", "Update notice: an agent session's bar"),
     (
@@ -129,6 +130,18 @@ const DESCRIBE: &str = "rlord describe checkout-redesign 'Moving the checkout pa
      new design system components. The cart and payment steps are done and their tests pass. \
      Next: the address form, then the confirmation page; the error states wait on copy from \
      design.' >/dev/null";
+
+/// Two places the pinned session worked in, as rlord records them
+/// (`session_places`): the newest another worktree and branch than its
+/// own folder, so the details show it ("works in", one earlier). Glue
+/// run in the demo's environment.
+const PLACES: &str = r#"set -e
+db="$XDG_DATA_HOME/robot-overlord/state.db"
+id=$(sqlite3 "$db" "select id from sessions where name='checkout-redesign'")
+now=$(($(date +%s) * 1000))
+web=$RLORD_DEMO_DIR/src/acme-web
+sqlite3 "$db" "insert or replace into session_places (session_id, path, branch, repo_path, first_seen, last_seen, seen_count, source) values ('$id', '$web', 'main', '$web', $now - 7200000, $now - 3600000, 1, 'hook'), ('$id', '$web/.worktrees/checkout-tokens', 'checkout-tokens', '$web', $now - 1800000, $now - 60000, 2, 'hook')"
+"#;
 
 /// A newer release than the demo's rlord, as if the daemon's check had
 /// just found it (checked now: no check is due, so no network), written
@@ -214,6 +227,7 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let mut demo = Demo::start("rlu", None)?;
     cmd::run(demo.sh(GONE_SESSION).stdin(std::process::Stdio::null()))?;
     cmd::run(demo.sh(DESCRIBE).stdin(std::process::Stdio::null()))?;
+    cmd::run(demo.sh(PLACES).stdin(std::process::Stdio::null()))?;
     let config = demo.dir.join("config/robot-overlord/config.toml");
     let base_config = std::fs::read_to_string(&config)?;
     // The demo never asks GitHub; the update shot turns the check on.

@@ -1275,6 +1275,9 @@ fn main() -> Result<()> {
                 r["id"].as_str().unwrap_or("?"),
                 r["status"].as_str().unwrap_or("?")
             );
+            if let Some(line) = rlord_tui::recovered_line(&r) {
+                println!("  {line}");
+            }
             Ok(())
         }
         Command::Stop { r#ref } => {
@@ -1539,6 +1542,19 @@ fn main() -> Result<()> {
             }
             println!("  repo       {}  branch {}", g("repo_path"), g("branch"));
             println!("  dir        {}", g("project_path"));
+            // Where it has worked, newest first (at most a few).
+            let places = s["places"].as_array().cloned().unwrap_or_default();
+            for (i, p) in places.iter().take(4).enumerate() {
+                let branch = p["branch"].as_str().filter(|b| !b.is_empty());
+                println!(
+                    "  {:<10} {}{}{}  {}",
+                    if i == 0 { "worked in" } else { "" },
+                    p["path"].as_str().unwrap_or("?"),
+                    branch.map(|b| format!(" on {b}")).unwrap_or_default(),
+                    if p["gone"] == true { " (gone)" } else { "" },
+                    rel_age(p["last_seen"].as_i64())
+                );
+            }
             println!("  created    {}", t("created_at"));
             println!("  user msg   {}", t("last_user_msg_at"));
             println!("  rlord msg  {}", t("last_rlord_msg_at"));
@@ -2682,6 +2698,8 @@ fn run_daemon() -> Result<()> {
         // Load every live session's sub-agent data in the background.
         rlord_daemon::warm::start(&daemon);
         rlord_daemon::summary::start(&daemon);
+        // Where sessions work: their checkouts and branches (places.rs).
+        rlord_daemon::places::start(&daemon);
         // Restart an idle overlord on a fresh conversation (context hygiene).
         rlord_daemon::overlord::start_fresh_keeper(&daemon);
         // Remove rlord's read-only trees of repos that are gone or unused.
@@ -3022,7 +3040,7 @@ fn mcp_stdio(mode: McpMode, socket: Option<std::path::PathBuf>) -> Result<()> {
                 "serverInfo": {"name": if scoped { rlord_daemon::session_tools::SERVER } else { "rlord" },
                                "version": env!("CARGO_PKG_VERSION")},
                 "instructions": if scoped {
-                    "rlord tools for this session. Use them for anything to do with rlord sessions (look up, start, fork, message, stop, tag); don't run the `rlord` CLI for that. Look-ups run unasked. Anything that changes a session or the user's screen shows the user a permission prompt first. `self` names your own session."
+                    rlord_daemon::session_tools::SCOPED_INSTRUCTIONS
                 } else if overlord {
                     "Robot Overlord control surface: inspect agent sessions and drive the rlord UI (navigate, set the list view, propose or create sessions)."
                 } else {

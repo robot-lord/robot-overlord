@@ -501,6 +501,11 @@ fn on_signal(
         };
     }
     let mut changed = apply(&d.db(), &mut f.blocked, &s, signal)?;
+    // A turn's end: a look at its folder's branch (`places`). OpenCode's
+    // folder is fixed; the branch there may have changed.
+    if *signal == Signal::Ended {
+        d.places.saw_folder(&s.id, &s.project_path, true);
+    }
     if *signal == Signal::Created {
         changed |= apply_deferred(d, Some(svc), &[&s])?;
         changed |= apply_first_prompt(d, Some(svc), &[&s])?;
