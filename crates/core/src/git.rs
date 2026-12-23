@@ -35,12 +35,18 @@ pub fn repo_root(path: &str) -> Option<String> {
 /// primary checkout so all session worktrees nest under one `.worktrees/`.
 pub fn main_repo_root(path: &str) -> Option<String> {
     let common = git(&["-C", path, "rev-parse", "--git-common-dir"]).ok()?;
+    main_repo_of_common(&common, path)
+}
+
+/// `main_repo_root` from git's `--git-common-dir` answer `common`, asked
+/// from folder `asked_from` (no git run here).
+pub fn main_repo_of_common(common: &str, asked_from: &str) -> Option<String> {
     // A relative answer is relative to the folder we asked from (`-C`),
     // not the top level: from a subfolder it is e.g. `../.git`.
-    let common = if Path::new(&common).is_absolute() {
+    let common = if Path::new(common).is_absolute() {
         PathBuf::from(common)
     } else {
-        PathBuf::from(path).join(common)
+        PathBuf::from(asked_from).join(common)
     };
     let root = common.parent()?.to_path_buf();
     std::fs::canonicalize(root)

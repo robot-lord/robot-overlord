@@ -107,20 +107,31 @@ pub struct History {
     pub places: Vec<PlaceRow>,
     pub folders: Vec<FolderRow>,
     /// The folders other live (not archived) sessions call home
-    /// (`Db::homes_except`): never a place to move this one into unasked.
+    /// (`Db::homes_except`), resolved once (`History::new`): never a place
+    /// to move this one into unasked.
     pub homes: Vec<String>,
 }
 
 impl History {
+    /// A history with the other sessions' `homes` resolved (symlinks,
+    /// `..`) once here, not at every look.
+    pub fn new(places: Vec<PlaceRow>, folders: Vec<FolderRow>, homes: Vec<String>) -> Self {
+        let mut homes: Vec<String> = homes.iter().map(|h| resolved(h)).collect();
+        homes.sort();
+        homes.dedup();
+        History {
+            places,
+            folders,
+            homes,
+        }
+    }
+
     /// Whether folder `p` is another session's home, or holds one (its
-    /// worktree).
+    /// worktree). `homes` are resolved already.
     fn occupied(&self, p: &str) -> bool {
         let p = resolved(p);
         let under = format!("{}/", p.trim_end_matches('/'));
-        self.homes.iter().any(|h| {
-            let h = resolved(h);
-            h == p || h.starts_with(&under)
-        })
+        self.homes.iter().any(|h| *h == p || h.starts_with(&under))
     }
 }
 
@@ -500,8 +511,18 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
     // new branch at the same path, else another folder. No folder is
     // offered twice.)
     let to = |o: &Option<Opt>| o.as_ref().and_then(|o| o.to.clone());
-    let checkout = checkout.filter(|c| c.to != to(&worked));
-    let main = main.filter(|m| m.to != to(&checkout) && m.to != to(&worked));
+    let same = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(a), Some(b)) => resolved(a) == resolved(b),
+        _ => false,
+    };
+    let worked = worked.filter(|w| !same(&w.to, &to(&conversation)));
+    let checkout =
+        checkout.filter(|c| !same(&c.to, &to(&worked)) && !same(&c.to, &to(&conversation)));
+    let main = main.filter(|m| {
+        !same(&m.to, &to(&checkout))
+            && !same(&m.to, &to(&worked))
+            && !same(&m.to, &to(&conversation))
+    });
     let mut options: Vec<Opt> = [conversation, worked, checkout, recreate, recreate_new]
         .into_iter()
         .flatten()
@@ -681,25 +702,21 @@ pub fn plan(
     projects: &Path,
     h: &History,
 ) -> Result<Plan> {
-    let by = moves::by_of(params)?;
-    plan_as(s, stored, open, params, projects, h, by)
+    plan_in(
+        s,
+        stored,
+        open,
+        params,
+        projects,
+        h,
+        moves::by_of(params)?,
+        None,
+    )
 }
 
-/// `plan`, recorded as moved by `by` (`restart`: an automatic recovery).
-pub(crate) fn plan_as(
-    s: &Session,
-    stored: Option<&str>,
-    open: Option<&FolderRow>,
-    params: &Value,
-    projects: &Path,
-    h: &History,
-    by: &str,
-) -> Result<Plan> {
-    plan_in(s, stored, open, params, projects, h, by, None)
-}
-
-/// `plan_as`; `known`: the ways back already worked out for this session
-/// just now (an automatic restart's), not asked of git again.
+/// `plan`, recorded as moved by `by` (`restart`: an automatic recovery);
+/// `known`: the ways back already worked out for this session just now
+/// (an automatic restart's), not asked of git again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_in(
     s: &Session,
@@ -1616,6 +1633,29 @@ mod tests {
         // Moved home by hand: the note no longer holds, and goes.
         moves::apply(&db, "s", &y, &place_of(&r.repo), "user").unwrap();
         assert!(db.context_rows("s").unwrap().is_empty());
+    }
+
+    /// Its conversation is in the place it last worked in: offered once,
+    /// as following its conversation.
+    #[test]
+    fn a_place_that_is_its_conversations_folder_is_offered_once() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "claude", &r);
+        let y = format!("{}/.worktrees/y", r.repo);
+        git_in(&r.repo, &["worktree", "add", "-q", "-b", "feat/y", &y]);
+        transcript(&r.projects, &y, "c-1");
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        let mut p = place(&y, "feat/y", Some(&r.repo), 20, "tool");
+        p.count = 2;
+        let h = History::new(vec![p], Vec::new(), Vec::new());
+        let t = target(&s, None, &r.projects, None).unwrap();
+        assert_eq!(t.conversation_at.as_deref(), Some(y.as_str()));
+        let got = recovery(&s, t, &h);
+        assert_eq!(
+            hows(&got),
+            ["conversation", "recreate", "main", "path", "archive"]
+        );
     }
 
     /// Its own branch is gone: the worktree is put back on the newest

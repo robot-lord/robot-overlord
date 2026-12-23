@@ -131,9 +131,10 @@ pub fn session_list(db: &Db, params: &Value) -> Result<Value> {
     let rows = db.sessions(&q)?;
     let mut v = serde_json::to_value(&rows)?;
     // Where each works now, when that isn't its own folder (`places`; one
-    // grouped query).
+    // grouped query over these rows').
     if !rows.is_empty() {
-        let latest = db.latest_places()?;
+        let ids: Vec<&str> = rows.iter().map(|s| s.id.as_str()).collect();
+        let latest = db.latest_places(&ids)?;
         if let Value::Array(a) = &mut v {
             for (row, s) in a.iter_mut().zip(&rows) {
                 if let Some(p) = latest

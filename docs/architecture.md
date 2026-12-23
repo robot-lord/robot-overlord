@@ -147,7 +147,7 @@ session_places (                    -- where a session has worked (places.rs)
   repo_path, head,                  -- main repo root; last commit seen
   first_seen, last_seen INTEGER,    -- ms
   seen_count INTEGER,               -- times entered
-  source     TEXT,                  -- hook | stop | tool | who moved it
+  source     TEXT,                  -- hook | stop | look | tool | who moved it
   why        TEXT,                  -- note_workspace's reason, 200 chars
   PRIMARY KEY (session_id, path, branch)
 );                                  -- at most 12 a session, 4 once archived
@@ -370,7 +370,7 @@ its agent ran in, whatever folder its conversation is filed under.
 | | Places seen automatically | Not seen |
 |---|---|---|
 | Claude Code | every hook's `cwd` of its own conversation (its shell's folder, which persists across Bash calls; checked live on 2.1.353 for a worktree inside the project folder); the branch at each turn's end and stop | a `git -C` or `cd x && …` that leaves the shell where it was; a sibling worktree outside the project folder (Claude resets its shell there): `note_workspace` |
-| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live), kept as its place until its `cwd` changes or a tool call with no `workdir` comes in a turn that had none (a Stop or prompt hook never undoes it, so it doesn't flip every turn); the branch at turn end and stop | anything else |
+| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live), kept as its place until its `cwd` changes (no hook without one, a Stop, a prompt or an `apply_patch`, undoes it, so it never flips between the two); the branch at turn end and stop | anything else |
 | OpenCode | its fixed `directory`; the branch at turn end (`Ended`) and stop | any other folder (no folder signal) |
 
 - **A move (Claude)**: a hook of the session's own conversation whose
@@ -430,8 +430,16 @@ its agent ran in, whatever folder its conversation is filed under.
   (a `cd src/` is the same place); a branch switch in the same folder is
   another. Folders outside git are never recorded automatically, nor
   rlord's `.rlord-latest` trees. One row per (session, path, branch),
-  upserted: a revisit updates it, `seen_count` counts entries (not
-  hooks). At most 12 a session (the oldest by `last_seen` goes, in the
+  upserted: a revisit updates it. `seen_count` counts entries, and only
+  for a place not among the last 3 written (going back and forth
+  between two folders, or turn-end touches, count once). `source` is
+  `hook` for a change the hooks saw, `stop` / `look` for a turn's end, a
+  stop or the first hook after a daemon start, `tool` once the session's
+  own `note_workspace` noted it (never downgraded), or who moved it. A
+  look of a place already recorded never outranks a newer place a tool
+  or a move wrote (`Db::note_place`): only its commit is updated, so the
+  folder the hooks keep naming doesn't take back the place the session
+  said it works in; a change the hooks see does. At most 12 a session (the oldest by `last_seen` goes, in the
   same transaction), 4 once archived (`methods::session_archive`); rows
   go with the session (`ON DELETE CASCADE`); nothing else to sweep. The
   hook path does no git and no DB work: in `methods::hook_emit_in`, for
@@ -443,14 +451,16 @@ its agent ran in, whatever folder its conversation is filed under.
   rlord's tmux server, and its own pane (a tmux call) only when the place
   changed. One worker thread resolves, latest wins per session, at most
   once per session every 5 s: a folder seen before costs no git
-  (cache of 256), its branch and commit are re-read only when its
-  `logs/HEAD` moved, each git read bounded at 2 s, never under the DB
-  lock; an unchanged place isn't written again for 10 minutes. A stop
+  (cache of 256; "not a repo" is kept a minute only, as the folder may
+  become one), its branch and commit are re-read only when its
+  `logs/HEAD` moved, each git read bounded at 2 s (`recheck::git_read`),
+  never under the DB lock; a look of an unchanged place isn't written
+  again for 10 minutes (a change the hooks saw always is). A stop
   (any way: `recheck::note_head`) makes one last look and forgets the
   session; a repoint (`moves::apply_as`) notes the new home. The list's
   rows carry `place {path, branch, more}` only when the newest place
   isn't the row's own folder and branch (any branch when the row names
-  none: a session in its repo's own checkout; one grouped query); the TUI
+  none: a session in its repo's own checkout; one grouped query over the listed rows); the TUI
   shows it as "works in" under the folder. `session.get` carries
   `places` (newest first, `gone` by a stat each, after the DB lock),
   `session_brief` the newest four, `rlord show` and the error report a
@@ -486,16 +496,20 @@ its agent ran in, whatever folder its conversation is filed under.
   worked in wins over putting the old path back: the user's choice);
   never archive. With no history the options are as they were. A place
   that is another live (not archived) session's home, or holds one, is
-  never offered as `worked` (`History::homes`, `Db::homes_except`). A `session.move {path}` without `how` is that
+  never offered as `worked` (`History::homes`, `Db::homes_except`,
+  resolved once); nor is a place that is its conversation's folder (it
+  is `conversation` already). A `session.move {path}` without `how` is that
   recovery only when the session has something to recover and its
   conversation isn't filed under the path already
   (`recover::path_is_recovery`); else the plain repoint (the CLI and the
   overlord agree). **A restart recovers by itself** (always, no
   setting; `Daemon::auto_recover`, under the session's lock, after the
   restart look; with nothing gone, no DB read): when the folder is gone
-  it takes the first option it may take unasked (`Opt::auto`,
-  `Recovery::auto`): `conversation`; `worked` only on a clear sign (seen
-  there at least twice, noted by the session itself, or on its own
+  it takes the first option it may take unasked (an archived session,
+  an overlord or an unknown agent is refused first, with nothing moved;
+  `Opt::auto`, `Recovery::auto`): `conversation`; `worked` only on a
+  clear sign (entered there at least twice, noted by the session itself,
+  or on its own
   branch); `checkout` only into a folder no other live session calls
   home; `recreate` only on the session's own branch. Never a `recreate`
   on a history branch, `recreate_new` (a new branch), `main` or `path`:

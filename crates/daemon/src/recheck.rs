@@ -179,20 +179,28 @@ pub(crate) fn folder_gone_key(id: &str) -> String {
 /// branch and commit checked out there (each None when git can't say).
 pub(crate) type FolderLook = Option<(Option<String>, Option<String>)>;
 
+/// One git read in folder `dir`, bounded (`GIT_LOOK`): a slow disk or a
+/// huge repo gives up, never holds the caller. None: it failed or took
+/// too long. (`places` reads with it too.)
+pub(crate) fn git_read(dir: &str, args: &[&str]) -> Option<String> {
+    use rlord_core::latest::{run, GitEnv};
+    run(
+        &GitEnv::default(),
+        std::path::Path::new(dir),
+        args,
+        GIT_LOOK,
+    )
+    .ok()
+    .filter(|o| o.ok)
+    .map(|o| o.text().to_string())
+}
+
 /// `FolderLook` from the disk and git.
 fn look_folder(p: &str) -> FolderLook {
-    use rlord_core::latest::{run, GitEnv};
     if !std::path::Path::new(p).is_dir() {
         return None;
     }
-    // (Each git read bounded: a slow disk or a huge repo gives up, never
-    // holds the checker.)
-    let git = |args: &[&str]| {
-        run(&GitEnv::default(), std::path::Path::new(p), args, GIT_LOOK)
-            .ok()
-            .filter(|o| o.ok && !o.text().is_empty())
-            .map(|o| o.text().to_string())
-    };
+    let git = |args: &[&str]| git_read(p, args).filter(|t| !t.is_empty());
     Some((
         git(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
         git(&["rev-parse", "--verify", "HEAD"]),

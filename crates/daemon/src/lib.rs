@@ -570,11 +570,7 @@ impl Daemon {
         let places = db.places_of(&s.id)?;
         let homes = db.homes_except(&s.id)?;
         let open = folders.first().cloned();
-        let h = recover::History {
-            places,
-            folders,
-            homes,
-        };
+        let h = recover::History::new(places, folders, homes);
         Ok((s, stored, open, h))
     }
 
@@ -612,6 +608,14 @@ impl Daemon {
             return None;
         }
         let (s, stored, open, h) = self.recovery_read(r).ok()?;
+        // What the restart would refuse anyway, before anything is moved:
+        // an archived session, an overlord, an agent rlord doesn't run.
+        if s.archived_at.is_some()
+            || overlord::is_overlord_role(&s.role)
+            || rlord_core::agents::Agent::named(&s.agent).is_err()
+        {
+            return None;
+        }
         let projects = rlord_core::agents::claude::projects_dir();
         let t = recover::target(&s, stored.as_deref(), &projects, open.as_ref())?;
         let rec = recover::recovery(&s, t, &h);
@@ -3636,7 +3640,8 @@ mod tests {
                 source: "hook",
                 ..Default::default()
             };
-            // (Seen there twice: a clear sign it worked there.)
+            // Seen there by a hook, then noted by the session itself: a
+            // clear sign it worked there.
             db.note_place("01c", &seen, 10).unwrap();
             db.note_place(
                 "01c",
@@ -3650,7 +3655,11 @@ mod tests {
                 11,
             )
             .unwrap();
-            db.note_place("01c", &seen, 12).unwrap();
+            let tool = rlord_core::db::PlaceSeen {
+                source: "tool",
+                ..seen.clone()
+            };
+            db.note_place("01c", &tool, 12).unwrap();
             // Its conversation, filed under its old folder.
             let projects = rlord_core::agents::claude::projects_dir();
             let dir = projects.join(rlord_core::agents::claude::project_slug(&x));
@@ -3664,6 +3673,11 @@ mod tests {
             assert_eq!(auto("01p"), None, "nothing safe");
             // No look (an overlord, an unknown session): nothing.
             assert_eq!(d.auto_recover("01c", None), None);
+            // Archived: refused before anything moves.
+            d.db().set_archived("01c", Some(5)).unwrap();
+            assert_eq!(auto("01c"), None);
+            assert_eq!(d.db().resolve_ref("01c").unwrap().project_path, x);
+            d.db().set_archived("01c", None).unwrap();
             let v = auto("01c").expect("recovered");
             assert_eq!(
                 (v["how"].as_str(), v["to"].as_str()),
@@ -3841,7 +3855,8 @@ mod tests {
         emit("01work", "PostToolUse", tool.clone());
         let got: Vec<places::Seen> = rx.try_iter().collect();
         assert_eq!(got.len(), 1, "the same folder again queues nothing");
-        assert_eq!((got[0].cwd.as_str(), got[0].source), ("/r/a", "hook"));
+        // (The first since the daemon started: a look.)
+        assert_eq!((got[0].cwd.as_str(), got[0].source), ("/r/a", "look"));
         // Another conversation in the pane, a sub-agent, an overlord.
         emit(
             "01work",

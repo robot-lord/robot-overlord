@@ -43,8 +43,9 @@ const INTERVAL: Duration = Duration::from_secs(5);
 const CACHE: usize = 256;
 /// An unchanged place is written again (its `last_seen`) after this long.
 const TOUCH: Duration = Duration::from_secs(600);
-/// The longest one git read may take.
-const GIT_LOOK: Duration = Duration::from_secs(2);
+/// How long a folder found outside any repo is taken as such before git
+/// is asked again (it may become one).
+const NOT_A_REPO_FOR: Duration = Duration::from_secs(60);
 
 /// One look to make: session `id` is in folder `cwd`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +72,6 @@ pub(crate) struct HookSeen<'a> {
     pub cwd: &'a str,
     /// Codex: a shell call's own folder, absolute.
     pub workdir: Option<&'a str>,
-    /// A tool call's hook.
-    pub tool: bool,
     /// A turn's end (the branch may have changed under the same folder).
     pub turn_end: bool,
 }
@@ -84,11 +83,9 @@ struct Last {
     place: String,
     /// The agent's own folder, as its hooks last said.
     cwd: String,
-    /// Codex: the shell calls' folder, kept until the agent shows it works
-    /// in its own folder again (see `saw`).
+    /// Codex: the shell calls' folder, kept until the agent's own folder
+    /// changes (see `saw`).
     workdir: Option<String>,
-    /// A `workdir` was seen since the last turn's end.
-    workdir_turn: bool,
 }
 
 impl Places {
@@ -112,12 +109,14 @@ impl Places {
     /// A hook of session `id`'s own conversation (`h`). Its place is the
     /// shell calls' `workdir` while there is one, else its own folder;
     /// queued only when that changed, or at a turn's end. A `workdir` is
-    /// kept until the agent's own folder changes, or a tool call with none
-    /// comes in a turn that had none (it works in its own folder again):
-    /// a Stop or a prompt hook, which never carry one, don't undo it, so
-    /// Codex doesn't flip between the two every turn. `verify`: asked only
-    /// before queueing a changed place (it may call tmux); false drops the
-    /// hook. Never blocks.
+    /// kept until the agent's own folder changes: no hook without one (a
+    /// Stop, a prompt, an `apply_patch`) undoes it, so Codex doesn't flip
+    /// between the two. Queued as `hook` when the place changed from one
+    /// seen before; else `stop` (a turn's end) or `look` (the first hook
+    /// since the daemon started): such a look of a place already recorded
+    /// never outranks a newer place a tool or a move wrote
+    /// (`Db::note_place`). `verify`: asked only before queueing a changed
+    /// place (it may call tmux); false drops the hook. Never blocks.
     pub(crate) fn saw(&self, id: &str, h: &HookSeen, verify: &dyn Fn() -> bool) {
         if !h.cwd.starts_with('/') {
             return;
@@ -128,23 +127,15 @@ impl Places {
             place: String::new(),
             cwd: h.cwd.to_string(),
             workdir: None,
-            workdir_turn: false,
         });
         match h.workdir.filter(|w| w.starts_with('/')) {
-            Some(w) => {
-                next.workdir = Some(w.to_string());
-                next.workdir_turn = true;
-            }
+            Some(w) => next.workdir = Some(w.to_string()),
             None if next.cwd != h.cwd => next.workdir = None,
-            None if h.tool && !next.workdir_turn => next.workdir = None,
             None => {}
         }
         next.cwd = h.cwd.to_string();
         let place = next.workdir.clone().unwrap_or_else(|| next.cwd.clone());
         let changed = prev.as_ref().is_none_or(|p| p.place != place);
-        if h.turn_end {
-            next.workdir_turn = false;
-        }
         if !changed && !h.turn_end {
             last.insert(id.to_string(), next);
             return;
@@ -155,7 +146,11 @@ impl Places {
         let sent = self.send(Seen {
             id: id.to_string(),
             cwd: place.clone(),
-            source: if h.turn_end { "stop" } else { "hook" },
+            source: match (changed && prev.is_some(), h.turn_end) {
+                (true, _) => "hook",
+                (false, true) => "stop",
+                (false, false) => "look",
+            },
             stop: false,
         });
         // (A changed place not sent: the map stays as it was, so the next
@@ -172,7 +167,6 @@ impl Places {
         let h = HookSeen {
             cwd,
             workdir: None,
-            tool: false,
             turn_end,
         };
         self.saw(id, &h, &|| true);
@@ -213,21 +207,8 @@ pub fn start(d: &Arc<Daemon>) {
     std::thread::spawn(move || run(me, rx));
 }
 
-/// One bounded git read in `dir` (None: it failed or took too long).
-pub(crate) fn git(dir: &str, args: &[&str]) -> Option<String> {
-    rlord_core::latest::run(
-        &rlord_core::latest::GitEnv::default(),
-        Path::new(dir),
-        args,
-        GIT_LOOK,
-    )
-    .ok()
-    .filter(|o| o.ok)
-    .map(|o| o.text().to_string())
-}
-
 fn run(me: std::sync::Weak<Daemon>, rx: Receiver<Seen>) {
-    let mut w = Worker::new(&git, &crate::recheck::git_stamp);
+    let mut w = Worker::new(&crate::recheck::git_read, &crate::recheck::git_stamp);
     let mut pending: HashMap<String, Seen> = HashMap::new();
     loop {
         let wait = w.next_due(&pending).unwrap_or(Duration::from_secs(60));
@@ -292,6 +273,8 @@ struct Checkout {
     /// Its `logs/HEAD` when read: unchanged, nothing is read again.
     stamp: Option<SystemTime>,
     used: Instant,
+    /// When git was first asked about it.
+    read: Instant,
 }
 
 pub(crate) type Git<'a> = dyn Fn(&str, &[&str]) -> Option<String> + 'a;
@@ -305,6 +288,8 @@ pub(crate) struct Worker<'a> {
     cache: HashMap<String, Checkout>,
     last_run: HashMap<String, Instant>,
     noted: HashMap<String, (Resolved, Instant)>,
+    /// How long a "not a repo" answer is kept (`NOT_A_REPO_FOR`).
+    not_a_repo_for: Duration,
 }
 
 impl<'a> Worker<'a> {
@@ -315,6 +300,7 @@ impl<'a> Worker<'a> {
             cache: HashMap::new(),
             last_run: HashMap::new(),
             noted: HashMap::new(),
+            not_a_repo_for: NOT_A_REPO_FOR,
         }
     }
 
@@ -350,14 +336,18 @@ impl<'a> Worker<'a> {
     }
 
     /// What to write for look `s`: its place, or None (not a repo, gone,
-    /// or the same as last written, recently).
+    /// or a look, not a change, of the same place as last written,
+    /// recently). A change the hooks saw (`hook`) is always written: a
+    /// tool or a move may have written another place since (outside this
+    /// worker), and the change takes it back.
     pub(crate) fn take(&mut self, s: &Seen) -> Option<Resolved> {
         let r = self.resolve(&s.cwd);
-        let fresh = r.as_ref().is_some_and(|r| {
-            self.noted
-                .get(&s.id)
-                .is_some_and(|(n, at)| n == r && at.elapsed() < TOUCH)
-        });
+        let fresh = s.source != "hook"
+            && r.as_ref().is_some_and(|r| {
+                self.noted
+                    .get(&s.id)
+                    .is_some_and(|(n, at)| n == r && at.elapsed() < TOUCH)
+            });
         if s.stop {
             self.noted.remove(&s.id);
         } else if let Some(r) = &r {
@@ -373,6 +363,15 @@ impl<'a> Worker<'a> {
         if rlord_tree(cwd) || !Path::new(cwd).is_dir() {
             self.cache.remove(cwd);
             return None;
+        }
+        // ("Not a repo" is kept a minute only: it may become one.)
+        let ttl = self.not_a_repo_for;
+        if self
+            .cache
+            .get(cwd)
+            .is_some_and(|c| c.place.is_none() && c.read.elapsed() >= ttl)
+        {
+            self.cache.remove(cwd);
         }
         if let Some(c) = self.cache.get_mut(cwd) {
             c.used = Instant::now();
@@ -405,6 +404,7 @@ impl<'a> Worker<'a> {
                 place: place.clone(),
                 stamp,
                 used: Instant::now(),
+                read: Instant::now(),
             },
         );
         place
@@ -457,16 +457,7 @@ pub(crate) fn look(git: &Git<'_>, cwd: &str) -> Option<Resolved> {
     if rlord_tree(&path) {
         return None;
     }
-    // (`--git-common-dir` may answer relative to the folder asked from.)
-    let common = if Path::new(&common).is_absolute() {
-        std::path::PathBuf::from(common)
-    } else {
-        Path::new(cwd).join(common)
-    };
-    let repo = common
-        .parent()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| p.to_string_lossy().into_owned());
+    let repo = rlord_core::git::main_repo_of_common(&common, cwd);
     Some(Resolved {
         path,
         branch,
@@ -531,7 +522,6 @@ pub(crate) fn hook_seen<'a>(
     Some(HookSeen {
         cwd,
         workdir,
-        tool: payload.get("tool_name").is_some_and(|t| !t.is_null()),
         turn_end: matches!(event, "Stop" | "StopFailure"),
     })
 }
@@ -635,7 +625,7 @@ pub(crate) fn note_workspace(
     if crate::overlord::overlords_at(&me.role, &me.project_path) {
         anyhow::bail!("note_workspace: not for the overlord");
     }
-    let n = check_workspace(&git, args)?;
+    let n = check_workspace(&crate::recheck::git_read, args)?;
     let now = rlord_core::types::now_ms();
     let db = d.db();
     let p = &n.place;
@@ -829,6 +819,24 @@ mod tests {
         assert_eq!(w.resolve("/nonexistent/rlord/x"), None);
     }
 
+    /// "Not a repo" isn't kept for ever: a folder that becomes one is seen.
+    #[test]
+    fn a_folder_that_becomes_a_repo_is_seen() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = crate::moves::resolved(&t.path().to_string_lossy());
+        let stamp = crate::recheck::git_stamp;
+        let mut w = Worker::new(&real_git, &stamp);
+        assert_eq!(w.resolve(&dir), None);
+        sh(Path::new(&dir), &["init", "-q", "-b", "main"]);
+        sh(
+            Path::new(&dir),
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        );
+        assert_eq!(w.resolve(&dir), None, "within the minute: as it was");
+        w.not_a_repo_for = Duration::ZERO;
+        assert_eq!(w.resolve(&dir).unwrap().branch, "main");
+    }
+
     #[test]
     fn an_unchanged_checkout_runs_no_git_and_a_branch_switch_is_seen() {
         let (_t, r, _wt) = repo();
@@ -860,17 +868,24 @@ mod tests {
         let git = real_git;
         let stamp = crate::recheck::git_stamp;
         let mut w = Worker::new(&git, &stamp);
+        let look = |id: &str, cwd: &str| Seen {
+            source: "stop",
+            ..seen(id, cwd)
+        };
         assert!(w.take(&seen("s", &r)).is_some());
         assert!(
-            w.take(&seen("s", &format!("{r}/src"))).is_none(),
-            "same place"
+            w.take(&look("s", &format!("{r}/src"))).is_none(),
+            "a look of the same place"
         );
+        // A change the hooks saw is written even so (a tool may have
+        // written another place meanwhile).
+        assert!(w.take(&seen("s", &r)).is_some());
         assert!(w.take(&seen("s", &wt)).is_some());
         assert!(w.take(&seen("s", &r)).is_some(), "A, B, A: A again");
         // A stop is written once more and forgotten.
         let stop = Seen {
             stop: true,
-            ..seen("s", &r)
+            ..look("s", &r)
         };
         assert!(w.take(&stop).is_none(), "unchanged since just now");
         assert!(w.take(&seen("s", &r)).is_some(), "forgotten at the stop");
@@ -939,7 +954,7 @@ mod tests {
         let mut o = String::new();
         let p = json!({"cwd": "/r/a", "workdir": "sub", "tool_name": "shell"});
         let h = hook_seen("claude", "PostToolUse", &p, &mut o).unwrap();
-        assert_eq!((h.cwd, h.workdir, h.tool), ("/r/a", None, true));
+        assert_eq!((h.cwd, h.workdir), ("/r/a", None));
         let h = hook_seen("codex", "PostToolUse", &p, &mut o).unwrap();
         assert_eq!(h.workdir, Some("/r/a/sub"));
         let mut o = String::new();
@@ -950,7 +965,7 @@ mod tests {
         );
         let p = json!({"cwd": "/r"});
         let h = hook_seen("codex", "Stop", &p, &mut o).unwrap();
-        assert!(h.turn_end && !h.tool && h.workdir.is_none());
+        assert!(h.turn_end && h.workdir.is_none());
         assert_eq!(
             hook_seen("claude", "Stop", &json!({"cwd": "rel"}), &mut o),
             None
@@ -958,50 +973,48 @@ mod tests {
     }
 
     /// Codex: the shell calls' `workdir` and the thread's `cwd` (in every
-    /// other hook) don't take turns being its place. Its own folder comes
-    /// back only when its `cwd` changes or a tool call with no `workdir`
-    /// comes in a turn that had none.
+    /// other hook) don't take turns being its place, in either order
+    /// within a turn. Its own folder comes back only when its `cwd`
+    /// changes.
     #[test]
     fn codex_does_not_flip_between_workdir_and_cwd() {
         let (p, rx) = Places::with_queue(64);
-        let hook =
-            |cwd: &'static str, workdir: Option<&'static str>, tool: bool, end: bool| HookSeen {
-                cwd,
-                workdir,
-                tool,
-                turn_end: end,
-            };
+        let hook = |cwd: &'static str, workdir: Option<&'static str>, end: bool| HookSeen {
+            cwd,
+            workdir,
+            turn_end: end,
+        };
         let saw = |h: HookSeen| p.saw("s", &h, &|| true);
         let places = |rx: &Receiver<Seen>| -> Vec<(String, &'static str)> {
             rx.try_iter().map(|s| (s.cwd, s.source)).collect()
         };
-        for _turn in 0..3 {
-            saw(hook("/r", None, false, false)); // prompt
-            saw(hook("/r", Some("/r/wt"), true, false)); // shell in the worktree
-            saw(hook("/r", None, true, false)); // apply_patch, same turn
-            saw(hook("/r", None, false, true)); // Stop
+        saw(hook("/r", None, false)); // the first prompt
+        for turn in 0..4 {
+            saw(hook("/r", None, false)); // prompt
+            if turn % 2 == 0 {
+                saw(hook("/r", None, false)); // apply_patch, then
+                saw(hook("/r", Some("/r/wt"), false)); // shell in the worktree
+            } else {
+                saw(hook("/r", Some("/r/wt"), false)); // shell, then
+                saw(hook("/r", None, false)); // apply_patch
+            }
+            saw(hook("/r", None, true)); // Stop
         }
         assert_eq!(
             places(&rx),
             [
-                ("/r".to_string(), "hook"),
+                ("/r".to_string(), "look"),
                 ("/r/wt".to_string(), "hook"),
+                ("/r/wt".to_string(), "stop"),
                 ("/r/wt".to_string(), "stop"),
                 ("/r/wt".to_string(), "stop"),
                 ("/r/wt".to_string(), "stop"),
             ],
             "one change, then a look per turn's end at the same place"
         );
-        // A turn that works in its own folder only: back to it.
-        saw(hook("/r", None, true, false));
-        assert_eq!(places(&rx), [("/r".to_string(), "hook")]);
         // Its own folder changed: that, whatever the workdir was.
-        saw(hook("/r", Some("/r/wt"), true, false));
-        saw(hook("/q", None, false, false));
-        assert_eq!(
-            places(&rx),
-            [("/r/wt".to_string(), "hook"), ("/q".to_string(), "hook")]
-        );
+        saw(hook("/q", None, false));
+        assert_eq!(places(&rx), [("/q".to_string(), "hook")]);
     }
 
     /// The fast hook path's pane check runs only when the place changes;
@@ -1013,7 +1026,6 @@ mod tests {
         let h = HookSeen {
             cwd: "/a",
             workdir: None,
-            tool: true,
             turn_end: false,
         };
         let no = || {
