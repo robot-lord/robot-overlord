@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -52,10 +52,23 @@ const NOT_A_REPO_FOR: Duration = Duration::from_secs(60);
 pub(crate) struct Seen {
     pub id: String,
     pub cwd: String,
-    /// `hook` or `stop`.
+    /// `hook`, `stop` or `look`.
     pub source: &'static str,
     /// The session stopped: forget it once noted.
     pub stop: bool,
+    /// Checked by the worker before anything is noted: the hook ran in
+    /// the session's own pane (a tmux call, never under a lock, and only
+    /// for a changed place).
+    pub check: Option<PaneCheck>,
+}
+
+/// A hook's pane, to compare with its session's (`methods::own_pane`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneCheck {
+    /// The session's tmux session.
+    pub session: String,
+    /// The pane the hook ran in.
+    pub pane: String,
 }
 
 /// The hooks' side: what each session's hooks last said, and the queue.
@@ -100,10 +113,8 @@ impl Places {
 
     fn send(&self, s: Seen) -> bool {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        match tx.as_ref().map(|t| t.try_send(s)) {
-            Some(Ok(())) => true,
-            Some(Err(TrySendError::Full(_) | TrySendError::Disconnected(_))) | None => false,
-        }
+        // (Full or gone: dropped.)
+        tx.as_ref().is_some_and(|t| t.try_send(s).is_ok())
     }
 
     /// A hook of session `id`'s own conversation (`h`). Its place is the
@@ -115,9 +126,12 @@ impl Places {
     /// seen before; else `stop` (a turn's end) or `look` (the first hook
     /// since the daemon started): such a look of a place already recorded
     /// never outranks a newer place a tool or a move wrote
-    /// (`Db::note_place`). `verify`: asked only before queueing a changed
-    /// place (it may call tmux); false drops the hook. Never blocks.
-    pub(crate) fn saw(&self, id: &str, h: &HookSeen, verify: &dyn Fn() -> bool) {
+    /// (`Db::note_place`). A `workdir` outside any checkout (no `.git` at
+    /// or above it: a few stats, only for a new one) is ignored: the place
+    /// stays as it was. `check`: the hook's pane, sent along only with a
+    /// changed place for the worker to compare (a tmux call, outside every
+    /// lock; a repeat costs none). Never blocks.
+    pub(crate) fn saw(&self, id: &str, h: &HookSeen, check: Option<&PaneCheck>) {
         if !h.cwd.starts_with('/') {
             return;
         }
@@ -128,7 +142,11 @@ impl Places {
             cwd: h.cwd.to_string(),
             workdir: None,
         });
-        match h.workdir.filter(|w| w.starts_with('/')) {
+        let workdir = h
+            .workdir
+            .filter(|w| w.starts_with('/'))
+            .filter(|w| next.workdir.as_deref() == Some(*w) || in_checkout(w));
+        match workdir {
             Some(w) => next.workdir = Some(w.to_string()),
             None if next.cwd != h.cwd => next.workdir = None,
             None => {}
@@ -140,9 +158,6 @@ impl Places {
             last.insert(id.to_string(), next);
             return;
         }
-        if changed && !verify() {
-            return;
-        }
         let sent = self.send(Seen {
             id: id.to_string(),
             cwd: place.clone(),
@@ -152,6 +167,7 @@ impl Places {
                 (false, false) => "look",
             },
             stop: false,
+            check: check.filter(|_| changed).cloned(),
         });
         // (A changed place not sent: the map stays as it was, so the next
         // hook tries again.)
@@ -169,7 +185,16 @@ impl Places {
             workdir: None,
             turn_end,
         };
-        self.saw(id, &h, &|| true);
+        self.saw(id, &h, None);
+    }
+
+    /// A hook's place was refused by the worker (`PaneCheck`): forgotten,
+    /// so the session's own next hook queues it again.
+    pub(crate) fn forget(&self, id: &str) {
+        self.last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
     }
 
     /// Session `id` stopped (any way): one last look where it was (its
@@ -189,6 +214,7 @@ impl Places {
                 cwd,
                 source: "stop",
                 stop: true,
+                check: None,
             });
         }
     }
@@ -225,7 +251,13 @@ fn run(me: std::sync::Weak<Daemon>, rx: Receiver<Seen>) {
         };
         let mut changed = false;
         for s in w.due(&mut pending) {
-            // (Git here, outside the DB lock.)
+            // (tmux and git here, outside every lock.)
+            if let Some(c) = &s.check {
+                if !crate::methods::own_pane(&c.session, &c.pane) {
+                    d.places.forget(&s.id);
+                    continue;
+                }
+            }
             let Some(p) = w.take(&s) else {
                 continue;
             };
@@ -489,6 +521,12 @@ fn branch_of(full: &str) -> String {
     full.strip_prefix("refs/heads/").unwrap_or("").to_string()
 }
 
+/// Whether folder `p` is in a git checkout: a `.git` at or above it (a
+/// stat per level, no git).
+fn in_checkout(p: &str) -> bool {
+    Path::new(p).ancestors().any(|a| a.join(".git").exists())
+}
+
 /// Whether `p` is in one of rlord's own read-only trees (`repo_latest`).
 fn rlord_tree(p: &str) -> bool {
     Path::new(p)
@@ -737,6 +775,7 @@ mod tests {
             cwd: cwd.into(),
             source: "hook",
             stop: false,
+            check: None,
         }
     }
 
@@ -978,71 +1017,117 @@ mod tests {
     /// changes.
     #[test]
     fn codex_does_not_flip_between_workdir_and_cwd() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("r");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("wt")).unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let wt = root.join("wt").to_string_lossy().into_owned();
+        let q = t.path().join("q").to_string_lossy().into_owned();
         let (p, rx) = Places::with_queue(64);
-        let hook = |cwd: &'static str, workdir: Option<&'static str>, end: bool| HookSeen {
-            cwd,
-            workdir,
-            turn_end: end,
+        let saw = |cwd: &str, workdir: Option<&str>, end: bool| {
+            let h = HookSeen {
+                cwd,
+                workdir,
+                turn_end: end,
+            };
+            p.saw("s", &h, None)
         };
-        let saw = |h: HookSeen| p.saw("s", &h, &|| true);
         let places = |rx: &Receiver<Seen>| -> Vec<(String, &'static str)> {
             rx.try_iter().map(|s| (s.cwd, s.source)).collect()
         };
-        saw(hook("/r", None, false)); // the first prompt
+        saw(&r, None, false); // the first prompt
         for turn in 0..4 {
-            saw(hook("/r", None, false)); // prompt
+            saw(&r, None, false); // prompt
             if turn % 2 == 0 {
-                saw(hook("/r", None, false)); // apply_patch, then
-                saw(hook("/r", Some("/r/wt"), false)); // shell in the worktree
+                saw(&r, None, false); // apply_patch, then
+                saw(&r, Some(&wt), false); // shell in the worktree
             } else {
-                saw(hook("/r", Some("/r/wt"), false)); // shell, then
-                saw(hook("/r", None, false)); // apply_patch
+                saw(&r, Some(&wt), false); // shell, then
+                saw(&r, None, false); // apply_patch
             }
-            saw(hook("/r", None, true)); // Stop
+            saw(&r, None, true); // Stop
         }
         assert_eq!(
             places(&rx),
             [
-                ("/r".to_string(), "look"),
-                ("/r/wt".to_string(), "hook"),
-                ("/r/wt".to_string(), "stop"),
-                ("/r/wt".to_string(), "stop"),
-                ("/r/wt".to_string(), "stop"),
-                ("/r/wt".to_string(), "stop"),
+                (r.clone(), "look"),
+                (wt.clone(), "hook"),
+                (wt.clone(), "stop"),
+                (wt.clone(), "stop"),
+                (wt.clone(), "stop"),
+                (wt.clone(), "stop"),
             ],
             "one change, then a look per turn's end at the same place"
         );
         // Its own folder changed: that, whatever the workdir was.
-        saw(hook("/q", None, false));
-        assert_eq!(places(&rx), [("/q".to_string(), "hook")]);
+        saw(&q, None, false);
+        assert_eq!(places(&rx), [(q, "hook")]);
     }
 
-    /// The fast hook path's pane check runs only when the place changes;
-    /// refused, nothing is kept.
+    /// The hook's pane goes along only with a changed place (the worker
+    /// compares it, outside every lock): a repeat costs no tmux call; a
+    /// refused one is forgotten, so the next hook queues it again.
     #[test]
-    fn the_check_runs_only_on_a_change() {
+    fn the_pane_check_goes_only_with_a_change() {
         let (p, rx) = Places::with_queue(8);
-        let asked = std::cell::Cell::new(0);
         let h = HookSeen {
             cwd: "/a",
             workdir: None,
             turn_end: false,
         };
-        let no = || {
-            asked.set(asked.get() + 1);
-            false
+        let c = PaneCheck {
+            session: "rlord_s".into(),
+            pane: "%1".into(),
         };
-        p.saw("s", &h, &no);
-        assert_eq!((asked.get(), p.last_of("s")), (1, None));
-        assert!(rx.try_recv().is_err());
-        let yes = || {
-            asked.set(asked.get() + 1);
-            true
+        p.saw("s", &h, Some(&c));
+        p.saw("s", &h, Some(&c));
+        let got: Vec<Seen> = rx.try_iter().collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].check.as_ref(), Some(&c));
+        // A turn's end at the same place: a look, no pane to check.
+        p.saw(
+            "s",
+            &HookSeen {
+                turn_end: true,
+                ..h
+            },
+            Some(&c),
+        );
+        assert_eq!(rx.try_recv().unwrap().check, None);
+        p.forget("s");
+        p.saw("s", &h, Some(&c));
+        assert_eq!(rx.try_recv().unwrap().check.as_ref(), Some(&c));
+    }
+
+    /// A Codex `workdir` outside any checkout is ignored: the place stays
+    /// the checkout it was, and turn-end looks keep using it.
+    #[test]
+    fn a_workdir_outside_any_checkout_is_ignored() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("r");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("wt")).unwrap();
+        let plain = t.path().join("tmp");
+        std::fs::create_dir_all(&plain).unwrap();
+        let (r, wt, plain) = (
+            repo.to_string_lossy().into_owned(),
+            repo.join("wt").to_string_lossy().into_owned(),
+            plain.to_string_lossy().into_owned(),
+        );
+        let (p, rx) = Places::with_queue(8);
+        let saw = |workdir: Option<&str>, end: bool| {
+            let h = HookSeen {
+                cwd: &r,
+                workdir,
+                turn_end: end,
+            };
+            p.saw("s", &h, None)
         };
-        p.saw("s", &h, &yes);
-        p.saw("s", &h, &yes);
-        p.saw("s", &h, &yes);
-        assert_eq!(asked.get(), 2, "asked once more, at the change");
-        assert_eq!(rx.try_iter().count(), 1);
+        saw(Some(&wt), false);
+        saw(Some(&plain), false);
+        saw(None, true);
+        let got: Vec<String> = rx.try_iter().map(|s| s.cwd).collect();
+        assert_eq!(got, [wt.clone(), wt]);
     }
 }

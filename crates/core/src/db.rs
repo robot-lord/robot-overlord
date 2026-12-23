@@ -1356,8 +1356,9 @@ impl Db {
     ///   a stop, the first hook after a daemon start) of a place already
     ///   recorded never outranks a newer place a tool or a move wrote: it
     ///   updates that place's commit only.
-    /// - `source` becomes `tool` once the session's own tool notes it, and
-    ///   never goes back.
+    /// - `source` is the last writer that wasn't a look: the hooks
+    ///   (`hook`), the session's own tool (`tool`), or who moved it there;
+    ///   a look leaves it as it was.
     pub fn note_place(&self, id: &str, p: &PlaceSeen, ts: i64) -> Result<bool> {
         self.atomically(|| {
             let recent: Vec<(String, String, String, i64)> = self
@@ -1408,7 +1409,8 @@ impl Db {
                        head = coalesce(excluded.head, head), \
                        repo_path = coalesce(excluded.repo_path, repo_path), \
                        seen_count = seen_count + ?9, \
-                       source = CASE WHEN excluded.source = 'tool' THEN 'tool' ELSE source END, \
+                       source = CASE WHEN excluded.source IN ('stop', 'look') THEN source \
+                                     ELSE excluded.source END, \
                        why = coalesce(excluded.why, why)",
                 )?
                 .execute(params![
@@ -3237,15 +3239,17 @@ mod tests {
             }
         );
         // A tool note of a place a hook recorded makes it the tool's, and
-        // newest; a look never takes it back.
-        let tool = |path| PlaceSeen {
-            source: "tool",
+        // newest; a look leaves it so; another writer takes it.
+        let by = |path, source| PlaceSeen {
+            source,
             ..seen(path, "x")
         };
-        db.note_place("s", &tool("/b"), 50).unwrap();
-        db.note_place("s", &seen("/b", "x"), 51).unwrap();
+        db.note_place("s", &by("/b", "tool"), 50).unwrap();
+        db.note_place("s", &by("/b", "stop"), 51).unwrap();
         let b = db.places_of("s").unwrap();
         assert_eq!((b[0].path.as_str(), b[0].source.as_str()), ("/b", "tool"));
+        db.note_place("s", &by("/b", "hook"), 52).unwrap();
+        assert_eq!(db.places_of("s").unwrap()[0].source, "hook");
         // Nothing for a session that is gone.
         db.note_place("nope", &seen("/a", "main"), 50).unwrap();
         assert!(db.places_of("nope").unwrap().is_empty());
@@ -3279,6 +3283,13 @@ mod tests {
         let p = db.places_of("s").unwrap();
         assert_eq!(p[0].path, "/w", "the tool's place stays newest");
         assert_eq!(p[1].head.as_deref(), Some("h2"), "its commit still kept");
+        // A move to a place the hooks recorded earlier: the mover's, and a
+        // look of another never outranks it.
+        db.note_place("s", &at("/c", "user"), 35).unwrap();
+        assert!(!db.note_place("s", &at("/w", "stop"), 36).unwrap());
+        assert_eq!(db.places_of("s").unwrap()[0].path, "/c");
+        assert_eq!(db.places_of("s").unwrap()[0].source, "user");
+        db.note_place("s", &at("/w", "tool"), 37).unwrap();
         // A new place, even by a look, and a change by a hook: newest.
         assert!(db.note_place("s", &at("/n", "stop"), 40).unwrap());
         db.note_place("s", &at("/w", "tool"), 41).unwrap();

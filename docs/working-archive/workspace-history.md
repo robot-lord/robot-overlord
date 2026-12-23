@@ -31,3 +31,13 @@ path; OpenCode limited to its folder and branch) are in those docs.
   RPC and `move_session`.
 - **Folders outside git** are never recorded automatically (decided);
   revisit if sessions in plain folders need recovery.
+- **Deferred from the PR #119 review**:
+  - `move_session` with a `branch` when no `recreate` option is offered
+    (today it is checked only within a recreate).
+  - The place note doesn't expire, and isn't listed apart from the other
+    notes (`get_session`'s background shows it with them).
+  - `route_move` reads the session and its history twice
+    (`recovery_read`, then `plan_recovery`).
+  - `note_workspace` calls `changed()` on every call, even when nothing
+    new is noted, and leaves no `worker_tool` event (`log_action` skips
+    pre-approved tools).

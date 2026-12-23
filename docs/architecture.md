@@ -370,7 +370,7 @@ its agent ran in, whatever folder its conversation is filed under.
 | | Places seen automatically | Not seen |
 |---|---|---|
 | Claude Code | every hook's `cwd` of its own conversation (its shell's folder, which persists across Bash calls; checked live on 2.1.353 for a worktree inside the project folder); the branch at each turn's end and stop | a `git -C` or `cd x && …` that leaves the shell where it was; a sibling worktree outside the project folder (Claude resets its shell there): `note_workspace` |
-| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live), kept as its place until its `cwd` changes (no hook without one, a Stop, a prompt or an `apply_patch`, undoes it, so it never flips between the two); the branch at turn end and stop | anything else |
+| Codex | the thread's `cwd` in its hooks; a shell call's own `workdir` when the hook payload carries it (`rlord hook emit` keeps a string `tool_input.workdir`; not checked live), kept as its place until its `cwd` changes (no hook without one, a Stop, a prompt or an `apply_patch`, undoes it, so it never flips between the two); a `workdir` outside any checkout (no `.git` at or above it) is ignored; the branch at turn end and stop | anything else |
 | OpenCode | its fixed `directory`; the branch at turn end (`Ended`) and stop | any other folder (no folder signal) |
 
 - **A move (Claude)**: a hook of the session's own conversation whose
@@ -434,8 +434,9 @@ its agent ran in, whatever folder its conversation is filed under.
   for a place not among the last 3 written (going back and forth
   between two folders, or turn-end touches, count once). `source` is
   `hook` for a change the hooks saw, `stop` / `look` for a turn's end, a
-  stop or the first hook after a daemon start, `tool` once the session's
-  own `note_workspace` noted it (never downgraded), or who moved it. A
+  stop or the first hook after a daemon start, `tool` for the session's
+  own `note_workspace`, or who moved it; it is the last writer that
+  wasn't a look (a look leaves it). A
   look of a place already recorded never outranks a newer place a tool
   or a move wrote (`Db::note_place`): only its commit is updated, so the
   folder the hooks keep naming doesn't take back the place the session
@@ -448,8 +449,10 @@ its agent ran in, whatever folder its conversation is filed under.
   a change (or a turn's end) is one non-blocking send on a bounded queue
   (256; full: dropped, the next hook tries again). The tool-call path
   (which returns before the full checks) checks its conversation id and
-  rlord's tmux server, and its own pane (a tmux call) only when the place
-  changed. One worker thread resolves, latest wins per session, at most
+  rlord's tmux server; a changed place carries the hook's pane, which the
+  worker compares with the session's (`methods::own_pane`, a tmux call
+  outside every lock; a repeat costs none; refused, the place is
+  forgotten so the next hook queues it again). One worker thread resolves, latest wins per session, at most
   once per session every 5 s: a folder seen before costs no git
   (cache of 256; "not a repo" is kept a minute only, as the folder may
   become one), its branch and commit are re-read only when its
@@ -497,8 +500,10 @@ its agent ran in, whatever folder its conversation is filed under.
   never archive. With no history the options are as they were. A place
   that is another live (not archived) session's home, or holds one, is
   never offered as `worked` (`History::homes`, `Db::homes_except`,
-  resolved once); nor is a place that is its conversation's folder (it
-  is `conversation` already). A `session.move {path}` without `how` is that
+  resolved once). No folder is offered twice: a later option to a
+  folder offered already goes (`worked` to its conversation's folder,
+  `checkout` or `main` to where it worked), and the one kept may be
+  taken unasked if either could. A `session.move {path}` without `how` is that
   recovery only when the session has something to recover and its
   conversation isn't filed under the path already
   (`recover::path_is_recovery`); else the plain repoint (the CLI and the
@@ -509,9 +514,9 @@ its agent ran in, whatever folder its conversation is filed under.
   an overlord or an unknown agent is refused first, with nothing moved;
   `Opt::auto`, `Recovery::auto`): `conversation`; `worked` only on a
   clear sign (entered there at least twice, noted by the session itself,
-  or on its own
-  branch); `checkout` only into a folder no other live session calls
-  home; `recreate` only on the session's own branch. Never a `recreate`
+  or on its own branch) and the branch checked out there now (one git
+  call) still its own or the one recorded there; `checkout` only into a
+  folder no other live session calls home; `recreate` only on the session's own branch. Never a `recreate`
   on a history branch, `recreate_new` (a new branch), `main` or `path`:
   those stay the user's, in the dialog. An automatic move never puts a
   session on another session's branch or worktree. It is planned from

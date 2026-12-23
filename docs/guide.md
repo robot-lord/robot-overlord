@@ -896,6 +896,13 @@ the schema changed").
   the same as a shell command would. To let one run unasked, allow it
   in your own agent settings (in Claude Code, "always allow" on the
   prompt, or an allow rule for `mcp__rlord_session__<tool>`).
+- **One write runs unasked: `note_workspace`.** A session calls it when
+  it starts working in another worktree or switches branch. It only
+  records that place in the session's own history, which rlord uses to
+  bring the session back in the right folder after a restart; it
+  changes no files and no other session. A prompt at every worktree
+  change would mean it is never called. rlord only moves a session to
+  such a place by itself inside the session's own repo.
 - What a session does is recorded as that session's: a message it sends
   says it is from that session, not from you or the overlord; a session
   it starts says who started it in its log, its background and its

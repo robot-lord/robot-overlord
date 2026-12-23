@@ -392,9 +392,7 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
                 to: Some(p.path.clone()),
                 start: None,
                 branch: Some(p.branch.clone()).filter(|b| !b.is_empty()),
-                auto: p.count >= 2
-                    || p.source == "tool"
-                    || (!p.branch.is_empty() && t.branch.as_deref() == Some(p.branch.as_str())),
+                auto: worked_auto(p, t.branch.as_deref()),
             });
         }
         match t.branch.as_deref() {
@@ -510,23 +508,19 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
     // worked, else where its branch is, else its worktree put back, else a
     // new branch at the same path, else another folder. No folder is
     // offered twice.)
-    let to = |o: &Option<Opt>| o.as_ref().and_then(|o| o.to.clone());
-    let same = |a: &Option<String>, b: &Option<String>| match (a, b) {
-        (Some(a), Some(b)) => resolved(a) == resolved(b),
-        _ => false,
-    };
-    let worked = worked.filter(|w| !same(&w.to, &to(&conversation)));
-    let checkout =
-        checkout.filter(|c| !same(&c.to, &to(&worked)) && !same(&c.to, &to(&conversation)));
-    let main = main.filter(|m| {
-        !same(&m.to, &to(&checkout))
-            && !same(&m.to, &to(&worked))
-            && !same(&m.to, &to(&conversation))
-    });
-    let mut options: Vec<Opt> = [conversation, worked, checkout, recreate, recreate_new]
+    // (No folder twice: a later option for a folder offered already goes,
+    // and the one kept may be taken unasked if either could.)
+    let mut options: Vec<Opt> = Vec::new();
+    for o in [conversation, worked, checkout, recreate, recreate_new]
         .into_iter()
         .flatten()
-        .collect();
+    {
+        add_once(&mut options, o);
+    }
+    let main = main.filter(|m| {
+        let dup = options.iter_mut().find(|o| same_to(o, m));
+        dup.map(|o| o.auto |= m.auto).is_none()
+    });
     if options.is_empty() {
         options.extend(path);
         options.extend(main);
@@ -537,6 +531,39 @@ pub fn recovery(s: &Session, t: Target, h: &History) -> Recovery {
     options.push(archive);
     out.options = options;
     out
+}
+
+/// Whether options `a` and `b` go to the same folder.
+fn same_to(a: &Opt, b: &Opt) -> bool {
+    match (&a.to, &b.to) {
+        (Some(x), Some(y)) => resolved(x) == resolved(y),
+        _ => false,
+    }
+}
+
+/// Add `o` to `options` unless one goes to its folder already; then that
+/// one may be taken unasked if either could.
+fn add_once(options: &mut Vec<Opt>, o: Opt) {
+    match options.iter_mut().find(|x| same_to(x, &o)) {
+        Some(x) => x.auto |= o.auto,
+        None => options.push(o),
+    }
+}
+
+/// Whether the place `p` it last worked in may be taken unasked: a clear
+/// sign it worked there (entered twice, noted by the session itself, or on
+/// its own branch `own`), and the branch checked out there now (one git
+/// call) still its own branch, or the one recorded there.
+fn worked_auto(p: &PlaceRow, own: Option<&str>) -> bool {
+    let own = own.filter(|b| !b.is_empty());
+    let sign = p.count >= 2
+        || p.source == "tool"
+        || (!p.branch.is_empty() && own == Some(p.branch.as_str()));
+    if !sign {
+        return false;
+    }
+    let now = git::checked_out_branch(&p.path).unwrap_or_default();
+    own == Some(now.as_str()) || (!p.branch.is_empty() && now == p.branch)
 }
 
 /// The newest place in `h` that is a folder now, a checkout of `repo`
@@ -1587,6 +1614,15 @@ mod tests {
             recovery(&s, t2, &h2).auto().map(|o| o.how),
             Some(How::Worked)
         );
+        // Another branch checked out there now: not taken unasked (its
+        // own branch put back instead).
+        git_in(&y, &["checkout", "-q", "-b", "other"]);
+        let t2 = target(&s, None, &r.projects, None).unwrap();
+        let got2 = recovery(&s, t2, &h2);
+        assert_eq!(hows(&got2)[0], "worked");
+        assert!(!got2.options[0].auto);
+        assert_eq!(got2.auto().map(|o| o.how), Some(How::Recreate));
+        git_in(&y, &["checkout", "-q", "feat/y"]);
         // Another live session's home (or a folder holding it): never
         // offered as where it worked.
         h2.homes = vec![format!("{y}/sub")];
@@ -1633,6 +1669,31 @@ mod tests {
         // Moved home by hand: the note no longer holds, and goes.
         moves::apply(&db, "s", &y, &place_of(&r.repo), "user").unwrap();
         assert!(db.context_rows("s").unwrap().is_empty());
+    }
+
+    /// Where it last worked is where its own branch is checked out now:
+    /// offered once, as `worked`, and taken unasked as `checkout` would be.
+    #[test]
+    fn a_merged_option_keeps_either_auto() {
+        let r = repo();
+        let db = Db::open_in_memory().unwrap();
+        let s = mk(&db, "s", "codex", &r);
+        let y = format!("{}/.worktrees/y", r.repo);
+        git_in(&r.repo, &["worktree", "add", "-q", "-b", "feat/y", &y]);
+        git_in(&r.repo, &["worktree", "remove", &r.wt]);
+        git_in(&y, &["checkout", "-q", "feat/x"]);
+        // Seen there once, on another branch: not a clear sign by itself.
+        let h = History::new(
+            vec![place(&y, "feat/y", Some(&r.repo), 20, "hook")],
+            Vec::new(),
+            Vec::new(),
+        );
+        let t = target(&s, None, &r.projects, None).unwrap();
+        let got = recovery(&s, t, &h);
+        assert_eq!(hows(&got)[0], "worked");
+        assert!(!hows(&got).contains(&"checkout"), "{:?}", hows(&got));
+        assert!(got.options[0].auto, "checkout's auto kept");
+        assert_eq!(got.auto().map(|o| o.how), Some(How::Worked));
     }
 
     /// Its conversation is in the place it last worked in: offered once,

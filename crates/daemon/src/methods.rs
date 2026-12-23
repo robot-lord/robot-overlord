@@ -2090,9 +2090,9 @@ fn hook_emit_in(
     // Where its agent works (`places`): the hook's folder, for the
     // session's own conversation only (`ours`), live (not replayed), not a
     // sub-agent's (its temporary worktree isn't the session's place), not
-    // an overlord's. A map look-up, no git, no write. `verify`: run only
-    // when the place changed (it may ask tmux).
-    let note_place = |ours: bool, verify: &dyn Fn() -> bool| {
+    // an overlord's. A map look-up, no git, no write, no tmux. `check`:
+    // the hook's pane, for the worker to compare once the place changed.
+    let note_place = |ours: bool, check: Option<&crate::places::PaneCheck>| {
         let Some(places) = places else {
             return;
         };
@@ -2105,7 +2105,7 @@ fn hook_emit_in(
         }
         let mut owned = String::new();
         if let Some(h) = crate::places::hook_seen(agent, event, &payload, &mut owned) {
-            places.saw(&s.id, &h, verify);
+            places.saw(&s.id, &h, check);
         }
     };
     if let Some(a) = own_agent {
@@ -2113,11 +2113,22 @@ fn hook_emit_in(
         if matches!(kind, "tool" | "notification") && effect.apply(s.status).is_none() && !wakes {
             // (Not run past the checks below: the cheap ones here, its own
             // conversation by id, from its tmux server; its own pane, a
-            // tmux call, only when the place changed.)
+            // tmux call, by the worker, only when the place changed.)
             let sid = payload.get("session_id").and_then(Value::as_str);
             let same = sid.is_none_or(|sid| s.agent_session.as_deref() == Some(sid));
             let ours = by_thread || (same && outside_tmux(params).is_none());
-            note_place(ours, &|| by_thread || foreign_hook(&s, params).is_none());
+            let check = match (
+                by_thread,
+                s.tmux_session.as_deref(),
+                params["pane"].as_str(),
+            ) {
+                (false, Some(session), Some(pane)) => Some(crate::places::PaneCheck {
+                    session: session.to_string(),
+                    pane: pane.to_string(),
+                }),
+                _ => None,
+            };
+            note_place(ours, check.as_ref());
             return Ok(json!({"ok": true, "unchanged": true}));
         }
     }
@@ -2200,7 +2211,7 @@ fn hook_emit_in(
             // What binding from the agent's index would have needed.
             clear_bind_keys(db, &s.id)?;
         }
-        note_place(whose != Whose::Other, &|| true);
+        note_place(whose != Whose::Other, None);
         // The session's background, for its own conversation only (not a
         // sub-agent's thread; a forked or background copy was refused
         // above): the hook prints it for the agent.
@@ -2714,15 +2725,18 @@ fn foreign_hook(s: &rlord_core::types::Session, params: &Value) -> Option<&'stat
         return Some(why);
     }
     let pane = params.get("pane")?.as_str()?;
-    let own = s
-        .tmux_session
-        .as_deref()
-        .and_then(|n| tmux::pane_id(n).ok());
-    match own {
-        Some(own) if own != pane => Some("another pane"),
-        // No live pane to compare with (stopped, starting): accept.
+    match s.tmux_session.as_deref() {
+        Some(n) if !own_pane(n, pane) => Some("another pane"),
         _ => None,
     }
+}
+
+/// Whether `pane` is tmux session `session`'s agent pane; true too when it
+/// has no live pane to compare with (stopped, starting). A tmux call:
+/// never under a lock where it can be helped (`places` asks from its
+/// worker).
+pub(crate) fn own_pane(session: &str, pane: &str) -> bool {
+    tmux::pane_id(session).ok().is_none_or(|own| own == pane)
 }
 
 /// `foreign_hook`'s checks that need no tmux call: the hook ran in no
