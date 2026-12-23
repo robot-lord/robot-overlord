@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_attention.sql"),
     include_str!("../migrations/0014_events_kind_ts.sql"),
     include_str!("../migrations/0015_session_folders.sql"),
+    include_str!("../migrations/0016_session_places.sql"),
 ];
 
 /// kv: the id of the active overlord (see `Db::overlord`).
@@ -137,6 +138,50 @@ pub struct FolderRow {
 /// Where session's folder history stops: `Db::folders_of` returns at most
 /// this many rows.
 pub const FOLDERS_SHOWN: usize = 20;
+
+/// A place a session worked in, as seen (`Db::note_place`): a checkout's
+/// top folder and the branch there. `rlord_daemon::places`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaceSeen<'a> {
+    pub path: &'a str,
+    /// '' when detached or not a repo.
+    pub branch: &'a str,
+    pub repo_path: Option<&'a str>,
+    pub head: Option<&'a str>,
+    /// hook, stop, session, restart or tool.
+    pub source: &'a str,
+    /// The tool's reason, already clipped.
+    pub why: Option<&'a str>,
+}
+
+/// A `session_places` row (`Db::places_of`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PlaceRow {
+    pub path: String,
+    /// '' when detached or not a repo.
+    pub branch: String,
+    pub repo_path: Option<String>,
+    pub head: Option<String>,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    /// Times it entered this place.
+    pub count: i64,
+    pub source: String,
+    pub why: Option<String>,
+}
+
+/// A session's newest place and how many it has (`Db::latest_places`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestPlace {
+    pub path: String,
+    pub branch: String,
+    pub count: usize,
+}
+
+/// The most places kept for a session (the oldest by `last_seen` goes).
+pub const PLACES_KEPT: usize = 12;
+/// What an archived session keeps (`Db::trim_places`).
+pub const PLACES_KEPT_ARCHIVED: usize = 4;
 
 #[derive(Debug, serde::Serialize)]
 pub struct EventRow {
@@ -1178,7 +1223,8 @@ impl Db {
     /// recreated or relocated; `by`: who), a new open one added, and the
     /// four columns updated. A session with no rows yet (made before the
     /// history) gets a closed row for the place it leaves, with no
-    /// `entered_at`. `rlord_daemon::moves`.
+    /// `entered_at`. Closed rows past the newest `FOLDERS_SHOWN` are
+    /// dropped. `rlord_daemon::moves`.
     pub fn set_place(&self, id: &str, to: &NewPlace, why: &str, by: &str, ts: i64) -> Result<()> {
         self.atomically(|| {
             let closed = self.conn.execute(
@@ -1219,6 +1265,14 @@ impl Db {
                     to.workspace_path,
                     to.branch
                 ],
+            )?;
+            // Bounded: the closed rows past the newest `FOLDERS_SHOWN` go.
+            self.conn.execute(
+                "DELETE FROM session_folders WHERE session_id = ?1 AND left_at IS NOT NULL \
+                   AND id NOT IN (SELECT id FROM session_folders \
+                                  WHERE session_id = ?1 AND left_at IS NOT NULL \
+                                  ORDER BY id DESC LIMIT ?2)",
+                params![id, FOLDERS_SHOWN as i64],
             )?;
             Ok(())
         })
@@ -1281,6 +1335,108 @@ impl Db {
                 by: r.get(8)?,
                 first_head: r.get(9)?,
             })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Session `id` worked in `p` at `ts`: one row per (path, branch),
+    /// upserted, in one transaction with the trim to `PLACES_KEPT`. It
+    /// counts as entering the place unless that place is already the
+    /// newest (a turn-end touch, a daemon restart). A session that is gone
+    /// gets nothing.
+    pub fn note_place(&self, id: &str, p: &PlaceSeen, ts: i64) -> Result<()> {
+        self.atomically(|| {
+            let newest: Option<(String, String)> = self
+                .conn
+                .prepare_cached(
+                    "SELECT path, branch FROM session_places WHERE session_id = ?1 \
+                     ORDER BY last_seen DESC LIMIT 1",
+                )?
+                .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let entered =
+                newest.as_ref().map(|(a, b)| (a.as_str(), b.as_str())) != Some((p.path, p.branch));
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO session_places (session_id, path, branch, repo_path, head, \
+                                                 first_seen, last_seen, seen_count, source, why) \
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7, ?8 \
+                     WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?1) \
+                     ON CONFLICT (session_id, path, branch) DO UPDATE SET \
+                       last_seen = max(last_seen, excluded.last_seen), \
+                       head = coalesce(excluded.head, head), \
+                       repo_path = coalesce(excluded.repo_path, repo_path), \
+                       seen_count = seen_count + ?9, \
+                       why = coalesce(excluded.why, why)",
+                )?
+                .execute(params![
+                    id,
+                    p.path,
+                    p.branch,
+                    p.repo_path,
+                    p.head,
+                    ts,
+                    p.source,
+                    p.why,
+                    entered as i64
+                ])?;
+            self.trim_places(id, PLACES_KEPT)
+        })
+    }
+
+    /// Keep only session `id`'s newest `keep` places.
+    pub fn trim_places(&self, id: &str, keep: usize) -> Result<()> {
+        self.conn
+            .prepare_cached(
+                "DELETE FROM session_places WHERE session_id = ?1 AND (path, branch) IN \
+                   (SELECT path, branch FROM session_places WHERE session_id = ?1 \
+                    ORDER BY last_seen DESC LIMIT -1 OFFSET ?2)",
+            )?
+            .execute(params![id, keep as i64])?;
+        Ok(())
+    }
+
+    /// Session `id`'s places, newest first: at most `PLACES_KEPT`.
+    pub fn places_of(&self, id: &str) -> Result<Vec<PlaceRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, branch, repo_path, head, first_seen, last_seen, seen_count, source, \
+                    why \
+             FROM session_places WHERE session_id = ?1 \
+             ORDER BY last_seen DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![id, PLACES_KEPT as i64], |r| {
+            Ok(PlaceRow {
+                path: r.get(0)?,
+                branch: r.get(1)?,
+                repo_path: r.get(2)?,
+                head: r.get(3)?,
+                first_seen: r.get(4)?,
+                last_seen: r.get(5)?,
+                count: r.get(6)?,
+                source: r.get(7)?,
+                why: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every session's newest place and how many it has, in one grouped
+    /// query (the list).
+    pub fn latest_places(&self) -> Result<std::collections::HashMap<String, LatestPlace>> {
+        // SQLite: with MAX(), the bare columns come from the row holding it.
+        let mut st = self.conn.prepare_cached(
+            "SELECT session_id, path, branch, MAX(last_seen), COUNT(*) \
+             FROM session_places GROUP BY session_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                LatestPlace {
+                    path: r.get(1)?,
+                    branch: r.get(2)?,
+                    count: r.get::<_, i64>(4)? as usize,
+                },
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -2549,7 +2705,7 @@ mod tests {
     #[test]
     fn migrations_apply_and_tables_exist() {
         let db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 15);
+        assert_eq!(db.schema_version().unwrap(), 16);
         for table in [
             "sessions",
             "tags",
@@ -2557,6 +2713,7 @@ mod tests {
             "messages",
             "transcripts",
             "repos",
+            "session_places",
         ] {
             let n: i64 = db
                 .conn
@@ -2882,6 +3039,105 @@ mod tests {
         assert_eq!(f[1].path, format!("/f/{}", FOLDERS_SHOWN + 3));
     }
 
+    #[test]
+    fn closed_folder_rows_are_trimmed_at_a_move() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        for i in 0..FOLDERS_SHOWN + 5 {
+            db.set_place("s", &place(&format!("/f/{i}")), "moved", "hook", i as i64)
+                .unwrap();
+        }
+        let n: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM session_folders WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            n as usize,
+            FOLDERS_SHOWN + 1,
+            "the closed ones plus the open one"
+        );
+    }
+
+    fn seen<'a>(path: &'a str, branch: &'a str) -> PlaceSeen<'a> {
+        PlaceSeen {
+            path,
+            branch,
+            repo_path: Some("/r"),
+            source: "hook",
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn places_coalesce_a_revisit_and_count_entries_only() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        db.note_place("s", &seen("/a", "main"), 10).unwrap();
+        // The same place again (a turn-end touch): not an entry.
+        db.note_place(
+            "s",
+            &PlaceSeen {
+                head: Some("abc"),
+                ..seen("/a", "main")
+            },
+            11,
+        )
+        .unwrap();
+        db.note_place("s", &seen("/b", "x"), 20).unwrap();
+        db.note_place("s", &seen("/a", "main"), 30).unwrap();
+        let p = db.places_of("s").unwrap();
+        assert_eq!(p.len(), 2, "A, B, A is two rows");
+        assert_eq!((p[0].path.as_str(), p[0].count), ("/a", 2));
+        assert_eq!((p[0].first_seen, p[0].last_seen), (10, 30));
+        assert_eq!(p[0].head.as_deref(), Some("abc"), "kept when not re-read");
+        assert_eq!((p[1].path.as_str(), p[1].count), ("/b", 1));
+        // A branch switch in the same folder is another place.
+        db.note_place("s", &seen("/a", "feat"), 40).unwrap();
+        assert_eq!(db.places_of("s").unwrap().len(), 3);
+        // The list's view: the newest and how many.
+        let l = db.latest_places().unwrap();
+        assert_eq!(
+            l["s"],
+            LatestPlace {
+                path: "/a".into(),
+                branch: "feat".into(),
+                count: 3
+            }
+        );
+        // Nothing for a session that is gone.
+        db.note_place("nope", &seen("/a", "main"), 50).unwrap();
+        assert!(db.places_of("nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn places_are_bounded_and_go_with_their_session() {
+        let db = Db::open_in_memory().unwrap();
+        mk(&db, "s", "s");
+        for i in 0..PLACES_KEPT + 5 {
+            db.note_place("s", &seen(&format!("/p/{i}"), ""), i as i64)
+                .unwrap();
+        }
+        let p = db.places_of("s").unwrap();
+        assert_eq!(p.len(), PLACES_KEPT);
+        assert_eq!(p[0].path, format!("/p/{}", PLACES_KEPT + 4));
+        assert_eq!(p[PLACES_KEPT - 1].path, "/p/5");
+        db.trim_places("s", PLACES_KEPT_ARCHIVED).unwrap();
+        let p = db.places_of("s").unwrap();
+        assert_eq!(p.len(), PLACES_KEPT_ARCHIVED);
+        assert_eq!(p[0].path, format!("/p/{}", PLACES_KEPT + 4));
+        db.delete_session("s").unwrap();
+        let n: i64 = db
+            .conn
+            .query_row("SELECT count(*) FROM session_places", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "cascade");
+        assert!(db.latest_places().unwrap().is_empty());
+    }
+
     /// Every multi-statement write joins an open transaction (no nested
     /// BEGIN): cursor saves, prunes and clears inside `atomically`.
     #[test]
@@ -2917,7 +3173,7 @@ mod tests {
         let path = dir.path().join("state.db");
         drop(Db::open(&path).unwrap());
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 15);
+        assert_eq!(db.schema_version().unwrap(), 16);
     }
 
     #[test]
