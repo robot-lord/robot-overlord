@@ -1506,6 +1506,8 @@ running, you see it where you work:
 
 - every agent session's status bar and the overlord's show `↑ 1.21.0`
   on the right (with the update command too in a wide window);
+- the web page's home screen (nothing open) says so too, with the same
+  command;
 - the list's header says so in its top-right corner, with the command
   that updates your copy (by how you installed it), shortened to
   `↑ 1.21.0` in a narrow window:

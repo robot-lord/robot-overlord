@@ -145,6 +145,7 @@ export const OPS = [
   "pane.open",
   "pane.take",
   "device.input",
+  "update.notice",
 ] as const;
 
 export type Op = (typeof OPS)[number];
@@ -543,6 +544,12 @@ export interface KeyRow {
   spec: string;
   default: string;
   findings: { level: string; text: string }[];
+}
+
+/** Op `update.notice`: a newer rlord release and the command that installs it, or null. */
+export interface UpdateNotice {
+  version: string;
+  command: string;
 }
 
 /** One variant of the terminal's colours (`term.theme`): xterm.js's names, each `#rrggbb`. */

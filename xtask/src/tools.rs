@@ -27,6 +27,36 @@ pub const ZIGBUILD: &str = "0.24.1";
 pub const DEB: &str = "3.8.0";
 pub const GENERATE_RPM: &str = "0.21.1";
 
+/// The oldest Xcode the Mac app's release build (`app_dist.rs`) is made
+/// with: the project's format and the SDK its code was written against
+/// (it has only been built with 26 and newer). The release workflow's
+/// Mac app job picks the runner's newest Xcode; below this the build
+/// stops before compiling anything.
+pub const XCODE_MIN: (u32, u32) = (26, 0);
+
+/// `(major, minor)` from `xcodebuild -version`'s first line (`Xcode 26.1`,
+/// `Xcode 27.3.1`).
+pub fn xcode_version(said: &str) -> Option<(u32, u32)> {
+    let v = said.lines().next()?.trim().strip_prefix("Xcode ")?;
+    let mut nums = v.split('.');
+    let major = nums.next()?.parse().ok()?;
+    let minor = nums.next().map_or(Some(0), |m| m.parse().ok())?;
+    Some((major, minor))
+}
+
+/// Stop unless this Mac's Xcode is at least `XCODE_MIN`.
+pub fn check_xcode(said: &str) -> Result<()> {
+    let (min_major, min_minor) = XCODE_MIN;
+    match xcode_version(said) {
+        Some(v) if v >= XCODE_MIN => Ok(()),
+        Some((major, minor)) => bail!(
+            "Xcode {major}.{minor} is older than the Mac app needs ({min_major}.{min_minor}, \
+             xtask/src/tools.rs XCODE_MIN): select a newer one (xcode-select, DEVELOPER_DIR)"
+        ),
+        None => bail!("couldn't read Xcode's version from `xcodebuild -version`: {said:?}"),
+    }
+}
+
 const USAGE: &str = "usage: cargo xtask install-tools";
 
 /// A machine the release build runs on: CI's Linux runner, or the
@@ -415,5 +445,21 @@ mod tests {
         let p = path_with(Path::new("/opt/tools/bin")).unwrap();
         let first = std::env::split_paths(&p).next().unwrap();
         assert_eq!(first, Path::new("/opt/tools/bin"));
+    }
+
+    #[test]
+    fn reads_and_checks_xcode_versions() {
+        assert_eq!(
+            xcode_version("Xcode 27.3\nBuild version 27C47"),
+            Some((27, 3))
+        );
+        assert_eq!(xcode_version("Xcode 26.0.1\n"), Some((26, 0)));
+        assert_eq!(xcode_version("Xcode 26"), Some((26, 0)));
+        assert_eq!(xcode_version("xcode-select: error"), None);
+        assert!(check_xcode("Xcode 26.0\nBuild version 17A324").is_ok());
+        assert!(check_xcode("Xcode 27.3\n").is_ok());
+        let old = check_xcode("Xcode 16.4\n").unwrap_err().to_string();
+        assert!(old.contains("16.4") && old.contains("XCODE_MIN"), "{old}");
+        assert!(check_xcode("").is_err());
     }
 }

@@ -510,6 +510,9 @@ html.dragging * {
 .home section h2 {
   margin-top: 20px;
 }
+.home .updates p {
+  margin: 12px 0 0;
+}
 .home h3 {
   margin: 12px 0 4px;
   font-size: 12px;

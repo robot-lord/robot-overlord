@@ -159,8 +159,9 @@ fn confirm(stem: &str, from: Option<&Path>) -> Result<bool> {
 }
 
 /// The tarball's line in SHA256SUMS matches it (a broken download, caught
-/// before unpacking; the plugin's own hash is checked after).
-fn check_sums(dir: &Path, tarball: &str) -> Result<()> {
+/// before unpacking; the plugin's own hash is checked after). The Mac
+/// app's image is checked the same way (`app_install.rs`).
+pub(crate) fn check_sums(dir: &Path, tarball: &str) -> Result<()> {
     let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).context("reading SHA256SUMS")?;
     let want = sums
         .lines()

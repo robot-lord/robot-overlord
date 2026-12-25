@@ -17,7 +17,8 @@
 # it's logged in (needed while the repo is private), else plain curl.
 # --force reinstalls the same version and replaces a dev symlink at
 # ~/.local/bin/rlord. After installing a new version it updates the web
-# plugin if one is installed, and runs `rlord reset` if rlord is running.
+# plugin and the Mac app if they are installed, and runs `rlord reset` if
+# rlord is running.
 set -euo pipefail
 repo=robot-lord/robot-overlord
 force=()
@@ -157,6 +158,11 @@ installer=("$d"/rlord-*/install.sh)
 # Silent when it was never installed.
 "$dest" web install --if-installed ||
   echo "rlord is updated, but its web plugin isn't: run \`rlord web install\`" >&2
+
+# The Mac app, if it is installed and didn't come from Homebrew: the one
+# for the new version. Silent when it isn't installed (and on Linux).
+"$dest" app install --if-installed ||
+  echo "rlord is updated, but its Mac app isn't: run \`rlord app install\`" >&2
 
 # A new version was installed: if rlord is running, reset it onto the new
 # binary (daemon, list and tmux config). Agent sessions keep running.

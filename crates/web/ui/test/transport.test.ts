@@ -27,6 +27,7 @@ describe("caps", () => {
       groups: true,
       theme: true,
       history: true,
+      updates: true,
     });
     expect(menu(t.caps)).toEqual(["setup", "keys", "devices"]);
     t.stop();
@@ -44,6 +45,7 @@ describe("caps", () => {
       groups: false,
       theme: false,
       history: false,
+      updates: false,
     });
     expect(menu(REMOTE_CAPS)).toEqual([]);
     expect(menu({ ...LOCAL_CAPS, keys: false })).toEqual(["setup", "devices"]);
@@ -61,6 +63,7 @@ describe("caps", () => {
       groups: true,
       theme: true,
       history: true,
+      updates: false,
     });
     expect(menu(MAC_REMOTE_CAPS)).toEqual(["setup", "keys"]);
     // The transport carries the caps it was made with (the phone's by default).

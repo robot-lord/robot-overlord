@@ -9,6 +9,7 @@
 
 mod app;
 mod app_dev;
+mod app_dist;
 mod app_mac;
 mod app_model;
 mod app_term;
@@ -23,6 +24,7 @@ mod dev_daemon;
 mod e2e;
 mod fake_model;
 mod fresh_install;
+mod notarize;
 mod preflight;
 mod publish;
 mod relay_image;
@@ -47,8 +49,10 @@ usage: cargo xtask <task>
 
   release [--local [--skip-smoke] | --resume] [--dry-run]
       publish the version in Cargo.toml as a GitHub release, from the merged main
-  build-release macos|linux DIST
-      build one platform's release files into DIST
+  build-release macos|linux|mac-app DIST
+      build one platform's release files into DIST (mac-app: the Mac app's .dmg, stable only)
+  notarize FILE.dmg
+      send a signed .dmg to Apple's notary service, staple it, check it (resumes a wait)
   install-tools
       the Linux build's packaging tools, pinned, into target/release-tools
   smoke-linux DIST [IMAGE…]
@@ -66,6 +70,8 @@ usage: cargo xtask <task>
       the phone app (apps/ios): bindings, the engine's xcframework, build and run, tests
   app dev [--port N] | test-e2e
       the phone page in a desktop browser on a loopback host; its end-to-end tests in Node
+  app mac [--demo] | test-mac [--unit | --ui] | dmg [--notarize] [--out DIR]
+      the Mac app (apps/macos): build and run, tests, the signed .dmg (cargo xtask app help)
   check-version-bump [BASE] [REV]
       fail unless REV bumps the version above BASE's (origin/main, HEAD)
   update-tap VERSION SHA256SUMS [TAP_REPO]
@@ -131,7 +137,8 @@ fn main() -> ExitCode {
         "check-deps" => check_deps::main(rest),
         "web" => web::main(rest, &invoked_from),
         "e2e" => e2e::main(rest),
-        "app" => app::main(rest),
+        "app" => app::main(rest, &invoked_from),
+        "notarize" => notarize::main(rest, &invoked_from),
         "update-tap" => tap::main(rest, &invoked_from),
         "publish-crates" => publish::main(rest),
         "release-preflight" => preflight::main(rest),

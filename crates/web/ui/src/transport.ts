@@ -34,6 +34,8 @@ export interface Caps {
   theme: boolean;
   /** A pane opens with its history ahead of the live screen (`history` on the pane socket's open or `pane.open`). */
   history: boolean;
+  /** This machine's rlord says when a newer release is out (`update.notice`): the local page only. */
+  updates: boolean;
 }
 
 /** The local page: everything but an outbox. */
@@ -48,6 +50,7 @@ export const LOCAL_CAPS: Caps = {
   groups: true,
   theme: true,
   history: true,
+  updates: true,
 };
 
 /** The phone: panes over its bridge and state; its own screens, none of the desktop's. */
@@ -62,6 +65,7 @@ export const REMOTE_CAPS: Caps = {
   groups: false,
   theme: false,
   history: false,
+  updates: false,
 };
 
 /**
@@ -81,6 +85,7 @@ export const MAC_REMOTE_CAPS: Caps = {
   groups: true,
   theme: true,
   history: true,
+  updates: false,
 };
 
 /** The remote API level the Mac app's remote page needs of the host (`hello.api`). */

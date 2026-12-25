@@ -184,7 +184,9 @@ Every PR merged to `main` ships as a release, cut by `cargo xtask release`
 commands live in `cargo xtask build-release`, shared with the local
 fallback. Dev builds are built on the maintainer's Apple Silicon Mac.
 A stable release also ships the relay (`rlord-relay` Linux tarballs and
-the `ghcr.io/robot-lord/rlord-relay` image, `cargo xtask relay-image`).
+the `ghcr.io/robot-lord/rlord-relay` image, `cargo xtask relay-image`)
+and the Mac app's notarized `.dmg` (`build-release mac-app`, with its
+Homebrew cask).
 CONTRIBUTING.md has the full setup.
 
 - **In each PR:** bump `[workspace.package] version` in `Cargo.toml` and

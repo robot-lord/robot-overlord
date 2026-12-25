@@ -4,8 +4,9 @@
 
 A macOS app around the desktop web page. Rounds A (local mode), B
 (native integration, trimmed to the user's calls), C (the desktop page
-over the relay) and D (remote mode in the app) are built, and round
-E's signing slice (call 15) came forward; see
+over the relay), D (remote mode in the app) and E (distribution) are
+built; E's notarization upload waits on the user (a Developer ID
+profile, then call 9's heads-up); see
 "Progress" at the end, which also records where the build departs
 from the plan. Read with `docs/working/web-desktop.md` (the desktop page, rounds
 0 to 5), `docs/working/web-ui-remote.md` (the plugin, the relay, the
@@ -1611,3 +1612,177 @@ test-mac `--only` unit tests.
 
 Owed: a `.cmd` file the tests write in place could still be read half
 written by the stacks (the reverse of the `.done` race; not seen fail).
+
+### Round E: distribution (branch `feat/mac-app-dist`, 1.32.0-dev.2)
+
+Built:
+
+- The icon (`apps/macos/rlord/Assets.xcassets/AppIcon.appiconset`, 16 to
+  1024 px; `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`): the robot
+  cropped square from the README logo (`docs/images/logo.jpg`, 1600x534:
+  x 110, y 0, 420 px) on Apple's 824-in-1024 rounded grid with its
+  shadow, drawn by a one-off CoreGraphics script (not kept). The 192 px
+  robot the page and phone use was too small for the 512 and 1024 slots.
+- `xtask/src/app_dist.rs`: `cargo xtask app dmg [--notarize] [--out
+  DIR]` and `cargo xtask build-release mac-app DIST`. A Release build with
+  Xcode's signing off (`CODE_SIGNING_ALLOWED=NO`), then signed here,
+  inside out (nested code, none today; then the app): the Developer ID
+  that `build::signer` picks for `rlord` (now shared), `--options
+  runtime`, `--timestamp`, identifier `com.robot-lord.rlord.mac`. With a
+  Developer ID profile (`RLORD_MAC_PROFILE`, else the first that fits in
+  Xcode's profile folders: team, macOS, `ProvisionsAllDevices`, the app
+  id, the group, not expired, naming the signing certificate's SHA-1) it
+  is embedded and the entitlements are the group resolved plus
+  `com.apple.application-identifier` and
+  `com.apple.developer.team-identifier`. Then checked (`codesign
+  --verify --deep --strict` against the team's Developer ID requirement;
+  the runtime flag), put in a `.dmg` with an `/Applications` link
+  (`hdiutil create -format UDZO`), the image signed. `app dmg` also
+  writes a `SHA256SUMS` beside it (before notarizing, so a stopped build
+  leaves one), so `rlord app install --from` takes it.
+- `xtask/src/notarize.rs` and `cargo xtask notarize FILE.dmg`:
+  `notarytool submit` (upload only), the submission id kept in
+  `target/notary/<file>.json` with the file's SHA-256, `notarytool wait
+  --timeout 2h`, `info` for the verdict (`log` on a refusal), `stapler
+  staple`, `stapler validate`, `spctl --assess --type open --context
+  context:primary-signature` accepting only "Notarized Developer ID". A
+  rerun on the same bytes waits on the same submission; a stapled file
+  is only checked. After stapling it updates the file's line in a
+  `SHA256SUMS` beside it, if there is one (never creates one: a
+  release's `dist` gets its sums afterwards). Credentials: `RLORD_NOTARY_PROFILE` (keychain
+  profile) or `RLORD_NOTARY_KEY`/`_KEY_ID`/`_ISSUER` (an API key; CI).
+- What may go without what (`Purpose`): a publishing release and `app
+  dmg --notarize` need the profile and notary credentials (checked before
+  the long build) and refuse ad-hoc; a dry run or a plain `app dmg`
+  signs without the group with a warning, and never uploads. A
+  publishing release of a dev version is refused; a dry run builds the
+  app for any version, so a dev ref's dry run makes every file preflight
+  lists.
+- `version.rs`: `app_dmg()` = `rlord-app-v<ver>-aarch64-apple-darwin.dmg`
+  in `workflow_assets` (so preflight's asset list, the release job's
+  check and `SHA256SUMS` and the attestation carry it); not in
+  `dev_assets` (call 10).
+- `release.rs`: `--local` builds the app after Linux and notarizes it
+  (notary credentials checked before any build); `verify_and_publish`
+  checks the draft's `.dmg` for its staple and with `spctl` before
+  publishing. `--resume` covers a run stopped at notarizing: that is a
+  failed workflow job, re-run, then `--resume` (as for any job).
+- `tap.rs`: `Casks/rlord-app.rb` (version, sha256, the `.dmg`'s URL,
+  `depends_on arch: :arm64`, `macos: ">= :sequoia"`, `app "rlord.app"`, a
+  caveat naming the formula for local mode, `zap` of the app's folders)
+  in the same commit as the formula; no cask change for a release whose
+  `SHA256SUMS` lists no `.dmg`. The cask doesn't depend on the formula.
+- `tools.rs`: `XCODE_MIN = (26, 0)`, checked from `xcodebuild -version`
+  before any build.
+- `release.yml`: `web-assets` also builds `web build --mac` (uploaded as
+  `web-page-mac`; the app job takes it through `RLORD_WEB_MAC_DIST`, so
+  no Node there); a new `build-mac-app` job (`macos-26`, `release`
+  environment, the newest released Xcode selected, the identity imported
+  as in `build-macos`, the profile and API key written from secrets, all
+  removed after), uploading `dist-mac-app`; `release` needs it.
+- `rlord app install [--yes] [--if-installed] [--from DIR] [--dir DIR]`
+  (`crates/rlord/src/app_install.rs`, `app-install.sh` compiled in): `gh`
+  or `curl` download of the `.dmg` and `SHA256SUMS` (`gh attestation
+  verify` when `gh` is logged in), the sum checked (`web_install`'s
+  `check_sums`), the image's own signature checked against the team's
+  Developer ID (`IMAGE_REQUIREMENT`) before mounting, the image mounted
+  read-only and hidden, `rlord.app` in it a real folder (not a link out
+  of the image), the app's signature checked against the same
+  requirement as xtask's (a test in xtask keeps the two strings and the
+  image name equal), its bundle id and versions (`apple_versions`), then
+  `ditto` beside the destination, the copy checked again the same way
+  (what was checked is what goes in), and swapped in by renames. Installs where it already is, else
+  `/Applications`; `--dir ~/Applications` for one user. An app Homebrew
+  installed (a `Caskroom/rlord-app`) is left to `brew upgrade --cask`. A
+  dev rlord installs only `--from` a folder. `update.sh` runs `app
+  install --if-installed` after the web plugin's.
+- Update notices (section 5, "Updates"): a local-only op
+  `update.notice` (the bars' `update_check::notice`: version and
+  command, or null), asked on every hello when `caps.updates` (the local
+  page only); the home screen says "rlord X.Y.Z is out: `<command>`".
+  The shell's `settings` answer carries `bridge: 1` (`bridgeVersion` in
+  `Bridge.swift`); the page's `SHELL_BRIDGE_MIN` (1) decides when it says
+  "This app is older than this page needs: update it with `rlord app
+  install` (or `brew upgrade --cask rlord-app`)". Remote mode already says
+  "update the app" or "update rlord on the host" from the hello.
+
+Tested by hand here: `cargo xtask app dmg` (no Developer ID profile on
+this Mac, so without the group, as designed): the image and the app
+inside carry "Developer ID Application: Brandon Ayers (PL2X8AJK8A)", a
+timestamp, `flags=0x10000(runtime)`, the icon; Gatekeeper says
+"rejected, source=Unnotarized Developer ID", as it should before
+notarizing. `rlord app install --from target/app-dist --dir <scratch>`
+installs it, a second run says it is already there, an ad-hoc re-signed
+app in an image is refused ("code failed to satisfy specified code
+requirement(s)"), as is an ad-hoc signed image and a Developer ID
+signed image whose `rlord.app` is a link to an app outside it ("isn't
+an app folder"); a wrong sum is refused, nothing is left mounted or in
+the temp folder. The Release app wasn't launched (its local mode would
+start this Mac's own rlord's plugin).
+
+Where the build departs from the plan:
+
+- `cargo xtask app dmg`, not `app mac --release --dmg`.
+- Xcode doesn't sign the Release build; xtask does, with `codesign`, and
+  writes the resolved entitlements itself (no `xcodebuild archive` and
+  export, and never `-allowProvisioningUpdates` on this path, so a
+  release can't make or change a profile).
+- The app has its own workflow job on `macos-26` rather than steps in
+  `build-macos` (which stays on `macos-15` for the CLI): it needs a newer
+  Xcode, and a slow notary service holds up nothing else.
+- A workflow dry run signs but never notarizes, so the plan's "release.yml
+  dry run after the merge" proves the build and signing, not the upload;
+  the upload is proven by call 9's by-hand run and then by the first
+  stable release.
+- Only the `.dmg` is stapled (one upload). An app copied out of it is
+  checked online by Gatekeeper at first launch; `rlord app install`
+  copies leave no quarantine flag, so Gatekeeper doesn't check them.
+- `rlord app install` doesn't run `spctl` (the plan: sum, attestation,
+  team requirement); it adds `--dir` and installs a dev build's app only
+  `--from` a folder.
+- `XCODE_MIN` 26.0 is a floor from what the app has been built with
+  (27.3 here), not a tested minimum.
+- `MACOS_NOTARY_KEY_P8` is the `.p8`'s text, not base64.
+- The update notice is asked on each hello only: a page left open across
+  the daemon's check shows it after its next reconnect.
+
+Owed:
+
+- **The user (call 9 and the profile).** A Developer ID provisioning
+  profile in the developer portal: Profiles, +, Distribution, "Developer
+  ID", App ID `PL2X8AJK8A.com.robot-lord.rlord.mac` (its capabilities
+  include the keychain group; the app id exists from the development
+  builds), the "Developer ID Application: Brandon Ayers (PL2X8AJK8A)"
+  certificate; download it. A notary keychain profile (`xcrun notarytool
+  store-credentials rlord-notary --apple-id <apple id> --team-id
+  PL2X8AJK8A`, with an app-specific password). Then, with the heads-up,
+  the one upload: `RLORD_MAC_PROFILE=<path to the .provisionprofile>
+  RLORD_NOTARY_PROFILE=rlord-notary cargo xtask app dmg --notarize`.
+  Then the acceptance: the notarized `.dmg` opened on a clean account
+  (quarantined download), pairing in remote mode (the group works under
+  Developer ID).
+- **Secrets** in the `release` environment, before the first stable
+  release with the app: `MACOS_APP_PROFILE` (the profile, base64),
+  `MACOS_NOTARY_KEY_P8` (an App Store Connect team API key's `.p8`
+  text, "Developer" access), `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER`.
+  `MACOS_SIGN_P12` and its password are reused.
+- A `release.yml` dry run after the merge to `main` (the `macos-26`
+  runner, the Xcode pick, the Node-free app build).
+- The tap gets `Casks/` at the first stable release with the app;
+  `brew audit --cask` on it then.
+- The Release app launched by hand (local and remote mode) before the
+  first stable release.
+- `hdiutil attach`/`detach` print a deprecation warning on macOS 27
+  (`diskutil image attach`); they still work, and macOS 15 lacks the new
+  form.
+- A sharper 1024 px icon needs larger original art (the logo's robot is
+  about 420 px); the user's call.
+
+Gates run: fmt, clippy, `cargo test --workspace` (1644, without the
+tmux tests), check-deps, `web check` (301), `app test-mac --unit` (74:
+55 pass, the 19 live ones skip without a demo), `cargo xtask app dmg`
+(signed, not notarized: above), `actionlint` on `release.yml`. Not run:
+`app test-mac` with its demo and `--ui`, `web e2e`, `app test-e2e`,
+`app test-ios` (no change reaches the phone app or the remote page's
+flows; the desktop page's home screen gained a line).
+

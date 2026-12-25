@@ -37,7 +37,7 @@ pub enum Platform {
     Linux,
 }
 
-const USAGE: &str = "usage: cargo xtask build-release macos|linux DIST";
+const USAGE: &str = "usage: cargo xtask build-release macos|linux|mac-app DIST";
 
 pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let [platform, dist] = args else {
@@ -46,7 +46,13 @@ pub fn main(args: &[String], invoked_from: &Path) -> Result<()> {
     let platform = match platform.as_str() {
         "macos" => Platform::Macos,
         "linux" => Platform::Linux,
-        other => return cmd::usage(format!("unknown platform {other} (macos|linux)")),
+        // The Mac app's .dmg (app_dist.rs): its own job in the workflow.
+        // Publishing only in the workflow's publishing run.
+        "mac-app" => {
+            let publish = std::env::var("RLORD_RELEASE").is_ok_and(|r| r.trim() == "1");
+            return crate::app_dist::release(&invoked_from.join(dist), publish);
+        }
+        other => return cmd::usage(format!("unknown platform {other} (macos|linux|mac-app)")),
     };
     // DIST is the caller's path, not relative to the repository root.
     build(platform, &invoked_from.join(dist))
@@ -405,8 +411,8 @@ const SIGN_ID: &str = "com.robot-lord.rlord";
 const WEB_SIGN_ID: &str = "com.robot-lord.rlord-web";
 
 /// What to sign with.
-#[derive(Debug, PartialEq, Eq)]
-enum Signer {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Signer {
     /// A Developer ID, by its SHA-1 hash (unambiguous across renewals) and name.
     Id {
         hash: String,
@@ -420,6 +426,24 @@ enum Signer {
 /// `RLORD_SIGN_IDENTITY=-` to sign ad-hoc on purpose. In CI see
 /// [`ci_adhoc_allowed`].
 fn sign(bin: &Path, id: &str, stable: bool) -> Result<()> {
+    let signer = signer(id, stable)?;
+    cmd::run(
+        Command::new("codesign")
+            .args(sign_args(&signer, id))
+            .arg(bin),
+    )
+    .context(SIGN_FAILED)
+}
+
+/// What a failed `codesign` with a Developer ID usually means.
+pub(crate) const SIGN_FAILED: &str = "codesign failed. With a Developer ID it needs the network \
+     (secure timestamp) and keychain access to the key (run once from a GUI session and choose \
+     Always Allow). RLORD_SIGN_IDENTITY=- signs ad-hoc.";
+
+/// The signer for `what` (said in the log): the keychain's Developer ID,
+/// `RLORD_SIGN_IDENTITY`, or ad-hoc where that is allowed ([`choose`]).
+/// The Mac app (`app_dist.rs`) signs with the same one.
+pub(crate) fn signer(what: &str, stable: bool) -> Result<Signer> {
     let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty());
     let release = std::env::var("RLORD_RELEASE").ok();
     let ci = ci.then(|| ci_adhoc_allowed(release.as_deref(), stable));
@@ -434,23 +458,14 @@ fn sign(bin: &Path, id: &str, stable: bool) -> Result<()> {
     let env = std::env::var("RLORD_SIGN_IDENTITY").ok();
     let signer = choose(env.as_deref(), &listing, ci)?;
     match &signer {
-        Signer::Id { name, .. } => eprintln!("signing {id} with {name}"),
+        Signer::Id { name, .. } => eprintln!("signing {what} with {name}"),
         Signer::AdHoc if ci.is_some() => eprintln!(
             "warning: signing ad-hoc: no Developer ID in the keychain. A \
              published release would refuse this (RLORD_RELEASE=1)."
         ),
-        Signer::AdHoc => eprintln!("signing {id} ad-hoc"),
+        Signer::AdHoc => eprintln!("signing {what} ad-hoc"),
     }
-    cmd::run(
-        Command::new("codesign")
-            .args(sign_args(&signer, id))
-            .arg(bin),
-    )
-    .context(
-        "codesign failed. With a Developer ID it needs the network (secure \
-         timestamp) and keychain access to the key (run once from a GUI \
-         session and choose Always Allow). RLORD_SIGN_IDENTITY=- signs ad-hoc.",
-    )
+    Ok(signer)
 }
 
 /// Pick the signer. `env` is `RLORD_SIGN_IDENTITY`: "-" for ad-hoc, a name

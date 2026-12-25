@@ -172,6 +172,15 @@ impl Version {
         tags
     }
 
+    /// `rlord-app-v<ver>-aarch64-apple-darwin.dmg`: the Mac app
+    /// (apps/macos), Developer ID signed, notarized and stapled. Stable
+    /// releases only: dev builds don't carry the app (the user's call 10 in
+    /// docs/working/mac-app.md). `rlord app install` (crates/rlord's
+    /// `app_install::dmg_name`) and the Homebrew cask name it the same way.
+    pub fn app_dmg(&self) -> String {
+        format!("rlord-app-{}-{}.dmg", self.tag(), MAC.triple)
+    }
+
     pub fn deb(&self, target: Target) -> String {
         format!("rlord_{}-1_{}.deb", self.package_version(), target.deb_arch)
     }
@@ -201,6 +210,7 @@ impl Version {
         let mut all = self.tarballs();
         all.extend(LINUX.iter().map(|t| self.deb(*t)));
         all.extend(LINUX.iter().map(|t| self.rpm(*t)));
+        all.push(self.app_dmg());
         all
     }
 }
@@ -423,8 +433,15 @@ mod tests {
                 "rlord_1.0.0-1_arm64.deb",
                 "rlord-1.0.0-1.x86_64.rpm",
                 "rlord-1.0.0-1.aarch64.rpm",
+                "rlord-app-v1.0.0-aarch64-apple-darwin.dmg",
             ]
         );
+        assert_eq!(s.app_dmg(), "rlord-app-v1.0.0-aarch64-apple-darwin.dmg");
+        // Dev builds don't carry the app.
+        assert!(!v("1.1.0-dev.2")
+            .dev_assets()
+            .iter()
+            .any(|a| a.ends_with(".dmg")));
     }
 
     #[test]

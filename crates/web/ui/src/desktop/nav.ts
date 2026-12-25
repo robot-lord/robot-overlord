@@ -21,6 +21,7 @@ import type {
   SessionBase,
   Snapshot,
   TermTheme,
+  UpdateNotice,
   TermVariant,
 } from "../proto";
 import type { TermCtx, TermExt } from "../term";
@@ -175,6 +176,8 @@ export class Nav {
   readonly look: Signal<Look>;
   /** rlord's theme as the terminal's and the page's colours (`term.theme`), once asked. */
   readonly theme = signal<TermTheme | null>(null);
+  /** A newer rlord release and how to install it (`update.notice`), on this machine's page only. */
+  readonly update = signal<UpdateNotice | null>(null);
   /** The browser's appearance (a theme family follows it). */
   private readonly dark = signal(true);
   /** The colours the terminals and the page draw with now. */
@@ -268,6 +271,13 @@ export class Nav {
         document.documentElement.dataset.keys = "on";
       } catch {
         // Not answered: the next hello asks again.
+      }
+    }
+    if (this.caps.updates) {
+      try {
+        this.update.value = await this.store.request<UpdateNotice | null>("update.notice");
+      } catch {
+        // Not answered (an older daemon): no notice.
       }
     }
     if (!this.caps.theme) return;

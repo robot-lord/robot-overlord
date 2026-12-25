@@ -11,6 +11,7 @@ use rlord_core::timefmt::{fmt_ts, rel_age};
 use rlord_core::{paths, tmux};
 use rlord_daemon::{autostart, client_call, methods, spool_hook_event, Daemon};
 
+mod app_install;
 mod relay_cmd;
 mod web_install;
 
@@ -485,6 +486,12 @@ enum Command {
         #[command(subcommand)]
         cmd: Option<WebCmd>,
     },
+    /// The Mac app (rlord.app): this Mac's rlord, or a paired computer's,
+    /// in a window of its own
+    App {
+        #[command(subcommand)]
+        cmd: AppCmd,
+    },
     /// Remote access: your devices reach this machine through one relay,
     /// end to end encrypted (needs the web plugin)
     Relay {
@@ -579,6 +586,31 @@ enum WebCmd {
     /// and `[remote] enabled` off; asks before deleting remote access's
     /// keys and paired devices
     Remove,
+}
+
+#[derive(Subcommand)]
+enum AppCmd {
+    /// Download and install the Mac app for this rlord's version into
+    /// /Applications (asks first); checked against the release's
+    /// SHA256SUMS and the app's Developer ID signature. Homebrew installs
+    /// it with `brew install --cask robot-lord/tap/rlord-app` instead
+    Install {
+        /// Don't ask
+        #[arg(long)]
+        yes: bool,
+        /// Only update an app that is already installed (not Homebrew's);
+        /// silent otherwise (update.sh runs this)
+        #[arg(long)]
+        if_installed: bool,
+        /// Take the release files (the .dmg and SHA256SUMS) from this
+        /// folder instead of downloading them; still checked
+        #[arg(long, value_name = "DIR")]
+        from: Option<std::path::PathBuf>,
+        /// Install into this folder (default: where it is, else
+        /// /Applications; ~/Applications for you alone)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -879,6 +911,23 @@ fn main() -> Result<()> {
             size.as_deref().and_then(tmux::parse_size),
         ),
         Command::Web { cmd } => web_cmd(cmd),
+        Command::App {
+            cmd:
+                AppCmd::Install {
+                    yes,
+                    if_installed,
+                    from,
+                    dir,
+                },
+        } => {
+            let abs = |d: Option<std::path::PathBuf>| d.map(std::path::absolute).transpose();
+            app_install::install(&app_install::Install {
+                yes,
+                if_installed,
+                from: abs(from)?,
+                dir: abs(dir)?,
+            })
+        }
         Command::Relay { cmd } => relay_cmd::run(cmd, call),
         Command::Control {
             cmd: ControlCmd::Take { session },

@@ -253,6 +253,7 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(settingsAnswer(.notAsked)["notify"] as? String, "default")
         XCTAssertEqual(settingsAnswer(.granted)["keys"] as? String, "all")
         XCTAssertEqual(settingsAnswer(.granted)["platform"] as? String, "macos")
+        XCTAssertEqual(settingsAnswer(.granted)["bridge"] as? Int, bridgeVersion)
     }
 
     func testOnlyAPageRouteGoesBack() {
